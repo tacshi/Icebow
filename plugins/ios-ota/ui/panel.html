@@ -621,7 +621,12 @@
         name.textContent = `${item.appName} ${ver}`;
         const meta = document.createElement('div');
         meta.className = 'meta';
-        meta.textContent = `${item.bundleId} · ${formatBytes(item.sizeBytes)} · ${item.provider} · ${item.downloads}/${item.maxDownloads} downloads · ${formatRemaining(item.expiresAt)}`;
+        const statusText = item.status === 'live'
+          ? formatRemaining(item.expiresAt)
+          : item.status === 'verifying'
+            ? 'verifying link…'
+            : (item.status || 'starting');
+        meta.textContent = `${item.bundleId} · ${formatBytes(item.sizeBytes)} · ${item.provider} · ${item.downloads}/${item.maxDownloads} downloads · ${statusText}`;
         info.appendChild(name);
         info.appendChild(meta);
 
@@ -681,6 +686,13 @@
 
           body.appendChild(details);
           card.appendChild(body);
+        } else if (item.status === 'verifying' || item.status === 'starting') {
+          const pending = document.createElement('div');
+          pending.className = 'meta';
+          pending.textContent = item.status === 'verifying'
+            ? 'Verifying DNS and HTTPS reachability before announcing the link…'
+            : 'Starting tunnel…';
+          card.appendChild(pending);
         }
 
         if (Array.isArray(item.logs) && item.logs.length > 0) {

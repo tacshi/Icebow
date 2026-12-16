@@ -1,9 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 const TAILSCALE_HTTPS_PORTS = [8443, 10000, 443];
@@ -14,17 +17,33 @@ const DEFAULT_MAX_DOWNLOADS = 3;
 const MIN_MAX_DOWNLOADS = 1;
 const MAX_MAX_DOWNLOADS = 20;
 const DOWNLOAD_GRACE_MS = 5000;
+const SERVE_SYNC_BUDGET_MS = 10000;
+const MAX_VERIFY_MS = 12 * 60 * 1000;
+const VERIFY_PROBE_TIMEOUT_MS = 4000;
+const VERIFY_FAST_INTERVAL_MS = 1500;
+const VERIFY_SLOW_INTERVAL_MS = 5000;
+const VERIFY_FAST_PHASE_MS = 30000;
+const AUTH_NS_CACHE_TTL_MS = 10 * 60 * 1000;
+const SHARE_HEADER = 'x-icebow-ota';
 
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
 const shares = new Map(); // id -> share entry
+const authNsCache = new Map(); // zone -> { ips: string[], expiresAt: number }
 
-function hostCall(method, params) {
-  return new Promise((resolve, reject) => {
+let hostCallImpl = (method, params) =>
+  new Promise((resolve, reject) => {
     const id = nextRpcId++;
     pendingHostCalls.set(id, { resolve, reject });
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
+
+function hostCall(method, params) {
+  return hostCallImpl(method, params);
+}
+
+function setHostCall(fn) {
+  hostCallImpl = fn;
 }
 
 function hasBinary(bin) {
@@ -433,7 +452,8 @@ function appendLog(entry, line) {
 }
 
 function serializeShare(entry) {
-  const baseUrl = entry.baseUrl || '';
+  const ready = entry.status === 'live' && Boolean(entry.baseUrl);
+  const baseUrl = ready ? entry.baseUrl : '';
   const installUrl = baseUrl ? `${baseUrl}/t/${entry.token}/install.html` : '';
   const manifestUrl = baseUrl ? `${baseUrl}/t/${entry.token}/manifest.plist` : '';
   const itmsUrl = manifestUrl
@@ -498,6 +518,12 @@ function stopShare(id, reason = 'stopped') {
   if (!entry) return false;
   shares.delete(id);
   entry.status = reason;
+  entry.verifyAborted = true;
+  if (entry.cancelVerifyWait) {
+    const cancel = entry.cancelVerifyWait;
+    entry.cancelVerifyWait = null;
+    cancel();
+  }
   if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
   if (entry.graceTimer) clearTimeout(entry.graceTimer);
   if (entry.rlOut) entry.rlOut.close();
@@ -569,6 +595,7 @@ function startLocalHttpServer(entry) {
         const body = Buffer.from(html, 'utf8');
         res.writeHead(200, {
           ...commonHeaders,
+          [SHARE_HEADER]: entry.id,
           'Content-Type': 'text/html; charset=utf-8',
           'Content-Length': body.length,
         });
@@ -670,6 +697,269 @@ function startLocalHttpServer(entry) {
   });
 }
 
+async function resolveAuthoritativeServers(zone) {
+  const now = Date.now();
+  const cached = authNsCache.get(zone);
+  if (cached && cached.expiresAt > now) {
+    return cached.ips;
+  }
+  try {
+    const nsHosts = await dns.resolveNs(zone);
+    const resolved = await Promise.all(
+      nsHosts.map(async (host) => {
+        try {
+          return await dns.resolve4(host);
+        } catch {
+          try {
+            return await dns.resolve6(host);
+          } catch {
+            return [];
+          }
+        }
+      }),
+    );
+    const ips = Array.from(new Set(resolved.flat().filter(Boolean)));
+    if (ips.length > 0) {
+      authNsCache.set(zone, { ips, expiresAt: now + AUTH_NS_CACHE_TTL_MS });
+      return ips;
+    }
+  } catch {
+    // Fall back to direct HTTPS probe if authoritative NS resolution is unavailable.
+  }
+  return null;
+}
+
+async function checkTryCloudflareAuthoritativeDns(hostname) {
+  const nsIps = await resolveAuthoritativeServers('trycloudflare.com');
+  if (!nsIps || nsIps.length === 0) {
+    return { status: 'skip' };
+  }
+  const resolver = new dns.Resolver({ timeout: 3000, tries: 1 });
+  resolver.setServers(nsIps);
+  try {
+    const addrs = await resolver.resolve4(hostname);
+    if (Array.isArray(addrs) && addrs.length > 0) {
+      return { status: 'resolved', addresses: addrs };
+    }
+    return { status: 'not_found', reason: 'authoritative DNS returned no A records' };
+  } catch (err) {
+    if (err?.code === 'ENODATA') {
+      try {
+        const v6 = await resolver.resolve6(hostname);
+        if (Array.isArray(v6) && v6.length > 0) {
+          return { status: 'resolved', addresses: v6 };
+        }
+      } catch {
+        // Treat as not yet published.
+      }
+      return { status: 'not_found', reason: 'authoritative DNS returned ENODATA' };
+    }
+    if (err?.code === 'ENOTFOUND') {
+      return { status: 'not_found', reason: 'authoritative DNS returned NXDOMAIN' };
+    }
+    // Transport errors (e.g., UDP/53 blocked by firewall) fall through to HTTPS probe.
+    return { status: 'skip', reason: err?.code || err?.message || 'authoritative DNS unavailable' };
+  }
+}
+
+function probeHttpHead(targetUrl, expectedShareId, timeoutMs = VERIFY_PROBE_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch (err) {
+      resolve({ ready: false, reason: `invalid URL: ${err.message}` });
+      return;
+    }
+
+    const client = parsed.protocol === 'https:' ? https : http;
+    let done = false;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const req = client.request(
+      parsed,
+      {
+        method: 'HEAD',
+        headers: {
+          'User-Agent': 'icebow-ios-ota-probe/1',
+          'Cache-Control': 'no-cache',
+        },
+      },
+      (res) => {
+        res.resume();
+        const headerId = String(res.headers[SHARE_HEADER] || '');
+        if (res.statusCode === 200 && headerId === expectedShareId) {
+          finish({ ready: true });
+        } else if (res.statusCode === 200) {
+          finish({ ready: false, reason: `HTTP 200 without matching ${SHARE_HEADER} header` });
+        } else {
+          finish({ ready: false, reason: `HTTP ${res.statusCode}` });
+        }
+      },
+    );
+
+    const timer = setTimeout(() => {
+      req.destroy(new Error('probe timed out'));
+      finish({ ready: false, reason: `probe timed out after ${timeoutMs}ms` });
+    }, timeoutMs);
+
+    req.on('error', (err) => {
+      finish({ ready: false, reason: err?.code || err?.message || 'request error' });
+    });
+
+    req.end();
+  });
+}
+
+async function probeShareReady(entry) {
+  if (!entry.baseUrl) {
+    return { ready: false, reason: 'tunnel URL not yet allocated' };
+  }
+  const installUrl = `${entry.baseUrl}/t/${entry.token}/install.html`;
+  let hostname = '';
+  try {
+    hostname = new URL(entry.baseUrl).hostname.toLowerCase();
+  } catch {
+    return { ready: false, reason: 'invalid baseUrl' };
+  }
+
+  // Query trycloudflare.com's authoritative nameservers first so we avoid poisoning
+  // system/recursive DNS caches with negative NXDOMAIN entries while propagating.
+  if (hostname.endsWith('.trycloudflare.com')) {
+    const dnsCheck = await checkTryCloudflareAuthoritativeDns(hostname);
+    if (dnsCheck.status === 'not_found') {
+      return { ready: false, reason: dnsCheck.reason };
+    }
+  }
+
+  return probeHttpHead(installUrl, entry.id);
+}
+
+function armExpiryTimer(entry, ttlMs) {
+  if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
+  entry.expiresAt = Date.now() + ttlMs;
+  entry.expiryTimer = setTimeout(async () => {
+    if (stopShare(entry.id, 'expired')) {
+      await pushCanvasState();
+    }
+  }, ttlMs);
+}
+
+function waitCancelable(entry, ms) {
+  return new Promise((resolve) => {
+    if (entry.verifyAborted || shares.get(entry.id) !== entry) {
+      resolve(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      entry.cancelVerifyWait = null;
+      resolve(!entry.verifyAborted && shares.get(entry.id) === entry);
+    }, ms);
+    entry.cancelVerifyWait = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+  });
+}
+
+async function postVerificationFailureCard(entry, reason) {
+  if (!entry.postCard || !entry.session) return;
+  try {
+    await hostCall('sessions.post_card', {
+      session: entry.session,
+      card_id: `ios-ota-${entry.id}`,
+      title: `iOS OTA Link Unavailable (${entry.meta.appName})`,
+      subtitle: `${entry.provider} · ${entry.id}`,
+      body: `The temporary install link could not be verified as reachable and was stopped.\n\n- **Reason:** ${reason}`,
+      tone: 'warning',
+      actions: [{ id: 'open_installer', label: 'Open Installer', primary: false, open_canvas: 'installer' }],
+    });
+  } catch {
+    // Non-fatal if session card posting fails.
+  }
+}
+
+async function activateShare(entry) {
+  if (shares.get(entry.id) !== entry || entry.status === 'live') return false;
+  entry.status = 'live';
+  armExpiryTimer(entry, entry.ttlMinutes * 60 * 1000);
+  appendLog(entry, `Verified link ready: ${entry.baseUrl}/t/${entry.token}/install.html`);
+  await pushCanvasState();
+  if (entry.postCard && entry.session) {
+    await postSessionArtifacts(entry);
+  }
+  return true;
+}
+
+function startVerification(entry, options = {}) {
+  if (entry.verifyPromise) return entry.verifyPromise;
+
+  const probe = options.probe || probeShareReady;
+  const maxVerifyMs = options.maxVerifyMs ?? MAX_VERIFY_MS;
+  const fastIntervalMs = options.fastIntervalMs ?? VERIFY_FAST_INTERVAL_MS;
+  const slowIntervalMs = options.slowIntervalMs ?? VERIFY_SLOW_INTERVAL_MS;
+  const fastPhaseMs = options.fastPhaseMs ?? VERIFY_FAST_PHASE_MS;
+
+  entry.verifyPromise = (async () => {
+    const startedAt = Date.now();
+    const deadline = startedAt + maxVerifyMs;
+    let lastLoggedReason = '';
+
+    entry.status = 'verifying';
+    appendLog(entry, `Verifying ${entry.provider} link reachability before announcing...`);
+    await pushCanvasState();
+
+    while (shares.get(entry.id) === entry && !entry.verifyAborted) {
+      const result = await probe(entry);
+      if (shares.get(entry.id) !== entry || entry.verifyAborted) {
+        return false;
+      }
+      if (result?.ready) {
+        return activateShare(entry);
+      }
+
+      const reason = result?.reason || 'link not yet reachable';
+      if (reason !== lastLoggedReason) {
+        lastLoggedReason = reason;
+        appendLog(entry, `Waiting for link readiness (${reason})...`);
+        await pushCanvasState();
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        const msg = `Timed out waiting for link readiness (${reason}).`;
+        appendLog(entry, msg);
+        stopShare(entry.id, 'failed');
+        await pushCanvasState();
+        await postVerificationFailureCard(entry, msg);
+        return false;
+      }
+
+      const elapsed = Date.now() - startedAt;
+      const delay = elapsed < fastPhaseMs ? fastIntervalMs : slowIntervalMs;
+      const keepGoing = await waitCancelable(entry, Math.min(delay, remaining));
+      if (!keepGoing) return false;
+    }
+    return false;
+  })().catch(async (err) => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (shares.get(entry.id) === entry) {
+      appendLog(entry, `Verification error: ${msg}`);
+      stopShare(entry.id, 'failed');
+      await pushCanvasState();
+      await postVerificationFailureCard(entry, msg);
+    }
+    return false;
+  });
+
+  return entry.verifyPromise;
+}
+
 function attachTunnelProcess(entry, { command, args, urlRegex, timeoutMs, fallbackUrl, onExitLabel }) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -681,7 +971,7 @@ function attachTunnelProcess(entry, { command, args, urlRegex, timeoutMs, fallba
         settled = true;
         if (!entry.baseUrl && fallbackUrl) {
           entry.baseUrl = fallbackUrl;
-          entry.status = 'live';
+          entry.status = 'verifying';
         }
         await pushCanvasState();
         resolve(entry);
@@ -693,14 +983,14 @@ function attachTunnelProcess(entry, { command, args, urlRegex, timeoutMs, fallba
       const match = String(line).match(urlRegex);
       if (match && !entry.baseUrl) {
         entry.baseUrl = match[0].replace(/\/+$/, '');
-        entry.status = 'live';
+        entry.status = 'verifying';
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           await pushCanvasState();
           resolve(entry);
         } else {
-          await pushCanvasState();
+          startVerification(entry);
         }
       }
     };
@@ -712,7 +1002,7 @@ function attachTunnelProcess(entry, { command, args, urlRegex, timeoutMs, fallba
 
     child.on('error', (err) => {
       clearTimeout(timer);
-      stopShare(entry.id);
+      stopShare(entry.id, 'failed');
       if (!settled) {
         settled = true;
         reject(new Error(`Failed to launch ${onExitLabel}: ${err.message}`));
@@ -721,10 +1011,17 @@ function attachTunnelProcess(entry, { command, args, urlRegex, timeoutMs, fallba
 
     child.on('exit', async (code) => {
       const recent = entry.logs.slice(-3).join(' | ');
+      const wasPending = entry.status === 'starting' || entry.status === 'verifying';
       if (shares.get(entry.id) === entry) {
         appendLog(entry, `${onExitLabel} exited (${code ?? 'signal'})`);
-        stopShare(entry.id);
+        stopShare(entry.id, 'failed');
         await pushCanvasState();
+        if (settled && wasPending) {
+          await postVerificationFailureCard(
+            entry,
+            `${onExitLabel} exited (${code ?? 'signal'}) before the link became reachable${recent ? `: ${recent}` : ''}.`,
+          );
+        }
       }
       if (!settled) {
         settled = true;
@@ -830,7 +1127,8 @@ async function serveIpa({
     throw new Error(`Unsupported provider: ${chosen}`);
   }
 
-  const now = Date.now();
+  const serveStartedAt = Date.now();
+  const now = serveStartedAt;
   const id = crypto.randomBytes(4).toString('hex');
   const token = crypto.randomBytes(24).toString('base64url');
   const entry = {
@@ -845,6 +1143,8 @@ async function serveIpa({
     tailscaleHttpsPort: null,
     downloads: 0,
     maxDownloads,
+    ttlMinutes,
+    postCard: post_card !== false,
     createdAt: now,
     expiresAt: now + ttlMinutes * 60 * 1000,
     session,
@@ -855,28 +1155,27 @@ async function serveIpa({
     rlErr: null,
     expiryTimer: null,
     graceTimer: null,
+    verifyPromise: null,
+    verifyAborted: false,
+    cancelVerifyWait: null,
   };
 
   shares.set(id, entry);
   try {
     const localPort = await startLocalHttpServer(entry);
-    entry.expiryTimer = setTimeout(async () => {
-      if (stopShare(id, 'expired')) {
-        await pushCanvasState();
-      }
-    }, ttlMinutes * 60 * 1000);
+    // Safety cap while waiting for tunnel startup/verification; replaced with the full
+    // user TTL once activateShare() confirms the link is live.
+    armExpiryTimer(entry, MAX_VERIFY_MS + 60 * 1000);
 
     if (chosen === 'loopback') {
       entry.baseUrl = `http://127.0.0.1:${localPort}`;
-      entry.status = 'live';
       appendLog(entry, `Serving ${path.basename(resolved)} on ${entry.baseUrl}`);
-      await pushCanvasState();
     } else if (chosen === 'cloudflared') {
       await attachTunnelProcess(entry, {
         command: 'cloudflared',
         args: ['tunnel', '--url', `http://127.0.0.1:${localPort}`, '--no-autoupdate'],
         urlRegex: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
-        timeoutMs: 12000,
+        timeoutMs: 7000,
         fallbackUrl: '',
         onExitLabel: 'cloudflared',
       });
@@ -891,10 +1190,28 @@ async function serveIpa({
         command: 'tailscale',
         args: [subcmd, `--https=${httpsPort}`, `http://127.0.0.1:${localPort}`],
         urlRegex: /https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?/i,
-        timeoutMs: 8000,
+        timeoutMs: 6000,
         fallbackUrl,
         onExitLabel: `tailscale ${subcmd}`,
       });
+    }
+
+    if (entry.baseUrl) {
+      const verifyPromise = startVerification(entry);
+      const remainingSyncMs = Math.max(1000, serveStartedAt + SERVE_SYNC_BUDGET_MS - Date.now());
+      let budgetTimer;
+      await Promise.race([
+        verifyPromise,
+        new Promise((resolve) => {
+          budgetTimer = setTimeout(resolve, remainingSyncMs);
+        }),
+      ]);
+      clearTimeout(budgetTimer);
+
+      if (shares.get(id) !== entry) {
+        const recent = entry.logs.slice(-2).join(' | ');
+        throw new Error(recent || `iOS OTA share ${id} stopped before becoming reachable.`);
+      }
     }
   } catch (err) {
     stopShare(id);
@@ -902,16 +1219,14 @@ async function serveIpa({
     throw err;
   }
 
-  if (post_card !== false && session) {
-    await postSessionArtifacts(entry);
-  }
-
   const out = serializeShare(entry);
   return {
     ...out,
     text: out.installUrl
       ? `iOS OTA link live for ${out.appName} ${out.shortVersion} (${out.bundleId}): ${out.installUrl} (via ${out.provider}; expires in ${ttlMinutes}m or after ${out.maxDownloads} downloads).`
-      : `iOS OTA server starting for ${out.appName} via ${out.provider}.`,
+      : out.status === 'verifying'
+        ? `iOS OTA tunnel started for ${out.appName} ${out.shortVersion} (${out.bundleId}) via ${out.provider} (share ${out.id}), verifying DNS and HTTPS reachability before announcing the link. The install card and canvas will update automatically once ready (use list to check status).`
+        : `iOS OTA server starting for ${out.appName} via ${out.provider} (share ${out.id}); verifying reachability before announcing the link.`,
   };
 }
 
@@ -926,7 +1241,7 @@ async function handleAction(method, args, session) {
     return {
       ...state,
       text: state.shares.length
-        ? `${state.shares.length} active iOS OTA share(s): ${state.shares.map((s) => `${s.appName} (${s.id}: ${s.installUrl})`).join(', ')}`
+        ? `${state.shares.length} active iOS OTA share(s): ${state.shares.map((s) => `${s.appName} (${s.id}: ${s.installUrl || s.status})`).join(', ')}`
         : 'No active iOS OTA shares.',
     };
   }
@@ -985,7 +1300,6 @@ async function handleHook(event, payload) {
   return { ok: true };
 }
 
-const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let inFlight = 0;
 let stdinClosed = false;
 let shuttingDown = false;
@@ -1003,79 +1317,109 @@ function maybeExitOnEof() {
   }
 }
 
-rl.on('close', () => {
-  stdinClosed = true;
-  maybeExitOnEof();
-});
-process.stdin.on('end', () => {
-  stdinClosed = true;
-  maybeExitOnEof();
-});
+function startStdioServer() {
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 
-rl.on('line', async (line) => {
-  if (!line.trim()) return;
-  let frame;
-  try {
-    frame = JSON.parse(line);
-  } catch {
-    return;
-  }
-
-  if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
-    const pending = pendingHostCalls.get(frame.id);
-    pendingHostCalls.delete(frame.id);
-    if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-    else pending.resolve(frame.result);
-    return;
-  }
-
-  inFlight += 1;
-  const reply = (result) => {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
-  };
-  const fail = (err) => {
-    process.stdout.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: frame.id,
-        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
-      }) + '\n',
-    );
-  };
-
-  try {
-    if (frame.method === 'plugin.initialize') {
-      cachedProviders = detectProviders();
-      reply({
-        protocol: 'icebow-plugin/1',
-        ready: true,
-        providers: { tailscale: cachedProviders.tailscale, cloudflared: cachedProviders.cloudflared },
-      });
-      setImmediate(() => {
-        pushCanvasState();
-      });
-    } else if (frame.method === 'plugin.call') {
-      reply(await handleAction(frame.params?.method, frame.params?.params, frame.params?.session));
-    } else if (frame.method === 'plugin.tool_call') {
-      reply(await handleAction(frame.params?.tool, frame.params?.arguments, frame.params?.session));
-    } else if (frame.method === 'plugin.card_action') {
-      reply(await handleCardAction(frame.params));
-    } else if (frame.method === 'plugin.hook') {
-      reply(await handleHook(frame.params?.event, frame.params?.payload));
-    } else if (frame.method === 'plugin.shutdown') {
-      stopAllShares();
-      reply({ ok: true });
-      setTimeout(() => shutdownAndExit(), 30);
-    } else {
-      fail(new Error(`Unsupported RPC: ${frame.method}`));
-    }
-  } catch (err) {
-    fail(err);
-  } finally {
-    inFlight -= 1;
+  rl.on('close', () => {
+    stdinClosed = true;
     maybeExitOnEof();
-  }
-});
+  });
+  process.stdin.on('end', () => {
+    stdinClosed = true;
+    maybeExitOnEof();
+  });
 
-process.on('SIGTERM', shutdownAndExit);
-process.on('SIGINT', shutdownAndExit);
+  rl.on('line', async (line) => {
+    if (!line.trim()) return;
+    let frame;
+    try {
+      frame = JSON.parse(line);
+    } catch {
+      return;
+    }
+
+    if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
+      const pending = pendingHostCalls.get(frame.id);
+      pendingHostCalls.delete(frame.id);
+      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+      else pending.resolve(frame.result);
+      return;
+    }
+
+    inFlight += 1;
+    const reply = (result) => {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+    };
+    const fail = (err) => {
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: frame.id,
+          error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+        }) + '\n',
+      );
+    };
+
+    try {
+      if (frame.method === 'plugin.initialize') {
+        cachedProviders = detectProviders();
+        reply({
+          protocol: 'icebow-plugin/1',
+          ready: true,
+          providers: { tailscale: cachedProviders.tailscale, cloudflared: cachedProviders.cloudflared },
+        });
+        setImmediate(() => {
+          pushCanvasState();
+        });
+      } else if (frame.method === 'plugin.call') {
+        reply(await handleAction(frame.params?.method, frame.params?.params, frame.params?.session));
+      } else if (frame.method === 'plugin.tool_call') {
+        reply(await handleAction(frame.params?.tool, frame.params?.arguments, frame.params?.session));
+      } else if (frame.method === 'plugin.card_action') {
+        reply(await handleCardAction(frame.params));
+      } else if (frame.method === 'plugin.hook') {
+        reply(await handleHook(frame.params?.event, frame.params?.payload));
+      } else if (frame.method === 'plugin.shutdown') {
+        stopAllShares();
+        reply({ ok: true });
+        setTimeout(() => shutdownAndExit(), 30);
+      } else {
+        fail(new Error(`Unsupported RPC: ${frame.method}`));
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      inFlight -= 1;
+      maybeExitOnEof();
+    }
+  });
+
+  process.on('SIGTERM', shutdownAndExit);
+  process.on('SIGINT', shutdownAndExit);
+}
+
+function isMainModule() {
+  if (!process.argv[1]) return true;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return true;
+  }
+}
+
+if (isMainModule()) {
+  startStdioServer();
+}
+
+export {
+  SHARE_HEADER,
+  checkTryCloudflareAuthoritativeDns,
+  probeHttpHead,
+  probeShareReady,
+  serializeShare,
+  setHostCall,
+  shares,
+  startLocalHttpServer,
+  startVerification,
+  stopShare,
+};
