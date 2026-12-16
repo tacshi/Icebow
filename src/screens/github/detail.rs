@@ -2,15 +2,19 @@
 //! review threads, checks/files tabs, and detail-level GitHub actions (comment, merge, revert,
 //! branch deletion, and action-intent sessions).
 
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 use icebow_proto::{
     Base, BranchLeft, Branching, Call, CheckItem, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, IssueDetail,
     IssueSummary, MergeMethod, Mergeability, ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying,
     SessionId,
 };
-use nsh_base::theme;
-use nsh_core::{keymap::When, prelude::*};
+use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange, theme};
+use nsh_core::{
+    element::{Style, StyleRefinement},
+    keymap::When,
+    prelude::*,
+};
 
 use crate::{
     host::{GitHubAct, Host},
@@ -18,11 +22,11 @@ use crate::{
     stage::Presentation,
     timeline,
     ui::{
-        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, NavFocusable, Pick, PickStyle, STRONG, Size,
+        GH_READING, GhCheckLogState, GhDetailTab, GitHubTone, Icon, Ink, NavFocusable, Pick, PickStyle, STRONG, Size,
         SwipeRule, Type, Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
         gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage,
         gh_file_diff_card, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link,
-        gh_state, gh_status, gh_status_when, label, pick, swipe_committed, words_rise,
+        gh_state, gh_status, gh_status_when, ink, label, pick, swipe_committed, words_rise,
     },
 };
 
@@ -294,6 +298,42 @@ fn review_thread_card(host: Host, now_ms: f64, thread: &ReviewThread) -> View {
         })
         .collect();
     gh_review_thread_card(thread.path.clone(), thread.line, thread.resolved, entries)
+}
+
+/// Builds native [`DiffDecoration`] line highlights for GitHub review threads anchored to lines in
+/// a changed file. Multiple threads on the same line collapse to a single decoration, preferring
+/// `unresolved_bg` if any thread on that line is unresolved.
+fn review_thread_decorations(
+    file_path: &str,
+    file_status: &str,
+    threads: &[ReviewThread],
+    unresolved_bg: AdaptiveColor,
+    resolved_bg: AdaptiveColor,
+) -> Vec<DiffDecoration> {
+    let side = if file_status == "removed" { DiffSide::Old } else { DiffSide::New };
+    let mut by_line: BTreeMap<u32, bool> = BTreeMap::new();
+    for thread in threads {
+        let Some(line) = thread.line.filter(|&l| l > 0) else {
+            continue;
+        };
+        let has_unresolved = by_line.entry(line).or_insert(false);
+        if !thread.resolved {
+            *has_unresolved = true;
+        }
+    }
+    by_line
+        .into_iter()
+        .map(|(line, has_unresolved)| {
+            let zero = line - 1;
+            let range = EditorRange::new(EditorPosition::new(zero, 0), EditorPosition::new(zero, u32::MAX));
+            let bg = if has_unresolved { unresolved_bg } else { resolved_bg };
+            let mut dec = DiffDecoration::new(side, range).line_style(Style::from(StyleRefinement::default().bg(bg)));
+            if !file_path.is_empty() {
+                dec = dec.path(file_path.to_owned());
+            }
+            dec
+        })
+        .collect()
 }
 
 fn checks_summary_status(checks: &[CheckItem], active: impl Fn() -> bool + Copy + 'static) -> View {
@@ -885,6 +925,13 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
                                 let file_threads: Vec<ReviewThread> =
                                     all_threads.with(|ts| ts.iter().filter(|t| t.path == f.path).cloned().collect());
                                 let thread_count = file_threads.len();
+                                let decorations = review_thread_decorations(
+                                    &f.path,
+                                    &f.status,
+                                    &file_threads,
+                                    ink(Ink::AttentionWash),
+                                    ink(Ink::LiveWash),
+                                );
                                 let threads_stored = stored(file_threads);
                                 let is_open = move || path_key.with(|p| expanded_map.with(|set| set.contains(p)));
                                 let on_toggle = move || {
@@ -906,6 +953,7 @@ fn pull_detail_view(host: Host, mode: DetailMode, project: ProjectId, detail: Pu
                                     f.deletions,
                                     f.patch,
                                     thread_count,
+                                    decorations,
                                     is_open,
                                     on_toggle,
                                     build_threads,
@@ -1342,4 +1390,67 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
             },
         );
     view().gap_2p5().child(merged).child(view().flex_row().flex_wrap().gap_2().child(delete).child(revert))
+}
+
+#[cfg(test)]
+mod tests {
+    use nsh_core::color::rgb;
+
+    use super::*;
+
+    fn thread(path: &str, line: Option<u32>, resolved: bool) -> ReviewThread {
+        ReviewThread {
+            id: String::new(),
+            path: path.to_owned(),
+            line,
+            author: String::new(),
+            body: String::new(),
+            resolved,
+            updated_ms: 0,
+            comments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn review_thread_decorations_maps_dedupes_and_handles_removed_files() {
+        let unresolved_bg = AdaptiveColor::new(rgb(0xFFF3E0), rgb(0x3A2A12));
+        let resolved_bg = AdaptiveColor::new(rgb(0xEEEEF0), rgb(0x2C2C2E));
+        let unresolved_style = Style::from(StyleRefinement::default().bg(unresolved_bg));
+        let resolved_style = Style::from(StyleRefinement::default().bg(resolved_bg));
+
+        let threads = vec![
+            thread("src/lib.rs", None, false),
+            thread("src/lib.rs", Some(0), false),
+            thread("src/lib.rs", Some(25), true),
+            thread("src/lib.rs", Some(10), true),
+            thread("src/lib.rs", Some(10), false),
+        ];
+        let decs = review_thread_decorations("src/lib.rs", "modified", &threads, unresolved_bg, resolved_bg);
+        assert_eq!(decs.len(), 2);
+
+        // Line 10 has both a resolved and unresolved thread -> collapsed, unresolved wins.
+        assert_eq!(decs[0].side, DiffSide::New);
+        assert_eq!(decs[0].path, Some(SharedString::from("src/lib.rs")));
+        assert_eq!(decs[0].range, EditorRange::new(EditorPosition::new(9, 0), EditorPosition::new(9, u32::MAX)));
+        assert_eq!(decs[0].line_style.as_ref(), Some(&unresolved_style));
+
+        // Line 25 has only a resolved thread -> resolved highlight.
+        assert_eq!(decs[1].side, DiffSide::New);
+        assert_eq!(decs[1].path, Some(SharedString::from("src/lib.rs")));
+        assert_eq!(decs[1].range, EditorRange::new(EditorPosition::new(24, 0), EditorPosition::new(24, u32::MAX)));
+        assert_eq!(decs[1].line_style.as_ref(), Some(&resolved_style));
+
+        // Removed files anchor decorations to DiffSide::Old.
+        let removed = review_thread_decorations(
+            "src/old.rs",
+            "removed",
+            &[thread("src/old.rs", Some(3), false)],
+            unresolved_bg,
+            resolved_bg,
+        );
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].side, DiffSide::Old);
+        assert_eq!(removed[0].path, Some(SharedString::from("src/old.rs")));
+        assert_eq!(removed[0].range, EditorRange::new(EditorPosition::new(2, 0), EditorPosition::new(2, u32::MAX)));
+    }
 }
