@@ -84,12 +84,51 @@ impl Call {
         announced.then(|| self.title.clone())
     }
 
+    pub(super) fn order(&self) -> usize {
+        self.order
+    }
+
     pub(super) fn is_subagent_spawn(&self) -> bool {
         self.subagent_meta.is_some()
     }
 
     pub(super) fn is_running_async_subagent(&self) -> bool {
         self.async_spawned && self.status == StepStatus::Running
+    }
+
+    pub(super) fn is_running_non_swarm_subagent(&self) -> bool {
+        self.is_running_async_subagent() && !self.is_swarm_worker()
+    }
+
+    pub(super) fn subagent_agent_id(&self) -> Option<&str> {
+        self.subagent_meta.as_ref().and_then(|meta| meta.agent_id.as_deref()).filter(|id| !id.is_empty())
+    }
+
+    pub(super) fn subagent_role(&self) -> Option<&str> {
+        self.subagent_meta.as_ref().map(|meta| meta.role.as_str()).filter(|r| !r.is_empty())
+    }
+
+    pub(super) fn bind_subagent_id(&mut self, agent_id: &str) -> Option<EmittedStep> {
+        let agent_id = agent_id.trim();
+        if agent_id.is_empty() {
+            return None;
+        }
+        let meta = self.subagent_meta.as_mut()?;
+        if meta.agent_id.as_deref() == Some(agent_id) {
+            return None;
+        }
+        meta.agent_id = Some(agent_id.to_owned());
+        if !self.shown {
+            return None;
+        }
+        let text = step(self)?;
+        let detail = call_detail(self);
+        let next = (text.clone(), detail.clone());
+        if self.last_emitted.as_ref() == Some(&next) {
+            return None;
+        }
+        self.last_emitted = Some(next);
+        Some(EmittedStep { text, detail, update: true })
     }
 
     pub(super) fn is_swarm_worker(&self) -> bool {
@@ -112,7 +151,12 @@ impl Call {
         let Some(meta) = self.subagent_meta.as_ref() else {
             return false;
         };
-        let id_matches = agent_id.is_some_and(|id| !id.is_empty() && meta.agent_id.as_deref() == Some(id));
+        let incoming_id = agent_id.map(str::trim).filter(|id| !id.is_empty());
+        let known_id = meta.agent_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        if let (Some(known), Some(incoming)) = (known_id, incoming_id) {
+            return known == incoming;
+        }
+        let id_matches = incoming_id.is_some() && known_id == incoming_id;
         let role_matches = role.is_some_and(|r| !r.is_empty() && meta.role.eq_ignore_ascii_case(r));
         id_matches || role_matches
     }
@@ -123,18 +167,26 @@ impl Call {
         role: Option<&str>,
         status: StepStatus,
         activity: Option<String>,
+        result: Option<String>,
     ) -> Option<EmittedStep> {
         if !self.matches_subagent(agent_id, role) {
             return None;
         }
         let meta = self.subagent_meta.as_mut()?;
         if meta.agent_id.is_none()
-            && let Some(id) = agent_id.filter(|id| !id.is_empty())
+            && let Some(id) = agent_id.map(str::trim).filter(|id| !id.is_empty())
         {
             meta.agent_id = Some(id.to_owned());
         }
         self.status = status;
         meta.activity = if status == StepStatus::Running { activity } else { None };
+        if status != StepStatus::Running
+            && let Some(result) = result.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        {
+            let (capped, cut) = cap_output(result);
+            self.output = capped;
+            self.output_cut = cut;
+        }
         if !self.shown {
             return None;
         }

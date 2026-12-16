@@ -86,10 +86,10 @@ impl Host {
 
     fn timeline_now(&self, session: &SessionSummary) -> Now {
         let fleeting = self.fleeting_signal(&session.id).get();
-        let has_live_tasks = session
-            .tasks
-            .iter()
-            .any(|task| matches!(task.state, alton_proto::TaskState::Running | alton_proto::TaskState::Paused));
+        let has_live_tasks = session.tasks.iter().any(|task| {
+            matches!(task.state, alton_proto::TaskState::Running | alton_proto::TaskState::Paused)
+                && matches!(task.kind.as_str(), "" | "agent" | "subagent" | "local_agent")
+        });
         Now {
             live: session.state == SessionState::Running,
             waiting: session.state == SessionState::Waiting,

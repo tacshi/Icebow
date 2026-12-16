@@ -39,6 +39,8 @@ pub(crate) struct Dialect {
     pub(super) images: bool,
     pub(super) steering: Steering,
     pub(super) guessing: Guessing,
+    /// Whether the connected agent is Antigravity (`agy`).
+    pub(super) is_antigravity: bool,
     /// Whether the agent runs commands in PowerShell (`pwsh`) on Windows (as Antigravity does).
     pub(super) powershell_on_windows: bool,
     /// Whether the agent expects appended system prompt words under `_meta.antigravity` in
@@ -118,6 +120,7 @@ impl Dialect {
             images,
             steering,
             guessing,
+            is_antigravity,
             powershell_on_windows: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
             native_compact_rpc,
