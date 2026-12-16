@@ -106,6 +106,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.state.conflicts = false;
         next.state.mergeable = Mergeability::Unknown;
         next.conflict_woken = false;
+        next.fix_ci_dismissed = false;
         next.state.ready_to_merge = false;
         next.ready_announced = false;
         next.green_announced = false;
@@ -189,6 +190,10 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
         next.green_announced = false;
     } else if checks_ok && !snap.checks.is_empty() {
         next.seen_failed_checks.clear();
+        next.fix_ci_dismissed = false;
+        if matches!(next.state.pending_offer, Some(PrOffer::FixCi { .. })) {
+            next.state.pending_offer = None;
+        }
         next.green_announced = true;
     }
     let ready =
@@ -778,7 +783,10 @@ impl CiWatch {
 
     pub(in crate::host) fn dismiss_pr_offer(&self, session: &SessionId) -> Result<()> {
         let Some(mut rec) = self.store().pr_watch(session)? else { return Ok(()) };
-        if rec.state.pending_offer.take().is_some() {
+        if let Some(offer) = rec.state.pending_offer.take() {
+            if matches!(offer, PrOffer::FixCi { .. }) {
+                rec.fix_ci_dismissed = true;
+            }
             let event = self.store().save_pr_watch(session, Some(&rec), None)?;
             self.tell(Change::Shell(event));
         }
@@ -970,7 +978,16 @@ impl CiWatch {
                     } else {
                         unknown_polls.remove(&session);
                     }
-                    watch.apply_pr_snapshot(&session, &record, &snap, &on_wake, &on_merged, &|hook| on_ci_hook(hook));
+                    // Re-read the latest stored record after the network `.await` so any concurrent
+                    // offer dismissal, `auto_wake` toggle, or PR switch is never overwritten.
+                    let Some(fresh) =
+                        watch.store().pr_watch(&session).ok().flatten().filter(|cur| {
+                            cur.state.number == record.state.number && same_repo(&cur.repo, &record.repo)
+                        })
+                    else {
+                        continue;
+                    };
+                    watch.apply_pr_snapshot(&session, &fresh, &snap, &on_wake, &on_merged, &|hook| on_ci_hook(hook));
                 }
                 let sleep_for = if starved {
                     PR_POLL_STARVED
@@ -1101,6 +1118,7 @@ impl CiWatch {
             events
                 .iter()
                 .filter_map(|event| match event {
+                    PrWatchEvent::ChecksFailed { .. } if next.fix_ci_dismissed => None,
                     PrWatchEvent::NewComments(remarks) => {
                         let trusted: Vec<PrRemark> =
                             remarks.iter().filter(|r| r.trusted_for_auto_wake()).cloned().collect();
@@ -1123,16 +1141,43 @@ impl CiWatch {
                 if wake_events.iter().any(|e| matches!(e, PrWatchEvent::Conflicting { .. })) {
                     next.conflict_woken = true;
                 }
+                if wake_events.iter().any(|e| matches!(e, PrWatchEvent::ChecksFailed { .. })) {
+                    next.fix_ci_dismissed = true;
+                }
                 next.state.pending_offer = None;
                 wake_text = Some(prompt);
             }
         }
 
         // Surface an offer card when not auto-waking (or always for ReadyToMerge / ChecksAwaitingApproval).
+        // Once the user has acted on or dismissed a Fix CI offer for this head SHA, do not re-prompt
+        // as remaining checks on the same commit finish failing.
+        let offer_events: Vec<PrWatchEvent> = events
+            .iter()
+            .filter(|e| !(next.fix_ci_dismissed && matches!(e, PrWatchEvent::ChecksFailed { .. })))
+            .cloned()
+            .collect();
         let mut alert_buf: Option<(String, &'static str)> = None;
         if wake_text.is_none()
-            && let Some((offer, says, next_label)) = offer_from_events(snap.number, &events)
+            && let Some((mut offer, mut says, next_label)) = offer_from_events(snap.number, &offer_events)
         {
+            if let (PrOffer::FixCi { failed, url }, Some(PrOffer::FixCi { failed: existing, url: existing_url })) =
+                (&mut offer, &next.state.pending_offer)
+            {
+                let mut merged = existing.clone();
+                for name in failed.iter() {
+                    if !merged.contains(name) {
+                        merged.push(name.clone());
+                    }
+                }
+                if url.is_empty() && !existing_url.is_empty() {
+                    *url = existing_url.clone();
+                }
+                *failed = merged;
+                if !failed.is_empty() {
+                    says = format!("CI failed on PR #{}: {}", snap.number, failed.join(", "));
+                }
+            }
             next.state.pending_offer = Some(offer);
             alert_buf = Some((says, next_label));
         } else if let Some(PrWatchEvent::ReadyToMerge { pr, head_sha }) =
@@ -1293,10 +1338,11 @@ fn ci_matches_pr(ci: &Ci, number: u64, repo: &str) -> bool {
     })
 }
 
-/// When `session.ci` is still `Running` for the PR head snapshot `snap` (e.g. after a daemon
-/// restart orphaned the `ci::Watch` loop), reconciles `Ci` once all snapshot checks have settled.
+/// Reconciles `session.ci` against the PR head snapshot `snap`: settles an orphaned `Running`
+/// badge once all checks finish, and reflects in-place GitHub re-runs on the same `head_sha`
+/// (e.g. `Failed` -> `Running` or `Passed`, or `Passed` -> `Failed`).
 fn reconcile_running_ci(ci: &Ci, snap: &PrSnapshot) -> Option<Option<Ci>> {
-    if ci.state != CiState::Running
+    if !matches!(ci.state, CiState::Running | CiState::Failed | CiState::Passed)
         || snap.checks.is_empty()
         || (!snap.head_sha.is_empty() && !ci.commit.is_empty() && ci.commit != snap.head_sha)
     {
@@ -1304,9 +1350,6 @@ fn reconcile_running_ci(ci: &Ci, snap: &PrSnapshot) -> Option<Option<Ci>> {
     }
     let any_running =
         snap.checks.iter().any(|c| !c.awaiting_approval && c.status != "completed" && !c.status.is_empty());
-    if any_running {
-        return None;
-    }
     let mut failed_names = Vec::new();
     let mut failed_url = String::new();
     for check in &snap.checks {
@@ -1319,7 +1362,21 @@ fn reconcile_running_ci(ci: &Ci, snap: &PrSnapshot) -> Option<Option<Ci>> {
             }
         }
     }
+    if any_running {
+        if ci.state == CiState::Failed && failed_names.is_empty() {
+            let url = snap
+                .checks
+                .iter()
+                .find_map(|c| (!c.url.is_empty()).then(|| c.url.clone()))
+                .unwrap_or_else(|| ci.url.clone());
+            return Some(Some(Ci { state: CiState::Running, failed: Vec::new(), url, ..ci.clone() }));
+        }
+        return None;
+    }
     if !failed_names.is_empty() {
+        if ci.state == CiState::Failed && ci.failed == failed_names {
+            return None;
+        }
         return Some(Some(Ci {
             state: CiState::Failed,
             failed: failed_names,
@@ -1328,9 +1385,12 @@ fn reconcile_running_ci(ci: &Ci, snap: &PrSnapshot) -> Option<Option<Ci>> {
         }));
     }
     if snap.checks.iter().any(|c| c.awaiting_approval) {
-        return Some(None);
+        return (ci.state == CiState::Running).then_some(None);
     }
     if snap.checks.iter().any(|c| c.conclusion == "success") {
+        if ci.state == CiState::Passed {
+            return None;
+        }
         let url = snap
             .checks
             .iter()
@@ -1338,7 +1398,7 @@ fn reconcile_running_ci(ci: &Ci, snap: &PrSnapshot) -> Option<Option<Ci>> {
             .unwrap_or_else(|| ci.url.clone());
         return Some(Some(Ci { state: CiState::Passed, failed: Vec::new(), url, ..ci.clone() }));
     }
-    Some(None)
+    (ci.state == CiState::Running).then_some(None)
 }
 
 #[cfg(test)]
@@ -1916,5 +1976,202 @@ mod tests {
         assert_eq!(handed.state.number, 4);
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn fix_ci_is_not_reoffered_for_same_head_when_more_checks_fail_after_dismiss() {
+        let home = std::env::temp_dir().join(format!("icebow-pr-watch-fix-ci-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let session = {
+            let mut store = shared.store();
+            let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+            let Ok(icebow_proto::Event::Session { session, .. }) =
+                store.start("Fix PR CI", "Starting", &[], taken, None)
+            else {
+                panic!("expected session")
+            };
+            session.id
+        };
+        let watch = CiWatch::new(shared.clone());
+
+        // Seed PR #5 at sha1 and save to store.
+        let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+        shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
+
+        // Poll 1: browser + Security audit fail while audit is still running -> Fix CI card offered.
+        let mut poll1 = snap("sha1");
+        poll1.checks = vec![
+            CheckItem {
+                name: "browser".into(),
+                status: "completed".into(),
+                conclusion: "failure".into(),
+                url: "https://gh/r/1".into(),
+                ..Default::default()
+            },
+            CheckItem {
+                name: "Security audit".into(),
+                status: "completed".into(),
+                conclusion: "failure".into(),
+                url: "https://gh/r/2".into(),
+                ..Default::default()
+            },
+            CheckItem { name: "audit".into(), status: "in_progress".into(), ..Default::default() },
+        ];
+        watch.apply_pr_snapshot(&session, &seeded, &poll1, &|_, _| {}, &|_| {}, &|_| {});
+        let after_poll1 = shared.store().pr_watch(&session).unwrap().unwrap();
+        assert_eq!(
+            after_poll1.state.pending_offer,
+            Some(PrOffer::FixCi {
+                failed: vec!["browser".into(), "Security audit".into()],
+                url: "https://gh/r/1".into(),
+            })
+        );
+
+        // User clicks "Fix CI" once (dismisses the offer and starts fixing).
+        watch.dismiss_pr_offer(&session).unwrap();
+        let after_click = shared.store().pr_watch(&session).unwrap().unwrap();
+        assert_eq!(after_click.state.pending_offer, None);
+        assert!(after_click.fix_ci_dismissed);
+
+        // Poll 2: `audit` finishes failing on the SAME sha1 while agent is already fixing CI.
+        let mut poll2 = poll1.clone();
+        poll2.checks[2].status = "completed".into();
+        poll2.checks[2].conclusion = "failure".into();
+        poll2.checks[2].url = "https://gh/r/3".into();
+        watch.apply_pr_snapshot(&session, &after_click, &poll2, &|_, _| {}, &|_| {}, &|_| {});
+        let after_poll2 = shared.store().pr_watch(&session).unwrap().unwrap();
+        assert_eq!(
+            after_poll2.state.pending_offer, None,
+            "Fix CI must not re-prompt on the same head SHA after the user already clicked it once"
+        );
+        assert!(after_poll2.seen_failed_checks.contains(&"audit".to_owned()));
+
+        // Poll 3: agent pushes a new commit sha2 which fails a check -> Fix CI IS offered again.
+        let mut poll3 = snap("sha2");
+        poll3.checks.push(CheckItem {
+            name: "audit".into(),
+            status: "completed".into(),
+            conclusion: "failure".into(),
+            url: "https://gh/r/4".into(),
+            ..Default::default()
+        });
+        watch.apply_pr_snapshot(&session, &after_poll2, &poll3, &|_, _| {}, &|_| {}, &|_| {});
+        let after_poll3 = shared.store().pr_watch(&session).unwrap().unwrap();
+        assert!(!after_poll3.fix_ci_dismissed);
+        assert_eq!(
+            after_poll3.state.pending_offer,
+            Some(PrOffer::FixCi { failed: vec!["audit".into()], url: "https://gh/r/4".into() })
+        );
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn fix_ci_merges_failed_checks_while_pending_and_clears_when_rerun_passes() {
+        let home = std::env::temp_dir().join(format!("icebow-pr-watch-fix-ci-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = Shared::open(&home).unwrap();
+        let session = {
+            let mut store = shared.store();
+            let taken = crate::store::Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+            let Ok(icebow_proto::Event::Session { session, .. }) =
+                store.start("Merge failed checks", "Starting", &[], taken, None)
+            else {
+                panic!("expected session")
+            };
+            session.id
+        };
+        let watch = CiWatch::new(shared.clone());
+
+        let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
+        shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();
+
+        let mut poll1 = snap("sha1");
+        poll1.checks = vec![
+            CheckItem {
+                name: "browser".into(),
+                status: "completed".into(),
+                conclusion: "failure".into(),
+                url: "https://gh/r/1".into(),
+                ..Default::default()
+            },
+            CheckItem { name: "audit".into(), status: "in_progress".into(), ..Default::default() },
+        ];
+        watch.apply_pr_snapshot(&session, &seeded, &poll1, &|_, _| {}, &|_| {}, &|_| {});
+        let after_poll1 = shared.store().pr_watch(&session).unwrap().unwrap();
+
+        // While the Fix CI offer is still pending (not clicked yet), a second check fails -> merged.
+        let mut poll2 = poll1.clone();
+        poll2.checks[1].status = "completed".into();
+        poll2.checks[1].conclusion = "failure".into();
+        poll2.checks[1].url = "https://gh/r/2".into();
+        watch.apply_pr_snapshot(&session, &after_poll1, &poll2, &|_, _| {}, &|_| {}, &|_| {});
+        let after_poll2 = shared.store().pr_watch(&session).unwrap().unwrap();
+        assert_eq!(
+            after_poll2.state.pending_offer,
+            Some(PrOffer::FixCi { failed: vec!["browser".into(), "audit".into()], url: "https://gh/r/1".into() })
+        );
+
+        // In-place re-run makes all checks green -> stale Fix CI offer clears automatically.
+        let mut poll3 = snap("sha1");
+        poll3.checks = vec![
+            CheckItem {
+                name: "browser".into(),
+                status: "completed".into(),
+                conclusion: "success".into(),
+                ..Default::default()
+            },
+            CheckItem {
+                name: "audit".into(),
+                status: "completed".into(),
+                conclusion: "success".into(),
+                ..Default::default()
+            },
+        ];
+        watch.apply_pr_snapshot(&session, &after_poll2, &poll3, &|_, _| {}, &|_| {}, &|_| {});
+        let after_poll3 = shared.store().pr_watch(&session).unwrap().unwrap();
+        assert_eq!(after_poll3.state.pending_offer, None);
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn reconcile_running_ci_reflects_in_place_github_reruns_on_same_head() {
+        let failed = Ci {
+            state: CiState::Failed,
+            branch: "feat".into(),
+            commit: "sha1".into(),
+            failed: vec!["audit".into()],
+            url: "https://gh/runs/1".into(),
+            since_ms: 1,
+            pr: Some(icebow_proto::PullRequest { number: 5, url: "https://gh/pr/5".into() }),
+        };
+        let mut rerunning = snap("sha1");
+        rerunning.number = 5;
+        rerunning.checks.push(CheckItem {
+            name: "audit".into(),
+            status: "in_progress".into(),
+            url: "https://gh/runs/2".into(),
+            ..Default::default()
+        });
+        let settled_run = reconcile_running_ci(&failed, &rerunning).expect("changed").expect("Ci present");
+        assert_eq!(settled_run.state, CiState::Running);
+        assert!(settled_run.failed.is_empty());
+
+        let mut passed = snap("sha1");
+        passed.number = 5;
+        passed.checks.push(CheckItem {
+            name: "audit".into(),
+            status: "completed".into(),
+            conclusion: "success".into(),
+            url: "https://gh/runs/2".into(),
+            ..Default::default()
+        });
+        let settled_pass = reconcile_running_ci(&failed, &passed).expect("changed").expect("Ci present");
+        assert_eq!(settled_pass.state, CiState::Passed);
+        assert!(settled_pass.failed.is_empty());
     }
 }

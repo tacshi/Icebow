@@ -1,6 +1,9 @@
 //! GitHub browser navigation state, link-to-project resolution, cache lookups, and detail fetching.
 
-use icebow_proto::{Call, GitHubDetail, GitHubKind, GitHubLink, Project, ProjectId, SessionId, SessionSummary};
+use icebow_proto::{
+    Call, CiState, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer, Project, ProjectId, PullDetail,
+    SessionId, SessionSummary,
+};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -304,6 +307,134 @@ pub(super) fn fetch_detail(host: Host, project: ProjectId, kind: GitHubKind, num
             g.detail_error = Some("Waiting for connection to the host\u{2026}".to_owned());
         });
     }
+}
+
+/// Quietly re-fetches an open PR or issue in the background without disturbing in-flight actions
+/// or flashing errors over already-rendered details. Skips if a load or GitHub action is active.
+pub(super) fn refresh_detail_quietly(host: Host, project: ProjectId, kind: GitHubKind, number: u64) {
+    let busy = host.github().with_untracked(|g| g.detail_loading || g.asked.is_some());
+    if busy {
+        return;
+    }
+    let repo = project_repo_slug(host, &project);
+    let call = Call::GitHubDetail { project, kind, number };
+    host.github().update(|g| {
+        g.detail_target = Some((repo, kind, number));
+        g.detail_loading = true;
+        g.detail_request = Some(call.clone());
+        g.detail_interrupted = false;
+    });
+    if !host.ask(call) {
+        host.github().update(|g| {
+            g.detail_loading = false;
+            g.detail_interrupted = true;
+        });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrWatchSignal {
+    head_sha: String,
+    conflicts: bool,
+    mergeable: Mergeability,
+    unaddressed_comments: u32,
+    awaiting_approval: Vec<String>,
+    ready_to_merge: bool,
+    pending_offer: Option<PrOffer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrSessionSignal {
+    session: SessionId,
+    ci: Option<(CiState, String, Vec<String>)>,
+    watch: Option<PrWatchSignal>,
+    link: Option<(String, Option<String>, bool)>,
+}
+
+/// Live session-level CI, PR Watch, and link metadata matching a specific pull request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct PrLiveSignal {
+    entries: Vec<PrSessionSignal>,
+}
+
+impl PrLiveSignal {
+    pub(super) fn has_running_ci(&self) -> bool {
+        self.entries.iter().any(|e| matches!(e.ci, Some((CiState::Running, ..))))
+    }
+
+    pub(super) fn head_sha_differs_from(&self, detail_head: &str) -> bool {
+        if detail_head.is_empty() {
+            return false;
+        }
+        self.entries.iter().any(|e| {
+            e.watch.as_ref().is_some_and(|w| !w.head_sha.is_empty() && w.head_sha != detail_head)
+                || e.ci.as_ref().is_some_and(|(_, commit, _)| !commit.is_empty() && commit != detail_head)
+                || e.link
+                    .as_ref()
+                    .and_then(|(_, sha, _)| sha.as_deref())
+                    .is_some_and(|sha| !sha.is_empty() && sha != detail_head)
+        })
+    }
+}
+
+fn pr_url_matches_repo(url: &str, repo: &str) -> bool {
+    if repo.is_empty() {
+        return true;
+    }
+    match parse_github_repo_slug(url) {
+        Some(slug) => slug.eq_ignore_ascii_case(repo),
+        None => true,
+    }
+}
+
+pub(super) fn pr_live_signal(sessions: &[SessionSummary], repo: &str, number: u64) -> PrLiveSignal {
+    let mut entries = Vec::new();
+    for session in sessions {
+        let ci = session
+            .ci
+            .as_ref()
+            .filter(|ci| ci.pr.as_ref().is_some_and(|pr| pr.number == number && pr_url_matches_repo(&pr.url, repo)))
+            .map(|ci| (ci.state, ci.commit.clone(), ci.failed.clone()));
+        let watch =
+            session.pr_watch.as_ref().filter(|w| w.number == number && pr_url_matches_repo(&w.url, repo)).map(|w| {
+                PrWatchSignal {
+                    head_sha: w.head_sha.clone(),
+                    conflicts: w.conflicts,
+                    mergeable: w.mergeable,
+                    unaddressed_comments: w.unaddressed_comments,
+                    awaiting_approval: w.awaiting_approval.clone(),
+                    ready_to_merge: w.ready_to_merge,
+                    pending_offer: w.pending_offer.clone(),
+                }
+            });
+        let link = session
+            .links
+            .iter()
+            .find(|l| {
+                l.kind == GitHubKind::PullRequest
+                    && l.number == number
+                    && (repo.is_empty()
+                        || (!l.repo.is_empty() && l.repo.eq_ignore_ascii_case(repo))
+                        || (l.repo.is_empty() && pr_url_matches_repo(&l.url, repo)))
+            })
+            .map(|l| (l.state.clone(), l.head_sha.clone(), l.draft));
+        if ci.is_some() || watch.is_some() || link.is_some() {
+            entries.push(PrSessionSignal { session: session.id.clone(), ci, watch, link });
+        }
+    }
+    PrLiveSignal { entries }
+}
+
+/// Whether an open pull request detail view should periodically poll GitHub for updated check or
+/// mergeability status.
+pub(super) fn pull_needs_auto_poll(detail: &PullDetail, live: &PrLiveSignal) -> bool {
+    if !detail.summary.state.eq_ignore_ascii_case("open") {
+        return false;
+    }
+    detail.checks.iter().any(|c| super::detail::check_sort_rank(c) == 2)
+        || detail.summary.mergeable == Mergeability::Unknown
+        || live.has_running_ci()
+        || live.head_sha_differs_from(&detail.summary.head_sha)
 }
 
 /// The host's projects on GitHub, most recently worked in first.
