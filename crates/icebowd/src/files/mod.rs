@@ -23,7 +23,7 @@ pub(crate) use branch::{
 pub(crate) use find::find;
 pub(crate) use github::{BranchPr, PrLinkMeta, extract_github_pull_urls, parse_github_item_url, repo_slug};
 pub(crate) use pr_detect::extract_created_pull_urls;
-pub(crate) use remote::{Pushed, Remotes};
+pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
 pub(crate) use worktree::Worktree;
 
 const MOST: usize = 400_000;

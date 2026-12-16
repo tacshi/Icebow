@@ -527,22 +527,28 @@ impl CiWatch {
                         let branch = files::on_branch(f)?;
                         (!files::is_trunk(f, &branch)).then_some(branch)
                     });
-                    out.push((repo, number, local_folder, checked_out_branch));
+                    let other_wt_branches =
+                        local_folder.as_deref().map(files::other_worktree_branches).unwrap_or_default();
+                    out.push((repo, number, local_folder, checked_out_branch, other_wt_branches));
                 }
                 out
             })
             .await
             .unwrap_or_default();
-            for (repo, number, local_folder, checked_out_branch) in resolved {
+            for (repo, number, local_folder, checked_out_branch, other_wt_branches) in resolved {
                 let run_dir = local_folder.as_deref().unwrap_or_else(|| watch.shared.home());
                 let Some(meta) = files::github::pull_link_meta(run_dir, &repo, number).await else {
                     continue;
                 };
+                let owned_by_other_worktree = !meta.head_ref.is_empty() && other_wt_branches.contains(&meta.head_ref);
+                let linked_to_other_session = watch.store().pr_linked_to_other_session(&session, &repo, number);
                 if !should_link_mentioned_pr(
                     &meta,
                     local_folder.is_some(),
                     checked_out_branch.as_deref(),
                     turn_started_ms,
+                    owned_by_other_worktree,
+                    linked_to_other_session,
                 ) {
                     continue;
                 }

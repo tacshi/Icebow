@@ -114,6 +114,11 @@ fn canonical_path(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Returns branch names currently checked out in linked/main worktrees other than `folder`.
+pub(crate) fn other_worktree_branches(folder: &Path) -> HashSet<String> {
+    other_worktree_branch_heads(folder).into_iter().map(|(branch, _)| branch).collect()
+}
+
 /// Returns `(branch_name, head_sha)` pairs currently checked out in linked/main worktrees other
 /// than `folder`, so an unmoved sibling branch pushed from another worktree is never misattributed
 /// to `folder`.
