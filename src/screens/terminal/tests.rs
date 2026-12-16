@@ -533,15 +533,15 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     let gap = p2.origin.x.0 - (p1.origin.x.0 + p1.size.width.0);
     assert!((gap - SPLIT_GUTTER).abs() < 1.0, "split panes must keep Rex's 6pt gutter: gap={gap}");
 
-    let sr2_b = app.screen().layout("id:terminal-pane-split-right-2")?.ok_or("missing split-right 2")?.bounds;
-    let sd2_b = app.screen().layout("id:terminal-pane-split-down-2")?.ok_or("missing split-down 2")?.bounds;
     let fl2_b = app.screen().layout("id:terminal-pane-float-2")?.ok_or("missing float 2")?.bounds;
     let zm2_b = app.screen().layout("id:terminal-pane-zoom-2")?.ok_or("missing zoom 2")?.bounds;
+    let sr2_b = app.screen().layout("id:terminal-pane-split-right-2")?.ok_or("missing split-right 2")?.bounds;
+    let sd2_b = app.screen().layout("id:terminal-pane-split-down-2")?.ok_or("missing split-down 2")?.bounds;
     let cl2_b = app.screen().layout("id:terminal-pane-close-2")?.ok_or("missing close 2")?.bounds;
-    assert!(sr2_b.origin.x.0 + sr2_b.size.width.0 <= sd2_b.origin.x.0 + 0.5, "Split right precedes Split down");
-    assert!(sd2_b.origin.x.0 + sd2_b.size.width.0 <= fl2_b.origin.x.0 + 0.5, "Split down precedes Float");
     assert!(fl2_b.origin.x.0 + fl2_b.size.width.0 <= zm2_b.origin.x.0 + 0.5, "Float precedes Zoom");
-    assert!(zm2_b.origin.x.0 + zm2_b.size.width.0 <= cl2_b.origin.x.0 + 0.5, "Zoom precedes Close");
+    assert!(zm2_b.origin.x.0 + zm2_b.size.width.0 <= sr2_b.origin.x.0 + 0.5, "Zoom precedes Split right");
+    assert!(sr2_b.origin.x.0 + sr2_b.size.width.0 <= sd2_b.origin.x.0 + 0.5, "Split right precedes Split down");
+    assert!(sd2_b.origin.x.0 + sd2_b.size.width.0 <= cl2_b.origin.x.0 + 0.5, "Split down precedes Close");
 
     // 3. Zooming pane 2 fills the stage while preserving the 3pt outer gap, then restores.
     app.press("id:terminal-pane-zoom-2")?;

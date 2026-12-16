@@ -1101,6 +1101,11 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     }
 
     #[component]
+    fn DesktopSplitContextStripBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, true, true))
+    }
+
+    #[component]
     fn DesktopShellContextStripBench() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, false, false))
     }
@@ -1130,16 +1135,45 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
     let refresh_b = desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing desktop refresh")?.bounds;
     let sr_b = desktop.screen().layout("id:rex-split-right")?.ok_or("missing desktop split-right")?.bounds;
     let sd_b = desktop.screen().layout("id:rex-split-down")?.ok_or("missing desktop split-down")?.bounds;
-    let float_b = desktop.screen().layout("id:rex-float-pane")?.ok_or("missing desktop float")?.bounds;
+    assert!(
+        desktop.screen().layout("id:rex-float-pane")?.is_none(),
+        "single-pane context strip must hide Float instead of rendering a disabled icon"
+    );
     assert!(desktop.screen().layout("id:rex-mobile-panes-menu")?.is_none());
     assert!(cont_b.size.height.0 <= 26.0, "Continue button should stay compact (Size::Xs): {cont_b:?}");
     assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= refresh_b.origin.x.0 + 0.5, "Continue precedes Refresh");
     assert!(refresh_b.origin.x.0 + refresh_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Refresh precedes Split right");
     assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right precedes Split down");
-    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= float_b.origin.x.0 + 0.5, "Split down precedes Float");
 
     desktop.press("id:rex-continue-alton")?;
     assert_eq!(continued.load(Ordering::Relaxed), 1);
+
+    // Desktop multi-pane strip: Float appears to the left of Split right / Split down so Split stays anchored.
+    let mut split_cfg = EngineConfig::new(Root::of::<DesktopSplitContextStripBench>());
+    split_cfg.environment.os = Os::MacOs;
+    split_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
+    let mut split_desktop = Headless::start(split_cfg).map_err(|e| e.to_string())?;
+    split_desktop.wait_for("id:rex-float-pane")?;
+    let split_refresh = split_desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing split refresh")?.bounds;
+    let split_float = split_desktop.screen().layout("id:rex-float-pane")?.ok_or("missing split float")?.bounds;
+    let split_sr = split_desktop.screen().layout("id:rex-split-right")?.ok_or("missing split split-right")?.bounds;
+    let split_sd = split_desktop.screen().layout("id:rex-split-down")?.ok_or("missing split split-down")?.bounds;
+    assert!(
+        split_refresh.origin.x.0 + split_refresh.size.width.0 <= split_float.origin.x.0 + 0.5,
+        "Refresh precedes Float"
+    );
+    assert!(
+        split_float.origin.x.0 + split_float.size.width.0 <= split_sr.origin.x.0 + 0.5,
+        "Float precedes Split right"
+    );
+    assert!(
+        split_sr.origin.x.0 + split_sr.size.width.0 <= split_sd.origin.x.0 + 0.5,
+        "Split right precedes Split down"
+    );
+    assert!(
+        (sr_b.origin.x.0 - split_sr.origin.x.0).abs() < 0.5 && (sd_b.origin.x.0 - split_sd.origin.x.0).abs() < 0.5,
+        "showing Float must not push Split right / Split down left: single=({sr_b:?}, {sd_b:?}), split=({split_sr:?}, {split_sd:?})"
+    );
 
     // Desktop plain shell pane: inline Continue is hidden while Refresh and layout buttons stay in order.
     let mut shell_cfg = EngineConfig::new(Root::of::<DesktopShellContextStripBench>());
@@ -1152,11 +1186,12 @@ fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_ip
         "Continue must be hidden inline on desktop for non-agent shell panes"
     );
     assert!(shell_desktop.screen().layout("id:rex-copy-output")?.is_none());
+    assert!(shell_desktop.screen().layout("id:rex-float-pane")?.is_none(), "single-pane shell strip must hide Float");
     let shell_refresh = shell_desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing shell refresh")?.bounds;
     let shell_sr = shell_desktop.screen().layout("id:rex-split-right")?.ok_or("missing shell split-right")?.bounds;
-    let shell_float = shell_desktop.screen().layout("id:rex-float-pane")?.ok_or("missing shell float")?.bounds;
+    let shell_sd = shell_desktop.screen().layout("id:rex-split-down")?.ok_or("missing shell split-down")?.bounds;
     assert!(shell_refresh.origin.x.0 + shell_refresh.size.width.0 <= shell_sr.origin.x.0 + 0.5);
-    assert!(shell_sr.origin.x.0 + shell_sr.size.width.0 <= shell_float.origin.x.0 + 0.5);
+    assert!(shell_sr.origin.x.0 + shell_sr.size.width.0 <= shell_sd.origin.x.0 + 0.5);
 
     // iPhone: Continue is omitted from the inline strip (lives in the ••• menu) so pwd has room.
     let mut ios_cfg = EngineConfig::new(Root::of::<IosContextStripBench>());
@@ -1932,13 +1967,12 @@ fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_si
     let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
     app.wait_for("id:rex-split-right")?;
     app.wait_for("id:rex-split-down")?;
-    app.wait_for("id:rex-float-pane")?;
+    assert!(app.screen().layout("id:rex-float-pane")?.is_none(), "float button must stay hidden on a single pane");
     app.press("id:rex-split-right")?;
     app.press("id:rex-split-down")?;
-    let _ = app.press("id:rex-float-pane");
     assert_eq!(split_r.load(Ordering::Relaxed), 1);
     assert_eq!(split_d.load(Ordering::Relaxed), 1);
-    assert_eq!(floated.load(Ordering::Relaxed), 0, "float button must stay disabled on a single pane");
+    assert_eq!(floated.load(Ordering::Relaxed), 0);
     Ok(())
 }
 
@@ -2117,7 +2151,7 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
         make_header(460.0, false, true, false, true)
     }
 
-    // Desktop split (narrow 320px pane): Continue, Refresh | Split Right, Split Down, Float, Zoom, Close.
+    // Desktop split (narrow 320px pane): Continue, Refresh | Float, Zoom, Split Right, Split Down, Close.
     reset();
     let mut cfg = EngineConfig::new(Root::of::<DesktopSplitPaneHeaderBench>());
     cfg.environment.os = Os::MacOs;
@@ -2129,19 +2163,19 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
     let pill_b = desktop.screen().layout("id:rex-test-drag-pill")?.ok_or("missing pill")?.bounds;
     let cont_b = desktop.screen().layout("id:rex-pane-continue-b1")?.ok_or("missing continue")?.bounds;
     let ref_b = desktop.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing refresh")?.bounds;
-    let sr_b = desktop.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing split-right")?.bounds;
-    let sd_b = desktop.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing split-down")?.bounds;
     let fl_b = desktop.screen().layout("id:rex-pane-float-b1")?.ok_or("missing float")?.bounds;
     let zm_b = desktop.screen().layout("id:rex-pane-zoom-b1")?.ok_or("missing zoom")?.bounds;
+    let sr_b = desktop.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing split-right")?.bounds;
+    let sd_b = desktop.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing split-down")?.bounds;
     let cl_b = desktop.screen().layout("id:rex-split-close-b1")?.ok_or("missing close")?.bounds;
 
     assert!(pill_b.origin.x.0 + pill_b.size.width.0 <= cont_b.origin.x.0 + 0.5, "pill overlaps Continue");
     assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= ref_b.origin.x.0 + 0.5, "Continue overlaps Reconnect");
-    assert!(ref_b.origin.x.0 + ref_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Reconnect overlaps Split right");
-    assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right overlaps Split down");
-    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= fl_b.origin.x.0 + 0.5, "Split down overlaps Float");
+    assert!(ref_b.origin.x.0 + ref_b.size.width.0 <= fl_b.origin.x.0 + 0.5, "Reconnect overlaps Float");
     assert!(fl_b.origin.x.0 + fl_b.size.width.0 <= zm_b.origin.x.0 + 0.5, "Float overlaps Zoom");
-    assert!(zm_b.origin.x.0 + zm_b.size.width.0 <= cl_b.origin.x.0 + 0.5, "Zoom overlaps Close");
+    assert!(zm_b.origin.x.0 + zm_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Zoom overlaps Split right");
+    assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right overlaps Split down");
+    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= cl_b.origin.x.0 + 0.5, "Split down overlaps Close");
     assert!(cl_b.origin.x.0 + cl_b.size.width.0 <= 320.5, "actions overflow 320px split pane: {cl_b:?}");
     assert!(cont_b.size.height.0 <= 23.0 && fl_b.size.height.0 <= 23.0, "buttons must stay 22px compact");
 
@@ -2243,11 +2277,11 @@ fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_contro
         "iPad header buttons should be touch-sized: {i_sr:?}"
     );
     assert!(i_pill.origin.x.0 + i_pill.size.width.0 <= i_more.origin.x.0 + 0.5, "iPad pill overlaps more");
-    assert!(i_more.origin.x.0 + i_more.size.width.0 <= i_sr.origin.x.0 + 0.5, "iPad more overlaps split-right");
-    assert!(i_sr.origin.x.0 + i_sr.size.width.0 <= i_sd.origin.x.0 + 0.5, "iPad split-right overlaps split-down");
-    assert!(i_sd.origin.x.0 + i_sd.size.width.0 <= i_fl.origin.x.0 + 0.5, "iPad split-down overlaps float");
+    assert!(i_more.origin.x.0 + i_more.size.width.0 <= i_fl.origin.x.0 + 0.5, "iPad more overlaps float");
     assert!(i_fl.origin.x.0 + i_fl.size.width.0 <= i_zm.origin.x.0 + 0.5, "iPad float overlaps zoom");
-    assert!(i_zm.origin.x.0 + i_zm.size.width.0 <= i_cl.origin.x.0 + 0.5, "iPad zoom overlaps close");
+    assert!(i_zm.origin.x.0 + i_zm.size.width.0 <= i_sr.origin.x.0 + 0.5, "iPad zoom overlaps split-right");
+    assert!(i_sr.origin.x.0 + i_sr.size.width.0 <= i_sd.origin.x.0 + 0.5, "iPad split-right overlaps split-down");
+    assert!(i_sd.origin.x.0 + i_sd.size.width.0 <= i_cl.origin.x.0 + 0.5, "iPad split-down overlaps close");
     assert!(i_cl.origin.x.0 + i_cl.size.width.0 <= 460.5, "iPad actions overflow 460pt split pane: {i_cl:?}");
     Ok(())
 }
@@ -3849,6 +3883,10 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
     let split_pane = ipad.screen().layout("id:rex-split-pane-block:working")?.ok_or("missing split pane")?.bounds;
     let split_hdr = ipad.screen().layout("id:rex-pane-header-block:working")?.ok_or("missing split header")?.bounds;
     let split_more = ipad.screen().layout("id:rex-pane-more-block:working")?.ok_or("missing split more")?.bounds;
+    let split_sr =
+        ipad.screen().layout("id:rex-pane-split-right-block:working")?.ok_or("missing split split-right")?.bounds;
+    let split_sd =
+        ipad.screen().layout("id:rex-pane-split-down-block:working")?.ok_or("missing split split-down")?.bounds;
     let split_close = ipad.screen().layout("id:rex-split-close-block:working")?.ok_or("missing split close")?.bounds;
     let split_pill = ipad.screen().layout("id:terminal-tab-pill")?.ok_or("missing split pill")?.bounds;
     let split_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing split add")?.bounds;
@@ -3872,6 +3910,10 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
     let single_pane = ipad.screen().layout("id:rex-split-pane-block:blocked")?.ok_or("missing single pane")?.bounds;
     let single_hdr = ipad.screen().layout("id:rex-pane-header-block:blocked")?.ok_or("missing single header")?.bounds;
     let single_more = ipad.screen().layout("id:rex-pane-more-block:blocked")?.ok_or("missing single more")?.bounds;
+    let single_sr =
+        ipad.screen().layout("id:rex-pane-split-right-block:blocked")?.ok_or("missing single split-right")?.bounds;
+    let single_sd =
+        ipad.screen().layout("id:rex-pane-split-down-block:blocked")?.ok_or("missing single split-down")?.bounds;
     let single_close = ipad.screen().layout("id:rex-split-close-block:blocked")?.ok_or("missing single close")?.bounds;
     let single_pill = ipad.screen().layout("id:terminal-tab-pill")?.ok_or("missing single pill")?.bounds;
     let single_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing single add")?.bounds;
@@ -3899,6 +3941,13 @@ fn ipad_and_desktop_keep_consistent_pane_height_top_gap_tools_dock_and_minimap_a
                 .abs()
                 < 0.5,
         "trailing pane tools moved between split and single tab: split={split_close:?}, single={single_close:?}"
+    );
+    assert!(
+        (split_sr.origin.x.0 - single_sr.origin.x.0).abs() < 0.5
+            && (split_sr.origin.y.0 - single_sr.origin.y.0).abs() < 0.5
+            && (split_sd.origin.x.0 - single_sd.origin.x.0).abs() < 0.5
+            && (split_sd.origin.y.0 - single_sd.origin.y.0).abs() < 0.5,
+        "Split right / Split down must stay anchored when Float & Zoom show/hide: split=({split_sr:?}, {split_sd:?}), single=({single_sr:?}, {single_sd:?})"
     );
     assert!(
         (split_more.origin.y.0 - single_more.origin.y.0).abs() < 0.5 && single_more.origin.x.0 > split_more.origin.x.0,

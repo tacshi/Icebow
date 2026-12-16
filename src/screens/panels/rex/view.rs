@@ -2025,6 +2025,18 @@ pub(super) fn context_strip_view(
             .pointer_events(PointerEvents::None)
     });
 
+    let desktop_float = on_float_pane;
+    let float_btn = (is_desktop() && can_float).then(move || {
+        let desktop_float_remote = desktop_float.clone();
+        small_icon_button(Icon::FloatPane, || "Float pane".into())
+            .test_id("rex-float-pane")
+            .on_press(move || desktop_float())
+            .nav_focus_scoped(NavZone::Session, 1, 140, false, move || {
+                desktop_float_remote();
+                true
+            })
+    });
+
     let desktop_split_r = on_split_right.clone();
     let split_right_btn = is_desktop().then(move || {
         let desktop_split_r_remote = desktop_split_r.clone();
@@ -2035,7 +2047,7 @@ pub(super) fn context_strip_view(
             .nav_focus_scoped_when(
                 NavZone::Session,
                 1,
-                140,
+                160,
                 false,
                 move || !adding_pane(),
                 move || {
@@ -2055,31 +2067,11 @@ pub(super) fn context_strip_view(
             .nav_focus_scoped_when(
                 NavZone::Session,
                 1,
-                160,
+                180,
                 false,
                 move || !adding_pane(),
                 move || {
                     desktop_split_d_remote();
-                    true
-                },
-            )
-    });
-
-    let desktop_float = on_float_pane;
-    let float_btn = is_desktop().then(move || {
-        let desktop_float_remote = desktop_float.clone();
-        small_icon_button(Icon::FloatPane, || "Float pane".into())
-            .test_id("rex-float-pane")
-            .disabled(move || !can_float)
-            .on_press(move || desktop_float())
-            .nav_focus_scoped_when(
-                NavZone::Session,
-                1,
-                180,
-                false,
-                move || can_float,
-                move || {
-                    desktop_float_remote();
                     true
                 },
             )
@@ -2183,9 +2175,9 @@ pub(super) fn context_strip_view(
                 .child(continue_btn)
                 .child(refresh_btn)
                 .child(split_sep)
+                .child(float_btn)
                 .child(split_right_btn)
                 .child(split_down_btn)
-                .child(float_btn)
                 .child(fit_chip)
                 .child(mobile_copy_btn)
                 .child(tablet_add_btn)
