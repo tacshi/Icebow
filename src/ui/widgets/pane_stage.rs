@@ -26,6 +26,21 @@ pub const DRAG_ACTIVATE_PX: f32 = 6.0;
 pub const DOUBLE_CLICK_MS: f64 = 360.0;
 pub const PANE_DROP_EDGE_SHARE: f32 = 0.28;
 
+/// Sibling `z_index` layers inside a unified pane stage so tiled and floating panes stay mounted in
+/// a single `each(...)` without ever unmounting their native terminal views (which would resign
+/// first responder and bounce the iPadOS keyboard/shortcut bar).
+pub const PANE_Z_TILED: i32 = 0;
+pub const PANE_Z_DIVIDER: i32 = 1;
+pub const PANE_Z_FLOATING_BASE: i32 = 10;
+pub const PANE_Z_MINIMIZED_BAR: i32 = 10_000;
+pub const PANE_Z_DROP_PREVIEW: i32 = 10_001;
+pub const PANE_Z_DRAG_GHOST: i32 = 10_002;
+
+/// Computes a pane card's stage `z_index` from its optional floating stack order.
+pub fn pane_card_z_index(floating_z: Option<usize>) -> i32 {
+    floating_z.map_or(PANE_Z_TILED, |z| PANE_Z_FLOATING_BASE + z as i32)
+}
+
 pub fn pane_head_height() -> f32 {
     if is_desktop() { 30.0 } else { 44.0 }
 }
@@ -627,6 +642,7 @@ pub fn pane_minimized_floating_bar(
                 .left(px(0.0))
                 .right(px(0.0))
                 .bottom(px(10.0))
+                .z_index(PANE_Z_MINIMIZED_BAR)
                 .items_center()
                 .pointer_events(PointerEvents::BoxNone)
                 .test_id(bar_test_id)
@@ -741,6 +757,7 @@ pub fn pane_drop_preview_overlay(
                 .top(px(top))
                 .w(px(w))
                 .h(px(h))
+                .z_index(PANE_Z_DROP_PREVIEW)
                 .items_center()
                 .justify_center()
                 .rounded(|| corner(Corner::Medium))
@@ -782,6 +799,7 @@ pub fn pane_drag_ghost_pill(
                 .absolute()
                 .left(px(0.0))
                 .top(px(0.0))
+                .z_index(PANE_Z_DRAG_GHOST)
                 .bind_translate_x(&ghost_x)
                 .bind_translate_y(&ghost_y)
                 .flex_row()
@@ -928,10 +946,12 @@ pub fn pane_header_shell(test_id: &str) -> View {
 /// floating elevation, focus/blocked border colors, peeking visibility, and drag dimming.
 #[allow(clippy::too_many_arguments)]
 pub fn pane_card_shell(
-    test_id: &str,
+    split_test_id: String,
+    floating_test_id: String,
     room: Signal<Size<Points>>,
     rect: impl Fn() -> [f32; 4] + Copy + 'static,
     page_delta: impl Fn() -> Option<isize> + Copy + 'static,
+    z_index: impl Fn() -> i32 + Copy + 'static,
     framed: impl Fn() -> bool + Copy + 'static,
     is_floating: impl Fn() -> bool + Copy + 'static,
     is_focused: impl Fn() -> bool + Copy + 'static,
@@ -946,9 +966,20 @@ pub fn pane_card_shell(
         let [rx, ry, rw, rh] = rect();
         !is_floating() && page_delta() == Some(0) && rx == 0.0 && ry == 0.0 && rw == 1.0 && rh == 1.0
     };
+    let split_tid = SharedString::from(split_test_id);
+    let floating_tid = SharedString::from(floating_test_id);
+    let test_id_marker = dynamic(move || {
+        let id = if is_floating() { floating_tid.clone() } else { split_tid.clone() };
+        view()
+            .absolute()
+            .inset(move || px(if framed() { -1.0 } else { 0.0 }))
+            .pointer_events(PointerEvents::None)
+            .test_id(id.as_ref())
+    });
     view()
         .group()
         .absolute()
+        .z_index(z_index)
         .left(move || {
             if is_full_single() {
                 Length::from(px(inset()))
@@ -1002,7 +1033,7 @@ pub fn pane_card_shell(
             |s| s.border_color(|| theme().border.opacity(0.7)),
         )
         .style_when(being_dragged, |s| s.opacity(0.55))
-        .test_id(test_id)
+        .child(test_id_marker)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1261,6 +1292,7 @@ pub fn pane_split_divider(
     view()
         .group()
         .absolute()
+        .z_index(PANE_Z_DIVIDER)
         .items_center()
         .justify_center()
         .left(move || px(place().0))
