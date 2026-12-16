@@ -1,8 +1,8 @@
 {
   "id": "tv-remote",
-  "name": "TV Remote",
-  "version": "0.1.0",
-  "description": "Control Alton from a Bluetooth or USB TV remote with D-pad spatial navigation, walkie-talkie BLE mic, and on-screen guide.",
+  "name": "Xiaomi / Android TV Remote",
+  "version": "0.1.1",
+  "description": "Control Alton on macOS from a Xiaomi Bluetooth Voice Remote (RC003 / 2 Pro) or compatible Android TV HID remote with D-pad spatial navigation, walkie-talkie BLE mic, and on-screen guide.",
   "tier": "declarative",
   "config": [
     {

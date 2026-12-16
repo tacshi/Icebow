@@ -1642,46 +1642,54 @@ mod tests {
         let host = Host::open(&tmp, Duration::from_millis(50), None, Vec::new(), Vec::new(), None, terminals).unwrap();
 
         let enabled = host
-            .answer_on(Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: true }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        assert_eq!(enabled["plugin"]["enabled"], true);
-
-        let reloaded =
-            host.answer_on(Call::ReloadPlugin { plugin: "repo-memory".into() }, None, Screen::Elsewhere).await.unwrap();
-        assert_eq!(reloaded["plugin"]["enabled"], true);
-
-        let removed =
-            host.answer_on(Call::RemovePlugin { plugin: "repo-memory".into() }, None, Screen::Elsewhere).await.unwrap();
-        assert_eq!(removed["removed"], true);
-
-        let restored = host
-            .answer_on(Call::InstallBuiltInPlugin { plugin: "repo-memory".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        assert_eq!(restored["plugin"]["id"], "repo-memory");
-        assert_eq!(restored["plugin"]["enabled"], true);
-
-        let checked = host
-            .answer_on(Call::CheckPluginUpdates { plugin: Some("repo-memory".into()) }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        assert!(checked["plugins"].is_array());
-
-        let preview = host
-            .answer_on(Call::PreviewPluginUpdate { plugin: "repo-memory".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        let staged_hash = preview["preview"]["staged_hash"].as_str().unwrap().to_owned();
-        let applied = host
             .answer_on(
-                Call::ApplyPluginUpdate { plugin: "repo-memory".into(), expected_hash: staged_hash },
+                Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true },
                 None,
                 Screen::Elsewhere,
             )
             .await
             .unwrap();
-        assert_eq!(applied["plugin"]["id"], "repo-memory");
+        assert_eq!(enabled["plugin"]["enabled"], true);
+
+        let reloaded = host
+            .answer_on(Call::ReloadPlugin { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert_eq!(reloaded["plugin"]["enabled"], true);
+
+        let removed = host
+            .answer_on(Call::RemovePlugin { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert_eq!(removed["removed"], true);
+
+        let restored = host
+            .answer_on(Call::InstallBuiltInPlugin { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert_eq!(restored["plugin"]["id"], "preview-tunnel");
+        assert_eq!(restored["plugin"]["enabled"], true);
+
+        let checked = host
+            .answer_on(Call::CheckPluginUpdates { plugin: Some("preview-tunnel".into()) }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        assert!(checked["plugins"].is_array());
+
+        let preview = host
+            .answer_on(Call::PreviewPluginUpdate { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
+            .await
+            .unwrap();
+        let staged_hash = preview["preview"]["staged_hash"].as_str().unwrap().to_owned();
+        let applied = host
+            .answer_on(
+                Call::ApplyPluginUpdate { plugin: "preview-tunnel".into(), expected_hash: staged_hash },
+                None,
+                Screen::Elsewhere,
+            )
+            .await
+            .unwrap();
+        assert_eq!(applied["plugin"]["id"], "preview-tunnel");
         assert_eq!(applied["plugin"]["enabled"], true);
 
         let add_err = host

@@ -154,8 +154,8 @@ impl Sessions {
     }
 
     /// Runs `session.compact.before` interceptors under a bounded deadline (skipping `@provider`
-    /// sidecars), allowing plugins such as `repo-memory` to checkpoint state or append
-    /// must-preserve instructions before compaction starts.
+    /// sidecars), allowing plugins to checkpoint state or append must-preserve instructions before
+    /// compaction starts.
     pub(super) async fn plugin_before_compact(
         &self,
         session: &SessionId,

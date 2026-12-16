@@ -220,6 +220,8 @@ rl.on('line', async (line) => {
       const ic = msg.params.interceptor;
       if (ic === 'session.turn.before') {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { prepend_context: 'Pitfall: check null' } }) + '\n');
+      } else if (ic === 'session.compact.before') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { append_instructions: 'Preserve migration invariant.' } }) + '\n');
       } else if (ic === 'permission.classify') {
         const verdict = msg.params.payload.toolCall.title === 'safe-custom' ? 'allow' : 'deny';
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { verdict, reason: 'policy' } }) + '\n');
@@ -251,7 +253,7 @@ rl.on('line', async (line) => {
           "inject": ["canvas", "storage", "tools"],
           "permissions": { "network": [], "filesystem": "none" },
           "hooks": ["session.turn.after"],
-          "interceptors": ["session.turn.before", "permission.classify"],
+          "interceptors": ["session.compact.before", "session.turn.before", "permission.classify"],
           "canvases": [{ "id": "panel", "title": "Counter", "html": "<div>0</div>" }],
           "tools": [{ "name": "ping", "description": "Ping tool", "read_only": true, "auto_allow": true }]
         }"#,
@@ -261,7 +263,7 @@ rl.on('line', async (line) => {
     let bridge = Arc::new(FakeBridge::default());
     let (mgr, _) = open_manager(&tmp, bridge.clone());
     let added = mgr.add_from_dir(&src).await.unwrap();
-    assert_eq!(added.interceptors, vec!["permission.classify", "session.turn.before"]);
+    assert_eq!(added.interceptors, vec!["permission.classify", "session.compact.before", "session.turn.before"]);
 
     let res = mgr.call_plugin("demo-counter", None, Some("panel"), "increment", json!({ "value": 42 })).await.unwrap();
     assert_eq!(res, json!({ "stored": 42 }));
@@ -281,6 +283,20 @@ rl.on('line', async (line) => {
         turn_patch.apply_to_prompt("Fix bug".into()),
         "<plugin_context plugin=\"demo-counter\">\nPitfall: check null\n</plugin_context>\n\nFix bug"
     );
+    let compact_patch = mgr
+        .intercept_compact_before(
+            &SessionId("w1".into()),
+            alton_proto::CompactMode::Auto,
+            None,
+            Some(100),
+            Some(200),
+            &[],
+        )
+        .await;
+    assert_eq!(
+        compact_patch.apply_to_instructions(None).as_deref(),
+        Some("[demo-counter] Preserve migration invariant.")
+    );
     assert_eq!(
         mgr.intercept_permission_classify(&json!({ "toolCall": { "title": "safe-custom" } }), &[]).await,
         Some(PluginVerdict::Allow("[demo-counter] policy".into()))
@@ -293,327 +309,6 @@ rl.on('line', async (line) => {
     mgr.emit_hook("session.turn.after", Some(&SessionId("w1".into())), json!({ "turn": 1 }));
     mgr.drain_outbox_once().await;
     assert_eq!(mgr.outbox.pending("demo-counter", 10).unwrap().len(), 0);
-
-    mgr.shutdown().await;
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test]
-async fn repo_memory_indexes_outbox_events_prunes_rewinds_and_injects_turn_context() {
-    allow_unsandboxed_plugins_on_unsupported_os();
-    let tmp = std::env::temp_dir().join(format!("alton-repo-mem-unit-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let repo_mem_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("plugins/repo-memory");
-
-    let bridge = Arc::new(FakeBridge::default());
-    let (mgr, _) = open_manager(&tmp, bridge.clone());
-    let summary = mgr.add_from_dir(&repo_mem_dir).await.unwrap();
-    assert_eq!(summary.id, "repo-memory");
-    assert_eq!(summary.interceptors, vec!["session.compact.before", "session.turn.before"]);
-
-    let empty_patch = mgr.intercept_turn_before(&SessionId("w1".into()), 1, "Fix tests", &[], None).await;
-    assert_eq!(empty_patch.apply_to_prompt("Fix tests".into()), "Fix tests");
-
-    let remembered = mgr
-        .call_tool(
-            &SessionId("w1".into()),
-            "repo-memory",
-            "remember",
-            json!({
-                "kind": "pitfall",
-                "text": "Claim Alton's target folder before running cargo.",
-                "tags": ["cargo", "build"]
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(remembered["count"], 1);
-
-    let w1 = SessionId("w1".into());
-    mgr.emit_hook(
-        "ci.failed",
-        Some(&w1),
-        json!({
-            "session": "w1",
-            "pr": 88,
-            "failed_checks": ["clippy", "structure"],
-            "head_sha": "abcdef1234567890"
-        }),
-    );
-    mgr.emit_hook(
-        "session.turn.after",
-        Some(&w1),
-        json!({
-            "session": "w1",
-            "turn": 2,
-            "finished": true,
-            "files_changed": 3,
-            "says": "Refactored outbox cursor replay logic."
-        }),
-    );
-    mgr.drain_outbox_once().await;
-    assert_eq!(mgr.outbox.pending("repo-memory", 10).unwrap().len(), 0);
-
-    // `w1` sees pinned pitfalls and active CI failures, without self-echoing its own turn summary;
-    // sibling session `w2` receives `w1`'s contextual turn summary as well.
-    let self_patch = mgr.intercept_turn_before(&w1, 3, "Check outbox cursor behavior", &[], None).await;
-    let self_decorated = self_patch.apply_to_prompt("Check outbox cursor behavior".into());
-    assert!(self_decorated.contains("Claim Alton's target folder before running cargo."));
-    assert!(self_decorated.contains("PR #88 (abcdef1) failed CI checks: clippy, structure"));
-    assert!(!self_decorated.contains("Refactored outbox cursor replay logic."), "must not self-echo: {self_decorated}");
-
-    let w2 = SessionId("w2".into());
-    let patch = mgr.intercept_turn_before(&w2, 1, "Check outbox cursor behavior", &[], None).await;
-    let decorated = patch.apply_to_prompt("Check outbox cursor behavior".into());
-    assert!(decorated.contains("<plugin_context plugin=\"repo-memory\">"));
-    assert!(decorated.contains("Claim Alton's target folder before running cargo."));
-    assert!(decorated.contains("PR #88 (abcdef1) failed CI checks: clippy, structure"));
-    assert!(decorated.contains("Refactored outbox cursor replay logic."));
-
-    mgr.emit_hook("session.rewound", Some(&w1), json!({ "session": "w1", "to_seq": 4, "remaining_turns": 1 }));
-    mgr.drain_outbox_once().await;
-    let recalled = mgr.call_tool(&w1, "repo-memory", "recall", json!({})).await.unwrap();
-    let texts: Vec<&str> = recalled["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
-    assert!(texts.iter().any(|t| t.contains("Claim Alton's target folder")));
-    assert!(!texts.iter().any(|t| t.contains("Refactored outbox cursor replay logic.")));
-
-    mgr.shutdown().await;
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[tokio::test]
-async fn repo_memory_scopes_by_project_resolves_ci_deduplicates_turns_and_preserves_on_compact() {
-    allow_unsandboxed_plugins_on_unsupported_os();
-    let tmp = std::env::temp_dir().join(format!("alton-repo-mem-v2-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let repo_mem_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("workspace root")
-        .join("plugins/repo-memory");
-
-    let bridge = Arc::new(FakeBridge::default());
-    let w_acme = SessionId("w10".into());
-    let w_acme_sib = SessionId("w12".into());
-    let w_beta = SessionId("w11".into());
-    // Simulate startup BEFORE `branches::watch` discovers `slug` on `w_acme`, while `w_acme_sib`
-    // runs AFTER `slug` is populated — both must share one unified project memory!
-    let proj_acme_no_slug = json!([{ "path": "/code/acme/app", "name": "app" }]);
-    let proj_acme = json!([{ "path": "/code/acme/app", "name": "app", "slug": "acme/app" }]);
-    let proj_beta = json!([{ "path": "/code/beta/app", "name": "app", "slug": "beta/app" }]);
-    bridge.session_projects.lock().unwrap().insert(w_acme.clone(), proj_acme_no_slug.as_array().unwrap().clone());
-    bridge.session_projects.lock().unwrap().insert(w_acme_sib.clone(), proj_acme.as_array().unwrap().clone());
-    bridge.session_projects.lock().unwrap().insert(w_beta.clone(), proj_beta.as_array().unwrap().clone());
-    *bridge.host_projects.lock().unwrap() = vec![proj_acme[0].clone(), proj_beta[0].clone()];
-
-    let (mgr, _) = open_manager(&tmp, bridge.clone());
-    mgr.add_from_dir(&repo_mem_dir).await.unwrap();
-
-    // 1. Same-basename projects stay isolated, while pre-slug and post-slug sessions in Acme share memory.
-    mgr.call_tool(
-        &w_acme,
-        "repo-memory",
-        "remember",
-        json!({ "kind": "decision", "text": "Use SQLite WAL mode in Acme app.", "tags": ["sqlite"] }),
-    )
-    .await
-    .unwrap();
-    // Now `branches::watch` populates `slug` for `w_acme` too.
-    bridge.session_projects.lock().unwrap().insert(w_acme.clone(), proj_acme.as_array().unwrap().clone());
-
-    mgr.call_tool(
-        &w_beta,
-        "repo-memory",
-        "remember",
-        json!({ "kind": "pitfall", "text": "Beta app requires Redis 7.", "tags": ["redis"] }),
-    )
-    .await
-    .unwrap();
-
-    // Host Stage Canvas (`session = None`): `repo: "default"` stays global instead of collapsing onto `all_projects[0]`,
-    // and explicit `repo: "/code/beta/app"` targets Beta app directly.
-    mgr.call_plugin(
-        "repo-memory",
-        None,
-        Some("notes"),
-        "remember",
-        json!({ "kind": "convention", "text": "Include repro steps in PR descriptions.", "repo": "default" }),
-    )
-    .await
-    .unwrap();
-    mgr.call_plugin(
-        "repo-memory",
-        None,
-        Some("notes"),
-        "remember",
-        json!({ "kind": "note", "text": "Beta deploy window is Tuesdays.", "repo": "/code/beta/app" }),
-    )
-    .await
-    .unwrap();
-
-    let acme_recall = mgr.call_tool(&w_acme_sib, "repo-memory", "recall", json!({})).await.unwrap();
-    let acme_texts: Vec<&str> =
-        acme_recall["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
-    assert!(acme_texts.iter().any(|t| t.contains("SQLite WAL")), "pre-slug note matched post-slug: {acme_texts:?}");
-    assert!(acme_texts.iter().any(|t| t.contains("Include repro steps")), "global note visible: {acme_texts:?}");
-    assert!(!acme_texts.iter().any(|t| t.contains("Redis 7")), "same-basename collision: {acme_texts:?}");
-    assert!(!acme_texts.iter().any(|t| t.contains("Beta deploy window")), "Stage target isolated: {acme_texts:?}");
-
-    let beta_recall = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
-    let beta_texts: Vec<&str> =
-        beta_recall["entries"].as_array().unwrap().iter().filter_map(|e| e["text"].as_str()).collect();
-    assert!(beta_texts.iter().any(|t| t.contains("Beta deploy window")), "{beta_texts:?}");
-    assert!(!beta_texts.iter().any(|t| t.contains("SQLite WAL")), "{beta_texts:?}");
-
-    // 2. CI failure is recorded, replaced on retry, and cleared on ci.passed; sibling sees accepted turn summary.
-    mgr.emit_hook(
-        "ci.failed",
-        Some(&w_acme),
-        json!({
-            "session": "w10",
-            "pr": 55,
-            "failed_checks": ["clippy"],
-            "head_sha": "1111111",
-            "projects": proj_acme,
-        }),
-    );
-    mgr.emit_hook(
-        "ci.failed",
-        Some(&w_acme),
-        json!({
-            "session": "w10",
-            "pr": 55,
-            "failed_checks": ["rustfmt"],
-            "head_sha": "2222222",
-            "projects": proj_acme,
-        }),
-    );
-    mgr.emit_hook(
-        "session.turn.after",
-        Some(&w_acme),
-        json!({
-            "session": "w10",
-            "turn": 1,
-            "finished": true,
-            "files_changed": 2,
-            "says": "Implemented SQLite cache.",
-            "checks": [{ "kind": "Test", "command": "cargo test", "passed": true }],
-            "projects": proj_acme,
-        }),
-    );
-    mgr.drain_outbox_once().await;
-
-    // Sibling `w_acme_sib` gets `w_acme`'s turn summary; `w_acme` itself does not self-echo it.
-    let first_turn = mgr.intercept_turn_before(&w_acme_sib, 1, "Inspect SQLite cache", &[], None).await;
-    let first_prompt = first_turn.apply_to_prompt("Inspect SQLite cache".into());
-    assert!(first_prompt.contains("Use SQLite WAL mode"), "{first_prompt}");
-    assert!(first_prompt.contains("PR #55 (2222222) failed CI checks: rustfmt"), "{first_prompt}");
-    assert!(!first_prompt.contains("1111111"), "older PR failure should be replaced: {first_prompt}");
-    assert!(
-        first_prompt.contains("[turn_summary] Implemented SQLite cache.") && first_prompt.contains("cargo test"),
-        "{first_prompt}"
-    );
-
-    // 3. Consecutive turn with identical selected memory does not repeat <plugin_context>, even after `w_acme_sib` edits files!
-    mgr.emit_hook(
-        "session.turn.after",
-        Some(&w_acme_sib),
-        json!({
-            "session": "w12",
-            "turn": 1,
-            "finished": true,
-            "files_changed": 1,
-            "says": "Tweaked SQLite cache TTL.",
-            "projects": proj_acme,
-        }),
-    );
-    mgr.drain_outbox_once().await;
-    let repeat_turn = mgr.intercept_turn_before(&w_acme_sib, 2, "Inspect SQLite cache", &[], None).await;
-    assert_eq!(repeat_turn.apply_to_prompt("commit".into()), "commit");
-
-    // 4. session.compact.before preserves pinned project notes, and session.compacted refreshes injection.
-    let compact_patch = mgr
-        .intercept_compact_before(&w_acme_sib, alton_proto::CompactMode::Auto, None, Some(100_000), Some(200_000), &[])
-        .await;
-    let compact_text = compact_patch.apply_to_instructions(None).unwrap_or_default();
-    assert!(compact_text.contains("[decision] Use SQLite WAL mode in Acme app."), "{compact_text}");
-
-    // 6. Resolving CI clears PR #55 failure, and compaction allows re-injecting the fresh memory.
-    mgr.emit_hook(
-        "ci.passed",
-        Some(&w_acme),
-        json!({ "session": "w10", "pr": 55, "head_sha": "3333333", "projects": proj_acme }),
-    );
-    mgr.emit_hook(
-        "session.compacted",
-        Some(&w_acme_sib),
-        json!({
-            "session": "w12",
-            "status": "completed",
-            "summary": "Cache layer ready; next add migration tests.",
-            "projects": proj_acme,
-        }),
-    );
-    mgr.drain_outbox_once().await;
-
-    let after_compact = mgr.intercept_turn_before(&w_acme_sib, 4, "Add migration tests", &[], None).await;
-    let after_prompt = after_compact.apply_to_prompt("Add migration tests".into());
-    assert!(after_prompt.contains("Use SQLite WAL mode"), "re-injected after compaction: {after_prompt}");
-    assert!(!after_prompt.contains("PR #55"), "resolved CI failure must not linger: {after_prompt}");
-    assert!(!after_prompt.contains("Cache layer ready"), "own compaction summary not self-echoed: {after_prompt}");
-
-    // Sibling `w_acme` DOES recall `w_acme_sib`'s compaction summary when relevant.
-    let sib_compact = mgr.intercept_turn_before(&w_acme, 2, "Add migration tests", &[], None).await;
-    let sib_prompt = sib_compact.apply_to_prompt("Add migration tests".into());
-    assert!(sib_prompt.contains("Cache layer ready"), "sibling sees compaction takeaway: {sib_prompt}");
-
-    // 7. Defense-in-depth check redaction + scoped `clear_auto`:
-    //    Emit an auto summary on Beta with an inline secret in `checks`, verify redaction, then run
-    //    `clear_auto` scoped to Acme and verify Beta's auto summary and Acme's manual note survive.
-    mgr.emit_hook(
-        "session.turn.after",
-        Some(&w_beta),
-        json!({
-            "session": "w11",
-            "turn": 1,
-            "finished": true,
-            "files_changed": 1,
-            "says": "Validated Redis failover.",
-            "checks": [{
-                "kind": "Test",
-                "command": "REDIS_URL=redis://user:s3cr3t@cache.local:6379 pytest --token=sk-live1234567890",
-                "passed": true
-            }],
-            "projects": [{ "path": "/code/beta/app", "name": "app (beta)", "slug": "beta/app" }],
-        }),
-    );
-    mgr.drain_outbox_once().await;
-
-    let beta_before_clear = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
-    let beta_dump = beta_before_clear.to_string();
-    assert!(beta_dump.contains("pytest --token=[REDACTED]"), "{beta_dump}");
-    assert!(!beta_dump.contains("s3cr3t") && !beta_dump.contains("sk-live"), "secrets must be redacted: {beta_dump}");
-
-    mgr.call_plugin("repo-memory", None, Some("notes"), "clear_auto", json!({ "repo": "/code/acme/app" }))
-        .await
-        .unwrap();
-    let acme_after_clear = mgr.call_tool(&w_acme, "repo-memory", "recall", json!({})).await.unwrap();
-    let acme_entries = acme_after_clear["entries"].as_array().unwrap();
-    assert!(acme_entries.iter().all(|e| e["auto"] != true), "Acme auto notes must be cleared: {acme_entries:?}");
-    assert!(acme_entries.iter().any(|e| e["text"].as_str().unwrap_or_default().contains("SQLite WAL")));
-
-    let beta_after_clear = mgr.call_tool(&w_beta, "repo-memory", "recall", json!({})).await.unwrap();
-    let beta_entries = beta_after_clear["entries"].as_array().unwrap();
-    assert!(
-        beta_entries
-            .iter()
-            .any(|e| e["auto"] == true && e["text"].as_str().unwrap_or_default().contains("Redis failover")),
-        "Beta auto notes must survive Acme-scoped clear_auto: {beta_entries:?}"
-    );
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1295,49 +990,59 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 6);
-    assert!(!catalog.iter().any(|p| p.id == "ops-pulse" || p.id == "release-checklist"));
-    assert!(catalog.iter().any(|p| p.id == "repo-memory"));
+    assert_eq!(catalog.len(), 4);
+    assert!(
+        !catalog
+            .iter()
+            .any(|p| { matches!(p.id.as_str(), "ops-pulse" | "release-checklist" | "repo-memory" | "sqlite-viewer") })
+    );
+    assert!(catalog.iter().any(|p| p.id == "preview-tunnel"));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
     assert!(catalog.iter().any(|p| p.id == "ios-ota" && p.tools.contains(&"serve".to_owned())));
-    assert!(catalog.iter().any(|p| p.id == "tv-remote" && p.tier == PluginTier::Declarative));
+    assert!(catalog.iter().any(|p| {
+        p.id == "tv-remote" && p.name == "Xiaomi / Android TV Remote" && p.tier == PluginTier::Declarative
+    }));
 
-    // Fresh host seeds only the 2 essential built-in plugins disabled, leaving optional ones installable.
+    // Fresh host seeds only the essential built-in plugin disabled, leaving optional ones installable.
     let seeded = mgr.list();
-    assert_eq!(seeded.len(), 2);
+    assert_eq!(seeded.len(), 1);
     assert!(seeded.iter().all(|p| p.built_in && !p.enabled));
     let seeded_ids: Vec<&str> = seeded.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(seeded_ids, vec!["preview-tunnel", "repo-memory"]);
+    assert_eq!(seeded_ids, vec!["preview-tunnel"]);
     assert!(mgr.tools().is_empty());
     assert!(bridge.canvases.lock().unwrap().is_empty());
 
     // Enabling a seeded built-in activates its canvas and tools.
-    let enabled = mgr.set_enabled("repo-memory", true).await.unwrap();
-    assert_eq!(enabled.id, "repo-memory");
+    let enabled = mgr.set_enabled("preview-tunnel", true).await.unwrap();
+    assert_eq!(enabled.id, "preview-tunnel");
     assert!(enabled.built_in);
     assert!(enabled.enabled);
-    assert_eq!(enabled.canvases, vec!["notes"]);
+    assert_eq!(enabled.canvases, vec!["panel"]);
     assert!(!enabled.tools.is_empty());
-    assert!(bridge.canvases.lock().unwrap().contains_key(&(CanvasScope::Host, "repo-memory".into(), "notes".into())));
+    assert!(bridge.canvases.lock().unwrap().contains_key(&(
+        CanvasScope::Host,
+        "preview-tunnel".into(),
+        "panel".into()
+    )));
 
     // Unknown built-in IDs fail with a helpful error.
     assert!(mgr.install_built_in("does-not-exist").await.is_err());
 
     // Deleting a seeded built-in removes it and keeps it deleted across restarts.
-    assert!(mgr.remove("repo-memory").await.unwrap());
-    assert!(!mgr.list().iter().any(|p| p.id == "repo-memory"));
+    assert!(mgr.remove("preview-tunnel").await.unwrap());
+    assert!(!mgr.list().iter().any(|p| p.id == "preview-tunnel"));
     mgr.shutdown().await;
 
     let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared).unwrap();
-    assert_eq!(mgr2.list().len(), 1);
-    assert!(!mgr2.list().iter().any(|p| p.id == "repo-memory"), "deleted built-in must not reappear on restart");
+    assert!(mgr2.list().is_empty());
+    assert!(!mgr2.list().iter().any(|p| p.id == "preview-tunnel"), "deleted built-in must not reappear on restart");
 
     // Reinstalling a deleted seeded built-in or installing an optional built-in enables it cleanly.
-    let restored = mgr2.install_built_in("repo-memory").await.unwrap();
+    let restored = mgr2.install_built_in("preview-tunnel").await.unwrap();
     assert!(restored.built_in);
     assert!(restored.enabled);
 
-    let optional = mgr2.install_built_in("sqlite-viewer").await.unwrap();
+    let optional = mgr2.install_built_in("ios-ota").await.unwrap();
     assert!(optional.built_in);
     assert!(optional.enabled);
 
@@ -1364,64 +1069,67 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
 
-    // Initial boot seeds built-ins; enable repo-memory and save custom data in data/repo-memory.
+    // Initial boot seeds preview-tunnel; enable it, save custom data in data/preview-tunnel, and
+    // install `linear` disabled so we cover both enabled and disabled auto-updates.
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
-    let _ = mgr.set_enabled("repo-memory", true).await.unwrap();
-    let data_marker = tmp.join("plugins/data/repo-memory/marker.txt");
+    let _ = mgr.set_enabled("preview-tunnel", true).await.unwrap();
+    let _ = mgr.install_built_in("linear").await.unwrap();
+    let _ = mgr.set_enabled("linear", false).await.unwrap();
+    let data_marker = tmp.join("plugins/data/preview-tunnel/marker.txt");
     std::fs::create_dir_all(data_marker.parent().unwrap()).unwrap();
     std::fs::write(&data_marker, "keep-me").unwrap();
     mgr.shutdown().await;
 
-    // 1. Simulate an older altond binary having installed v0.0.1 of `repo-memory` (enabled)
-    //    and `preview-tunnel` (disabled), with matching `installed_hash` in state.json.
-    let mem_dir = tmp.join("plugins/repo-memory");
-    let old_mem_manifest =
-        std::fs::read_to_string(mem_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.1.0\"", "\"0.0.1\"");
-    std::fs::write(mem_dir.join(MANIFEST_FILE), &old_mem_manifest).unwrap();
-    let old_mem_hash = hash_plugin_dir(&mem_dir).unwrap();
-
+    // 1. Simulate an older altond binary having installed v0.0.1 of `preview-tunnel` (enabled)
+    //    and `linear` (disabled), with matching `installed_hash` in state.json.
     let tun_dir = tmp.join("plugins/preview-tunnel");
     let old_tun_manifest =
         std::fs::read_to_string(tun_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.1.0\"", "\"0.0.1\"");
     std::fs::write(tun_dir.join(MANIFEST_FILE), &old_tun_manifest).unwrap();
     let old_tun_hash = hash_plugin_dir(&tun_dir).unwrap();
 
+    let lin_dir = tmp.join("plugins/linear");
+    let old_lin_manifest =
+        std::fs::read_to_string(lin_dir.join(MANIFEST_FILE)).unwrap().replace("\"0.2.0\"", "\"0.0.1\"");
+    std::fs::write(lin_dir.join(MANIFEST_FILE), &old_lin_manifest).unwrap();
+    let old_lin_hash = hash_plugin_dir(&lin_dir).unwrap();
+
     let mut st = PluginsState::load(&tmp.join("plugins"), builtin::is_built_in);
-    st.upsert_install("repo-memory", true, PluginSource::BuiltIn, old_mem_hash);
-    st.upsert_install("preview-tunnel", false, PluginSource::BuiltIn, old_tun_hash);
+    st.upsert_install("preview-tunnel", true, PluginSource::BuiltIn, old_tun_hash);
+    st.upsert_install("linear", false, PluginSource::BuiltIn, old_lin_hash);
     st.save(&tmp.join("plugins")).unwrap();
 
     // Reopening altond auto-updates BOTH unmodified built-ins while preserving enabled/disabled and data/.
     let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
-    let mem_after = mgr2.summary_of("repo-memory").unwrap();
-    assert_eq!(mem_after.version, builtin::version("repo-memory").unwrap());
-    assert!(mem_after.enabled, "enabled state must be preserved across auto-update");
-    assert!(mem_after.update.is_none());
-    assert_eq!(std::fs::read_to_string(&data_marker).unwrap(), "keep-me");
-
     let tun_after = mgr2.summary_of("preview-tunnel").unwrap();
     assert_eq!(tun_after.version, builtin::version("preview-tunnel").unwrap());
-    assert!(!tun_after.enabled, "disabled built-in must remain disabled after auto-update");
+    assert!(tun_after.enabled, "enabled state must be preserved across auto-update");
     assert!(tun_after.update.is_none());
+    assert_eq!(std::fs::read_to_string(&data_marker).unwrap(), "keep-me");
+
+    let lin_after = mgr2.summary_of("linear").unwrap();
+    assert_eq!(lin_after.version, builtin::version("linear").unwrap());
+    assert!(!lin_after.enabled, "disabled built-in must remain disabled after auto-update");
+    assert!(lin_after.update.is_none());
     mgr2.shutdown().await;
 
-    // 2. Now simulate a user locally editing `repo-memory` on disk WITHOUT updating state.json.
-    let edited_manifest = std::fs::read_to_string(mem_dir.join(MANIFEST_FILE))
+    // 2. Now simulate a user locally editing `preview-tunnel` on disk WITHOUT updating state.json.
+    let edited_manifest = std::fs::read_to_string(tun_dir.join(MANIFEST_FILE))
         .unwrap()
-        .replace("\"Repo Memory\"", "\"My Custom Memory\"");
-    std::fs::write(mem_dir.join(MANIFEST_FILE), &edited_manifest).unwrap();
+        .replace("\"Preview Tunnel\"", "\"My Custom Tunnel\"");
+    std::fs::write(tun_dir.join(MANIFEST_FILE), &edited_manifest).unwrap();
 
     let mgr3 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
-    let mem_mod = mgr3.summary_of("repo-memory").unwrap();
-    assert_eq!(mem_mod.name, "My Custom Memory", "locally edited built-in must not be clobbered on startup");
-    let upd = mem_mod.update.as_ref().expect("modified built-in should surface a bundled reset update");
+    let tun_mod = mgr3.summary_of("preview-tunnel").unwrap();
+    assert_eq!(tun_mod.name, "My Custom Tunnel", "locally edited built-in must not be clobbered on startup");
+    let upd = tun_mod.update.as_ref().expect("modified built-in should surface a bundled reset update");
     assert!(upd.modified_locally);
     assert!(upd.can_apply);
 
     // Explicitly previewing and applying the update resets it back to the bundled version while preserving enabled.
-    let preview = mgr3.preview_update("repo-memory").await.unwrap();
-    let reset = mgr3.apply_update("repo-memory", &preview.staged_hash).await.unwrap();
-    assert_eq!(reset.name, "Repo Memory");
+    let preview = mgr3.preview_update("preview-tunnel").await.unwrap();
+    let reset = mgr3.apply_update("preview-tunnel", &preview.staged_hash).await.unwrap();
+    assert_eq!(reset.name, "Preview Tunnel");
     assert!(reset.enabled);
     assert!(reset.update.is_none());
 
@@ -1618,12 +1326,12 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
     std::fs::create_dir_all(&plugins_dir).unwrap();
 
     // Stage three built-ins (leaving `preview-tunnel` absent to simulate a user-deleted seeded built-in)
-    // plus one custom declarative plugin, and drop OS metadata junk into `repo-memory`.
-    builtin::stage("sqlite-viewer", &plugins_dir.join("sqlite-viewer")).unwrap();
-    builtin::stage("repo-memory", &plugins_dir.join("repo-memory")).unwrap();
+    // plus one custom declarative plugin, and drop OS metadata junk into `ios-ota`.
+    builtin::stage("ios-ota", &plugins_dir.join("ios-ota")).unwrap();
+    builtin::stage("tv-remote", &plugins_dir.join("tv-remote")).unwrap();
     builtin::stage("linear", &plugins_dir.join("linear")).unwrap();
-    std::fs::write(plugins_dir.join("repo-memory/.DS_Store"), b"finder-junk").unwrap();
-    std::fs::write(plugins_dir.join("repo-memory/Thumbs.db"), b"explorer-junk").unwrap();
+    std::fs::write(plugins_dir.join("ios-ota/.DS_Store"), b"finder-junk").unwrap();
+    std::fs::write(plugins_dir.join("ios-ota/Thumbs.db"), b"explorer-junk").unwrap();
 
     let custom_dir = plugins_dir.join("my-custom");
     std::fs::create_dir_all(&custom_dir).unwrap();
@@ -1633,13 +1341,13 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
     )
     .unwrap();
 
-    // Write a pre-#295 legacy state.json where `repo-memory`, `linear`, and `my-custom` were disabled,
-    // `sqlite-viewer` was enabled, and `preview-tunnel` had already been seeded and later deleted.
+    // Write a pre-#295 legacy state.json where `tv-remote`, `linear`, and `my-custom` were disabled,
+    // `ios-ota` was enabled, and `preview-tunnel` had already been seeded and later deleted.
     std::fs::write(
         plugins_dir.join("state.json"),
         r#"{
-  "disabled": ["linear", "my-custom", "repo-memory"],
-  "seeded_builtins": ["linear", "preview-tunnel", "repo-memory", "sqlite-viewer"]
+  "disabled": ["linear", "my-custom", "tv-remote"],
+  "seeded_builtins": ["ios-ota", "linear", "preview-tunnel", "tv-remote"]
 }"#,
     )
     .unwrap();
@@ -1648,15 +1356,15 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
     let bridge = Arc::new(FakeBridge::default());
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
 
-    let sql = mgr.summary_of("sqlite-viewer").expect("sqlite-viewer should be installed");
-    assert!(sql.enabled, "previously enabled built-in must stay enabled");
-    assert_eq!(sql.source.kind, alton_proto::PluginSourceKind::BuiltIn);
-    assert!(sql.update.is_none());
+    let ota = mgr.summary_of("ios-ota").expect("ios-ota should be installed");
+    assert!(ota.enabled, "previously enabled built-in must stay enabled");
+    assert_eq!(ota.source.kind, alton_proto::PluginSourceKind::BuiltIn);
+    assert!(ota.update.is_none(), ".DS_Store and Thumbs.db must not flag built-in as locally modified");
 
-    let mem = mgr.summary_of("repo-memory").expect("repo-memory should be installed");
-    assert!(!mem.enabled, "previously disabled built-in must stay disabled after legacy state migration");
-    assert_eq!(mem.source.kind, alton_proto::PluginSourceKind::BuiltIn);
-    assert!(mem.update.is_none(), ".DS_Store and Thumbs.db must not flag built-in as locally modified");
+    let tv = mgr.summary_of("tv-remote").expect("tv-remote should be installed");
+    assert!(!tv.enabled, "previously disabled built-in must stay disabled after legacy state migration");
+    assert_eq!(tv.source.kind, alton_proto::PluginSourceKind::BuiltIn);
+    assert!(tv.update.is_none());
 
     let lin = mgr.summary_of("linear").expect("linear should be installed");
     assert!(!lin.enabled, "previously disabled optional built-in must stay disabled");
@@ -1678,8 +1386,8 @@ async fn legacy_state_json_migrates_disabled_and_dismissed_builtins_and_ignores_
     mgr.shutdown().await;
 
     let mgr2 = PluginManager::open(&tmp, bridge, shared).unwrap();
-    assert!(mgr2.summary_of("sqlite-viewer").unwrap().enabled);
-    assert!(!mgr2.summary_of("repo-memory").unwrap().enabled);
+    assert!(mgr2.summary_of("ios-ota").unwrap().enabled);
+    assert!(!mgr2.summary_of("tv-remote").unwrap().enabled);
     assert!(!mgr2.summary_of("linear").unwrap().enabled);
     assert!(!mgr2.summary_of("my-custom").unwrap().enabled);
     assert!(mgr2.summary_of("preview-tunnel").is_none());
