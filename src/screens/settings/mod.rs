@@ -212,6 +212,19 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
 }
 
 pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
+    // Warm forge CLI sign-in status on the closed→open transition so Connections is already
+    // populated when its tab is shown, instead of flashing the empty state behind the probe.
+    // Tab switches while open don't re-warm; hear_link covers reconnects.
+    let warmed = stored(false);
+    effect(move || {
+        if open.with(Option::is_some) {
+            if !warmed.replace(true) {
+                connections::refresh_primary_forge_clis(desk);
+            }
+        } else {
+            let _ = warmed.replace(false);
+        }
+    });
     if on_sheet() {
         return sheet(desk, open).into_element();
     }

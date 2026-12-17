@@ -571,6 +571,17 @@ fn primary_host(desk: Desk) -> Option<Host> {
         .or_else(|| desk.hosts().into_iter().find(|h| h.has_host()))
 }
 
+fn primary_connected_host(desk: Desk) -> Option<Host> {
+    primary_host(desk).filter(|h| h.connected())
+}
+
+/// Refreshes the GitHub/GitLab CLI sign-in probe for the primary connected host Connections reads from.
+pub(super) fn refresh_primary_forge_clis(desk: Desk) {
+    if let Some(host) = primary_connected_host(desk) {
+        host.refresh_forge_clis();
+    }
+}
+
 fn merged_forges(desk: Desk) -> Vec<MergedForge> {
     let cfg = desk.shared_config();
     let primary_home = primary_host(desk).filter(|h| h.connected()).map(|h| h.place().home().clone());
@@ -855,8 +866,6 @@ struct ConnectionsState {
     /// watch, whose button is replaced by the code view) runs under this instead.
     owner: Owner,
     modal: Signal<Option<Modal>>,
-    cli_statuses: Signal<Vec<ForgeCliStatus>>,
-    probe_nonce: Signal<u64>,
     busy: Signal<bool>,
     discover_busy: Signal<bool>,
     error: Signal<Option<String>>,
@@ -891,8 +900,6 @@ impl ConnectionsState {
             desk,
             owner: Owner::current(),
             modal: signal(None),
-            cli_statuses: signal(Vec::new()),
-            probe_nonce: signal(0),
             busy: signal(false),
             discover_busy: signal(false),
             error: signal(None),
@@ -970,13 +977,17 @@ impl ConnectionsState {
         self.clear_form();
     }
 
+    fn cli_statuses(self) -> Option<Vec<ForgeCliStatus>> {
+        primary_connected_host(self.desk).and_then(|h| h.forge_clis())
+    }
+
     fn cli_for(self, kind: ForgeKind, host: &str) -> Option<ForgeCliStatus> {
-        self.cli_statuses
-            .with(|list| list.iter().find(|c| c.kind == kind && c.host.eq_ignore_ascii_case(host)).cloned())
+        self.cli_statuses()
+            .and_then(|list| list.into_iter().find(|c| c.kind == kind && c.host.eq_ignore_ascii_case(host)))
     }
 
     fn probe_clis_now(self) {
-        self.probe_nonce.set(self.probe_nonce.get_untracked().wrapping_add(1));
+        refresh_primary_forge_clis(self.desk);
     }
 
     fn save_forge(self, kind: ForgeKind, raw_host: String, raw_key: String, close_on_success: bool) {
@@ -1286,7 +1297,7 @@ impl ConnectionsState {
                 match outcome {
                     Some(Ok(list)) => {
                         let _ = self.confirming_disconnect.try_set(false);
-                        let _ = self.cli_statuses.try_set(list);
+                        host.set_forge_clis(list);
                     }
                     Some(Err(why)) => {
                         let _ = self.error.try_set(Some(why));
@@ -1342,7 +1353,7 @@ impl ConnectionsState {
                             if self.gh_code.try_get().flatten().is_none() {
                                 return;
                             }
-                            let signed_in = self.cli_statuses.try_get().is_some_and(|list| {
+                            let signed_in = host.forge_clis_untracked().is_some_and(|list| {
                                 list.iter().any(|c| c.kind == ForgeKind::GitHub && c.authenticated)
                             });
                             if signed_in {
@@ -1350,9 +1361,7 @@ impl ConnectionsState {
                                 set_github_enabled_all(self.desk, true);
                                 return;
                             }
-                            if let Some(n) = self.probe_nonce.try_get() {
-                                let _ = self.probe_nonce.try_set(n.wrapping_add(1));
-                            }
+                            host.refresh_forge_clis();
                         }
                         let _ = self.gh_code.try_set(None);
                     }
@@ -1372,30 +1381,9 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
     sync::look_all_settings(desk);
     let st = ConnectionsState::new(desk);
 
-    // Probe locally installed `gh` / `glab` CLIs whenever the primary connected host or nonce changes.
-    effect(move || {
-        let _ = st.probe_nonce.get();
-        let connected_hosts: Vec<Host> = desk.hosts().into_iter().filter(|h| h.has_host() && h.connected()).collect();
-        untracked(|| {
-            let Some(host) = primary_host(desk).filter(|h| h.connected()).or_else(|| connected_hosts.first().copied())
-            else {
-                st.cli_statuses.set(Vec::new());
-                return;
-            };
-            let asker = host.asker();
-            spawn(async move {
-                let outcome = off_thread(move || {
-                    let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(6))?;
-                    let val = raw.get("clis").cloned().unwrap_or(raw);
-                    serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
-                })
-                .await;
-                if let Some(Ok(list)) = outcome {
-                    let _ = st.cli_statuses.try_set(list);
-                }
-            });
-        });
-    });
+    // Refresh `gh` / `glab` CLI sign-in status when the page opens or its host connects. The
+    // host's cached answer keeps the list populated while the probe runs.
+    effect(move || refresh_primary_forge_clis(desk));
 
     // Clear loopback pending banner as soon as the newly connected account arrives.
     effect(move || {
@@ -1573,7 +1561,15 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
     let desk = st.desk;
     let forges = merged_forges(desk);
     let accounts = merged_accounts(desk);
-    let gh_cli = st.cli_for(ForgeKind::GitHub, "github.com").filter(|c| c.authenticated);
+    let primary = primary_connected_host(desk);
+    let cli_statuses = primary.and_then(|h| h.forge_clis());
+    let cli_loading = primary.is_some() && cli_statuses.is_none();
+    let gh_cli = cli_statuses
+        .and_then(|list| {
+            list.into_iter()
+                .find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))
+        })
+        .filter(|c| c.authenticated);
     let mut rows = view().test_id("connections-connected-list");
     let mut count = 0u16;
 
@@ -1659,8 +1655,12 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
 
     let empty = count == 0;
     if empty {
-        rows = rows
-            .child(view().py_2().child(note("Nothing connected yet. Add GitHub, GitLab, Google, Slack, and more.")));
+        let message = if cli_loading {
+            "Checking connections\u{2026}"
+        } else {
+            "Nothing connected yet. Add GitHub, GitLab, Google, Slack, and more."
+        };
+        rows = rows.child(view().py_2().child(note(message)));
     }
     rows = rows.child(rule_inset()).child(add_row(st, 300));
     group_of(if empty { "Connections" } else { "Connected" }, rows).into_element()
