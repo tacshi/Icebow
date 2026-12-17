@@ -140,6 +140,8 @@ struct Live {
     /// Last time this live runner started or ticked its `attend()` monitor loop, used by the
     /// host-wide sweep monitor to catch turns wedged before `attend()` begins.
     last_progress: Instant,
+    /// Pending user quiet-turn actions ("Keep waiting" snooze / "Ask agent" check-in).
+    quiet: recover::QuietControl,
 }
 
 /// Ensures `Live` detachment and stuck-turn recovery still run if a session's spawned agent task
@@ -1178,6 +1180,7 @@ impl Sessions {
                 compaction: None,
                 compaction_guard: compact::CompactionGuard::default(),
                 last_progress: Instant::now(),
+                quiet: recover::QuietControl::default(),
             },
         );
         drop(live);
@@ -1384,8 +1387,9 @@ impl Sessions {
         let mut pr_tracker = TurnPrTracker::default();
         let mut looks = tokio::time::interval(LOOK_AGAIN);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // A turn that goes long unheard (idle, silent tool, or unacknowledged steer) warns early,
-        // then stops and retries automatically.
+        // A turn that goes quiet checks in once automatically when idle (no active tool), then
+        // asks the person whether to keep waiting, check in, restart, or stop instead of forcibly
+        // killing live work.
         let (stall_after, mut watch) = (self.stall_after(), recover::Watch::default());
         let mut warning_shown = false;
         let mut checks = tokio::time::interval(recover::STALL_CHECK);
@@ -1394,7 +1398,23 @@ impl Sessions {
             tokio::select! {
                 () = &mut agent, if there => there = false,
                 _ = checks.tick(), if stall_after.is_some() => {
-                    self.touch_live_progress(session, id);
+                    let (can_nudge, snooze_until, pending_check_in) = {
+                        let mut live_map = self.live();
+                        if let Some(live) = live_map.get_mut(session).filter(|l| l.id == id) {
+                            live.last_progress = Instant::now();
+                            (live.steers, live.quiet.snooze_until.take(), live.quiet.pending_check_in.is_some())
+                        } else {
+                            (false, None, false)
+                        }
+                    };
+                    if let Some(until) = snooze_until {
+                        watch.snooze_until(until);
+                        warning_shown = false;
+                    }
+                    if pending_check_in {
+                        warning_shown = false;
+                        continue;
+                    }
                     let has_fg_tool = watch.has_foreground_tool();
                     if self.turn_waits_or_works(session, id, has_fg_tool) {
                         watch.touch();
@@ -1402,22 +1422,36 @@ impl Sessions {
                             self.keep_stall_warning(session, None);
                             warning_shown = false;
                         }
-                    } else if let Some(after) = stall_after {
-                        match watch.evaluate(Instant::now(), after) {
+                    } else {
+                        let now = Instant::now();
+                        match watch.evaluate(now, can_nudge) {
                             recover::WatchState::Active => {
                                 if warning_shown {
                                     self.keep_stall_warning(session, None);
                                     warning_shown = false;
                                 }
                             }
+                            recover::WatchState::AutoCheckIn { turn } => {
+                                watch.mark_check_in(now, true);
+                                if warning_shown {
+                                    self.keep_stall_warning(session, None);
+                                    warning_shown = false;
+                                }
+                                if let Some(to) = to_agent.as_ref()
+                                    && to
+                                        .send(Ask::Steer {
+                                            turn,
+                                            text: recover::idle_check_in_prompt(),
+                                            files: Vec::new(),
+                                        })
+                                        .is_ok()
+                                {
+                                    self.moment(session, "Checked in with agent");
+                                }
+                            }
                             recover::WatchState::Warn(warning) => {
                                 self.keep_stall_warning(session, Some(&warning));
                                 warning_shown = true;
-                            }
-                            recover::WatchState::Stuck { turn, why } => {
-                                watch = recover::Watch::default();
-                                warning_shown = false;
-                                self.stalled_with_why(session, id, turn, why, has_fg_tool);
                             }
                         }
                     }
@@ -1432,6 +1466,9 @@ impl Sessions {
                 ask = asked.recv(), if there && open => match ask {
                     Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin }) => {
                         watch.began(turn);
+                        if let Some(live) = self.live().get_mut(session).filter(|l| l.id == id) {
+                            live.quiet = recover::QuietControl::default();
+                        }
                         let continues = turn > 1 && of.is_none();
                         pr_tracker.began(continues);
                         if warning_shown {
@@ -1456,7 +1493,17 @@ impl Sessions {
                         });
                     }
                     Some(Ask::Steer { turn, text, files }) => {
-                        watch.steered();
+                        let check_in_at = self
+                            .live()
+                            .get_mut(session)
+                            .filter(|live| live.id == id)
+                            .and_then(|live| live.quiet.pending_check_in.take());
+                        if let Some(at) = check_in_at {
+                            watch.mark_check_in(at, false);
+                            warning_shown = false;
+                        } else {
+                            watch.steered();
+                        }
                         let _ = to_agent.as_ref().map(|to| to.send(Ask::Steer { turn, text, files }));
                     }
                     Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
@@ -2061,7 +2108,7 @@ impl Sessions {
         }
     }
 
-    fn moment(&self, session: &SessionId, text: &str) {
+    pub(super) fn moment(&self, session: &SessionId, text: &str) {
         let _ = self.record(session, Item::Step { text: text.to_owned(), moment: true, detail: None }, None);
     }
 

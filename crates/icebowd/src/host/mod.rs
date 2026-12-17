@@ -755,6 +755,8 @@ impl Host {
             Call::Stop { session } => sessions.stop(&session).map(done),
             Call::Resume { session } => sessions.resume(&session).map(done),
             Call::RecoverNow { session } => sessions.recover_now(&session).map(done),
+            Call::KeepWaiting { session } => sessions.keep_waiting(&session).map(done),
+            Call::NudgeQuiet { session } => sessions.nudge_quiet(&session).map(done),
             Call::Compact { session, instructions, mode } => {
                 sessions.compact(&session, instructions, mode).map(|turn| json!({ "turn": turn }))
             }

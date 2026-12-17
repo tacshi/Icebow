@@ -30,6 +30,7 @@ async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
         },
     );
     sessions.agent_exited(session.clone(), 1, None).await;
@@ -160,6 +161,7 @@ async fn steering_ignores_live_agents_whose_channel_is_closed() {
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
         },
     );
     assert_eq!(sessions.steering(&session), Some(1));
@@ -199,6 +201,7 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
         },
     );
     let guard_sessions = Arc::clone(sessions);
@@ -246,6 +249,7 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
         },
     );
     sessions.agent_exited(waiting_session.clone(), 20, None).await;
@@ -286,6 +290,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
         },
     );
     let sent = sessions
@@ -343,6 +348,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
         },
     );
     let request = Request {
@@ -426,6 +432,7 @@ fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_a
                 compaction: None,
                 compaction_guard: compact::CompactionGuard::default(),
                 last_progress: Instant::now(),
+                quiet: recover::QuietControl::default(),
             },
         );
         sessions.stalled(&first_stall, 55, 1, Duration::from_secs(600));
@@ -464,6 +471,7 @@ fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_a
                 compaction: None,
                 compaction_guard: compact::CompactionGuard::default(),
                 last_progress: Instant::now(),
+                quiet: recover::QuietControl::default(),
             },
         );
 
@@ -525,15 +533,60 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: Instant::now(),
+            quiet: recover::QuietControl::default(),
         },
     );
     sessions.keep_stall_warning(
         &quiet,
         Some(&icebow_proto::StallWarning {
             since_ms: 1_000,
-            retry_at_ms: 601_000,
+            retry_at_ms: 0,
+            step: "Run single hung CI test".into(),
+            steered: false,
+            checked_in: false,
+            can_nudge: true,
+        }),
+    );
+    assert!(sessions.store().summary(&quiet).unwrap().unwrap().active_stall_warning().is_some());
+
+    // 1a. `keep_waiting` snoozes and clears the warning without stopping or evicting the live runner.
+    sessions.keep_waiting(&quiet).unwrap();
+    assert!(sessions.store().summary(&quiet).unwrap().unwrap().stall_warning.is_none());
+    assert!(old_rx.try_recv().is_err(), "keep_waiting must not send Ask::Stop or Ask::Steer");
+    assert!(sessions.live().get(&quiet).and_then(|l| l.quiet.snooze_until).is_some());
+
+    // 1b. `nudge_quiet` sends a non-destructive Ask::Steer and clears the warning without stopping.
+    sessions.keep_stall_warning(
+        &quiet,
+        Some(&icebow_proto::StallWarning {
+            since_ms: 1_000,
+            retry_at_ms: 0,
+            step: "Run single hung CI test".into(),
+            steered: false,
+            checked_in: false,
+            can_nudge: true,
+        }),
+    );
+    sessions.nudge_quiet(&quiet).unwrap();
+    assert!(sessions.store().summary(&quiet).unwrap().unwrap().stall_warning.is_none());
+    assert!(sessions.live().get(&quiet).and_then(|l| l.quiet.pending_check_in).is_some());
+    match old_rx.try_recv() {
+        Ok(Ask::Steer { turn: 1, text, .. }) => {
+            assert!(text.contains("Run single hung CI test"), "{text}");
+        }
+        other => panic!("expected Ask::Steer from nudge_quiet, got {other:?}"),
+    }
+
+    // 1c. `recover_now` evicts the quiet runner, clears `stall_warning`, and starts a fresh turn immediately.
+    sessions.keep_stall_warning(
+        &quiet,
+        Some(&icebow_proto::StallWarning {
+            since_ms: 1_000,
+            retry_at_ms: 0,
             step: "Run single hung CI test".into(),
             steered: true,
+            checked_in: false,
+            can_nudge: true,
         }),
     );
     assert!(sessions.store().summary(&quiet).unwrap().unwrap().active_stall_warning().is_some());
@@ -580,6 +633,7 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
             compaction: None,
             compaction_guard: compact::CompactionGuard::default(),
             last_progress: now,
+            quiet: recover::QuietControl::default(),
         },
     );
     sessions.sweep_stuck_sessions(now + recover::WEDGED_LIVE_AFTER + Duration::from_secs(1), recover::now_ms());

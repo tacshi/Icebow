@@ -290,25 +290,49 @@ fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_
     let now = 1_000_000.0;
     let tool_warn = StallWarning {
         since_ms: (now - 5.0 * 60_000.0) as u64,
-        retry_at_ms: (now + 5.0 * 60_000.0) as u64,
-        step: "Run single hung CI test".into(),
+        retry_at_ms: 0,
+        step: "Upload universal Mac archive on updated proxy".into(),
         steered: false,
+        checked_in: false,
+        can_nudge: true,
     };
     let (title, badge, body) = stall_warning_copy(&tool_warn, now);
     assert_eq!(title, "Turn has gone quiet");
     assert_eq!(badge, "Quiet 5m");
-    assert_eq!(body, "No progress on \u{201c}Run single hung CI test\u{201d}. Icebow retries in 5m.");
+    assert_eq!(
+        body,
+        "No progress on \u{201c}Upload universal Mac archive on updated proxy\u{201d} yet. Keep waiting, or restart?"
+    );
+    assert!(!body.contains("retries in"), "must not advertise automatic restart countdown: {body}");
+
+    let checked_in_idle = StallWarning {
+        since_ms: (now - 7.0 * 60_000.0) as u64,
+        retry_at_ms: 0,
+        step: String::new(),
+        steered: false,
+        checked_in: true,
+        can_nudge: true,
+    };
+    let (c_title, c_badge, c_body) = stall_warning_copy(&checked_in_idle, now);
+    assert_eq!(c_title, "Turn has gone quiet");
+    assert_eq!(c_badge, "Quiet 7m");
+    assert_eq!(c_body, "Icebow checked in, but the agent hasn\u{2019}t replied yet. Keep waiting, or restart?");
 
     let steer_warn = StallWarning {
         since_ms: (now - 45_000.0) as u64,
-        retry_at_ms: (now + 75_000.0) as u64,
-        step: "Run single hung CI test".into(),
+        retry_at_ms: 0,
+        step: "Upload universal Mac archive on updated proxy".into(),
         steered: true,
+        checked_in: false,
+        can_nudge: true,
     };
     let (s_title, s_badge, s_body) = stall_warning_copy(&steer_warn, now);
     assert_eq!(s_title, "No response to your message");
     assert_eq!(s_badge, "Quiet");
-    assert!(s_body.contains("Still on \u{201c}Run single hung CI test\u{201d}."), "{s_body}");
+    assert_eq!(
+        s_body,
+        "Still on \u{201c}Upload universal Mac archive on updated proxy\u{201d}. Keep waiting, or restart the turn?"
+    );
 
     let quiet_row = SessionSummary {
         state: SessionState::Running,

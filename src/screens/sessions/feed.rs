@@ -145,31 +145,27 @@ pub(super) fn stopped_line(session: &SessionSummary, now_ms: f64) -> String {
     }
 }
 
-/// Title, badge, and guidance line for an active quiet-turn stall warning banner.
+/// Title, badge, and guidance line for an active quiet-turn confirmation banner.
 pub(super) fn stall_warning_copy(warn: &StallWarning, now_ms: f64) -> (String, String, String) {
     let title = if warn.steered { "No response to your message".to_owned() } else { "Turn has gone quiet".to_owned() };
     let quiet_for = timeline::brief(now_ms, warn.since_ms);
     let badge =
         if quiet_for.is_empty() || quiet_for == "now" { "Quiet".to_owned() } else { format!("Quiet {quiet_for}") };
-    let retry_in = if warn.retry_at_ms > 0 {
-        let left_ms = warn.retry_at_ms as f64 - now_ms;
-        if left_ms <= 60_000.0 {
-            Some("Icebow retries in a moment.".to_owned())
-        } else {
-            Some(format!("Icebow retries in {}.", timeline::resets_in(now_ms, warn.retry_at_ms)))
+    let body = match (warn.steered, warn.checked_in, warn.step.trim()) {
+        (true, _, step) if !step.is_empty() => {
+            format!("Still on \u{201c}{step}\u{201d}. Keep waiting, or restart the turn?")
         }
-    } else {
-        None
-    };
-    let lead = match (warn.steered, warn.step.trim()) {
-        (true, step) if !step.is_empty() => format!("Still on \u{201c}{step}\u{201d}."),
-        (false, step) if !step.is_empty() => format!("No progress on \u{201c}{step}\u{201d}."),
-        (true, _) => "The agent has not responded yet.".to_owned(),
-        (false, _) => "No progress from the agent yet.".to_owned(),
-    };
-    let body = match retry_in {
-        Some(when) => format!("{lead} {when}"),
-        None => lead,
+        (true, _, _) => "The agent has not responded yet. Keep waiting, or restart the turn?".to_owned(),
+        (false, true, step) if !step.is_empty() => {
+            format!("Checked in, still no reply while on \u{201c}{step}\u{201d}. Keep waiting, or restart?")
+        }
+        (false, false, step) if !step.is_empty() => {
+            format!("No progress on \u{201c}{step}\u{201d} yet. Keep waiting, or restart?")
+        }
+        (false, true, _) => {
+            "Icebow checked in, but the agent hasn\u{2019}t replied yet. Keep waiting, or restart?".to_owned()
+        }
+        (false, false, _) => "No progress from the agent yet. Keep waiting, or restart?".to_owned(),
     };
     (title, badge, body)
 }
@@ -517,29 +513,67 @@ fn opened_feed_live(
     let quiet_banner = when(
         move || stall_warning.with(Option::is_some),
         move || {
-            let recovering = signal(false);
+            let busy_action = signal(false);
+            let restarting = signal(false);
+            let asking_agent = signal(false);
             let active_sig = signal(false);
             let active = move || active_sig.get();
             let warning_key = computed(move || {
                 let s = of();
-                (s.id, s.turns, s.stall_warning.as_ref().map(|w| w.since_ms))
+                (s.id, s.turns, s.stall_warning.as_ref().map(|w| (w.since_ms, w.checked_in, w.steered)))
             });
             effect(move || {
                 let _ = warning_key.get();
-                recovering.set(false);
+                busy_action.set(false);
+                restarting.set(false);
+                asking_agent.set(false);
             });
-            let do_recover = Rc::new(move || {
-                if recovering.get_untracked() {
+            let do_keep_waiting = Rc::new(move || {
+                if busy_action.get_untracked() {
+                    return false;
+                }
+                if !host.ask(Call::KeepWaiting { session: id() }) {
+                    host.say("The host did not hear that.");
+                    return false;
+                }
+                busy_action.set(true);
+                spawn(async move {
+                    timer(std::time::Duration::from_secs(4)).await;
+                    let _ = busy_action.try_set(false);
+                });
+                true
+            });
+            let do_ask_agent = Rc::new(move || {
+                if busy_action.get_untracked() {
+                    return false;
+                }
+                if !host.ask(Call::NudgeQuiet { session: id() }) {
+                    host.say("The host did not hear that.");
+                    return false;
+                }
+                busy_action.set(true);
+                asking_agent.set(true);
+                spawn(async move {
+                    timer(std::time::Duration::from_secs(4)).await;
+                    let _ = busy_action.try_set(false);
+                    let _ = asking_agent.try_set(false);
+                });
+                true
+            });
+            let do_restart = Rc::new(move || {
+                if busy_action.get_untracked() {
                     return false;
                 }
                 if !host.ask(Call::RecoverNow { session: id() }) {
                     host.say("The host did not hear that.");
                     return false;
                 }
-                recovering.set(true);
+                busy_action.set(true);
+                restarting.set(true);
                 spawn(async move {
                     timer(std::time::Duration::from_secs(4)).await;
-                    let _ = recovering.try_set(false);
+                    let _ = busy_action.try_set(false);
+                    let _ = restarting.try_set(false);
                 });
                 true
             });
@@ -554,64 +588,116 @@ fn opened_feed_live(
                 let card_id = kb.register_card(
                     CardPriority::Offer,
                     CardHandlers {
-                        primary: Some(do_recover.clone()),
-                        reject: Some(do_stop.clone()),
-                        choices: vec![do_recover.clone()],
+                        primary: Some(do_keep_waiting.clone()),
+                        reject: Some(do_keep_waiting.clone()),
+                        choices: vec![do_keep_waiting.clone(), do_restart.clone(), do_stop.clone()],
                         ..CardHandlers::default()
                     },
                 );
                 effect(move || active_sig.set(kb.is_active_card(card_id)));
             }
-            let do_recover_nav = do_recover.clone();
+            let do_keep_waiting_nav = do_keep_waiting.clone();
+            let do_ask_agent_nav = do_ask_agent.clone();
+            let do_restart_nav = do_restart.clone();
             let do_stop_nav = do_stop.clone();
-            let retry_btn = bindable(
+
+            let keep_waiting_btn = bindable(
                 ActionId::CardPrimary,
-                icon_action_button(
+                action_button(
                     Variant::Primary,
                     Size::Sm,
-                    Icon::Run,
-                    move || SharedString::from(if recovering.get() { "Retrying\u{2026}" } else { "Retry now" }),
+                    || SharedString::from("Keep waiting"),
                     ActionId::CardPrimary,
                     active,
                 )
-                .test_id("stall-retry-now")
-                .accessibility_label(move || {
-                    Some(SharedString::from(if recovering.get() {
-                        "Retrying stuck turn"
-                    } else {
-                        "Retry stuck turn now"
-                    }))
-                })
-                .disabled(move || recovering.get())
+                .test_id("stall-keep-waiting")
+                .accessibility_label(|| Some(SharedString::from("Keep waiting on this turn")))
+                .disabled(move || busy_action.get())
                 .on_press(move || {
-                    let _ = do_recover();
+                    let _ = do_keep_waiting();
                 })
                 .nav_focus_ring_scoped_when(
                     NavZone::Session,
                     10,
-                    20,
+                    10,
                     false,
-                    move || !recovering.get(),
-                    move || do_recover_nav(),
+                    move || !busy_action.get(),
+                    move || do_keep_waiting_nav(),
                 ),
             );
-            let stop_btn = button(Variant::Default, Size::Sm, "Stop")
+            let show_ask_agent =
+                move || stall_warning.with(|w| w.as_ref().is_some_and(|w| w.can_nudge && !w.checked_in && !w.steered));
+            let ask_agent_btn = when(show_ask_agent, move || {
+                let do_ask_agent = do_ask_agent.clone();
+                let do_ask_agent_nav = do_ask_agent_nav.clone();
+                button(Variant::Default, Size::Sm, move || {
+                    SharedString::from(if asking_agent.get() { "Asking\u{2026}" } else { "Ask agent" })
+                })
+                .test_id("stall-ask-agent")
+                .accessibility_label(move || {
+                    Some(SharedString::from(if asking_agent.get() {
+                        "Asking agent for status"
+                    } else {
+                        "Ask agent for a status update"
+                    }))
+                })
+                .disabled(move || busy_action.get())
+                .on_press(move || {
+                    let _ = do_ask_agent();
+                })
+                .nav_focus_scoped_when(
+                    NavZone::Session,
+                    10,
+                    15,
+                    false,
+                    move || !busy_action.get(),
+                    move || do_ask_agent_nav(),
+                )
+            });
+            let restart_btn = button(Variant::Default, Size::Sm, move || {
+                SharedString::from(if restarting.get() { "Restarting\u{2026}" } else { "Restart" })
+            })
+            .test_id("stall-restart")
+            .accessibility_label(move || {
+                Some(SharedString::from(if restarting.get() { "Restarting quiet turn" } else { "Restart quiet turn" }))
+            })
+            .disabled(move || busy_action.get())
+            .on_press(move || {
+                let _ = do_restart();
+            })
+            .nav_focus_scoped_when(
+                NavZone::Session,
+                10,
+                20,
+                false,
+                move || !busy_action.get(),
+                move || do_restart_nav(),
+            );
+            let stop_btn = button(Variant::Ghost, Size::Sm, "Stop")
                 .test_id("stall-stop")
-                .disabled(move || recovering.get())
+                .disabled(move || busy_action.get())
                 .on_press(move || {
                     let _ = do_stop();
                 })
                 .nav_focus_scoped_when(
                     NavZone::Session,
                     10,
-                    10,
+                    30,
                     false,
-                    move || !recovering.get(),
+                    move || !busy_action.get(),
                     move || do_stop_nav(),
                 );
             let copy =
                 move || stall_warning.get().map(|warn| stall_warning_copy(&warn, host.now_ms())).unwrap_or_default();
-            let actions = view().flex_row().items_center().gap_2().child(stop_btn).child(retry_btn);
+            let actions = view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(keep_waiting_btn)
+                .child(ask_agent_btn)
+                .child(restart_btn)
+                .child(stop_btn);
             stall_warning_strip(
                 move || SharedString::from(copy().0),
                 move || SharedString::from(copy().1),
