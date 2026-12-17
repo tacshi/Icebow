@@ -1,5 +1,5 @@
 //! Reusable Rex-inspired pill-card list primitives for the `Rex` sidebar and mobile list:
-//! - Compact filter bar (`All` / `Active` pill filters + `Eye` / `EyeOff` empty-session toggle).
+//! - Compact filter icon button + popover/menu (`All` / `Active` + `Hide empty sessions`).
 //! - Server header with host icon (`Computer` / `Cloud` / `Rex`), name, and trailing menu/actions.
 //! - Collapsible session header with inline circular `+` (add tab) and collapse chevron.
 //! - Inset-grouped pill card container (`Corner::Pill` on touch, `Corner::Large` on desktop) with
@@ -8,13 +8,13 @@
 
 use std::rc::Rc;
 
-use nsh_base::theme;
+use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::{
-    keybindings::NavZone,
+    keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, Size, focus_ring, hint_on, mobile_hit_slop, small_icon_button},
+        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button, system_menu},
         icons::{Icon, icon, icon_of},
         motion,
         text::{STRONG, Type, label},
@@ -75,195 +75,291 @@ pub struct RexTabFace {
     pub spoken: SharedString,
 }
 
-fn filter_pill_hit_slop(height: f32) -> EdgeInsets {
-    if is_desktop() {
-        return EdgeInsets::all(px(0.0));
-    }
-    let reach = ((tokens::touch_target() - height) / 2.0).max(0.0);
-    EdgeInsets { top: px(reach), bottom: px(reach), ..Default::default() }
-}
-
-/// Compact pill filter bar for the `Rex` tab: `All` / `Active` pills on the leading edge and a
-/// visibility (`Eye` / `EyeOff`) toggle on the trailing edge to hide/show empty sessions.
+/// Compact `ListFilter` icon button for the `Rex` sidebar search row: opens an anchored filter
+/// popover on desktop (or native system menu on touch) with `All` / `Active` selection and a
+/// `Hide empty sessions` toggle, showing an accent dot whenever a filter is active.
 #[allow(clippy::too_many_arguments)]
-pub fn rex_filter_bar(
+pub fn rex_filter_button(
     active_only: impl Fn() -> bool + Copy + 'static,
     active_count: impl Fn() -> usize + Copy + 'static,
     hide_empty: impl Fn() -> bool + Copy + 'static,
     empty_count: impl Fn() -> usize + Copy + 'static,
     on_set_active: impl Fn(bool) + Copy + 'static,
     on_toggle_empty: impl Fn() + Copy + 'static,
-) -> View {
-    let height = Size::Xs.height();
-    let hit = filter_pill_hit_slop(height);
-    let scale = motion::press_scale(false);
-    let icon_scale = motion::press_scale(true);
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> AnyElement {
+    let is_filtered = move || active_only() || hide_empty();
+    let spoken = move || match (active_only(), hide_empty()) {
+        (false, false) => SharedString::from("Filter Rex"),
+        (true, false) => SharedString::from("Filter Rex, Active only"),
+        (false, true) => SharedString::from("Filter Rex, Hiding empty sessions"),
+        (true, true) => SharedString::from("Filter Rex, Active only, Hiding empty sessions"),
+    };
+    let tip = move || match (active_only(), hide_empty()) {
+        (false, false) => SharedString::from("Filter Rex"),
+        (true, false) => SharedString::from("Filter Rex \u{00b7} Active"),
+        (false, true) => SharedString::from("Filter Rex \u{00b7} Hiding empty"),
+        (true, true) => SharedString::from("Filter Rex \u{00b7} Active & hiding empty"),
+    };
 
-    let all_selected = move || !active_only();
-    let active_selected = active_only;
+    let dot = when(is_filtered, || {
+        view()
+            .test_id("rex-filter-dot")
+            .absolute()
+            .top(px(4.0))
+            .right(px(4.0))
+            .size(px(6.0))
+            .rounded_full()
+            .bg(|| tokens::ink(Ink::Live))
+            .pointer_events(PointerEvents::None)
+    });
 
-    let make_pill = move |id: &'static str,
-                          title: &'static str,
-                          count: Option<Rc<dyn Fn() -> usize>>,
-                          selected: Rc<dyn Fn() -> bool>,
-                          order: u16,
-                          on_press: Rc<dyn Fn()>| {
-        let sel_bg = Rc::clone(&selected);
-        let sel_fg = Rc::clone(&selected);
-        let sel_border = Rc::clone(&selected);
-        let sel_weight = Rc::clone(&selected);
-        let sel_a11y = Rc::clone(&selected);
-        let sel_hover = Rc::clone(&selected);
-        let on_press_nav = Rc::clone(&on_press);
-        let count_for_spoken = count.clone();
+    if !is_desktop() {
+        let trigger = view()
+            .size(px(32.0))
+            .hit_slop(mobile_hit_slop(32.0, tokens::touch_target()))
+            .relative()
+            .items_center()
+            .justify_center()
+            .rounded(|| tokens::corner(Corner::Medium))
+            .style_when(is_filtered, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .style_when(move || !is_filtered(), |s| s.text_color(|| theme().muted_foreground))
+            .child(icon(Icon::Filter, 16.0))
+            .child(dot);
+        return system_menu(
+            spoken,
+            move || {
+                let active_title = match active_count() {
+                    0 => "Active".to_owned(),
+                    n => format!("Active ({n})"),
+                };
+                let mut sections = vec![
+                    MenuButtonItem::section(
+                        "Show",
+                        vec![
+                            MenuButtonItem::new("all", "All").checked(!active_only()),
+                            MenuButtonItem::new("active", active_title).checked(active_only()),
+                        ],
+                    )
+                    .single_selection(true),
+                ];
+                if empty_count() > 0 || hide_empty() {
+                    sections.push(MenuButtonItem::section(
+                        "",
+                        vec![MenuButtonItem::new("hide-empty", "Hide empty sessions").checked(hide_empty())],
+                    ));
+                }
+                sections
+            },
+            move |picked| match picked {
+                "all" => on_set_active(false),
+                "active" => on_set_active(true),
+                "hide-empty" => on_toggle_empty(),
+                _ => {}
+            },
+            trigger,
+        )
+        .test_id("rex-filter-button")
+        .into_element();
+    }
 
+    let open = signal(false);
+    let scale = motion::press_scale(true);
+    let wash = move || if on_sidebar() { tokens::ink(Ink::SidebarAccent) } else { theme().muted };
+    let lit = move || open.get() || is_filtered();
+
+    let trigger = nsh_base::button()
+        .test_id("rex-filter-button")
+        .accessibility_label(move || Some(spoken()))
+        .selected(is_filtered)
+        .size(px(30.0))
+        .relative()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .text_color(move || if lit() { theme().foreground } else { theme().muted_foreground })
+        .style_when(lit, move |s| s.bg(wash))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(move |s| s.bg(wash).text_color(|| theme().foreground))
+        .active(move |s| s.scale(scale))
+        .focus_visible(focus_ring)
+        .nav_focus_scoped(NavZone::Sidebar, 2, 10, false, move || {
+            open.update(|v| *v = !*v);
+            true
+        })
+        .child(icon(Icon::Filter, 15.0))
+        .child(dot)
+        .child(when(move || !open.get(), move || hint_on(tip, Placement::Bottom)));
+
+    let make_row = move |id: &'static str,
+                         caption: &'static str,
+                         checked: Rc<dyn Fn() -> bool>,
+                         count: Option<Rc<dyn Fn() -> usize>>,
+                         order: u16,
+                         first: bool,
+                         on_pick: Rc<dyn Fn()>| {
+        let checked_icon = Rc::clone(&checked);
+        let checked_sel = Rc::clone(&checked);
+        let on_pick_nav = Rc::clone(&on_pick);
         let badge = count.map(|c| {
             let c_show = Rc::clone(&c);
             let c_text = Rc::clone(&c);
-            let sel_badge = Rc::clone(&selected);
             when(
                 move || c_show() > 0,
                 move || {
                     let c_text = Rc::clone(&c_text);
-                    let sel_badge = Rc::clone(&sel_badge);
                     label(move || SharedString::from(c_text().to_string()), Type::Micro)
                         .tabular_nums()
                         .font_weight(STRONG)
-                        .text_color(move || {
-                            if sel_badge() {
-                                theme().primary_foreground.opacity(0.85)
-                            } else {
-                                theme().muted_foreground
-                            }
-                        })
+                        .px_1p5()
+                        .py(px(1.0))
+                        .rounded_full()
+                        .bg(|| theme().muted)
+                        .text_color(|| theme().muted_foreground)
                 },
             )
         });
-
         nsh_base::button()
             .test_id(id)
-            .selected(move || sel_a11y())
-            .accessibility_label(move || {
-                let n = count_for_spoken.as_ref().map_or(0, |c| c());
-                if n > 0 {
-                    Some(SharedString::from(format!("Filter Rex: {title}, {n}")))
-                } else {
-                    Some(SharedString::from(format!("Filter Rex: {title}")))
-                }
-            })
-            .on_press(move || on_press())
-            .nav_focus_scoped(NavZone::Sidebar, 2, order, false, move || {
-                on_press_nav();
-                true
-            })
-            .h(px(height))
-            .hit_slop(hit)
+            .selected(move || checked_sel())
+            .accessibility_label(move || Some(SharedString::from(caption)))
+            .w_full()
             .flex_row()
             .items_center()
-            .gap_1()
+            .justify_between()
+            .gap_2()
             .px_2p5()
-            .rounded_full()
-            .border_1()
-            .border_color(move || if sel_border() { theme().primary } else { theme().border.opacity(0.85) })
-            .bg(move || {
-                if sel_bg() {
-                    theme().primary
-                } else if !is_desktop() {
-                    tokens::grouped_card()
-                } else {
-                    theme().card
-                }
-            })
-            .text_color(move || if sel_fg() { theme().primary_foreground } else { theme().muted_foreground })
-            .transition_all()
+            .py_1p5()
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().foreground)
+            .transition_colors()
             .duration(motion::INSTANT)
             .ease_out()
-            .hover(move |s| {
-                let sel_hover = Rc::clone(&sel_hover);
-                s.style_when(move || !sel_hover(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            })
-            .active(move |s| s.scale(scale))
+            .hover(|s| s.bg(|| theme().muted))
+            .active(|s| s.bg(|| theme().border.opacity(0.75)))
             .focus_visible(focus_ring)
+            .on_press(move || {
+                open.set(false);
+                on_pick();
+            })
+            .nav_focus_in_trap(0, order, first, move || {
+                open.set(false);
+                on_pick_nav();
+                true
+            })
             .child(
-                label(title, Type::Meta)
-                    .number_of_lines(1)
-                    .style_with(move |s| s.font_weight(if sel_weight() { STRONG } else { FontWeight::MEDIUM })),
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        view()
+                            .size(px(14.0))
+                            .items_center()
+                            .justify_center()
+                            .child(when(move || checked_icon(), || icon(Icon::Check, 13.0))),
+                    )
+                    .child(label(caption, Type::Step)),
             )
             .child(badge)
     };
 
-    let all_pill =
-        make_pill("rex-filter-all", "All", None, Rc::new(all_selected), 10, Rc::new(move || on_set_active(false)));
-    let active_pill = make_pill(
-        "rex-filter-active",
-        "Active",
-        Some(Rc::new(active_count)),
-        Rc::new(active_selected),
-        20,
-        Rc::new(move || on_set_active(true)),
-    );
-
-    let eye_spoken = move || {
-        if hide_empty() { SharedString::from("Show empty sessions") } else { SharedString::from("Hide empty sessions") }
-    };
-    let show_eye = move || empty_count() > 0 || hide_empty();
-    let eye_btn = when(show_eye, move || {
-        let mut btn = nsh_base::button()
-            .test_id("rex-toggle-empty")
-            .selected(hide_empty)
-            .accessibility_label(move || Some(eye_spoken()))
-            .on_press(on_toggle_empty)
-            .nav_focus_scoped(NavZone::Sidebar, 2, 30, false, move || {
-                on_toggle_empty();
+    let show_empty_row = move || empty_count() > 0 || hide_empty();
+    let menu_body = move || {
+        focus_scope(
+            NavZone::Sidebar,
+            move || open.get(),
+            true,
+            Some(Rc::new(move || {
+                open.set(false);
                 true
-            })
-            .h(px(height))
-            .w(px(height + 6.0))
-            .hit_slop(hit)
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .border_1()
-            .border_color(move || if hide_empty() { theme().ring } else { theme().border.opacity(0.85) })
-            .bg(move || {
-                if hide_empty() {
-                    theme().muted
-                } else if !is_desktop() {
-                    tokens::grouped_card()
-                } else {
-                    theme().card
+            })),
+            move || {
+                let all_item = make_row(
+                    "rex-filter-all",
+                    "All",
+                    Rc::new(move || !active_only()),
+                    None,
+                    10,
+                    true,
+                    Rc::new(move || on_set_active(false)),
+                );
+                let active_item = make_row(
+                    "rex-filter-active",
+                    "Active",
+                    Rc::new(active_only),
+                    Some(Rc::new(active_count)),
+                    20,
+                    false,
+                    Rc::new(move || on_set_active(true)),
+                );
+                let empty_section = when(show_empty_row, move || {
+                    let item = make_row(
+                        "rex-toggle-empty",
+                        "Hide empty sessions",
+                        Rc::new(hide_empty),
+                        None,
+                        30,
+                        false,
+                        Rc::new(on_toggle_empty),
+                    );
+                    view()
+                        .w_full()
+                        .child(view().my_0p5().mx_1().h(px(1.0)).bg(|| theme().border.opacity(0.8)))
+                        .child(item)
+                });
+                view()
+                    .test_id("rex-filter-popover")
+                    .w(px(200.0))
+                    .p_1()
+                    .gap_0p5()
+                    .rounded(|| tokens::corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().popover)
+                    .shadow_lg()
+                    .child(
+                        label("Show", Type::Micro)
+                            .font_weight(STRONG)
+                            .px_2p5()
+                            .pt_1()
+                            .pb_0p5()
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(all_item)
+                    .child(active_item)
+                    .child(empty_section)
+            },
+        )
+    };
+
+    motion::animate_popover(
+        popover()
+            .open(move || Some(open.get()))
+            .on_open_change(move |ev: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(next, _) = ev {
+                    open.set(*next);
                 }
             })
-            .text_color(move || if hide_empty() { theme().foreground } else { theme().muted_foreground })
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .active(move |s| s.scale(icon_scale))
-            .focus_visible(focus_ring)
-            .child(icon_of(move || if hide_empty() { Icon::EyeOff } else { Icon::Eye }, 14.0));
-        if is_desktop() {
-            btn = btn.child(hint_on(eye_spoken, Placement::Bottom));
-        }
-        btn
-    });
-
-    view()
-        .test_id("rex-filter-bar")
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px_1()
-        .child(view().flex_row().items_center().gap_1p5().child(all_pill).child(active_pill))
-        .child(eye_btn)
+            .placement(Placement::Bottom)
+            .align(Align::End)
+            .offset(px(6.0))
+            .margin(px(8.0))
+            .trigger(trigger)
+            .child(dynamic(menu_body)),
+        Placement::Bottom,
+        Align::End,
+    )
+    .into_element()
 }
 
 /// Top-level Rex server header: host icon (`Computer` / `Cloud` / `Rex`), server title, subtle
 /// offline badge when disconnected, and trailing action slot (e.g. `•••` menu).
 pub fn rex_server_header<A>(
-    glyph: Icon,
+    glyph: impl IntoReactive<Icon>,
     name: impl IntoReactive<SharedString>,
     connected: impl Fn() -> bool + Copy + 'static,
     actions: impl IntoChild<A>,
@@ -272,6 +368,7 @@ pub fn rex_server_header<A>(
     let title_step = if touch { Type::Title } else { Type::Step };
     let glyph_size = if touch { 18.0 } else { 15.0 };
     let min_h = if touch { 32.0 } else { 26.0 };
+    let glyph = glyph.into_reactive();
 
     let status_dot = when(
         move || !connected(),
@@ -284,7 +381,12 @@ pub fn rex_server_header<A>(
         .min_w(px(0.0))
         .items_center()
         .gap_2()
-        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, glyph_size)))
+        .child(
+            view()
+                .flex_shrink_0()
+                .text_color(|| theme().muted_foreground)
+                .child(icon_of(move || glyph.get(), glyph_size)),
+        )
         .child(
             label(name, title_step)
                 .font_weight(STRONG)
@@ -984,15 +1086,16 @@ mod tests {
                     .h(px(window().height.0))
                     .p_3()
                     .gap_3()
-                    .child(rex_filter_bar(
+                    .child(view().flex_row().items_center().justify_end().child(rex_filter_button(
                         move || active_only.get(),
                         || 1,
                         move || hide_empty.get(),
                         || 1,
                         move |next| active_only.set(next),
                         move || hide_empty.update(|v| *v = !*v),
-                    ))
-                    .child(rex_server_header(Icon::Computer, "Rockymac", || true, None::<View>))
+                        || true,
+                    )))
+                    .child(rex_server_header(Icon::Computer, "This Mac", || true, None::<View>))
                     .child(empty_section)
                     .child(view().w_full().gap_1p5().child(header).child(tabs_card))
             };
@@ -1015,7 +1118,7 @@ mod tests {
             cfg.environment.reduce_motion = true;
             cfg.viewport = nsh_core::Size::new(Points(width), Points(640.0));
             let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
-            app.wait_for("id:rex-filter-bar")?;
+            app.wait_for("id:rex-filter-button")?;
             app.wait_for("id:empty-session")?;
             app.wait_for("id:rex-tab-0")?;
             app.wait_for("id:rex-tab-1")?;
@@ -1031,11 +1134,33 @@ mod tests {
             app.press("id:rex-session-add-rockymac-default")?;
             assert_eq!(added.load(Ordering::Relaxed), 1);
 
-            // Toggling the eye button hides the empty session pill; toggling again restores it.
-            app.press("id:rex-toggle-empty")?;
-            assert_eq!(app.screen().count("id:empty-session")?, 0);
-            app.press("id:rex-toggle-empty")?;
-            app.wait_for("id:empty-session")?;
+            if idiom == Idiom::Desktop {
+                // Opening the filter popover and switching to Active hides the empty pill and lights the dot.
+                assert_eq!(app.screen().count("id:rex-filter-dot")?, 0);
+                app.press("id:rex-filter-button")?;
+                app.wait_for("id:rex-filter-popover")?;
+                app.press("id:rex-filter-active")?;
+                assert_eq!(app.screen().count("id:empty-session")?, 0);
+                app.wait_for("id:rex-filter-dot")?;
+                // Re-open popover -> switch back to All -> restores pill and clears dot.
+                app.press("id:rex-filter-button")?;
+                app.wait_for("id:rex-filter-all")?;
+                app.press("id:rex-filter-all")?;
+                app.wait_for("id:empty-session")?;
+                assert_eq!(app.screen().count("id:rex-filter-dot")?, 0);
+                // Re-open popover -> toggle Hide empty sessions -> hides empty pill and lights dot.
+                app.press("id:rex-filter-button")?;
+                app.wait_for("id:rex-toggle-empty")?;
+                app.press("id:rex-toggle-empty")?;
+                assert_eq!(app.screen().count("id:empty-session")?, 0);
+                app.wait_for("id:rex-filter-dot")?;
+                // Re-open popover -> uncheck Hide empty sessions -> restores pill and clears dot.
+                app.press("id:rex-filter-button")?;
+                app.wait_for("id:rex-toggle-empty")?;
+                app.press("id:rex-toggle-empty")?;
+                app.wait_for("id:empty-session")?;
+                assert_eq!(app.screen().count("id:rex-filter-dot")?, 0);
+            }
 
             // Tapping the session collapse toggle hides the pill card, and tapping again restores it.
             app.press("id:rex-session-rockymac-default-toggle")?;

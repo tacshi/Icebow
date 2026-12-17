@@ -33,7 +33,7 @@ use crate::{
     ui::{
         Act, Corner, Face, Icon, Ink, NestedSessionRow, Origin, RowSwipes, STRONG, SessionFold, SessionFoldTone,
         SessionRow, Size, SwipeAct, SwipeTone, Tone, Type, Variant, button, corner, fold, group, icon, ink, label,
-        mono, nested_tree, offering, rex_filter_bar,
+        mono, nested_tree, offering,
     },
 };
 
@@ -345,13 +345,6 @@ fn build_inbox(
                 .collect::<Vec<_>>()
         })
     });
-    let rex_counts = computed(move || {
-        rex_servers.with(|servers| {
-            let pairs: Vec<(Host, rex::RexServerGroup)> =
-                servers.iter().map(|sv| (sv.host, sv.group.clone())).collect();
-            rex::rex_filter_counts(&pairs, rex_open)
-        })
-    });
     let rex_loading = computed(move || {
         desk.hosts().into_iter().any(|host| host.rex_shown() && host.rex_cache().with(|r| r.list_loading))
     });
@@ -551,24 +544,8 @@ fn build_inbox(
             move || !all_sessions.with(Vec::is_empty) && active_icebow_total() == 0,
             move || label("All caught up", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
         ));
-    let rex_filter = when(
-        move || !rex_servers.with(Vec::is_empty),
-        move || {
-            rex_filter_bar(
-                move || rex_open.filter() == rex::RexFilter::Active,
-                move || rex_counts.get().0,
-                move || rex_open.hide_empty(),
-                move || rex_counts.get().1,
-                move |active| {
-                    rex_open.set_filter(if active { rex::RexFilter::Active } else { rex::RexFilter::All });
-                },
-                move || rex_open.toggle_hide_empty(),
-            )
-        },
-    );
     let rex_groups = view()
         .gap_3()
-        .child(rex_filter)
         .child(each(
             move || filtered_rex_servers.get(),
             ListedRexServer::key,

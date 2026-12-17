@@ -4935,3 +4935,111 @@ fn cross_host_rex_dedup_collapses_same_server_and_prefers_local_connected_host()
     );
     assert_eq!(fallback, 2);
 }
+
+#[test]
+fn resolve_rex_host_presentation_uses_this_mac_on_desktop_and_real_name_on_mobile() {
+    let names = ["RockyMac", "icebow-rockymac.taild4099.ts.net"];
+
+    // Desktop local host: Tailscale client name becomes "This Mac" with computer icon.
+    let (label, icon, local) = super::resolve_rex_host_presentation(
+        false,
+        "This Mac",
+        &names,
+        "rockymac-rex.taild4099.ts.net",
+        "rockymac-rex",
+        None,
+        None,
+        false,
+    );
+    assert_eq!(label, "This Mac");
+    assert_eq!(icon.as_deref(), Some("computer"));
+    assert!(local);
+
+    // Mobile (elsewhere = true): displays the real computer name "RockyMac" with computer icon.
+    let (label, icon, local) = super::resolve_rex_host_presentation(
+        true,
+        "RockyMac",
+        &names,
+        "rockymac-rex.taild4099.ts.net",
+        "rockymac-rex",
+        None,
+        None,
+        false,
+    );
+    assert_eq!(label, "RockyMac");
+    assert_eq!(icon.as_deref(), Some("computer"));
+    assert!(local);
+
+    // Local Unix socket with default label "server" resolves cleanly too.
+    let (label, icon, local) = super::resolve_rex_host_presentation(
+        false,
+        "This Mac",
+        &names,
+        "unix:///Users/shibang/Library/Application Support/rex/server.sock",
+        "server",
+        None,
+        None,
+        true,
+    );
+    assert_eq!(label, "This Mac");
+    assert_eq!(icon.as_deref(), Some("computer"));
+    assert!(local);
+
+    // Explicit custom label on local server is respected while still keeping the computer icon.
+    let (label, icon, local) = super::resolve_rex_host_presentation(
+        false,
+        "This Mac",
+        &names,
+        "rockymac-rex.taild4099.ts.net",
+        "Work Rig",
+        None,
+        None,
+        true,
+    );
+    assert_eq!(label, "Work Rig");
+    assert_eq!(icon.as_deref(), Some("computer"));
+    assert!(local);
+
+    // Remote cloud server discovered via hosts.list stays untouched.
+    let (label, icon, local) = super::resolve_rex_host_presentation(
+        false,
+        "This Mac",
+        &names,
+        "ssh://shibang@66.112.219.194",
+        "BWG",
+        Some("cloud"),
+        Some("rockymac-rex"),
+        false,
+    );
+    assert_eq!(label, "BWG");
+    assert_eq!(icon.as_deref(), Some("cloud"));
+    assert!(!local);
+
+    // Different Tailscale peer on the same tailnet stays untouched.
+    let (label, icon, local) = super::resolve_rex_host_presentation(
+        false,
+        "This Mac",
+        &names,
+        "studio-rex.taild4099.ts.net",
+        "studio-rex",
+        None,
+        None,
+        false,
+    );
+    assert_eq!(label, "studio-rex");
+    assert_eq!(icon, None);
+    assert!(!local);
+
+    // Handoff prompt keeps host_id for tool calls even when host_label is "This Mac".
+    let target = RexTarget {
+        host_id: "rockymac-rex".into(),
+        host_label: "This Mac".into(),
+        session_id: "sess:1".into(),
+        session_label: "default".into(),
+        block_id: "blk:1".into(),
+        block_label: "shell".into(),
+    };
+    let prompt = super::build_handoff_prompt(&target, None);
+    assert!(prompt.contains("on This Mac."), "{prompt}");
+    assert!(prompt.contains("host=\"rockymac-rex\""), "{prompt}");
+}

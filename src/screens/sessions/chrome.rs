@@ -17,7 +17,7 @@ use crate::{
     ui::{
         BarTitle, Icon, LineField, NavFocusable, QuotaEntry, SidebarTabBadge, Tone, TunnelRow, Updates, Updating,
         action_tooltip, bindable, foot_icon_button, nav_bar_tabs, offline_peers_strip, panes, quota_sheet, quota_strip,
-        sidebar_tabs, tunnels_card, update_button,
+        rex_filter_button, sidebar_tabs, tunnels_card, update_button,
     },
 };
 
@@ -303,6 +303,37 @@ pub(super) fn sidebar_tab_bar(desk: Desk, rex_open: rex::Open) -> impl IntoEleme
                 move |on_rex| {
                     rex_open.set_sidebar_tab(if on_rex { rex::SidebarTab::Rex } else { rex::SidebarTab::Sessions });
                 },
+            )
+        },
+    )
+}
+
+/// Compact `ListFilter` button for the desktop Rex search bar / narrow header, shown only on the
+/// `Rex` tab when at least one Rex server is connected.
+pub(super) fn rex_filter_control(
+    desk: Desk,
+    rex_open: rex::Open,
+    on_sidebar: impl Fn() -> bool + Copy + 'static,
+) -> impl IntoElement {
+    let counts = computed(move || {
+        let servers = rex::collect_rex_servers(desk);
+        let has_servers = !servers.is_empty();
+        let (active, empty) = rex::rex_filter_counts(&servers, rex_open);
+        (has_servers, active, empty)
+    });
+    when(
+        move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex && counts.with(|(has, _, _)| *has),
+        move || {
+            rex_filter_button(
+                move || rex_open.filter() == rex::RexFilter::Active,
+                move || counts.with(|(_, active, _)| *active),
+                move || rex_open.hide_empty(),
+                move || counts.with(|(_, _, empty)| *empty),
+                move |active| {
+                    rex_open.set_filter(if active { rex::RexFilter::Active } else { rex::RexFilter::All });
+                },
+                move || rex_open.toggle_hide_empty(),
+                on_sidebar,
             )
         },
     )

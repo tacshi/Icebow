@@ -109,6 +109,157 @@ impl RexPaneRow {
     }
 }
 
+/// Pure presentation resolver for one Rex server on an Icebow computer.
+///
+/// When the Rex server runs on the same physical machine as the Icebow host (via `is_local`, a
+/// machine-local transport, or a Tailscale hostname matching that machine) and still carries an
+/// automatic/Tailscale/machine label:
+/// - Desktop local host (`!elsewhere`): displays `"This Mac"` / `"This PC"` / `"This computer"`.
+/// - Mobile or remote paired computer (`elsewhere`): displays the real computer name (e.g. `"RockyMac"`).
+///
+/// Also promotes an unset icon (`None`) to `Some("computer")` for local machine Rex servers so
+/// they render with the computer glyph rather than the generic Rex logo.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::screens) fn resolve_rex_host_presentation(
+    elsewhere: bool,
+    computer_display: &str,
+    machine_names: &[&str],
+    raw_endpoint: &str,
+    raw_label: &str,
+    raw_icon: Option<&str>,
+    discovered_from: Option<&str>,
+    reported_local: bool,
+) -> (String, Option<String>, bool) {
+    let is_local = reported_local
+        || icebow_proto::rex_endpoint_is_local(raw_endpoint)
+        || (discovered_from.is_none() && icebow_proto::rex_endpoint_matches_machine(raw_endpoint, machine_names));
+    if !is_local {
+        return (raw_label.to_owned(), raw_icon.map(ToOwned::to_owned), false);
+    }
+    let clean_computer = computer_display.trim();
+    let usable_computer =
+        !clean_computer.is_empty() && (!elsewhere || !clean_computer.eq_ignore_ascii_case("Your host"));
+    let display_label = if usable_computer
+        && icebow_proto::rex_label_is_default_for_local_machine(raw_label, raw_endpoint, machine_names)
+    {
+        clean_computer.to_owned()
+    } else {
+        raw_label.to_owned()
+    };
+    let effective_icon = raw_icon
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| Some("computer".to_owned()));
+    (display_label, effective_icon, true)
+}
+
+fn host_machine_names(host: Host, untracked_read: bool) -> (String, Vec<String>) {
+    let mut names = Vec::with_capacity(5);
+    let mut push = |s: String| {
+        let t = s.trim();
+        if !t.is_empty() && !names.iter().any(|n: &String| n.eq_ignore_ascii_case(t)) {
+            names.push(t.to_owned());
+        }
+    };
+    let settings = if untracked_read { untracked(|| host.settings()) } else { host.settings() };
+    let called = if untracked_read { untracked(|| host.called()) } else { host.called() };
+    push(called.to_string());
+    if let Some(ref s) = settings {
+        push(s.name.clone());
+        if let Some(ref dns) = s.tailscale.dns_name {
+            push(dns.clone());
+        }
+        if let Some(ref emb) = s.tailscale.embedded {
+            if let Some(ref h) = emb.hostname {
+                push(h.clone());
+            }
+            if let Some(ref dns) = emb.dns_name {
+                push(dns.clone());
+            }
+        }
+    }
+    let computer_display = if host.elsewhere() {
+        let remote_name = if untracked_read { untracked(|| host.host_name()) } else { host.host_name() };
+        remote_name
+            .map(|n| n.to_string())
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| settings.as_ref().map(|s| s.name.clone()).filter(|n| !n.trim().is_empty()))
+            .unwrap_or_default()
+    } else {
+        host.computer_name().to_string()
+    };
+    (computer_display, names)
+}
+
+pub(in crate::screens) fn rex_host_presentation(
+    host: Host,
+    raw_endpoint: &str,
+    raw_label: &str,
+    raw_icon: Option<&str>,
+    discovered_from: Option<&str>,
+    reported_local: bool,
+) -> (String, Option<String>, bool) {
+    let (computer_display, names) = host_machine_names(host, false);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    resolve_rex_host_presentation(
+        host.elsewhere(),
+        &computer_display,
+        &refs,
+        raw_endpoint,
+        raw_label,
+        raw_icon,
+        discovered_from,
+        reported_local,
+    )
+}
+
+pub(super) fn rex_host_presentation_untracked(
+    host: Host,
+    raw_endpoint: &str,
+    raw_label: &str,
+    raw_icon: Option<&str>,
+    discovered_from: Option<&str>,
+    reported_local: bool,
+) -> (String, Option<String>, bool) {
+    let (computer_display, names) = host_machine_names(host, true);
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    resolve_rex_host_presentation(
+        host.elsewhere(),
+        &computer_display,
+        &refs,
+        raw_endpoint,
+        raw_label,
+        raw_icon,
+        discovered_from,
+        reported_local,
+    )
+}
+
+pub(super) fn rex_detail_display_label(host: Host, detail: &RexHostDetail, untracked_read: bool) -> String {
+    if untracked_read {
+        rex_host_presentation_untracked(
+            host,
+            &detail.host,
+            &detail.label,
+            detail.icon.as_deref(),
+            detail.discovered_from.as_deref(),
+            detail.is_local,
+        )
+        .0
+    } else {
+        rex_host_presentation(
+            host,
+            &detail.host,
+            &detail.label,
+            detail.icon.as_deref(),
+            detail.discovered_from.as_deref(),
+            detail.is_local,
+        )
+        .0
+    }
+}
+
 /// Maps Rex's optional `icon` hint (e.g. `"cloud"` from `hosts.list`) to an Icebow vector icon.
 pub(in crate::screens) fn host_icon(name: Option<&str>) -> Icon {
     match name.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
@@ -132,6 +283,7 @@ pub(in crate::screens) struct RexServerGroup {
     pub host_id: String,
     pub host_label: String,
     pub host_icon: Option<String>,
+    pub is_local: bool,
     pub connected: bool,
     pub sessions: Vec<RexSessionRow>,
 }
@@ -1022,7 +1174,7 @@ impl Open {
         let cached = untracked(|| {
             host.rex_list().with_untracked(|list| {
                 let list = list.as_ref()?;
-                let rows = flatten_panes(list);
+                let rows = flatten_panes_for_host(host, list, true);
                 Some((choose_initial_target(&rows, jump_to_blocked, true), !list.hosts.is_empty()))
             })
         });
@@ -1146,13 +1298,27 @@ impl Open {
                         if seq > prev_seq {
                             let _ = seen_start_seq.replace(Some((host, seq)));
                             if let Some(started) = started {
+                                let host_id = if started.host_id.is_empty() {
+                                    started.host.clone()
+                                } else {
+                                    started.host_id.clone()
+                                };
+                                let host_label = host
+                                    .rex_list()
+                                    .with_untracked(|list| {
+                                        list.as_ref().and_then(|l| {
+                                            l.hosts
+                                                .iter()
+                                                .find(|h| {
+                                                    h.id == host_id || h.label.eq_ignore_ascii_case(&started.host)
+                                                })
+                                                .map(|h| rex_detail_display_label(host, h, true))
+                                        })
+                                    })
+                                    .unwrap_or(started.host);
                                 let target = RexTarget {
-                                    host_id: if started.host_id.is_empty() {
-                                        started.host.clone()
-                                    } else {
-                                        started.host_id.clone()
-                                    },
-                                    host_label: started.host,
+                                    host_id,
+                                    host_label,
                                     session_id: started.session_id,
                                     session_label: started.session_label,
                                     block_id: started.block_id,
@@ -1195,13 +1361,22 @@ impl Open {
                                 && added.session_id == active_session_id
                                 && (added.host_id == active_host_id || added.host.eq_ignore_ascii_case(&active_host_id))
                             {
+                                let host_id =
+                                    if added.host_id.is_empty() { added.host.clone() } else { added.host_id.clone() };
+                                let host_label = host
+                                    .rex_list()
+                                    .with_untracked(|list| {
+                                        list.as_ref().and_then(|l| {
+                                            l.hosts
+                                                .iter()
+                                                .find(|h| h.id == host_id || h.label.eq_ignore_ascii_case(&added.host))
+                                                .map(|h| rex_detail_display_label(host, h, true))
+                                        })
+                                    })
+                                    .unwrap_or(added.host);
                                 let target = RexTarget {
-                                    host_id: if added.host_id.is_empty() {
-                                        added.host.clone()
-                                    } else {
-                                        added.host_id.clone()
-                                    },
-                                    host_label: added.host,
+                                    host_id,
+                                    host_label,
                                     session_id: added.session_id,
                                     session_label: added.session_label,
                                     block_id: added.block_id,
@@ -1223,7 +1398,7 @@ impl Open {
             let Some((host, jump_to_blocked)) = self.prefer_blocked.get() else { return };
             let target_choice = host.rex_list().with(|list| {
                 let list = list.as_ref()?;
-                let rows = flatten_panes(list);
+                let rows = flatten_panes_for_host(host, list, false);
                 Some(choose_initial_target(&rows, jump_to_blocked, true))
             });
             let Some(choice) = target_choice else { return };
@@ -1278,7 +1453,7 @@ impl Open {
             });
         });
 
-        // 6. Keep the active Rex pane's session/block labels in sync when renamed from this or another client.
+        // 6. Keep the active Rex pane's host/session/block labels in sync when renamed or resolved.
         effect(move || {
             let Some((host, cur_target)) = self.picked() else { return };
             let updated = host.rex_list().with(|list| {
@@ -1287,12 +1462,17 @@ impl Open {
                     .hosts
                     .iter()
                     .find(|h| h.id == cur_target.host_id || h.label.eq_ignore_ascii_case(&cur_target.host_label))?;
+                let next_host_label = rex_detail_display_label(host, h, false);
                 let s = h.sessions.iter().find(|s| s.session_id == cur_target.session_id)?;
                 let b = s.blocks.iter().find(|b| b.block_id == cur_target.block_id);
                 let next_sess = s.label.clone();
                 let next_blk = b.map(|blk| blk.label.clone()).unwrap_or_else(|| cur_target.block_label.clone());
-                if next_sess != cur_target.session_label || next_blk != cur_target.block_label {
+                if next_host_label != cur_target.host_label
+                    || next_sess != cur_target.session_label
+                    || next_blk != cur_target.block_label
+                {
                     let mut next = cur_target.clone();
+                    next.host_label = next_host_label;
                     next.session_label = next_sess;
                     next.block_label = next_blk;
                     Some(next)
@@ -1540,11 +1720,20 @@ pub(super) fn title_case_token(raw: &str) -> String {
 }
 
 pub(in crate::screens) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRow> {
+    flatten_panes_with(list, |h| h.label.clone())
+}
+
+fn flatten_panes_for_host(host: Host, list: &RexListSnapshot, untracked_read: bool) -> Vec<RexPaneRow> {
+    flatten_panes_with(list, |h| rex_detail_display_label(host, h, untracked_read))
+}
+
+fn flatten_panes_with(list: &RexListSnapshot, label_of: impl Fn(&RexHostDetail) -> String) -> Vec<RexPaneRow> {
     let mut rows = Vec::new();
     for host in &list.hosts {
         if host.state != RexHostState::Connected {
             continue;
         }
+        let host_label = label_of(host);
         for sess in &host.sessions {
             for blk in &sess.blocks {
                 if !is_terminal_block(blk) {
@@ -1553,7 +1742,7 @@ pub(in crate::screens) fn flatten_panes(list: &RexListSnapshot) -> Vec<RexPaneRo
                 rows.push(RexPaneRow {
                     target: RexTarget {
                         host_id: host.id.clone(),
-                        host_label: host.label.clone(),
+                        host_label: host_label.clone(),
                         session_id: sess.session_id.clone(),
                         session_label: sess.label.clone(),
                         block_id: blk.block_id.clone(),
@@ -1632,7 +1821,17 @@ pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessi
     sessions
 }
 
+#[cfg(test)]
 pub(super) fn server_group_from_detail(host: &RexHostDetail) -> RexServerGroup {
+    server_group_from_detail_with(host, &host.label, host.icon.clone(), host.is_local)
+}
+
+pub(super) fn server_group_from_detail_with(
+    host: &RexHostDetail,
+    host_label: &str,
+    host_icon: Option<String>,
+    is_local: bool,
+) -> RexServerGroup {
     let mut sessions = Vec::new();
     for sess in &host.sessions {
         let panes: Vec<RexPaneRow> = sess
@@ -1642,7 +1841,7 @@ pub(super) fn server_group_from_detail(host: &RexHostDetail) -> RexServerGroup {
             .map(|blk| RexPaneRow {
                 target: RexTarget {
                     host_id: host.id.clone(),
-                    host_label: host.label.clone(),
+                    host_label: host_label.to_owned(),
                     session_id: sess.session_id.clone(),
                     session_label: sess.label.clone(),
                     block_id: blk.block_id.clone(),
@@ -1655,11 +1854,14 @@ pub(super) fn server_group_from_detail(host: &RexHostDetail) -> RexServerGroup {
                 program_detail: blk.program_detail.clone(),
             })
             .collect();
-        let tabs = layout::windows_for_session(host, sess).into_iter().map(RexTabRow::from_window).collect();
+        let tabs = layout::windows_for_session_labeled(host, host_label, sess)
+            .into_iter()
+            .map(RexTabRow::from_window)
+            .collect();
         sessions.push(RexSessionRow {
             host_id: host.id.clone(),
-            host_label: host.label.clone(),
-            host_icon: host.icon.clone(),
+            host_label: host_label.to_owned(),
+            host_icon: host_icon.clone(),
             session_id: sess.session_id.clone(),
             session_label: sess.label.clone(),
             panes,
@@ -1673,8 +1875,9 @@ pub(super) fn server_group_from_detail(host: &RexHostDetail) -> RexServerGroup {
     });
     RexServerGroup {
         host_id: host.id.clone(),
-        host_label: host.label.clone(),
-        host_icon: host.icon.clone(),
+        host_label: host_label.to_owned(),
+        host_icon,
+        is_local,
         connected: true,
         sessions,
     }
@@ -1691,9 +1894,12 @@ fn server_group_rank(group: &RexServerGroup) -> u8 {
 }
 
 pub(super) fn sort_server_groups(groups: &mut [(Host, RexServerGroup)]) {
-    groups.sort_by(|(_, a), (_, b)| {
+    groups.sort_by(|(host_a, a), (host_b, b)| {
+        let a_this_computer = !host_a.elsewhere() && a.is_local;
+        let b_this_computer = !host_b.elsewhere() && b.is_local;
         server_group_rank(a)
             .cmp(&server_group_rank(b))
+            .then_with(|| b_this_computer.cmp(&a_this_computer))
             .then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
     });
 }
@@ -1720,10 +1926,31 @@ pub(super) fn session_panes(
     host_label: &str,
     session_id: &str,
 ) -> Vec<RexPaneRow> {
+    session_panes_with(list, host_id, host_label, session_id, |h| h.label.clone())
+}
+
+pub(super) fn session_panes_for_host(
+    icebow_host: Host,
+    list: &RexListSnapshot,
+    host_id: &str,
+    host_label: &str,
+    session_id: &str,
+) -> Vec<RexPaneRow> {
+    session_panes_with(list, host_id, host_label, session_id, |h| rex_detail_display_label(icebow_host, h, false))
+}
+
+fn session_panes_with(
+    list: &RexListSnapshot,
+    host_id: &str,
+    host_label: &str,
+    session_id: &str,
+    label_of: impl Fn(&RexHostDetail) -> String,
+) -> Vec<RexPaneRow> {
     for host in &list.hosts {
         if host.id != host_id && !host.label.eq_ignore_ascii_case(host_label) {
             continue;
         }
+        let resolved_label = label_of(host);
         if let Some(sess) = host.sessions.iter().find(|s| s.session_id == session_id) {
             return sess
                 .blocks
@@ -1732,7 +1959,7 @@ pub(super) fn session_panes(
                 .map(|blk| RexPaneRow {
                     target: RexTarget {
                         host_id: host.id.clone(),
-                        host_label: host.label.clone(),
+                        host_label: resolved_label.clone(),
                         session_id: sess.session_id.clone(),
                         session_label: sess.label.clone(),
                         block_id: blk.block_id.clone(),
@@ -1915,8 +2142,9 @@ pub(super) fn build_handoff_prompt(target: &RexTarget, snapshot: Option<&RexPane
             out.push_str("\n```\n");
         }
     }
+    let tool_host = if target.host_id.is_empty() { host_name } else { &target.host_id };
     out.push_str(&format!(
-        "\n(You can inspect or reply back to that Rex pane with `read_rex` or `message_rex` using host=\"{host_name}\", session=\"{}\", block=\"{}\".)",
+        "\n(You can inspect or reply back to that Rex pane with `read_rex` or `message_rex` using host=\"{tool_host}\", session=\"{}\", block=\"{}\".)",
         target.session_id, target.block_id
     ));
     out

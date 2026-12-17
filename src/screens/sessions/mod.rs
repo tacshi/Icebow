@@ -19,8 +19,8 @@ mod pages;
 use bars::Bars;
 use chrome::{
     WhereListed, agents_quota_sheet, any_rex_shown, away_badge_for, bar_title, beside, corner_foot,
-    effective_sidebar_tab, new_session, new_session_label, open_search, rex_total_blocked_count, side_foot,
-    sidebar_tab_bar, tablet_foot,
+    effective_sidebar_tab, new_session, new_session_label, open_search, rex_filter_control, rex_total_blocked_count,
+    side_foot, sidebar_tab_bar, tablet_foot,
 };
 use feed::open_session_link;
 use files::looked_at;
@@ -497,8 +497,12 @@ fn side_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoEl
         typed,
         move |typed| desk.set_search(Some(typed)),
         move || desk.set_search(None),
-    );
-    view().gap_1p5().mt_1().mb_1p5().child(sidebar_tab_bar(desk, rex_open)).child(search)
+    )
+    .flex_1()
+    .min_w(px(0.0));
+    let filter = rex_filter_control(desk, rex_open, || true);
+    let search_row = view().flex_row().items_center().gap_1().child(search).child(filter);
+    view().gap_1p5().mt_1().mb_1p5().child(sidebar_tab_bar(desk, rex_open)).child(search_row)
 }
 
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {

@@ -27,7 +27,7 @@ use anyhow::{Result, bail};
 use icebow_link::TsnetSupervisor;
 use icebow_proto::{
     ConsultSidecar, DEFAULT_REX_PORT, EmbeddedTailscaleState, JobShell, RexHostConfig, RexHostState, RexHostStatus,
-    Saying, SessionId, TailscalePeer,
+    Saying, SessionId, TailscalePeer, rex_endpoint_is_local, rex_endpoint_matches_machine,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast};
@@ -52,7 +52,7 @@ use self::{
     watches::{BlockWatch, PendingBlockedPush},
 };
 use super::{Pairing, Pushes};
-use crate::host::shared::{Change, Shared};
+use crate::host::shared::{Change, Settings, Shared};
 
 /// Active live `rex.data.terminal.v1` stream for a watched Rex terminal block.
 pub(crate) struct RexLiveStream {
@@ -309,7 +309,7 @@ pub(crate) type RexJobRunner = Arc<
     dyn Fn(RexJobRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send>> + Send + Sync,
 >;
 
-fn build_host_status(entry: &HostEntry, rt: Option<&HostRuntime>) -> RexHostStatus {
+fn build_host_status(entry: &HostEntry, rt: Option<&HostRuntime>, is_local: bool) -> RexHostStatus {
     RexHostStatus {
         id: entry.id.clone(),
         label: entry.label.clone(),
@@ -329,6 +329,7 @@ fn build_host_status(entry: &HostEntry, rt: Option<&HostRuntime>) -> RexHostStat
         icon: entry.icon.clone(),
         discovered_from: entry.discovered_from.clone(),
         server_host_id: rt.and_then(|r| r.server_host_id.clone()).or_else(|| entry.remote_host_id.clone()),
+        is_local,
     }
 }
 
@@ -558,18 +559,60 @@ impl RexBridge {
         out
     }
 
+    fn local_machine_names(&self) -> Vec<String> {
+        let mut names = Vec::with_capacity(4);
+        if let Some(name) = Settings::host_name(&self.shared) {
+            names.push(name);
+        }
+        if let Some(name) = icebow_link::machine_name()
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(&name))
+        {
+            names.push(name);
+        }
+        let ts = self.tsnet.status();
+        if let Some(h) = ts.hostname.filter(|s| !s.trim().is_empty()) {
+            names.push(h);
+        }
+        if let Some(d) = ts.dns_name.filter(|s| !s.trim().is_empty()) {
+            names.push(d);
+        }
+        names
+    }
+
+    fn entry_is_local(&self, entry: &HostEntry, machine_names: &[&str]) -> bool {
+        if entry.endpoints.iter().any(|ep| rex_endpoint_is_local(ep)) || rex_endpoint_is_local(&entry.host) {
+            return true;
+        }
+        if entry.discovered_from.is_some() {
+            return false;
+        }
+        rex_endpoint_matches_machine(&entry.host, machine_names)
+            || entry.endpoints.iter().any(|ep| rex_endpoint_matches_machine(ep, machine_names))
+    }
+
     /// Snapshot of all configured and discovered Rex hosts and their live bridge states (included
     /// in `HostSettings`).
     pub(in crate::host) fn statuses(&self) -> Vec<RexHostStatus> {
         let hosts = self.all_hosts();
+        let owned_names = self.local_machine_names();
+        let name_refs: Vec<&str> = owned_names.iter().map(String::as_str).collect();
         let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
-        hosts.into_iter().map(|entry| build_host_status(&entry, runtimes.get(&entry.id))).collect()
+        hosts
+            .into_iter()
+            .map(|entry| {
+                let is_local = self.entry_is_local(&entry, &name_refs);
+                build_host_status(&entry, runtimes.get(&entry.id), is_local)
+            })
+            .collect()
     }
 
     fn status_and_client_for_entry(&self, entry: &HostEntry) -> (RexHostStatus, Option<RexClient>) {
+        let owned_names = self.local_machine_names();
+        let name_refs: Vec<&str> = owned_names.iter().map(String::as_str).collect();
+        let is_local = self.entry_is_local(entry, &name_refs);
         let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
         let rt = runtimes.get(&entry.id);
-        let status = build_host_status(entry, rt);
+        let status = build_host_status(entry, rt, is_local);
         let client = rt.and_then(|r| r.client.clone());
         (status, client)
     }
@@ -1056,11 +1099,20 @@ impl RexBridge {
         };
         let self_host_id = match welcome_server_host_id {
             Some(id) => Some(id),
-            None => client
-                .call("server.status", json!({}), Duration::from_secs(3))
-                .await
-                .ok()
-                .and_then(|v| v["host_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)),
+            None => {
+                let probed = client
+                    .call("server.status", json!({}), Duration::from_secs(3))
+                    .await
+                    .ok()
+                    .and_then(|v| v["host_id"].as_str().filter(|s| !s.is_empty()).map(str::to_owned));
+                if let Some(ref id) = probed
+                    && let Some(rt) = self.runtimes.lock().unwrap_or_else(|e| e.into_inner()).get_mut(parent_id)
+                    && rt.server_host_id.is_none()
+                {
+                    rt.server_host_id = Some(id.clone());
+                }
+                probed
+            }
         };
 
         let raw_hosts = resp["hosts"].as_array().cloned().unwrap_or_default();
