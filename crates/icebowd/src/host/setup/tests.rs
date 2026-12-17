@@ -175,7 +175,6 @@ fn machine_info_and_note_flow_into_settings_and_prompt() {
         git: false,
         handed: Path::new("/icebow/handed/w1"),
         received: Path::new("/icebow/received/w1"),
-        project: "",
     };
     let prompt = setup.told(&has);
     assert!(prompt.contains("This computer:") && prompt.contains("note: CUDA workstation"), "{prompt}");

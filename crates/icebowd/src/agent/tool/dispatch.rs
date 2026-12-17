@@ -13,15 +13,25 @@ use serde_json::{Value, json};
 use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
     LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
-    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND,
-    WATCH_PR, call_id,
+    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL,
+    RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT,
+    WATCH_BACKGROUND, WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
     },
     plugin_mcp,
 };
+
+pub(super) fn retain_project_sessions(computers: &mut [Described], project: &str) {
+    let needle = project.trim().trim_end_matches(['/', '\\']);
+    for described in computers {
+        described.sessions.retain(|s| {
+            s.projects.iter().any(|name| name.eq_ignore_ascii_case(needle))
+                || s.project_paths.iter().any(|path| path.trim_end_matches(['/', '\\']).eq_ignore_ascii_case(needle))
+        });
+    }
+}
 
 pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(String, Option<Errand>), String> {
     let (name, given) = (params["name"].as_str().unwrap_or_default(), &params["arguments"]);
@@ -67,6 +77,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         LIST => {
             let computer = maybe("computer");
             let capability = maybe("capability");
+            let project = maybe("project");
             let filtered_single = computer.is_some();
             let running_only = given["running_only"].as_bool().unwrap_or(false);
             let answer = icebow_client::ask_once(home, Call::Survey { computer })?;
@@ -82,6 +93,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                         None,
                     ));
                 }
+            }
+            if let Some(proj) = project.as_deref() {
+                retain_project_sessions(&mut computers, proj);
             }
             Ok((listed_with_options(&computers, now_ms(), filtered_single, running_only), None))
         }
