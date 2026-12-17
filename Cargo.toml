@@ -25,6 +25,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dependencies]
+shell-words = "1.1"
 icebow-client = { path = "crates/icebow-client" }
 icebow-link = { path = "crates/icebow-link" }
 icebow-proto = { path = "crates/icebow-proto" }

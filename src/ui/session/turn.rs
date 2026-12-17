@@ -20,8 +20,8 @@ use super::{
     plugin_card::plugin_card,
     prose::{numbered_code_blocks, quotable, runnable},
     step::{
-        DOT_SLOT, StepGlyphKind, classify_step, computer_chip, diff_badges, split_step_changes, step_drawer,
-        step_glyph, step_key, step_row,
+        DOT_SLOT, StepGlyphKind, classify_step, command_summary, computer_chip, diff_badges, split_step_changes,
+        step_drawer, step_glyph, step_key, step_row, step_status,
     },
     subagents::{SubagentRun, extract_subagent_run, subagents_card},
     words,
@@ -503,7 +503,7 @@ where
         let key = move || step_key(work_at, entry_at, detail().as_ref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));
-        step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go).into_element()
+        grouped_step(step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go)).into_element()
     };
     view().gap_1().child(each(keyed, |keyed: &((usize, Look), Line)| keyed.0, line))
 }
@@ -582,12 +582,32 @@ fn summed(stretch: &Work) -> SharedString {
     }
 }
 
+fn grouped_step(row: View) -> View {
+    view().ml(px(DOT_SLOT / 2.0)).border_l(px(1.0)).border_color(|| theme().border).pl_2().child(row)
+}
+
+fn failed_steps(work: &Work) -> u32 {
+    work.entries
+        .iter()
+        .map(|entry| {
+            let (text, detail, count) = match entry {
+                Entry::Step { text, detail, times } => (text, detail, *times),
+                Entry::Moment { text, detail } => (text, detail, 1),
+                _ => return 0,
+            };
+            if step_status(text, detail.as_ref()) == StepStatus::Failed { count } else { 0 }
+        })
+        .sum()
+}
+
 fn head(
     stretch: impl Fn() -> Work + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
     on_fold: impl Fn() + 'static,
 ) -> ButtonElement {
     let says = move || summed(&stretch());
+    let failed = computed(move || failed_steps(&stretch()));
+    let failures = move || SharedString::from(format!("{} failed", failed.get()));
     let folds = move || stretch().steps() > 0;
     let on_fold = Rc::new(on_fold);
     let on_fold_nav = Rc::clone(&on_fold);
@@ -610,7 +630,8 @@ fn head(
         .focus_visible(focus_ring)
         .disabled(move || !folds())
         .accessibility_label(move || {
-            let says = says();
+            let says =
+                if failed.get() > 0 { SharedString::from(format!("{}, {}", says(), failures())) } else { says() };
             Some(match (folds(), open()) {
                 (false, _) => says,
                 (true, true) => SharedString::from(format!("{says}. Hide the steps")),
@@ -631,7 +652,18 @@ fn head(
                     icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0)
                 })),
         )
-        .child(label(says, Type::Step).number_of_lines(1).tabular_nums().text_color(|| theme().muted_foreground))
+        .child(
+            label(says, Type::Step)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .tabular_nums()
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(when(
+            move || failed.get() > 0,
+            move || label(failures, Type::Meta).flex_shrink_0().tabular_nums().text_color(|| theme().destructive),
+        ))
 }
 
 fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: Unfolded) -> View {
@@ -641,14 +673,20 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
         if from == 0 { SharedString::default() } else { lasted((now.get() as u64).saturating_sub(from)).into() }
     };
     let doing = move || stretch().doing().unwrap_or_else(|| "Working\u{2026}".into());
+    let detail = move || stretch().doing_detail().map(|(_, detail)| detail);
+    let summary = computed(move || command_summary(&doing(), detail().as_ref()));
     let base = move || {
+        if let Some((_, label)) = summary.get() {
+            return label;
+        }
         let whole = doing();
         let (head, added, removed) = split_step_changes(&whole);
         if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
     };
-    let live_detail = move || stretch().doing_detail();
-    let detail = move || live_detail().map(|(_, detail)| detail);
     let live_kind = move || {
+        if let Some((kind, _)) = summary.get() {
+            return kind;
+        }
         let work = stretch();
         let text = work.doing().unwrap_or_else(|| "Working\u{2026}".into());
         let det = work.doing_detail().map(|(_, d)| d);
@@ -692,8 +730,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             .py_1()
             .pr_1p5()
             .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
-            .self_start()
-            .max_w(relative(1.0))
+            .w_full()
             .rounded(|| tokens::corner(Corner::Small))
             .transition_all()
             .duration(motion::INSTANT)
@@ -709,13 +746,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
             })
             .child(step_glyph(live_kind, || StepStatus::Running, live_line_h))
             .child(computer_chip(detail))
-            .child(
-                label(base, Type::Step)
-                    .flex_shrink(1.0)
-                    .min_w(px(0.0))
-                    .number_of_lines(1)
-                    .text_color(|| theme().foreground),
-            )
+            .child(label(base, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).text_color(|| theme().foreground))
             .child(diff_badges(doing))
             .child(when(
                 move || stretch().from_ms != 0,
@@ -815,7 +846,7 @@ where
         .gap_1p5()
         .child(head(stretch, open, on_fold))
         .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
-        .child(when(live, move || going(work_at, stretch, unfolded)))
+        .child(when(live, move || grouped_step(going(work_at, stretch, unfolded))))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }
 
@@ -1853,6 +1884,53 @@ mod tests {
             sent_picture_label("Pasted image.png", &PictureLoad::Ready("http://h/a.png".into())),
             "Look at Pasted image.png"
         );
+    }
+
+    #[test]
+    fn collapsed_work_reports_failures_and_expands_to_command_details() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+        #[component]
+        fn FailedWorkBench() -> impl IntoElement {
+            let mut group = work(Stands::Done, 1000, 72000, 0);
+            group.entries.push(Entry::Step {
+                text: "Run sed -n '12,30p' src/settings.rs".into(),
+                times: 1,
+                detail: Some(icebow_proto::StepDetail {
+                    command: Some("sed -n '12,30p' src/settings.rs".into()),
+                    output: Some("missing file".into()),
+                    status: StepStatus::Failed,
+                    exit_code: Some(2),
+                    ..Default::default()
+                }),
+            });
+            group.entries.push(Entry::Note("Checking the settings path.".into()));
+            let blocks = signal(Rc::new(vec![Block::Work(group)]));
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().w(px(360.0)).child(history(
+                    move || blocks.get(),
+                    None,
+                    |_| {},
+                    |_, _| {},
+                    |_| {},
+                    |_| {},
+                    |_| {},
+                ))
+            })
+        }
+        let mut app = Headless::start(EngineConfig::new(Root::of::<FailedWorkBench>())).map_err(|e| e.to_string())?;
+        app.wait_for("text:1 failed")?;
+        app.wait_for("text:/Checking the settings path/")?;
+        assert_eq!(app.screen().count("text:/Read settings/")?, 0);
+        app.press("label:/1 failed.*Show the steps/")?;
+        app.wait_for("text:Read settings.rs · lines 12–30")?;
+        app.press("label:/Read settings.*Show details/")?;
+        app.wait_for("text:/sed -n/")?;
+        app.wait_for("text:/missing file/")?;
+        app.press("label:/1 failed.*Hide the steps/")?;
+        app.wait_for("label:/1 failed.*Show the steps/")?;
+        assert_eq!(app.screen().count("text:/missing file/")?, 0);
+        Ok(())
     }
 
     #[test]
