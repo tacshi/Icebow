@@ -27,7 +27,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(crate) use acp::{Probed, TerminalLogin, is_agent_peer_pid};
 pub(crate) use browser::Browser;
-pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, command_line, own_login, routing};
+pub(crate) use catalog::{Account, AgentPrefs, Agents, Login, QuotaOutcome, command_line, own_login, routing};
 pub use catalog::{KnownAgent, Listing, profiles};
 pub(crate) use desktop::Desktop;
 pub(crate) use dialect::Dialect;
@@ -201,6 +201,9 @@ pub(crate) struct Start {
     pub guardian: bool,
     /// When true, Icebow deterministically enforces read-only mode at the ACP permission layer.
     pub read_only: bool,
+    /// When true, Icebow skips synthetic next-prompt predictions (e.g. for sidecars and
+    /// agent-spawned helper sessions where no human is typing follow-up prompts).
+    pub skip_predictions: bool,
     /// Extra environment variables injected into the agent process (e.g. from an Agent Profile).
     pub env: BTreeMap<String, String>,
     /// Icebow MCP tool names hidden and blocked for this session (e.g. from an Agent Profile).

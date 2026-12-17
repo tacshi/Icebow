@@ -79,11 +79,25 @@ pub(crate) async fn ask(id: &str, server: &[String], prefer_global: bool, cli_ov
 
 /// Merges a passive `Out::Spent { until_ms }` error into any existing quota snapshot so the UI
 /// reflects exhausted quota and its reset countdown immediately, even for agents without live poll.
-pub(crate) fn spent_snapshot(existing: Option<&AgentQuota>, until_ms: u64, now_ms: u64) -> AgentQuota {
+/// Of an agent with several pools only the one `model` draws on is spent, and none is when it is
+/// not known which: the next poll says.
+pub(crate) fn spent_snapshot(
+    existing: Option<&AgentQuota>,
+    model: Option<&str>,
+    until_ms: u64,
+    now_ms: u64,
+) -> AgentQuota {
     let mut quota = existing.cloned().unwrap_or_default();
+    let pool = if quota.has_pools() {
+        let Some(pool) = model.and_then(|model| quota.pool_of(model)).map(str::to_owned) else { return quota };
+        Some(pool)
+    } else {
+        quota.spent = true;
+        None
+    };
     quota.checked_ms = now_ms;
-    quota.spent = true;
-    if let Some(binding) = quota.windows.iter_mut().min_by_key(|window| {
+    let spent = quota.windows.iter_mut().filter(|window| pool.as_ref().is_none_or(|pool| &window.pool == pool));
+    if let Some(binding) = spent.min_by_key(|window| {
         let mins = if window.window_mins == 0 { u64::MAX } else { window.window_mins };
         (window.remaining_pct, mins)
     }) {
@@ -1369,7 +1383,7 @@ mod tests {
 
     #[test]
     fn spent_snapshot_marks_binding_window_zero_or_adds_session_window() {
-        let fresh = spent_snapshot(None, 2_000_000, 1_000_000);
+        let fresh = spent_snapshot(None, None, 2_000_000, 1_000_000);
         assert!(fresh.is_spent());
         assert_eq!(fresh.windows.len(), 1);
         assert_eq!(fresh.windows[0].remaining_pct, 0);
@@ -1396,11 +1410,33 @@ mod tests {
             ],
             ..AgentQuota::default()
         };
-        let merged = spent_snapshot(Some(&existing), 3_000_000, 1_000_000);
+        let merged = spent_snapshot(Some(&existing), None, 3_000_000, 1_000_000);
         assert!(merged.is_spent());
         assert_eq!(merged.windows[0].remaining_pct, 0);
         assert_eq!(merged.windows[0].resets_at_ms, 3_000_000);
         assert_eq!(merged.windows[1].remaining_pct, 60);
+    }
+
+    #[test]
+    fn spent_snapshot_spends_only_the_pool_the_model_draws_on() {
+        let window = |pool: &str, remaining_pct, model: &str| QuotaWindow {
+            id: format!("{pool}-5h"),
+            remaining_pct,
+            pool: pool.into(),
+            models: vec![model.into()],
+            ..Default::default()
+        };
+        let existing = AgentQuota {
+            windows: vec![window("Gemini", 20, "Gemini 4 Neon"), window("Claude/GPT", 60, "Claude Opus 4.6")],
+            ..Default::default()
+        };
+        let left = |model| {
+            let quota = spent_snapshot(Some(&existing), model, 0, 1);
+            (quota.spent, quota.windows[0].remaining_pct, quota.windows[1].remaining_pct)
+        };
+        assert_eq!(left(Some("Claude Opus 4.6 (Thinking)")), (false, 20, 0));
+        assert_eq!(left(Some("Gemini 4 Neon (High)")), (false, 0, 60));
+        assert_eq!(left(None), (false, 20, 60), "an unknown pool is left for the next poll");
     }
 
     #[test]

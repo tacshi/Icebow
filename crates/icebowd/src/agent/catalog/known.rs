@@ -801,7 +801,7 @@ impl Agents {
 
     /// Records that agent `id` just reported exhausted quota (with optional `until_ms` reset time)
     /// so the UI immediately reflects spent status even before the next poll.
-    pub(crate) fn mark_spent(&self, id: &str, until_ms: u64) -> bool {
+    pub(crate) fn mark_spent(&self, id: &str, model: Option<&str>, until_ms: u64) -> bool {
         if !self.knows(id) {
             return false;
         }
@@ -809,9 +809,59 @@ impl Agents {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as u64);
         let mut now = self.now();
-        let updated = quota::spent_snapshot(now.quotas.get(id), until_ms, now_ms);
+        let updated = quota::spent_snapshot(now.quotas.get(id), model, until_ms, now_ms);
         now.quotas.insert(id.to_owned(), updated);
         true
+    }
+
+    /// Returns the latest cached quota snapshot for agent `id`, if one is known.
+    pub(crate) fn cached_quota(&self, id: &str) -> Option<AgentQuota> {
+        self.now().quotas.get(id).cloned()
+    }
+
+    /// Performs a live, non-LLM quota check for agent `id` when live quota polling is supported,
+    /// updating cached account/quota state and returning `(outcome, state_changed)`.
+    /// Returns `None` when `id` is unknown, not installed/resolved, or does not support live quota.
+    pub(crate) async fn check_quota(&self, id: &str) -> Option<(quota::QuotaOutcome, bool)> {
+        if !quota::supports(id) {
+            return None;
+        }
+        let (agent, installed, prefs) = {
+            let now = self.now();
+            let agent = self.known.iter().find(|agent| agent.id == id)?.clone();
+            (agent, now.installed.get(id).cloned(), now.prefs.clone())
+        };
+        let resolved = resolve_agent_live(&agent, installed.as_ref(), &prefs).resolved?;
+        let prefer_global = effective_prefer_global_cli(id, &resolved);
+        let outcome = quota::ask(id, &resolved.command, prefer_global, resolved.cli_override.as_deref()).await;
+        let checked_at = Instant::now();
+        let mut now = self.now();
+        now.quota_checked.insert(id.to_owned(), checked_at);
+        let changed = match &outcome {
+            quota::QuotaOutcome::Available(snapshot) => {
+                let mut dirty = false;
+                if now.accounts.get(id).is_none_or(|acc| acc.signed_in != Some(true)) {
+                    now.accounts.insert(id.to_owned(), Account { signed_in: Some(true), who: String::new() });
+                    dirty = true;
+                }
+                dirty |= now.quota_unsupported.remove(id);
+                dirty |= now.quotas.insert(id.to_owned(), snapshot.clone()).as_ref() != Some(snapshot);
+                dirty
+            }
+            quota::QuotaOutcome::SignedOut => {
+                let prev_signed_out = now.accounts.get(id).is_some_and(|acc| acc.signed_in == Some(false));
+                now.accounts.insert(id.to_owned(), Account { signed_in: Some(false), who: String::new() });
+                let mut dirty = !prev_signed_out;
+                dirty |= now.quota_unsupported.remove(id);
+                dirty |= now.quotas.remove(id).is_some();
+                dirty
+            }
+            quota::QuotaOutcome::Unsupported => {
+                now.quota_unsupported.insert(id.to_owned()) | now.quotas.remove(id).is_some()
+            }
+            quota::QuotaOutcome::Unavailable => false,
+        };
+        Some((outcome, changed))
     }
 
     pub(crate) fn updating(&self) -> bool {

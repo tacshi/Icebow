@@ -22,6 +22,20 @@ pub(in crate::agent) fn commands(said: &Value) -> Vec<AgentCommand> {
     said["availableCommands"].as_array().map(|all| all.iter().filter_map(command).collect()).unwrap_or_default()
 }
 
+pub(in crate::agent) fn is_mode_option(options: &[AgentOption], id: &str) -> bool {
+    options.iter().find(|option| option.id == id).map_or_else(
+        || id.eq_ignore_ascii_case("mode"),
+        |option| option.id == "mode" || option.category.eq_ignore_ascii_case("mode"),
+    )
+}
+
+pub(in crate::agent) fn is_model_option(options: &[AgentOption], id: &str) -> bool {
+    options.iter().find(|option| option.id == id).map_or_else(
+        || id.eq_ignore_ascii_case("model"),
+        |option| option.id == "model" || option.category.eq_ignore_ascii_case("model"),
+    )
+}
+
 pub(in crate::agent) fn options(said: &Value) -> Vec<AgentOption> {
     let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
     let choice = |offered: &Value| {

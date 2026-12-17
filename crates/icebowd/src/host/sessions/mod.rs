@@ -238,6 +238,8 @@ pub(super) struct Sessions {
     /// Agents already tried in the current automatic failover chain for each session, so failover
     /// never loops back to an agent that just failed. Cleared when a turn completes normally.
     failover_tried: Mutex<HashMap<SessionId, HashSet<String>>>,
+    /// Sessions that quota left does not show can work (`waiting::resume_from_quota`).
+    quota_doubted: Mutex<HashSet<SessionId>>,
     /// Per-session `preview_act(eval)` approvals already granted through ACP `request_permission`.
     approved_preview_evals: Mutex<HashMap<SessionId, usize>>,
     /// Host-managed background watches (GitHub Actions runs or workspace commands) per session.
@@ -279,6 +281,7 @@ impl Sessions {
             worktrees: Mutex::new(()),
             waiting: Mutex::new(HashSet::new()),
             failover_tried: Mutex::new(HashMap::new()),
+            quota_doubted: Mutex::new(HashSet::new()),
             approved_preview_evals: Mutex::new(HashMap::new()),
             watches: watches::SessionWatches::default(),
         });
@@ -1087,7 +1090,9 @@ impl Sessions {
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
-        let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
+        let summary = self.store().summary(session)?;
+        let role_meta = summary.as_ref().and_then(|summary| summary.role.clone());
+        let from_agent = summary.as_ref().is_some_and(|summary| summary.from.is_some());
         let project_brief = if role_meta.is_none() {
             self.store().project_intelligence(session).unwrap_or_default()
         } else {
@@ -1113,12 +1118,14 @@ impl Sessions {
         let mut env = self.setup.agent_env_for(session);
         let profile = self.setup.profile_for(session);
         let mut disabled_tools = Vec::new();
+        let (mut compact_pct, mut compact_window) = (None, None);
         if let Some(p) = profile {
             env.extend(p.env);
-            if let Some((_, command)) = &taking {
-                agent::Dialect::apply_compaction_env(command, p.auto_compact_pct, p.auto_compact_window, &mut env);
-            }
+            (compact_pct, compact_window) = (p.auto_compact_pct, p.auto_compact_window);
             disabled_tools = p.disabled_tools;
+        }
+        if let Some((_, command)) = &taking {
+            agent::Dialect::apply_compaction_env(command, compact_pct, compact_window, &mut env);
         }
         if let Some(sidecar) = &role_meta {
             let (sidecar_extra, sidecar_disabled) = self.sidecar_system_prompt(sidecar);
@@ -1150,6 +1157,7 @@ impl Sessions {
             before,
             guardian: self.setup.guardian(),
             read_only,
+            skip_predictions: read_only || role_meta.is_some() || from_agent,
             env,
             disabled_tools,
             classifier: self.plugin_classifier(),
@@ -1710,9 +1718,10 @@ impl Sessions {
                     crate::host_log!("finished message for {} was not kept: {why:#}", session.0);
                 }
                 if let Some(name) = self.speaking(session) {
-                    self.go_on_with(&name);
+                    self.go_on_with_after(&name, session);
                 }
                 self.clear_failover_tried(session);
+                self.trust_quota(session);
                 let choice = self.setup.choice_for(session);
                 self.setup.refresh_agent_quota(&choice);
                 self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {

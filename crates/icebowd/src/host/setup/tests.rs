@@ -382,3 +382,40 @@ fn rex_line_lists_enabled_hosts_with_their_state() {
     assert!(line.contains("include_reply_hint: true"), "{line}");
     assert!(line.contains("wake this session automatically"), "{line}");
 }
+
+#[test]
+fn a_profile_with_its_own_environment_or_command_has_no_part_in_its_agents_quota() {
+    let home = std::env::temp_dir().join(format!("icebow-setup-profile-quota-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let profiles = serde_json::json!({ "profiles": {
+        "focused": { "extends": "agy", "auto_compact_window": 200_000 },
+        "other-account": { "extends": "agy", "env": { "GEMINI_API_KEY": "key" } },
+        "other-folder": { "extends": "agy", "args": ["--app-data-dir", "elsewhere"] }
+    }});
+    std::fs::write(home.join("profiles.json"), profiles.to_string()).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let program = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let known = agent::KnownAgent {
+        id: "agy".into(),
+        name: "Antigravity".into(),
+        command: vec![program, "acp".into()],
+        found: true,
+        listed: None,
+    };
+    let setup = Setup::new(
+        shared.clone(),
+        ForgeConnections::open(&home).unwrap(),
+        HostConnections::open(&home).unwrap(),
+        Pairing::new(shared),
+        None,
+        Agents::open(&home, vec![known]),
+        Arc::new(Terminals::default()),
+    );
+    assert_eq!(setup.known_id("agy").as_deref(), Some("agy"));
+    assert_eq!(setup.known_id("focused").as_deref(), Some("agy"));
+    assert_eq!(setup.known_id("other-account"), None);
+    assert_eq!(setup.known_id("other-folder"), None);
+    drop(setup);
+    let _ = std::fs::remove_dir_all(&home);
+}

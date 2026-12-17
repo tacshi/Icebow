@@ -87,8 +87,9 @@ const PIECES: [Piece; 10] = [
     theirs(
         "parallel",
         "Working in parallel",
-        "Run independent subtasks concurrently with subagents when available, giving each disjoint files or an \
-         isolated workspace.",
+        "Use subagents only for large, genuinely independent subtasks\u{2014}giving each disjoint files or an \
+         isolated workspace and preferring a lighter model for read-only exploration\u{2014}and handle routine or \
+         tightly coupled work directly in this session.",
         Goes::Every,
     ),
     theirs(
