@@ -6,9 +6,9 @@ use anyhow::{Result, bail};
 use icebow_proto::{Claim, Event, SessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Store, changed, now_ms, row};
+use super::{Store, changed, now_ms};
 
-const HOLDING: &str = "SELECT claims.session_id, sessions.title, claims.what, claims.why, claims.since_ms
+const HOLDING: &str = "SELECT COALESCE(sessions.public_id, 'w' || claims.session_id), sessions.title, claims.what, claims.why, claims.since_ms
     FROM claims JOIN sessions ON sessions.id = claims.session_id";
 
 /// A claim and the session holding it.
@@ -32,7 +32,7 @@ pub(crate) enum Claimed {
 
 impl Store {
     pub(crate) fn claim(&mut self, session: &SessionId, what: &str, why: &str) -> Result<Claimed> {
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let outcome = acquire_claim_in_tx(&tx, id, session, what, why)?;
         if matches!(outcome, Claimed::Taken(_)) {
@@ -42,7 +42,7 @@ impl Store {
     }
 
     pub(crate) fn release(&mut self, session: &SessionId, what: Option<&str>) -> Result<(Vec<String>, Option<Event>)> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok((Vec::new(), None)) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let gone = delete_session_claims(&tx, id, what)?;
         if gone.is_empty() {
@@ -66,7 +66,7 @@ fn claim_name(what: &str) -> String {
 
 fn holding(row: &rusqlite::Row<'_>) -> rusqlite::Result<Holding> {
     Ok(Holding {
-        session: SessionId(format!("w{}", row.get::<_, i64>(0)?)),
+        session: SessionId(row.get(0)?),
         title: row.get(1)?,
         claim: Claim { what: row.get(2)?, why: row.get(3)?, since_ms: row.get::<_, i64>(4)? as u64 },
     })

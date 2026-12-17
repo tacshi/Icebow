@@ -13,12 +13,7 @@ const SHOWN: &str = "shown";
 const LAST_WORDS: usize = 6000;
 
 pub(crate) fn valid_session(session: &SessionId) -> bool {
-    session
-        .0
-        .strip_prefix('w')
-        .and_then(|rest| (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())).then_some(rest))
-        .and_then(|rest| rest.parse::<i64>().ok())
-        .is_some_and(|n| n > 0)
+    session.is_valid()
 }
 
 fn put_lock() -> &'static Mutex<()> {
@@ -615,9 +610,12 @@ mod tests {
         assert!(taken(&home, &[named(&folder(&home))], false).is_err());
         assert!(valid_session(&SessionId("w1".into())));
         assert!(valid_session(&SessionId("w42".into())));
+        assert!(valid_session(&SessionId("w-4k9m2x".into())));
         assert!(!valid_session(&SessionId("..".into())));
         assert!(!valid_session(&SessionId("/etc".into())));
         assert!(!valid_session(&SessionId("w0".into())));
+        assert!(!valid_session(&SessionId("w-4k9m2".into())));
+        assert!(!valid_session(&SessionId("w-4k9m2i".into())));
         assert!(!valid_session(&SessionId("w1/../w2".into())));
         let missing = taken(&home, &[named(&desk.join("gone.png"))], true).unwrap_err();
         assert!(missing.to_string().ends_with("gone.png is not there to attach."), "{missing}");

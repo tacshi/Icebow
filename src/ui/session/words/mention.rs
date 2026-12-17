@@ -111,7 +111,7 @@ impl Chips<'_> {
 
     /// The name of a session `node` as a chip, and the words after its id (` on The studio PC`).
     fn named(&mut self, node: CustomNode, read: &mut Vec<Inline>) {
-        let id = node.attributes.get(ID).map(|digits| format!("w{digits}")).unwrap_or_default();
+        let id = node.attributes.get(ID).cloned().unwrap_or_default();
         let on = node.attributes.get(ON).filter(|on| !on.is_empty()).cloned();
         let joined = [BEFORE, AFTER].iter().any(|side| node.attributes.get(*side).is_some_and(|by| !by.is_empty()));
         if id.is_empty() || joined || !(self.known)(&id, on.as_deref()) {

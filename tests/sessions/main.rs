@@ -177,6 +177,42 @@ impl Bench {
         config.environment.os = os;
         Headless::start(config).unwrap()
     }
+
+    /// Waits for at least `n` sessions (`1`-indexed) to exist on this host and returns the `n`-th
+    /// session's ID in creation order.
+    fn session_id(&self, n: usize) -> icebow_proto::SessionId {
+        let deadline = std::time::Instant::now() + WAIT;
+        let host = icebow_client::Host::Here(self.home.clone());
+        loop {
+            if let Ok(mut list) = icebow_client::list_sessions(&host, true)
+                && list.len() >= n
+            {
+                list.sort_by_key(|s| (s.created_ms, s.id.0.clone()));
+                return list[n - 1].id.clone();
+            }
+            assert!(std::time::Instant::now() < deadline, "session #{n} never appeared in {}", self.home.display());
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Waits for a session whose title matches `title` and returns its ID.
+    fn session_id_by_title(&self, title: &str) -> icebow_proto::SessionId {
+        let deadline = std::time::Instant::now() + WAIT;
+        let host = icebow_client::Host::Here(self.home.clone());
+        loop {
+            if let Ok(list) = icebow_client::list_sessions(&host, true)
+                && let Some(found) = list.into_iter().find(|s| s.title == title)
+            {
+                return found.id;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "session titled {title:?} never appeared in {}",
+                self.home.display()
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
 }
 
 fn git(folder: &std::path::Path, args: &[&str]) -> String {
@@ -1853,12 +1889,14 @@ fn starting_a_new_session_on_a_phone_keeps_one_page_when_the_host_assigns_its_id
         initial_feed,
         "receiving Update::Sessions and finishing the turn must keep the same session page"
     );
+    let s1 = bench.session_id(1);
+    let s1_row = format!("id:session-{}", s1.0);
     phone.back()?;
-    phone.wait_for("id:session-w1")?;
-    phone.press("id:session-w1")?;
+    phone.wait_for(&s1_row)?;
+    phone.press(&s1_row)?;
     phone.wait_for(FOLDED)?;
     phone.back()?;
-    phone.wait_for("id:session-w1")?;
+    phone.wait_for(&s1_row)?;
     say(&mut phone, "A second session")?;
     phone.wait_for("id:feed")?;
     let second_feed = phone.screen().id("id:feed")?;
@@ -1877,24 +1915,27 @@ fn starting_a_new_session_on_a_phone_keeps_one_page_when_the_host_assigns_its_id
 fn visible_done_sessions_sync_before_opening_so_clicking_never_flashes_an_empty_response() -> Result<(), String> {
     let bench = Bench::new("visible-sync");
     let host = bench.host(5);
+    let s1;
     {
         let mut creator = bench.on(nsh_core::platform::Os::MacOs, PANES);
         creator.wait_for("Nothing here yet")?;
         say(&mut creator, "List the products")?;
         creator.wait_for(FOLDED)?;
+        s1 = bench.session_id(1);
     }
+    let s1_row = format!("id:session-{}", s1.0);
 
-    // Reopen a brand new app window where w1 is listed in Done, never opened yet.
+    // Reopen a brand new app window where the session is listed in Done, never opened yet.
     let mut app = bench.on(nsh_core::platform::Os::MacOs, PANES);
-    app.wait_for("id:session-w1")?;
-    // Allow proactive visible-session sync to finish while w1 is still unopened.
+    app.wait_for(&s1_row)?;
+    // Allow proactive visible-session sync to finish while the session is still unopened.
     std::thread::sleep(Duration::from_millis(250));
     app.settle();
 
-    // Stop the host BEFORE clicking w1: if w1 was not already synced while visible in the inbox,
-    // clicking it could never retrieve its answer.
+    // Stop the host BEFORE clicking the row: if it was not already synced while visible in the
+    // inbox, clicking it could never retrieve its answer.
     drop(host);
-    app.press("id:session-w1")?;
+    app.press(&s1_row)?;
     app.wait_for(FOLDED)?;
     assert!(
         app.screen().count("text:/^Opening/")? == 0,

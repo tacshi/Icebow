@@ -125,7 +125,7 @@ pub(super) fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "session": { "type": "string", "description": "Session id from list_computers." },
+                    "session": { "type": "string", "description": "Session id from list_computers (e.g. \"w-4k9m2x\"). Omit `computer` to auto-route unique session ids across paired computers." },
                     "message": { "type": "string", "description": "Message text." },
                     "computer": computer,
                     "seconds": seconds

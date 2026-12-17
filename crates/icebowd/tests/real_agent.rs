@@ -321,6 +321,7 @@ fn a_real_agent_is_told_where_to_hand_the_person_a_file() {
                  Reply with that folder's whole path only.";
     device.send(asked, std::slice::from_ref(&project.id), None, None);
     let mut said = String::new();
+    let session_id;
     loop {
         match updates.recv_timeout(PATIENCE).expect("the agent went quiet") {
             Update::Message { text, .. } => said = text,
@@ -329,13 +330,14 @@ fn a_real_agent_is_told_where_to_hand_the_person_a_file() {
                     .first()
                     .is_some_and(|session| matches!(session.state, SessionState::Done | SessionState::Stopped)) =>
             {
+                session_id = sessions.first().map(|session| session.id.0.clone());
                 break;
             }
             _ => {}
         }
     }
     println!("  said: {said}");
-    let outbox = home.join("handed").join("w1");
+    let outbox = home.join("handed").join(session_id.expect("session id"));
     let outbox = outbox.to_string_lossy();
     let named = |path: &str| said.contains(path) || said.contains(path.trim_start_matches("/private"));
     assert!(named(&outbox), "it did not name {outbox}: {said}");

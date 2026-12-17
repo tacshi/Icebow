@@ -110,40 +110,32 @@ fn on_a_phone_swiping_rows_settles_mutes_archives_and_swiping_a_message_quotes_i
     phone.wait_for("text:/\u{201c}.*Looked\\./")?;
 
     // Return to the sessions list on the phone stack.
+    let s1 = bench.session_id(1);
+    let row = format!("id:session-{}", s1.0);
+    let swipe_mute = format!("id:session-{}-swipe-mute", s1.0);
+    let swipe_archive = format!("id:session-{}-swipe-archive", s1.0);
     phone.back()?;
-    phone.wait_for("id:session-w1")?;
+    phone.wait_for(&row)?;
 
     // 2. Swipe left on the session row reveals Mute and Archive; tapping Mute toggles mute.
-    phone.drag(
-        "id:session-w1",
-        nsh_engine::Point::new(Points(-140.0), Points(0.0)),
-        nsh_testing::DragOptions::default(),
-    )?;
-    phone.wait_for("id:session-w1-swipe-mute")?;
-    phone.wait_for("id:session-w1-swipe-archive")?;
-    phone.press("id:session-w1-swipe-mute")?;
+    phone.drag(&row, nsh_engine::Point::new(Points(-140.0), Points(0.0)), nsh_testing::DragOptions::default())?;
+    phone.wait_for(&swipe_mute)?;
+    phone.wait_for(&swipe_archive)?;
+    phone.press(&swipe_mute)?;
     phone.wait_for("label:/muted/")?;
-    phone.wait_for_gone("id:session-w1-swipe-mute", GONE)?;
+    phone.wait_for_gone(&swipe_mute, GONE)?;
 
     // 3. Swipe right on the Done session row settles it directly.
-    phone.drag(
-        "id:session-w1",
-        nsh_engine::Point::new(Points(140.0), Points(0.0)),
-        nsh_testing::DragOptions::default(),
-    )?;
+    phone.drag(&row, nsh_engine::Point::new(Points(140.0), Points(0.0)), nsh_testing::DragOptions::default())?;
     phone.wait_for("label:Settled: 1, folded")?;
 
     // 4. Unfold Settled, swipe left, and Archive it.
     phone.press("label:Settled: 1, folded")?;
-    phone.wait_for("id:session-w1")?;
-    phone.drag(
-        "id:session-w1",
-        nsh_engine::Point::new(Points(-140.0), Points(0.0)),
-        nsh_testing::DragOptions::default(),
-    )?;
-    phone.wait_for("id:session-w1-swipe-archive")?;
-    phone.press("id:session-w1-swipe-archive")?;
-    phone.wait_for_gone("id:session-w1", GONE)?;
+    phone.wait_for(&row)?;
+    phone.drag(&row, nsh_engine::Point::new(Points(-140.0), Points(0.0)), nsh_testing::DragOptions::default())?;
+    phone.wait_for(&swipe_archive)?;
+    phone.press(&swipe_archive)?;
+    phone.wait_for_gone(&row, GONE)?;
     Ok(())
 }
 
@@ -175,7 +167,9 @@ fn a_pinned_session_sits_above_working_and_does_not_fade_when_settled() -> Resul
     let working_y =
         app.screen().layout("id:inbox >> text:/^Working$/")?.ok_or("Working header missing")?.bounds.origin.y.0;
     assert!(pinned_y < working_y, "Pinned header (y={pinned_y}) must sit above Working header (y={working_y})");
-    let a11y = app.screen().accessibility(Some("id:session-w1"))?.ok_or("session-w1 missing")?;
+    let s1 = bench.session_id_by_title("Tidy the notes");
+    let s1_row = format!("id:session-{}", s1.0);
+    let a11y = app.screen().accessibility(Some(&s1_row))?.ok_or("pinned session row missing")?;
     assert!(
         a11y.label.as_deref().is_some_and(|label| label.contains("pinned")),
         "pinned row accessibility label should mention pinned, got {:?}",

@@ -284,9 +284,9 @@ fn an_agent_messages_a_session_that_is_there_and_hears_its_answer() {
     assert!(own.send(&message, &[], None, None));
     let second = until(&updates, |update| match update {
         Update::Sessions(sessions) => {
-            let newest = sessions.iter().max_by_key(|session| session.id.0[1..].parse::<u32>().unwrap()).unwrap();
+            let newest = sessions.iter().find(|session| session.id != first.id && session.id != asking)?;
             assert_ne!(newest.state, SessionState::Waiting, "the person was asked again");
-            (newest.id != asking && newest.state == SessionState::Done).then(|| newest.clone())
+            (newest.state == SessionState::Done).then(|| newest.clone())
         }
         _ => None,
     });
@@ -768,20 +768,28 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
                 .success()
         );
     }
-    let checkout = home.join("worktrees/w1/workspace");
     assert!(own.add_project(folder.to_str().unwrap()));
     let project = icebow_proto::ProjectId("p1".into());
+    assert!(own.does(Call::Send(Saying {
+        projects: vec![project.clone()],
+        text: "prepare worktree".into(),
+        ..Default::default()
+    })));
+    let parent = sessions_when(&updates, first_is(SessionState::Done)).remove(0).id;
+    assert!(parent.is_generated());
+    let checkout = home.join("worktrees").join(&parent.0).join("workspace");
     let shared_worker = serde_json::json!({"request":"Look around","folders":[checkout],"agent":"Wren"});
     let isolated_worker = serde_json::json!({"request":"Tidy up","worktree":"new","agent":"Quill"});
     let launch = || {
         Call::Send(Saying {
-            projects: vec![project.clone()],
+            session: Some(parent.clone()),
             text: format!("use icebow.start_session {shared_worker}\nuse icebow.start_session {isolated_worker}"),
             ..Default::default()
         })
     };
     assert!(own.does(launch()));
-    let (parent, first) = asked(&updates);
+    let (waiting_parent, first) = asked(&updates);
+    assert_eq!(waiting_parent, parent);
     assert!(own.choose(&parent, &first.id, "ask"));
     let next = sessions_when(&updates, |sessions| {
         sessions.iter().any(|s| s.id == parent && s.request.as_ref().is_some_and(|r| r.id != first.id))
@@ -1103,4 +1111,71 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
     assert!(own.choose(&caller, &req2.id, "no"));
     let guarded_res = ask(Call::AwaitErrand { errand: guarded_id, wait: 5 });
     assert_eq!(guarded_res["errand"]["state"], "refused", "{guarded_res}");
+}
+
+#[test]
+fn message_session_auto_routes_unique_remote_session_without_computer() {
+    let mac_home = home("errand-autoroute-mac");
+    let pc_home = home("errand-autoroute-pc");
+    let known = |id: &str, name: &str| KnownAgent {
+        id: id.into(),
+        name: name.into(),
+        command: scripted_agent(),
+        found: true,
+        listed: None,
+    };
+    let start_linked = |dir: &Path| {
+        icebowd::start(Config {
+            home: dir.to_path_buf(),
+            pace: Duration::ZERO,
+            agent: None,
+            agents: vec![known("quill-acp", "Quill")],
+            editors: Vec::new(),
+            tool: Some(Program::At(env!("CARGO_BIN_EXE_icebowd").into())),
+            link: true,
+            relays: Some(icebow_link::Relays::Off),
+        })
+        .unwrap()
+    };
+    let _mac = start_linked(&mac_home);
+    let _pc = start_linked(&pc_home);
+
+    let (mac, mac_updates) = device(&mac_home);
+    connected(&mac_updates);
+    assert!(mac.does(Call::Set { key: "name".into(), value: "RockyMac".into() }));
+    until(&mac_updates, |u| matches!(u, Update::Settings(s) if s.name == "RockyMac").then_some(()));
+
+    let (pc, pc_updates) = device(&pc_home);
+    connected(&pc_updates);
+    assert!(pc.does(Call::Set { key: "name".into(), value: "ROCKYPC".into() }));
+    until(&pc_updates, |u| matches!(u, Update::Settings(s) if s.name == "ROCKYPC").then_some(()));
+
+    // Pair RockyMac -> ROCKYPC so RockyMac can survey ROCKYPC's sessions.
+    assert!(pc.does(Call::Invite {}));
+    let ticket = until(&pc_updates, |u| match u {
+        Update::Invited(inv) => Some(inv.long.to_text()),
+        _ => None,
+    });
+    let joined = icebow_client::join(&mac_home, &ticket, "RockyMac", true).expect("Mac joins PC");
+    assert!(!joined.pending);
+
+    // Start a session on ROCKYPC; verify it has a generated `w-<6ch>` ID.
+    assert!(pc.send("Build on PC", &[], None, None));
+    let remote = sessions_when(&pc_updates, first_is(SessionState::Done)).remove(0);
+    assert!(remote.id.is_generated(), "expected generated session id, got {}", remote.id.0);
+
+    // From RockyMac, message that remote session WITHOUT passing `computer`: Icebow locates ROCKYPC.
+    let given = serde_json::json!({ "session": remote.id.0, "message": "How did the PC build go?" });
+    assert!(mac.send(&format!("use icebow.message_session {given}"), &[], None, None));
+    let (asking, request) = asked(&mac_updates);
+    assert_eq!(request.title, "Pass this to \u{201c}Build on PC\u{201d} on ROCKYPC?");
+    assert!(mac.choose(&asking, &request.id, "ask"));
+
+    sessions_when(&mac_updates, |sessions| sessions.iter().any(|s| s.id == asking && s.state == SessionState::Done));
+    let pc_after = sessions_when(&pc_updates, |sessions| {
+        sessions.iter().any(|s| s.id == remote.id && s.turns == 2 && s.state == SessionState::Done)
+    });
+    assert_eq!(find(&pc_after, &remote.id).turns, 2);
+    let mac_reply = last_message(&mac_home, &asking);
+    assert!(mac_reply.starts_with("**Asked.** It is done, on ROCKYPC."), "{mac_reply}");
 }

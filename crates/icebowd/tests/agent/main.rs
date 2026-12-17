@@ -264,6 +264,7 @@ fn a_picture_the_answer_shows_from_a_file_is_kept_so_that_any_device_loads_it_an
     let file = Path::new(&storefront.path).join("shot.png");
     let expected = std::fs::read(&file).unwrap();
     std::fs::remove_file(&file).unwrap();
+    let origin = session.clone();
     let mut source = session;
     for fork in [false, true] {
         if fork {
@@ -281,7 +282,7 @@ fn a_picture_the_answer_shows_from_a_file_is_kept_so_that_any_device_loads_it_an
             None
         });
         let shown = shown.unwrap_or_else(|| panic!("the answer shows a kept picture: {answer}"));
-        assert_eq!(shown.at, if fork { "shown-w1" } else { "shown" }, "{answer}");
+        assert_eq!(shown.at, if fork { format!("shown-{}", origin.0) } else { "shown".to_owned() }, "{answer}");
         let reply = icebow_client::ask_once(&home, Call::Attached { session: source.clone() }).unwrap();
         let from = reply["from"].as_str().unwrap();
         let path = icebow_client::save(from, &icebow_client::asked_by(&shown), &home.join("downloads")).unwrap();

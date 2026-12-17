@@ -7,13 +7,13 @@ use anyhow::Result;
 use icebow_proto::{Ci, CiState, Event, SessionId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use super::{Failed, Store, changed, ci_from, now_ms, row};
+use super::{Failed, Store, changed, ci_from, now_ms};
 
 impl Store {
     /// Keeps what follows a push: an offer only while no turn runs (one made meanwhile was passed
     /// over, as if the person said no), the checks it followed at any time.
     pub(crate) fn keep_ci(&mut self, session: &SessionId, ci: &Ci, folder: &Path) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let offer = matches!(ci.state, CiState::Offered | CiState::PrOffered);
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !write_ci_offer_or_run(&tx, id, ci, folder, offer)? {
@@ -27,11 +27,13 @@ impl Store {
     /// What follows a push and is not followed yet, with its folder: an offer waiting for the
     /// person, or the pull request its agent was asked to open.
     pub(crate) fn ci_pending(&self, session: &SessionId) -> Result<Option<(Ci, PathBuf)>> {
-        read_ci_pending(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        read_ci_pending(&self.db, id)
     }
 
     pub(crate) fn ci(&self, session: &SessionId) -> Result<Option<Ci>> {
-        read_session_ci(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        read_session_ci(&self.db, id)
     }
 
     pub(crate) fn ci_heard(
@@ -41,7 +43,7 @@ impl Store {
         ci: Option<&Ci>,
         failed: Option<Failed<'_>>,
     ) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !apply_ci_heard(&tx, id, commit, ci, failed)? {
             return Ok(None);
@@ -54,7 +56,7 @@ impl Store {
     /// Clears stale CI state (from an earlier commit or a `PrOpening` placeholder) before
     /// quietly watching a new commit on a pull request.
     pub(crate) fn clear_stale_ci(&mut self, session: &SessionId, commit: &str) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !clear_stale_ci_in_tx(&tx, id, commit)? {
             return Ok(None);
@@ -73,7 +75,7 @@ impl Store {
         folder: &Path,
         failed: Option<Failed<'_>>,
     ) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !apply_ci_appeared(&tx, id, ci, folder, failed)? {
             return Ok(None);
@@ -91,7 +93,7 @@ impl Store {
     }
 
     pub(crate) fn ci_to_tell(&mut self, session: &SessionId) -> Result<Option<Ci>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let failed = take_untold_failed_ci(&tx, id)?;
         tx.commit()?;
@@ -212,17 +214,15 @@ fn take_untold_failed_ci(tx: &Transaction<'_>, id: i64) -> Result<Option<Ci>> {
 }
 
 fn query_watching_ci(db: &Connection) -> Result<Vec<(SessionId, Ci, PathBuf)>> {
-    let mut of = db.prepare("SELECT id, ci, ci_folder FROM sessions WHERE ci IS NOT NULL AND ci_folder IS NOT NULL")?;
+    let mut of = db.prepare(
+        "SELECT COALESCE(public_id, 'w' || id), ci, ci_folder FROM sessions WHERE ci IS NOT NULL AND ci_folder IS NOT NULL",
+    )?;
     let watched = of.query_map([], parse_watching_ci_row)?;
     Ok(watched.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().filter_map(keep_running_ci).collect())
 }
 
 fn parse_watching_ci_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(SessionId, Option<Ci>, PathBuf)> {
-    Ok((
-        SessionId(format!("w{}", row.get::<_, i64>(0)?)),
-        ci_from(row.get(1)?),
-        PathBuf::from(row.get::<_, String>(2)?),
-    ))
+    Ok((SessionId(row.get(0)?), ci_from(row.get(1)?), PathBuf::from(row.get::<_, String>(2)?)))
 }
 
 fn keep_running_ci((session, ci, folder): (SessionId, Option<Ci>, PathBuf)) -> Option<(SessionId, Ci, PathBuf)> {

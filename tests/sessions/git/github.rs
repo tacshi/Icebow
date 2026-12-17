@@ -173,12 +173,9 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
     app.wait_for("label:Where: tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
-    let watch = icebow_proto::Call::GitHubWatchPr {
-        session: icebow_proto::SessionId("w1".into()),
-        number: Some(12),
-        auto_wake: Some(false),
-        watch: true,
-    };
+    let s1 = bench.session_id(1);
+    let watch =
+        icebow_proto::Call::GitHubWatchPr { session: s1, number: Some(12), auto_wake: Some(false), watch: true };
     // Asked as the agent would, once the session is there with its folder.
     let watched = (0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
@@ -279,8 +276,9 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
     app.press("label:Work in tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
+    let s1 = bench.session_id(1);
     let link = icebow_proto::Call::GitHubLink {
-        session: icebow_proto::SessionId("w1".into()),
+        session: s1,
         link: icebow_proto::GitHubLink {
             kind: icebow_proto::GitHubKind::PullRequest,
             number: 12,
@@ -326,9 +324,10 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
     app.press("label:Work in tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
+    let s1 = bench.session_id(1);
 
     let link_pr = |number: u64, title: &str| icebow_proto::Call::GitHubLink {
-        session: icebow_proto::SessionId("w1".into()),
+        session: s1.clone(),
         link: icebow_proto::GitHubLink {
             kind: icebow_proto::GitHubKind::PullRequest,
             number,

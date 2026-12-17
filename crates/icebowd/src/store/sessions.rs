@@ -8,9 +8,9 @@ use icebow_proto::{
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use super::{
-    Brought, Grown, Interrupted, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, as_it_stands,
-    bump, changed, held_in, now_ms, push_agent, put, put_said, row, seq, state_name, state_named, summary, summed,
-    write_held,
+    Brought, Grown, Interrupted, Kept, Landing, Left, RawMadePlace, SUMMARY, Store, Then, Timed, add, alloc_public_id,
+    as_it_stands, bump, changed, held_in, lookup_row, now_ms, push_agent, put, put_said, row_in, seq, state_name,
+    state_named, summary, summed, write_held,
 };
 use crate::{attached, files::Worktree};
 
@@ -25,7 +25,7 @@ impl Store {
         if !self.is_settled_or_archived(session)? {
             return Ok(Vec::new());
         }
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
         build_made_places(&self.db, id, &session.0)
     }
 
@@ -41,7 +41,8 @@ impl Store {
     }
 
     pub(super) fn worktrees_where(&self, session: &SessionId, unless: &str) -> Result<Vec<Worktree>> {
-        query_worktrees_where(&self.db, row(session)?, unless)
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_worktrees_where(&self.db, id, unless)
     }
 
     pub(crate) fn cleared(&mut self, worktree: &Worktree, branch_gone: bool) -> Result<Vec<Event>> {
@@ -60,27 +61,33 @@ impl Store {
     }
 
     pub(crate) fn turn(&self, session: &SessionId) -> Result<u64> {
-        query_session_turns(&self.db, row(session)?)
+        let id = self.row(session)?;
+        query_session_turns(&self.db, id)
     }
 
     pub(crate) fn said(&self, session: &SessionId, turn: u64) -> Result<String> {
-        query_turn_said(&self.db, row(session)?, turn)
+        let id = self.row(session)?;
+        query_turn_said(&self.db, id, turn)
     }
 
     pub(crate) fn places(&self, session: &SessionId) -> Result<Vec<Kept>> {
-        query_session_places(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_session_places(&self.db, id)
     }
 
     pub(crate) fn keep_before(&mut self, session: &SessionId, turn: u64, kept: &Kept) -> Result<()> {
-        insert_turn_before(&self.db, row(session)?, turn, kept)
+        let id = self.row(session)?;
+        insert_turn_before(&self.db, id, turn, kept)
     }
 
     pub(crate) fn keep_after(&mut self, session: &SessionId, turn: u64, position: u32, left: &Left) -> Result<()> {
-        update_turn_after(&self.db, row(session)?, turn, position, left)
+        let id = self.row(session)?;
+        update_turn_after(&self.db, id, turn, position, left)
     }
 
     pub(crate) fn landings(&self, session: &SessionId) -> Result<Vec<Landing>> {
-        query_session_landings(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_session_landings(&self.db, id)
     }
 
     pub(crate) fn unsettled(&self) -> Result<Vec<SessionId>> {
@@ -88,18 +95,21 @@ impl Store {
     }
 
     pub(crate) fn kept(&self, session: &SessionId, turn: Option<u64>) -> Result<Vec<(u64, Kept)>> {
-        query_kept_turns(&self.db, row(session)?, turn)
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_kept_turns(&self.db, id, turn)
     }
 
     pub(crate) fn changes(&mut self, session: &SessionId, changes: &Changes) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let kept = serde_json::to_string(changes)?;
-        update_session_column_if_changed(&mut self.db, row(session)?, "changes", Some(&kept))
+        update_session_column_if_changed(&mut self.db, id, "changes", Some(&kept))
     }
 
     pub(crate) fn handed(&mut self, session: &SessionId, files: &[HandedFile]) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let mut totals = summed(files);
         if let Some(current) = totals.as_mut() {
-            let old = query_session_opt_text(&self.db, row(session)?, "handed")?
+            let old = query_session_opt_text(&self.db, id, "handed")?
                 .and_then(|s| serde_json::from_str::<icebow_proto::Handed>(&s).ok());
             if old.is_some_and(|h| h.files == current.files && h.bytes == current.bytes) {
                 return Ok(None);
@@ -107,11 +117,12 @@ impl Store {
             current.changed_turn = Some(self.turn(session)?);
         }
         let now = totals.map(|h| serde_json::to_string(&h)).transpose()?;
-        update_session_column_if_changed(&mut self.db, row(session)?, "handed", now.as_deref())
+        update_session_column_if_changed(&mut self.db, id, "handed", now.as_deref())
     }
 
     pub(crate) fn attached(&self, session: &SessionId) -> Result<Vec<HandedFile>> {
-        query_session_json_vec(&self.db, row(session)?, "attached")
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_session_json_vec(&self.db, id, "attached")
     }
 
     pub(crate) fn attach(&mut self, session: &SessionId, files: &[HandedFile]) -> Result<Option<Event>> {
@@ -120,7 +131,7 @@ impl Store {
         }
         let mut all = self.attached(session)?;
         all.extend_from_slice(files);
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE sessions SET attached = ?2 WHERE id = ?1", params![id, serde_json::to_string(&all)?])?;
         let event = changed(&tx, id)?;
@@ -129,7 +140,8 @@ impl Store {
     }
 
     pub(crate) fn preferred(&self, session: &SessionId) -> Result<Vec<Chosen>> {
-        query_session_json_vec(&self.db, row(session)?, "chosen")
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_session_json_vec(&self.db, id, "chosen")
     }
 
     pub(crate) fn prefer(&mut self, session: &SessionId, option: &str, value: Option<&str>) -> Result<Option<Event>> {
@@ -138,7 +150,7 @@ impl Store {
             return Ok(None);
         };
         let kept = (!now.is_empty()).then(|| serde_json::to_string(&now)).transpose()?;
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE sessions SET chosen = ?2 WHERE id = ?1", params![id, kept])?;
         let event = changed(&tx, id)?;
@@ -147,19 +159,23 @@ impl Store {
     }
 
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {
-        query_session_summary(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        query_session_summary(&self.db, id)
     }
 
     pub(crate) fn hops(&self, session: &SessionId) -> Result<u32> {
-        query_session_hops(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(0) };
+        query_session_hops(&self.db, id)
     }
 
     pub(crate) fn agent_choice(&self, session: &SessionId) -> Result<Option<String>> {
-        query_session_opt_text(&self.db, row(session)?, "agent_choice")
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        query_session_opt_text(&self.db, id, "agent_choice")
     }
 
     pub(crate) fn agent_session(&self, session: &SessionId) -> Result<Option<String>> {
-        query_session_opt_text(&self.db, row(session)?, "agent_session")
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        query_session_opt_text(&self.db, id, "agent_session")
     }
 
     pub(crate) fn agent_sessions(&self) -> Result<HashMap<String, Option<Grown>>> {
@@ -181,7 +197,7 @@ impl Store {
         (turns, says): (i64, &str),
         touched_ms: u64,
     ) -> Result<Option<(Vec<Timed>, Event)>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(put) = grow_brought_session(&tx, id, more, turns, says, touched_ms)? else {
             return Ok(None);
@@ -192,12 +208,13 @@ impl Store {
     }
 
     pub(crate) fn keep_agent_session(&mut self, session: &SessionId, id: &str) -> Result<()> {
-        self.db.execute("UPDATE sessions SET agent_session = ?2 WHERE id = ?1", params![row(session)?, id])?;
+        let row_id = self.row(session)?;
+        self.db.execute("UPDATE sessions SET agent_session = ?2 WHERE id = ?1", params![row_id, id])?;
         Ok(())
     }
 
     pub(crate) fn clear_agent_session(&mut self, session: &SessionId) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE sessions SET agent_session = NULL, forks = 0, context_usage = NULL WHERE id = ?1", [id])?;
         let event = changed(&tx, id)?;
@@ -210,7 +227,7 @@ impl Store {
         session: &SessionId,
         usage: Option<&icebow_proto::ContextUsage>,
     ) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let kept = usage.map(serde_json::to_string).transpose()?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let prior: Option<String> =
@@ -225,17 +242,19 @@ impl Store {
     }
 
     pub(crate) fn allowed(&self, session: &SessionId) -> Result<Vec<Vec<String>>> {
-        query_session_json_vec(&self.db, row(session)?, "allowed")
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_session_json_vec(&self.db, id, "allowed")
     }
 
     pub(crate) fn keep_allowed(&mut self, session: &SessionId, allowed: &[Vec<String>]) -> Result<()> {
+        let id = self.row(session)?;
         let kept = serde_json::to_string(allowed)?;
-        self.db.execute("UPDATE sessions SET allowed = ?2 WHERE id = ?1", params![row(session)?, kept])?;
+        self.db.execute("UPDATE sessions SET allowed = ?2 WHERE id = ?1", params![id, kept])?;
         Ok(())
     }
 
     pub(crate) fn keep_forks(&mut self, session: &SessionId, forks: bool) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if tx.execute("UPDATE sessions SET forks = ?2 WHERE id = ?1 AND forks IS NOT ?2", params![id, forks])? == 0 {
             return Ok(None);
@@ -250,7 +269,8 @@ impl Store {
     }
 
     pub(crate) fn opening(&self, session: &SessionId) -> Result<(String, Vec<HandedFile>)> {
-        let asked = query_session_opening_text(&self.db, row(session)?)?;
+        let id = self.row(session)?;
+        let asked = query_session_opening_text(&self.db, id)?;
         let files = initial_attachments(self.attached(session)?, &self.items_after(session, None)?);
         Ok((asked, files))
     }
@@ -264,9 +284,10 @@ impl Store {
         if self.point(session, of)?.is_some_and(|known| known.cursor == point.cursor) {
             return Ok(None);
         }
+        let id = self.row(session)?;
         let item = Item::Point { of, point: point.clone() };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let added = add(&tx, row(session)?, &item)?;
+        let added = add(&tx, id, &item)?;
         tx.commit()?;
         Ok(Some(added))
     }
@@ -275,7 +296,7 @@ impl Store {
         if !has_said_at_seq(&self.conversation(session)?, to) {
             bail!("That message is no longer in the conversation.")
         }
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("UPDATE sessions SET recovery = NULL WHERE id = ?1 AND recovery IS NOT NULL", [id])?;
         let added = add(&tx, id, &Item::Rewound { to })?;
@@ -284,11 +305,13 @@ impl Store {
     }
 
     pub(crate) fn has_inherited_pictures(&self, session: &SessionId) -> Result<bool> {
-        query_has_inherited_pictures(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(false) };
+        query_has_inherited_pictures(&self.db, id)
     }
 
     pub(crate) fn picture_owner(&self, session: &SessionId, at: &str, name: &str) -> Result<Option<SessionId>> {
-        query_picture_owner(&self.db, row(session)?, at, name)
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        query_picture_owner(&self.db, id, at, name)
     }
 
     pub(crate) fn fork(
@@ -299,7 +322,7 @@ impl Store {
         says: &str,
     ) -> Result<Event> {
         let (kept, attachments, pictures, turns) = self.prepare_fork_state(from, before)?;
-        let source = row(from)?;
+        let Some(source) = self.lookup_row(from)? else { bail!("That session is no longer on this host.") };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let id = insert_forked_session(&tx, source, says, turns, agent_session, &kept, &attachments, &pictures)?;
         let event = changed(&tx, id)?;
@@ -323,7 +346,7 @@ impl Store {
             }
             let owner_of = |file: &HandedFile| self.picture_owner(from, &file.at, &file.name);
             for (owner, name) in attached::inherited(&mut timed.item, from, owner_of)? {
-                pictures.push((row(&owner)?, name));
+                pictures.push((row_in(&self.db, &owner)?, name));
             }
         }
         let turns = max_message_turn(&kept);
@@ -336,7 +359,7 @@ impl Store {
         item: &Item,
         says: Option<&str>,
     ) -> Result<Option<(Timed, Event)>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(place) = bump_running_item(&tx, id, says)? else { return Ok(None) };
         let timed = put(&tx, id, place, item)?;
@@ -346,7 +369,7 @@ impl Store {
     }
 
     pub(crate) fn append_any(&mut self, session: &SessionId, item: &Item) -> Result<Option<(Timed, Event)>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(place) = bump_any_item(&tx, id)? else { return Ok(None) };
         let timed = put(&tx, id, place, item)?;
@@ -384,7 +407,7 @@ impl Store {
         hops: u32,
         queued: Option<&str>,
     ) -> Result<Option<(Vec<Timed>, Event)>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(recorded) = record_steered_items(&tx, id, before, said, hops, queued)? else { return Ok(None) };
         let event = changed(&tx, id)?;
@@ -398,7 +421,7 @@ impl Store {
         request: &Request,
         says: &str,
     ) -> Result<Option<(Event, Option<String>)>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(said_before) = enter_waiting_state(&tx, id, request, says)? else { return Ok(None) };
         let event = changed(&tx, id)?;
@@ -414,7 +437,7 @@ impl Store {
         detail: Option<StepDetail>,
         then: Then<'_>,
     ) -> Result<Option<(Vec<Timed>, Event)>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(timed) = apply_request_answer(&tx, id, request, said, detail, then)? else { return Ok(None) };
         let event = changed(&tx, id)?;
@@ -423,7 +446,7 @@ impl Store {
     }
 
     pub(crate) fn session_changed(&mut self, session: &SessionId) -> Result<Event> {
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
@@ -431,11 +454,12 @@ impl Store {
     }
 
     pub(crate) fn name(&mut self, session: &SessionId, name: &str) -> Result<Option<Event>> {
-        update_session_column_if_changed(&mut self.db, row(session)?, "title", Some(name))
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
+        update_session_column_if_changed(&mut self.db, id, "title", Some(name))
     }
 
     pub(crate) fn predict(&mut self, session: &SessionId, next: Option<&str>) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !set_resting_prediction(&tx, id, next)? {
             return Ok(None);
@@ -446,7 +470,7 @@ impl Store {
     }
 
     pub(crate) fn archive(&mut self, session: &SessionId, archived: bool) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !apply_archive_transition(&tx, id, &session.0, archived)? {
             return Ok(None);
@@ -457,7 +481,7 @@ impl Store {
     }
 
     pub(crate) fn pin(&mut self, session: &SessionId, pinned: bool) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !apply_pin_transition(&tx, id, &session.0, pinned)? {
             return Ok(None);
@@ -471,7 +495,7 @@ impl Store {
         if text.len() > MAX_DRAFT_BYTES {
             bail!("Draft exceeds maximum synced size ({MAX_DRAFT_BYTES} bytes).");
         }
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let existing: Option<Option<String>> =
             tx.query_row("SELECT draft FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
@@ -499,7 +523,7 @@ impl Store {
         session: &SessionId,
         meta: &icebow_proto::SessionSidecar,
     ) -> Result<Event> {
-        let id = row(session)?;
+        let id = self.row(session)?;
         let encoded = serde_json::to_string(meta)?;
         self.write(|tx| {
             tx.execute("UPDATE sessions SET role_meta = ?2 WHERE id = ?1", params![id, encoded])?;
@@ -508,7 +532,7 @@ impl Store {
     }
 
     pub(crate) fn settled(&mut self, session: &SessionId) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !mark_session_settled(&tx, id)? {
             return Ok(None);
@@ -519,7 +543,7 @@ impl Store {
     }
 
     pub(crate) fn settle_explicit(&mut self, session: &SessionId) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if mark_session_settled(&tx, id)? {
             let event = changed(&tx, id)?;
@@ -544,23 +568,27 @@ impl Store {
     }
 
     pub(crate) fn add_child(&mut self, parent: &SessionId, host: &HostId, child: &SessionId) -> Result<()> {
-        insert_session_child(&self.db, row(parent)?, &host.0, &child.0)
+        let id = self.row(parent)?;
+        insert_session_child(&self.db, id, &host.0, &child.0)
     }
 
     pub(crate) fn children(&self, parent: &SessionId) -> Result<Vec<(HostId, SessionId)>> {
-        query_session_children(&self.db, row(parent)?)
+        let Some(id) = self.lookup_row(parent)? else { return Ok(Vec::new()) };
+        query_session_children(&self.db, id)
     }
 
     pub(crate) fn role_children(&self, parent: &SessionId) -> Result<Vec<SessionId>> {
-        query_role_children(&self.db, row(parent)?)
+        let Some(id) = self.lookup_row(parent)? else { return Ok(Vec::new()) };
+        query_role_children(&self.db, id)
     }
 
     pub(crate) fn has_human_said(&self, session: &SessionId) -> Result<bool> {
-        query_has_human_said(&self.db, row(session)?)
+        let Some(id) = self.lookup_row(session)? else { return Ok(false) };
+        query_has_human_said(&self.db, id)
     }
 
     pub(crate) fn settle(&mut self, session: &SessionId, state: SessionState, says: &str) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !finish_running_turn(&tx, id, state, says)? {
             return Ok(None);
@@ -578,7 +606,7 @@ impl Store {
         says: &str,
         recovery: Option<&icebow_proto::Recovery>,
     ) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let kept = recovery.map(serde_json::to_string).transpose()?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !finish_running_turn(&tx, id, SessionState::Stopped, says)? {
@@ -593,11 +621,12 @@ impl Store {
     }
 
     pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<Timed>> {
-        query_items_after(&self.db, row(session)?, cursor)
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        query_items_after(&self.db, id, cursor)
     }
 
     pub(crate) fn woke(&mut self, session: &SessionId, says: &str) -> Result<Option<Event>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !wake_done_session(&tx, id, says)? {
             return Ok(None);
@@ -608,8 +637,9 @@ impl Store {
     }
 
     pub(crate) fn keep_tasks(&mut self, session: &SessionId, tasks: &[Task]) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let kept = (!tasks.is_empty()).then(|| serde_json::to_string(tasks)).transpose()?;
-        update_session_column_if_changed(&mut self.db, row(session)?, "tasks", kept.as_deref())
+        update_session_column_if_changed(&mut self.db, id, "tasks", kept.as_deref())
     }
 
     /// Stops the turns that ran when the host stopped, saying `says`, and names the sessions whose
@@ -630,8 +660,9 @@ impl Store {
         session: &SessionId,
         recovery: Option<&icebow_proto::Recovery>,
     ) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let kept = recovery.map(serde_json::to_string).transpose()?;
-        update_session_column_if_changed(&mut self.db, row(session)?, "recovery", kept.as_deref())
+        update_session_column_if_changed(&mut self.db, id, "recovery", kept.as_deref())
     }
 
     /// Keeps or clears a quiet-turn stall warning for `session`, emitting a shell event only when
@@ -641,18 +672,18 @@ impl Store {
         session: &SessionId,
         warning: Option<&icebow_proto::StallWarning>,
     ) -> Result<Option<Event>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         let kept = warning.map(serde_json::to_string).transpose()?;
-        update_session_column_if_changed(&mut self.db, row(session)?, "stall_warning", kept.as_deref())
+        update_session_column_if_changed(&mut self.db, id, "stall_warning", kept.as_deref())
     }
 
     /// Running, unarchived, unsettled sessions with their last `updated_ms`, for host-wide health sweeps.
     pub(crate) fn running_sessions_for_monitor(&self) -> Result<Vec<(SessionId, u64)>> {
         let mut stmt = self.db.prepare(
-            "SELECT id, updated_ms FROM sessions
+            "SELECT COALESCE(public_id, 'w' || id), updated_ms FROM sessions
              WHERE state = 'running' AND archived = 0 AND settled = 0",
         )?;
-        let rows =
-            stmt.query_map([], |r| Ok((SessionId(format!("w{}", r.get::<_, i64>(0)?)), r.get::<_, i64>(1)? as u64)))?;
+        let rows = stmt.query_map([], |r| Ok((SessionId(r.get(0)?), r.get::<_, i64>(1)? as u64)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -738,25 +769,26 @@ fn build_made_places(db: &Connection, id: i64, session_key: &str) -> Result<Vec<
 
 fn query_settled_to_tidy(db: &Connection) -> Result<Vec<SessionId>> {
     let mut of = db.prepare(
-        "SELECT DISTINCT s.id FROM sessions s
+        "SELECT COALESCE(s.public_id, 'w' || s.id) FROM sessions s
          JOIN session_projects sp ON sp.session_id = s.id
          WHERE (s.settled != 0 OR s.archived != 0)
            AND s.state IN ('done', 'stopped')
            AND ((sp.origin IS NOT NULL AND sp.branch IS NOT NULL) OR sp.made != 0)
+         GROUP BY s.id
          ORDER BY s.id DESC",
     )?;
-    let ids = of.query_map([], |r| Ok(SessionId(format!("w{}", r.get::<_, i64>(0)?))))?;
+    let ids = of.query_map([], |r| Ok(SessionId(r.get(0)?)))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
 fn query_sessions_for_head(db: &Connection, head_sha: &str) -> Result<Vec<SessionId>> {
     let mut of = db.prepare(
-        "SELECT DISTINCT t.session_id FROM turns AS t
+        "SELECT DISTINCT COALESCE(s.public_id, 'w' || s.id) FROM turns AS t
          JOIN sessions AS s ON s.id = t.session_id
          WHERE t.head = ?1
            AND (s.settled != 0 OR s.settled_turns IS NULL OR t.turn > s.settled_turns)",
     )?;
-    let ids = of.query_map([head_sha], |r| Ok(SessionId(format!("w{}", r.get::<_, i64>(0)?))))?;
+    let ids = of.query_map([head_sha], |r| Ok(SessionId(r.get(0)?)))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -919,7 +951,7 @@ fn query_session_landings(db: &Connection, id: i64) -> Result<Vec<Landing>> {
 
 fn query_unsettled_sessions(db: &Connection) -> Result<Vec<SessionId>> {
     let mut of = db.prepare(
-        "SELECT id FROM sessions AS s
+        "SELECT COALESCE(public_id, 'w' || id) FROM sessions AS s
          WHERE state NOT IN ('running', 'waiting') AND settled = 0 AND archived = 0
            AND (settled_turns IS NULL
                 OR EXISTS (SELECT 1 FROM turns WHERE session_id = s.id AND turn > s.settled_turns AND files > 0)
@@ -927,7 +959,7 @@ fn query_unsettled_sessions(db: &Connection) -> Result<Vec<SessionId>> {
                            WHERE session_id = s.id AND kind = 'pull_request' AND linked_turn > s.settled_turns))
          ORDER BY id",
     )?;
-    let ids = of.query_map([], |row| Ok(SessionId(format!("w{}", row.get::<_, i64>(0)?))))?;
+    let ids = of.query_map([], |row| Ok(SessionId(row.get(0)?)))?;
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1001,7 +1033,7 @@ fn query_session_hops(db: &Connection, id: i64) -> Result<u32> {
 
 fn query_agent_sessions(db: &Connection) -> Result<HashMap<String, Option<Grown>>> {
     let mut of = db.prepare(
-        "SELECT s.agent_session, s.id, b.said, b.touched_ms,
+        "SELECT s.agent_session, COALESCE(s.public_id, 'w' || s.id), b.said, b.touched_ms,
                 b.session_id IS NOT NULL AND s.turns = b.turns AND s.state IN ('done', 'stopped')
          FROM sessions AS s LEFT JOIN brought AS b ON b.session_id = s.id WHERE s.agent_session IS NOT NULL",
     )?;
@@ -1014,7 +1046,7 @@ fn parse_agent_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String,
     let grown = theirs
         .then(|| {
             Ok::<_, rusqlite::Error>(Grown {
-                session: SessionId(format!("w{}", row.get::<_, i64>(1)?)),
+                session: SessionId(row.get(1)?),
                 said: row.get::<_, i64>(2)? as usize,
                 touched_ms: row.get::<_, i64>(3)? as u64,
             })
@@ -1026,10 +1058,11 @@ fn parse_agent_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String,
 fn insert_brought_session(tx: &Transaction<'_>, brought: &Brought<'_>) -> Result<i64> {
     let turns = brought.turns;
     let agents = serde_json::to_string(&push_agent(Vec::new(), brought.agent))?;
+    let public_id = alloc_public_id(tx)?;
     tx.execute(
-        "INSERT INTO sessions (title, asked, state, says, updated_ms, items, agent_session, settled, settled_turns,
+        "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, items, agent_session, settled, settled_turns,
                                turns, agent, agents, since_ms, agent_choice, created_ms)
-         VALUES (?1, ?1, 'done', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?3, ?10, ?11)",
+         VALUES (?12, ?1, ?1, 'done', ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?3, ?10, ?11)",
         params![
             brought.title,
             brought.says,
@@ -1042,6 +1075,7 @@ fn insert_brought_session(tx: &Transaction<'_>, brought: &Brought<'_>) -> Result
             agents,
             brought.choice,
             brought.begun_ms as i64,
+            public_id.0,
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -1122,13 +1156,18 @@ fn query_has_inherited_pictures(db: &Connection, id: i64) -> Result<bool> {
 }
 
 fn query_picture_owner(db: &Connection, id: i64, at: &str, name: &str) -> Result<Option<SessionId>> {
-    let Some(owner) = at.strip_prefix("shown-w").and_then(|s| s.parse::<i64>().ok()) else { return Ok(None) };
+    let Some(raw_owner) = at.strip_prefix("shown-") else { return Ok(None) };
+    let owner_session = SessionId(raw_owner.to_owned());
+    if !owner_session.is_valid() {
+        return Ok(None);
+    }
+    let Some(owner) = lookup_row(db, &owner_session)? else { return Ok(None) };
     let kept: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM inherited_pictures WHERE session_id = ?1 AND owner = ?2 AND name = ?3)",
         params![id, owner, name],
         |r| r.get(0),
     )?;
-    Ok(kept.then(|| SessionId(format!("w{owner}"))))
+    Ok(kept.then_some(owner_session))
 }
 
 fn filter_fork_items(history: Vec<Timed>, before: Option<u64>) -> Vec<Timed> {
@@ -1157,10 +1196,11 @@ fn insert_forked_session(
     pictures: &[(i64, String)],
 ) -> Result<i64> {
     let now = now_ms();
+    let public_id = alloc_public_id(tx)?;
     let made = tx.execute(
-        "INSERT INTO sessions (title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops,
+        "INSERT INTO sessions (public_id, title, asked, state, says, updated_ms, turns, agent, agents, since_ms, agent_choice, hops,
              created_ms, agent_session, forks, items, attached)
-         SELECT title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, agents, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7
+         SELECT ?8, title, coalesce(asked, title), 'done', ?2, ?3, ?4, agent, agents, ?3, agent_choice, 0, ?3, ?5, forks, ?6, ?7
          FROM sessions WHERE id = ?1",
         params![
             source,
@@ -1169,7 +1209,8 @@ fn insert_forked_session(
             turns as i64,
             agent_session,
             kept.len() as i64,
-            serde_json::to_string(attachments)?
+            serde_json::to_string(attachments)?,
+            public_id.0
         ],
     )?;
     if made == 0 {
@@ -1409,8 +1450,14 @@ fn query_session_children(db: &Connection, parent: i64) -> Result<Vec<(HostId, S
 }
 
 fn query_role_children(db: &Connection, parent: i64) -> Result<Vec<SessionId>> {
-    let mut of = db.prepare("SELECT child_session_id FROM session_roles WHERE parent_session_id = ?1 ORDER BY role")?;
-    let found = of.query_map([parent], |r| Ok(SessionId(format!("w{}", r.get::<_, i64>(0)?))))?;
+    let mut of = db.prepare(
+        "SELECT COALESCE(s.public_id, 'w' || r.child_session_id)
+         FROM session_roles r
+         LEFT JOIN sessions s ON s.id = r.child_session_id
+         WHERE r.parent_session_id = ?1
+         ORDER BY r.role",
+    )?;
+    let found = of.query_map([parent], |r| Ok(SessionId(r.get(0)?)))?;
     Ok(found.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -1467,15 +1514,11 @@ fn wake_done_session(tx: &Transaction<'_>, id: i64, says: &str) -> Result<bool> 
 /// Stops the sessions whose turns ran, saying `says`, and names them.
 fn interrupt_running_sessions(tx: &Transaction<'_>, says: &str) -> Result<(Vec<Interrupted>, bool)> {
     let mut running = tx.prepare(
-        "SELECT id, updated_ms, state = 'running' FROM sessions
+        "SELECT COALESCE(public_id, 'w' || id), updated_ms, state = 'running' FROM sessions
          WHERE state IN ('running', 'waiting') AND archived = 0 AND settled = 0",
     )?;
     let rows = running.query_map([], |r| {
-        Ok(Interrupted {
-            session: SessionId(format!("w{}", r.get::<_, i64>(0)?)),
-            moved_ms: r.get::<_, i64>(1)? as u64,
-            worked: r.get(2)?,
-        })
+        Ok(Interrupted { session: SessionId(r.get(0)?), moved_ms: r.get::<_, i64>(1)? as u64, worked: r.get(2)? })
     })?;
     let interrupted = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     let changed_rows = tx.execute(

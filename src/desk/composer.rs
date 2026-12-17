@@ -378,13 +378,33 @@ pub(super) fn merge_non_empty_offers<T>(
     all.into_iter().map(|(_, item)| item).take(limit).collect()
 }
 
-/// Matches an `@` query against a session's id (`w1208`) only — never its title, since titles
-/// often look alike. Accepts empty queries (listing recent sessions), `w` / `w<digits>`
-/// (`@w1208`), and numeric shorthand (`@1208`). Exact matches rank ahead of prefix matches.
+/// Matches an `@` query against a session's id (`w-4k9m2x` or legacy `w1208`) only — never its
+/// title, since titles often look alike. Accepts empty queries (listing recent sessions), `w` /
+/// `w-`, full or prefixed IDs (`@w-4k9`, `@w1208`), and shorthand without the `w` prefix (`@4k9`,
+/// `@1208`). Exact matches rank ahead of prefix matches.
 pub(super) fn session_mention_rank(id: &str, asked: &str) -> Option<u8> {
     let id = id.to_ascii_lowercase();
-    let digits = id.strip_prefix('w').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))?;
     let asked = asked.trim().to_ascii_lowercase();
+    if let Some(code) = id.strip_prefix("w-").filter(|_| icebow_proto::is_generated_session_id(&id)) {
+        if asked.is_empty() || asked == "w" || asked == "w-" {
+            return Some(1);
+        }
+        let wanted = asked.strip_prefix("w-").or_else(|| asked.strip_prefix('w')).unwrap_or(&asked);
+        if wanted.is_empty()
+            || wanted.len() > icebow_proto::SESSION_ID_RANDOM_LEN
+            || !wanted.bytes().all(icebow_proto::is_session_id_char)
+        {
+            return None;
+        }
+        return if code == wanted {
+            Some(0)
+        } else if code.starts_with(wanted) {
+            Some(1)
+        } else {
+            None
+        };
+    }
+    let digits = id.strip_prefix('w').filter(|_| icebow_proto::is_legacy_session_id(&id))?;
     if asked.is_empty() || asked == "w" {
         return Some(1);
     }
@@ -714,6 +734,9 @@ impl Desk {
             let own_home = host.place().home().clone();
             let qualified = naming::qualify_sessions(&text, &computers, |name| {
                 let id = SessionId(name.id.clone());
+                if !id.is_legacy() {
+                    return None;
+                }
                 let (resolved, _) = self.resolve_session(&id, None, host, open.as_ref())?;
                 let elsewhere = *resolved.place().home() != own_home;
                 (elsewhere && (!resolved.elsewhere() || resolved.host_name().is_some()))
@@ -925,14 +948,16 @@ impl Desk {
         }
     }
 
-    /// The computer name to qualify `offered` with when it runs on a different computer than the
-    /// Line speaks to, or when an unqualified reference to its id would resolve to a different
-    /// computer (e.g. picking an older local `w191` while another computer has a working `w191`).
+    /// The computer name to qualify `offered` with when a legacy `w<n>` session runs on a
+    /// different computer than the Line speaks to, or when an unqualified reference to its id
+    /// would resolve to a different computer (e.g. picking an older local `w191` while another
+    /// computer has a working `w191`). Globally unique `w-<6ch>` sessions stay unqualified unless
+    /// an actual cross-host collision occurs.
     pub(crate) fn session_on(&self, offered: &Listed) -> Option<SharedString> {
         let current = self.current();
         let open = current.open_session().map(|s| s.id);
         let elsewhere = offered.host.place().home() != current.place().home();
-        let needs_qualifier = elsewhere
+        let needs_qualifier = (elsewhere && offered.session.id.is_legacy())
             || self
                 .resolve_session(&offered.session.id, None, current, open.as_ref())
                 .is_some_and(|(resolved, _)| resolved.place().home() != offered.host.place().home());

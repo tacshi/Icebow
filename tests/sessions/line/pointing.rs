@@ -33,24 +33,28 @@ fn another_session_is_pointed_at_by_typing_an_at() -> Result<(), String> {
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Chart the tides for Whitby")?;
     app.wait_for("text:/^Looked\\./")?;
+    let s1 = bench.session_id(1);
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
-    app.type_text(LINE, "Do the same for Staithes @w1")?;
-    app.wait_for("label:Point at w1")?;
-    app.press("label:Point at w1")?;
-    let chip = "label:Session w1: Chart the tides for Whitby";
-    app.wait_for(chip)?;
-    assert_eq!(app.screen().count("label:Point at w1")?, 0);
+    app.type_text(LINE, &format!("Do the same for Staithes @{}", s1.0))?;
+    let point_s1 = format!("label:Point at {}", s1.0);
+    app.wait_for(&point_s1)?;
+    app.press(&point_s1)?;
+    let chip = format!("label:Session {}: Chart the tides for Whitby", s1.0);
+    app.wait_for(&chip)?;
+    assert_eq!(app.screen().count(&point_s1)?, 0);
     app.press("label:Send")?;
     app.wait_for(FOLDED)?;
-    app.wait_for(chip)?;
+    app.wait_for(&chip)?;
+    let s2 = bench.session_id_by_title(&format!("Do the same for Staithes {}", s1.0));
+    let point_s2 = format!("label:Point at {}", s2.0);
     app.press(FOLDED)?;
     app.wait_for("text:/^README\\.md$/")?;
     app.wait_for("text:/^Run ls$/")?;
-    assert_eq!(app.screen().count("text:/@w1/")?, 0);
+    assert_eq!(app.screen().count(&format!("text:/@{}/", s1.0))?, 0);
     app.type_text(LINE, "@")?;
-    app.wait_for("label:Point at w1")?;
-    assert_eq!(app.screen().count("label:Point at w2")?, 0);
+    app.wait_for(&point_s1)?;
+    assert_eq!(app.screen().count(&point_s2)?, 0);
     app.press(&format!("{chip} >> nth=0"))?;
     app.wait_for("id:stage-session-swap")?;
     app.wait_for("text:/^You said: Chart the tides for Whitby/")?;
@@ -65,20 +69,23 @@ fn an_at_lists_the_session_begun_last_first_whichever_changed_since() -> Result<
     app.wait_for("Nothing here yet")?;
     say(&mut app, "The older one")?;
     app.wait_for("text:/^Nothing was done/")?;
+    let s1 = bench.session_id_by_title("The older one");
     app.press("label:New session")?;
     say(&mut app, "The newer one")?;
     app.wait_for("id:inbox >> The newer one")?;
     app.wait_for("text:/^Nothing was done/")?;
+    let s2 = bench.session_id_by_title("The newer one");
     app.press("id:inbox >> The older one")?;
     say(&mut app, "Once more")?;
     app.wait_for("text:/Icebow heard: “Once more”/")?;
     app.press("label:New session")?;
     app.type_text(LINE, "@")?;
-    let (newer, older) = ("label:Point at w2", "label:Point at w1");
-    app.wait_for(newer)?;
-    app.wait_for(older)?;
+    let newer = format!("label:Point at {}", s2.0);
+    let older = format!("label:Point at {}", s1.0);
+    app.wait_for(&newer)?;
+    app.wait_for(&older)?;
     assert!(
-        top_of(&app, newer)? < top_of(&app, older)?,
+        top_of(&app, &newer)? < top_of(&app, &older)?,
         "the older session stays under the newer one though it changed last"
     );
     Ok(())
@@ -122,6 +129,7 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "First session")?;
     app.wait_for(FOLDED)?;
+    let s1 = bench.session_id_by_title("First session");
     app.press("label:New session")?;
     app.wait_for("label:Work in tides")?;
     app.press("label:Work in tides")?;
@@ -135,7 +143,7 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.wait_for("label:Point at @codex")?;
     app.wait_for("label:Point at @opencode")?;
     app.wait_for("label:Point at @antigravity")?;
-    app.wait_for("label:Point at w1")?;
+    app.wait_for(&format!("label:Point at {}", s1.0))?;
 
     // Selecting the current provider opens the inline sidecar route bar showing its default effort,
     // lets the user pick a different effort (`Low`), and applies that effort to the sidecar turn.

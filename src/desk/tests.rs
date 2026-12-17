@@ -276,6 +276,22 @@ fn session_mentions_match_only_by_id_or_numeric_shorthand() {
     // Non-session placeholder ids (e.g. optimistic starting session) are never offered.
     assert_eq!(session_mention_rank("starting", ""), None);
     assert_eq!(session_mention_rank("starting", "w"), None);
+
+    // Generated `w-<6ch>` Crockford Base32 session IDs support empty, `w`, `w-`, exact, and prefix queries.
+    assert_eq!(session_mention_rank("w-4k9m2x", ""), Some(1));
+    assert_eq!(session_mention_rank("w-4k9m2x", "w"), Some(1));
+    assert_eq!(session_mention_rank("w-4k9m2x", "w-"), Some(1));
+    assert_eq!(session_mention_rank("w-4k9m2x", "W-"), Some(1));
+    assert_eq!(session_mention_rank("w-4k9m2x", "w-4k9m2x"), Some(0));
+    assert_eq!(session_mention_rank("w-4k9m2x", "W-4K9M2X"), Some(0));
+    assert_eq!(session_mention_rank("w-4k9m2x", "4k9m2x"), Some(0));
+    assert_eq!(session_mention_rank("w-4k9m2x", "w4k9m2x"), Some(0));
+    assert_eq!(session_mention_rank("w-4k9m2x", "w-4k9"), Some(1));
+    assert_eq!(session_mention_rank("w-4k9m2x", "w4k9"), Some(1));
+    assert_eq!(session_mention_rank("w-4k9m2x", "4k9"), Some(1));
+    assert_eq!(session_mention_rank("w-4k9m2x", "k9m"), None);
+    assert_eq!(session_mention_rank("w-4k9m2x", "fix"), None);
+    assert_eq!(session_mention_rank("w-4k9m2x", "w-4k9m2i"), None);
 }
 
 #[test]

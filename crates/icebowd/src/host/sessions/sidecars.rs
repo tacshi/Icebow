@@ -1219,10 +1219,6 @@ struct SidecarBinding {
     last_diff_hash: String,
 }
 
-fn session_row(session: &SessionId) -> Result<i64> {
-    session.0.strip_prefix('w').and_then(|n| n.parse().ok()).with_context(|| format!("no session {}", session.0))
-}
-
 fn bind_sidecar_child(
     shared: &Shared,
     parent: &SessionId,
@@ -1232,9 +1228,10 @@ fn bind_sidecar_child(
     parent_seen_seq: u64,
     last_diff_hash: &str,
 ) -> Result<()> {
-    let (p, c) = (session_row(parent)?, session_row(child)?);
     let seen = i64::try_from(parent_seen_seq).unwrap_or(i64::MAX);
     shared.store().write(|tx| {
+        let p = crate::store::row_in(tx, parent)?;
+        let c = crate::store::row_in(tx, child)?;
         tx.execute(
             "INSERT INTO session_roles (parent_session_id, role, child_session_id, parent_seen_seq, context_mode, last_diff_hash)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -1250,23 +1247,31 @@ fn bind_sidecar_child(
 }
 
 fn sidecar_binding_by_child(shared: &Shared, child: &SessionId) -> Result<Option<SidecarBinding>> {
-    let c = session_row(child)?;
     shared.store().read(|db| {
+        let Some(c) = crate::store::lookup_row(db, child)? else { return Ok(None) };
         db.query_row(
-            "SELECT parent_session_id, role, child_session_id, parent_seen_seq, context_mode, last_diff_hash
-             FROM session_roles WHERE child_session_id = ?1 LIMIT 1",
+            "SELECT COALESCE(p.public_id, 'w' || r.parent_session_id),
+                    r.role,
+                    COALESCE(c.public_id, 'w' || r.child_session_id),
+                    r.parent_seen_seq,
+                    r.context_mode,
+                    r.last_diff_hash
+             FROM session_roles r
+             LEFT JOIN sessions p ON p.id = r.parent_session_id
+             LEFT JOIN sessions c ON c.id = r.child_session_id
+             WHERE r.child_session_id = ?1 LIMIT 1",
             params![c],
             |r| {
-                let parent_id: i64 = r.get(0)?;
+                let parent_id: String = r.get(0)?;
                 let role: String = r.get(1)?;
-                let child_id: i64 = r.get(2)?;
+                let child_id: String = r.get(2)?;
                 let seen: i64 = r.get(3)?;
                 let mode_str: String = r.get(4)?;
                 let hash: String = r.get(5)?;
                 Ok(SidecarBinding {
-                    parent: SessionId(format!("w{parent_id}")),
+                    parent: SessionId(parent_id),
                     role,
-                    child: SessionId(format!("w{child_id}")),
+                    child: SessionId(child_id),
                     parent_seen_seq: u64::try_from(seen).unwrap_or(0),
                     context_mode: SidecarContextMode::parse(&mode_str).unwrap_or_default(),
                     last_diff_hash: hash,
@@ -1286,9 +1291,9 @@ fn update_sidecar_sync(
     context_mode: Option<SidecarContextMode>,
     last_diff_hash: Option<&str>,
 ) -> Result<()> {
-    let p = session_row(parent)?;
     let seen = i64::try_from(parent_seen_seq).unwrap_or(i64::MAX);
     shared.store().write(|tx| {
+        let p = crate::store::row_in(tx, parent)?;
         tx.execute(
             "UPDATE session_roles
              SET parent_seen_seq = MAX(parent_seen_seq, ?3),
@@ -1302,36 +1307,46 @@ fn update_sidecar_sync(
 }
 
 fn sidecar_child(shared: &Shared, parent: &SessionId, key: &str) -> Result<Option<SessionId>> {
-    let p = session_row(parent)?;
     shared.store().read(|db| {
-        let id: Option<i64> = db
+        let Some(p) = crate::store::lookup_row(db, parent)? else { return Ok(None) };
+        let id: Option<String> = db
             .query_row(
-                "SELECT child_session_id FROM session_roles WHERE parent_session_id = ?1 AND role = ?2",
+                "SELECT COALESCE(s.public_id, 'w' || r.child_session_id)
+                 FROM session_roles r
+                 LEFT JOIN sessions s ON s.id = r.child_session_id
+                 WHERE r.parent_session_id = ?1 AND r.role = ?2",
                 params![p, key],
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(id.map(|id| SessionId(format!("w{id}"))))
+        Ok(id.map(SessionId))
     })
 }
 
 fn sidecar_children(shared: &Shared, parent: &SessionId) -> Result<Vec<(String, SessionId)>> {
-    let p = session_row(parent)?;
     shared.store().read(|db| {
-        let mut bound =
-            db.prepare("SELECT role, child_session_id FROM session_roles WHERE parent_session_id = ?1 ORDER BY role")?;
-        let rows =
-            bound.query_map([p], |r| Ok((r.get::<_, String>(0)?, SessionId(format!("w{}", r.get::<_, i64>(1)?)))))?;
+        let Some(p) = crate::store::lookup_row(db, parent)? else { return Ok(Vec::new()) };
+        let mut bound = db.prepare(
+            "SELECT r.role, COALESCE(s.public_id, 'w' || r.child_session_id)
+             FROM session_roles r
+             LEFT JOIN sessions s ON s.id = r.child_session_id
+             WHERE r.parent_session_id = ?1
+             ORDER BY r.role",
+        )?;
+        let rows = bound.query_map([p], |r| Ok((r.get::<_, String>(0)?, SessionId(r.get(1)?))))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     })
 }
 
 fn unbind_sidecar_child(shared: &Shared, parent: &SessionId, key: &str) -> Result<Option<SessionId>> {
-    let parent_row = session_row(parent)?;
     shared.store().write(|tx| {
-        let was: Option<i64> = tx
+        let Some(parent_row) = crate::store::lookup_row(tx, parent)? else { return Ok(None) };
+        let was: Option<String> = tx
             .query_row(
-                "SELECT child_session_id FROM session_roles WHERE parent_session_id = ?1 AND role = ?2",
+                "SELECT COALESCE(s.public_id, 'w' || r.child_session_id)
+                 FROM session_roles r
+                 LEFT JOIN sessions s ON s.id = r.child_session_id
+                 WHERE r.parent_session_id = ?1 AND r.role = ?2",
                 params![parent_row, key],
                 |r| r.get(0),
             )
@@ -1342,7 +1357,7 @@ fn unbind_sidecar_child(shared: &Shared, parent: &SessionId, key: &str) -> Resul
                 params![parent_row, key],
             )?;
         }
-        Ok(was.map(|id| SessionId(format!("w{id}"))))
+        Ok(was.map(SessionId))
     })
 }
 
@@ -1433,10 +1448,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let shared = Shared::open(&home).unwrap();
-        let parent = SessionId("w1".into());
-        let first = SessionId("w2".into());
-        let second = SessionId("w3".into());
-        let codex = SessionId("w4".into());
+        let make = |title: &str| {
+            let taken = crate::store::Taken { agent: "Codex", choice: "codex-acp", hops: 0 };
+            let icebow_proto::Event::Session { session, .. } =
+                shared.store().start(title, "", &[], taken, None).unwrap()
+            else {
+                panic!("expected session event");
+            };
+            session.id
+        };
+        let parent = make("Parent");
+        let first = make("First");
+        let second = make("Second");
+        let codex = make("Codex");
+        assert!(parent.is_generated());
 
         assert_eq!(sidecar_child(&shared, &parent, "claude-agent-acp").unwrap(), None);
         bind_sidecar_child(&shared, &parent, "codex-acp", &codex, SidecarContextMode::RepoOnly, 0, "").unwrap();

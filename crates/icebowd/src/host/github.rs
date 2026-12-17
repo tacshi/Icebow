@@ -568,8 +568,10 @@ fn record_pr_review(
     head_sha: &str,
     session: Option<&SessionId>,
 ) -> Result<()> {
-    let sid: i64 = session.and_then(|s| s.0.strip_prefix('w')?.parse().ok()).unwrap_or(0);
     shared.store().write(|tx| {
+        let sid: i64 = session
+            .and_then(|s| crate::store::lookup_row(tx, s).ok().flatten().or_else(|| s.legacy_row_id()))
+            .unwrap_or(0);
         tx.execute(
             "INSERT INTO pr_reviews (repo, number, head_sha, session_id, reviewed_ms)
              VALUES (?1, ?2, ?3, ?4, ?5)
