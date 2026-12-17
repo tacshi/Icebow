@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use icebow_proto::{Call, ProjectId, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Call, PluginDockIcon, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
@@ -8,7 +8,7 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::{ActionId, NavHandlers, NavMode, NavPriority, NavZone},
-    screens::{github, panels::rex, settings},
+    screens::{github, panels::rex, sessions::dock, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
@@ -113,8 +113,20 @@ enum EntryKind {
     Project { host_idx: usize, id: ProjectId, name: String, path: String, computer: String },
     Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool, pinned: bool },
     RexPane { host_idx: usize, target: rex::RexTarget, blocked: bool, working: bool },
+    PluginDock { host_idx: usize, plugin: String, canvas: String },
     CreateSession(String),
     Command(CommandId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DockPaletteRow {
+    host_idx: usize,
+    plugin: String,
+    plugin_name: String,
+    id: String,
+    label: String,
+    icon: PluginDockIcon,
+    canvas: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,7 +182,7 @@ impl Section {
 impl EntryKind {
     fn section(&self) -> Option<Section> {
         match self {
-            Self::Command(_) => Some(Section::Commands),
+            Self::Command(_) | Self::PluginDock { .. } => Some(Section::Commands),
             Self::RexPane { .. } => Some(Section::Rex),
             Self::Project { .. } => Some(Section::Repos),
             Self::Session { .. } => Some(Section::Sessions),
@@ -634,6 +646,26 @@ fn build_commands(
     items
 }
 
+fn dock_entry(item: &DockPaletteRow) -> Entry {
+    Entry {
+        key: format!("dock:{}:{}:{}", item.host_idx, item.plugin, item.id),
+        title: format!("Open {}", item.label),
+        subtitle: format!("Plugin app \u{00b7} {}", item.plugin_name),
+        shortcut: "",
+        glyph: Icon::of_dock(item.icon),
+        kind: EntryKind::PluginDock {
+            host_idx: item.host_idx,
+            plugin: item.plugin.clone(),
+            canvas: item.canvas.clone(),
+        },
+    }
+}
+
+fn dock_matches_query(query: &str, item: &DockPaletteRow) -> bool {
+    matches_query(query, &[&item.label, &item.plugin, &item.plugin_name, &item.id, "plugin", "app", "dock"])
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_entries(
     mode: Mode,
@@ -649,15 +681,51 @@ fn build_entries(
     results: &SessionResults,
     platform: PalettePlatform,
 ) -> PaletteView {
+    build_entries_with_dock(
+        mode,
+        query,
+        projects,
+        sessions,
+        rex_panes,
+        &[],
+        has_open,
+        open_pinned,
+        open_muted,
+        github_shown,
+        rex_shown,
+        results,
+        platform,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_entries_with_dock(
+    mode: Mode,
+    query: &str,
+    projects: &[ProjectEntry],
+    sessions: &[SessionRow],
+    rex_panes: &[RexPaletteRow],
+    dock_items: &[DockPaletteRow],
+    has_open: bool,
+    open_pinned: Option<bool>,
+    open_muted: bool,
+    github_shown: bool,
+    rex_shown: bool,
+    results: &SessionResults,
+    platform: PalettePlatform,
+) -> PaletteView {
     let trimmed = query.trim();
 
-    // Commands mode (⇧⌘P): all matching commands, with title matches before subtitle-only matches.
+    // Commands mode (⇧⌘P): all matching commands + enabled plugin dock apps.
     if mode == Mode::Commands {
         let mut commands: Vec<Entry> =
             build_commands(has_open, open_pinned, open_muted, github_shown, rex_shown, results, platform)
                 .into_iter()
                 .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
                 .collect();
+        commands.extend(
+            dock_items.iter().filter(|item| dock_matches_query(trimmed, item)).map(dock_entry),
+        );
         if !trimmed.is_empty() {
             commands.sort_by_key(|command| !matches_query(trimmed, &[&command.title]));
         }
@@ -742,6 +810,10 @@ fn build_entries(
             entry.shortcut = quick_shortcut(pos);
         }
     } else {
+        // Matching enabled plugin dock apps appear in search results before the fallback prompt.
+        let matching_dock: Vec<Entry> =
+            dock_items.iter().filter(|item| dock_matches_query(trimmed, item)).map(dock_entry).collect();
+        entries.extend(matching_dock);
         // Create session on the fly when user typed a query
         entries.push(Entry {
             key: format!("create:{trimmed}"),
@@ -797,6 +869,10 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             if let Some(host) = hosts.get(*host_idx).copied() {
                 rex::open_target(desk, host, rex_open, target.clone());
             }
+        }
+        EntryKind::PluginDock { host_idx, plugin, canvas } => {
+            let host = hosts.get(*host_idx).copied().unwrap_or_else(|| desk.current());
+            dock::open_dock_item(desk, host, plugin, canvas);
         }
         EntryKind::CreateSession(prompt) => {
             batch(|| {
@@ -1139,12 +1215,34 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 if !github_enabled {
                     results.pull_request = None;
                 }
-                let view = build_entries(
+                let dock_items: Vec<DockPaletteRow> = current
+                    .settings()
+                    .map(|s| {
+                        s.plugins
+                            .into_iter()
+                            .filter(|p| p.enabled)
+                            .flat_map(|p| {
+                                let pname = p.name;
+                                p.dock.into_iter().map(move |item| DockPaletteRow {
+                                    host_idx: 0,
+                                    plugin: item.plugin,
+                                    plugin_name: pname.clone(),
+                                    id: item.id,
+                                    label: item.label,
+                                    icon: item.icon,
+                                    canvas: item.canvas,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let view = build_entries_with_dock(
                     current_mode,
                     &q,
                     &[],
                     &[],
                     &[],
+                    &dock_items,
                     has_open,
                     open_pinned,
                     open_muted,
@@ -1153,7 +1251,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     &results,
                     PalettePlatform::current(),
                 );
-                return (view, Vec::new());
+                return (view, vec![current]);
             }
             let recent_projects = actions.desk.recent_projects();
             let mut hosts: Vec<Host> = Vec::new();
@@ -1213,12 +1311,40 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 collected.sort_by_key(|item| (!item.row.is_blocked(), !item.row.needs_attention()));
                 collected
             };
-            let view = build_entries(
+            let dock_items: Vec<DockPaletteRow> = if current_mode == Mode::Repos {
+                Vec::new()
+            } else {
+                let current = actions.desk.current();
+                let host_idx = host_index(current);
+                current
+                    .settings()
+                    .map(|s| {
+                        s.plugins
+                            .into_iter()
+                            .filter(|p| p.enabled)
+                            .flat_map(|p| {
+                                let pname = p.name;
+                                p.dock.into_iter().map(move |item| DockPaletteRow {
+                                    host_idx,
+                                    plugin: item.plugin,
+                                    plugin_name: pname.clone(),
+                                    id: item.id,
+                                    label: item.label,
+                                    icon: item.icon,
+                                    canvas: item.canvas,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let view = build_entries_with_dock(
                 current_mode,
                 &q,
                 &projects,
                 &rows,
                 &rex_panes,
+                &dock_items,
                 false,
                 None,
                 false,
@@ -2321,5 +2447,60 @@ mod tests {
         assert!(
             matches!(&searched.entries[0].kind, EntryKind::RexPane { target, blocked: false, .. } if target.block_id == "block:idle")
         );
+    }
+
+    #[test]
+    fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
+        let none = SessionResults::default();
+        let desktop = PalettePlatform::desktop_default();
+        let dock_items = vec![DockPaletteRow {
+            host_idx: 0,
+            plugin: "google-workspace".into(),
+            plugin_name: "Google Workspace".into(),
+            id: "inbox".into(),
+            label: "Gmail".into(),
+            icon: PluginDockIcon::Mail,
+            canvas: "inbox".into(),
+        }];
+
+        let cmds = build_entries_with_dock(
+            Mode::Commands,
+            "gmail",
+            &[],
+            &[],
+            &[],
+            &dock_items,
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
+        assert!(matches!(
+            &cmds.entries[0].kind,
+            EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
+        ));
+
+        let searched = build_entries_with_dock(
+            Mode::All,
+            "gmail",
+            &[],
+            &[],
+            &[],
+            &dock_items,
+            false,
+            None,
+            false,
+            true,
+            false,
+            &none,
+            desktop,
+        );
+        assert!(matches!(
+            &searched.entries[0].kind,
+            EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
+        ));
     }
 }

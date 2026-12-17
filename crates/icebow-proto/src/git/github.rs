@@ -16,10 +16,174 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
-/// Whether a GitHub item is a pull request or an issue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Code-hosting forge behind a project repository, pull/merge request, or issue.
+///
+/// Explicit serde renames are required so `GitHub` and `GitLab` serialize as `"github"` /
+/// `"gitlab"` (matching SQLite rows and wire values) rather than `"git_hub"` / `"git_lab"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ForgeKind {
+    #[default]
+    #[serde(rename = "github")]
+    GitHub,
+    #[serde(rename = "gitlab")]
+    GitLab,
+    #[serde(rename = "bitbucket")]
+    Bitbucket,
+    #[serde(rename = "gitea")]
+    Gitea,
+    #[serde(rename = "codeberg")]
+    Codeberg,
+    #[serde(other)]
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+impl ForgeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ForgeKind::GitHub => "github",
+            ForgeKind::GitLab => "gitlab",
+            ForgeKind::Bitbucket => "bitbucket",
+            ForgeKind::Gitea => "gitea",
+            ForgeKind::Codeberg => "codeberg",
+            ForgeKind::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "github" => ForgeKind::GitHub,
+            "gitlab" => ForgeKind::GitLab,
+            "bitbucket" => ForgeKind::Bitbucket,
+            "gitea" | "forgejo" => ForgeKind::Gitea,
+            "codeberg" => ForgeKind::Codeberg,
+            _ => ForgeKind::Unknown,
+        }
+    }
+
+    pub fn is_github(&self) -> bool {
+        *self == ForgeKind::GitHub
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ForgeKind::GitHub => "GitHub",
+            ForgeKind::GitLab => "GitLab",
+            ForgeKind::Bitbucket => "Bitbucket",
+            ForgeKind::Gitea => "Gitea",
+            ForgeKind::Codeberg => "Codeberg",
+            ForgeKind::Unknown => "Forge",
+        }
+    }
+
+    pub fn pr_term(self) -> &'static str {
+        match self {
+            ForgeKind::GitLab => "MR",
+            _ => "PR",
+        }
+    }
+}
+
+/// Normalized forge remote identity for a repository (supports nested groups and self-hosted domains).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ForgeRemote {
+    #[serde(default, skip_serializing_if = "ForgeKind::is_github")]
+    pub kind: ForgeKind,
+    /// Lowercase hostname without scheme, e.g. `"github.com"`, `"codeberg.org"`, `"git.corp.internal"`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// Forge-native repository path, e.g. `"owner/repo"` or `"group/subgroup/repo"`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo: String,
+}
+
+/// Feature flags advertised by a forge adapter so the native UI only renders supported actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeCapabilities {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drafts: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub review_threads: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub check_logs: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub awaiting_approval_checks: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub revert_pr: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub delete_remote_branch: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub expected_head_sha_merge: bool,
+}
+
+impl ForgeCapabilities {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn github() -> Self {
+        Self {
+            drafts: true,
+            review_threads: true,
+            check_logs: true,
+            awaiting_approval_checks: true,
+            revert_pr: true,
+            delete_remote_branch: true,
+            expected_head_sha_merge: true,
+        }
+    }
+
+    pub fn gitlab() -> Self {
+        Self {
+            drafts: true,
+            review_threads: true,
+            check_logs: true,
+            awaiting_approval_checks: false,
+            revert_pr: false,
+            delete_remote_branch: true,
+            expected_head_sha_merge: true,
+        }
+    }
+
+    pub fn forgejo() -> Self {
+        Self {
+            drafts: true,
+            review_threads: true,
+            check_logs: false,
+            awaiting_approval_checks: false,
+            revert_pr: false,
+            delete_remote_branch: true,
+            expected_head_sha_merge: true,
+        }
+    }
+
+    pub fn bitbucket() -> Self {
+        Self {
+            drafts: true,
+            review_threads: true,
+            check_logs: false,
+            awaiting_approval_checks: false,
+            revert_pr: false,
+            delete_remote_branch: true,
+            expected_head_sha_merge: false,
+        }
+    }
+}
+
+/// Write-only status of a configured forge host/token on the host (tokens never cross `icebow/2`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeConnectionSummary {
+    pub kind: ForgeKind,
+    pub host: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub configured: bool,
+}
+
+/// Whether a forge item is a pull/merge request or an issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GitHubKind {
+    #[default]
     PullRequest,
     Issue,
     #[serde(other)]
@@ -36,9 +200,13 @@ impl GitHubKind {
     }
 }
 
-/// A GitHub pull request or issue linked to an Icebow session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A forge pull/merge request or issue linked to an Icebow session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubLink {
+    #[serde(default, skip_serializing_if = "ForgeKind::is_github")]
+    pub forge: ForgeKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub forge_host: String,
     pub kind: GitHubKind,
     pub number: u64,
     #[serde(default)]
@@ -122,9 +290,13 @@ pub enum ReviewDecision {
     Unknown,
 }
 
-/// Compact summary of a pull request for browsing in a project's GitHub view.
+/// Compact summary of a pull/merge request for browsing in a project's Forge view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullSummary {
+    #[serde(default, skip_serializing_if = "ForgeKind::is_github")]
+    pub forge: ForgeKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub forge_host: String,
     pub number: u64,
     #[serde(default)]
     pub title: String,
@@ -167,9 +339,13 @@ pub struct PullSummary {
     pub project: Option<ProjectId>,
 }
 
-/// Compact summary of an issue for browsing in a project's GitHub view.
+/// Compact summary of an issue for browsing in a project's Forge view.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IssueSummary {
+    #[serde(default, skip_serializing_if = "ForgeKind::is_github")]
+    pub forge: ForgeKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub forge_host: String,
     pub number: u64,
     #[serde(default)]
     pub title: String,
@@ -306,6 +482,8 @@ pub struct PullDetail {
     pub allowed_merge_methods: Vec<MergeMethod>,
     #[serde(default, skip_serializing_if = "BranchLeft::is_kept")]
     pub branch: BranchLeft,
+    #[serde(default, skip_serializing_if = "ForgeCapabilities::is_empty")]
+    pub capabilities: ForgeCapabilities,
 }
 
 /// Full details of an issue shown in-app.
@@ -423,6 +601,10 @@ pub enum PrOffer {
 /// Rich PR watch state kept on a session alongside `ci`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrWatchState {
+    #[serde(default, skip_serializing_if = "ForgeKind::is_github")]
+    pub forge: ForgeKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub forge_host: String,
     pub number: u64,
     #[serde(default)]
     pub url: String,
@@ -515,11 +697,35 @@ mod tests {
             repo: "ada/icebow".into(),
             head_sha: Some("abc1234".into()),
             draft: false,
+            ..GitHubLink::default()
         };
         let wire = serde_json::to_value(&link).unwrap();
         assert_eq!(wire["kind"], "pull_request");
         assert!(wire.get("draft").is_none());
+        assert!(wire.get("forge").is_none(), "default GitHub forge is omitted on the wire for compat");
         assert_eq!(serde_json::from_value::<GitHubLink>(wire).unwrap(), link);
+
+        // Legacy link without `forge`/`forge_host` deserializes as GitHub.
+        let legacy: GitHubLink = serde_json::from_value(json!({
+            "kind": "pull_request",
+            "number": 9,
+            "repo": "ada/icebow"
+        }))
+        .unwrap();
+        assert_eq!(legacy.forge, ForgeKind::GitHub);
+        assert!(legacy.forge_host.is_empty());
+
+        // Explicit ForgeKind wire names avoid snake_case bugs (`git_hub` / `git_lab`).
+        assert_eq!(serde_json::to_value(ForgeKind::GitHub).unwrap(), json!("github"));
+        assert_eq!(serde_json::to_value(ForgeKind::GitLab).unwrap(), json!("gitlab"));
+        assert_eq!(serde_json::to_value(ForgeKind::Bitbucket).unwrap(), json!("bitbucket"));
+        assert_eq!(serde_json::to_value(ForgeKind::Gitea).unwrap(), json!("gitea"));
+        assert_eq!(serde_json::to_value(ForgeKind::Codeberg).unwrap(), json!("codeberg"));
+        assert_eq!(serde_json::from_value::<ForgeKind>(json!("github")).unwrap(), ForgeKind::GitHub);
+        assert_eq!(serde_json::from_value::<ForgeKind>(json!("gitlab")).unwrap(), ForgeKind::GitLab);
+        assert_eq!(serde_json::from_value::<ForgeKind>(json!("future_forge")).unwrap(), ForgeKind::Unknown);
+        assert_eq!(ForgeKind::GitLab.pr_term(), "MR");
+        assert_eq!(ForgeKind::Codeberg.pr_term(), "PR");
 
         let offer = PrOffer::ReadyToMerge { pr: 42, head_sha: "abc1234".into() };
         let wire = serde_json::to_value(&offer).unwrap();

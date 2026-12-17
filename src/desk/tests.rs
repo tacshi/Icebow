@@ -27,6 +27,9 @@ fn project(name: &str, added_ms: u64) -> Project {
         branch: None,
         github: false,
         github_repo: None,
+        forge: None,
+        forge_host: None,
+        forge_repo: None,
         added_ms,
     }
 }
@@ -907,6 +910,9 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
         branch: None,
         github: repo.is_some(),
         github_repo: repo.map(str::to_owned),
+        forge: repo.map(|_| icebow_proto::ForgeKind::GitHub),
+        forge_host: None,
+        forge_repo: repo.map(str::to_owned),
         added_ms: 0,
     };
 

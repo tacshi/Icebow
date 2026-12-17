@@ -142,12 +142,21 @@ CREATE TABLE IF NOT EXISTS session_roles (
     PRIMARY KEY (parent_session_id, role)
 );
 CREATE TABLE IF NOT EXISTS session_github_links (
-    session_id INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
-    title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL, head_sha TEXT,
-    draft INTEGER NOT NULL DEFAULT 0, linked_ms INTEGER NOT NULL, linked_turn INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (session_id, kind, repo, number)
+    session_id INTEGER NOT NULL,
+    forge TEXT NOT NULL DEFAULT 'github',
+    forge_host TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT NOT NULL,
+    state TEXT NOT NULL,
+    head_sha TEXT,
+    draft INTEGER NOT NULL DEFAULT 0,
+    linked_ms INTEGER NOT NULL,
+    linked_turn INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (session_id, forge, forge_host, kind, repo, number)
 );
-CREATE INDEX IF NOT EXISTS session_github_links_by_item ON session_github_links (repo, kind, number);
 -- A session brought in from an agent's own app: how much said there was brought, how many turns
 -- it had then and when its app last wrote to it, to bring what its app adds later while Icebow has
 -- not taken it up.
@@ -155,8 +164,14 @@ CREATE TABLE IF NOT EXISTS brought (
     session_id INTEGER PRIMARY KEY, said INTEGER NOT NULL, turns INTEGER NOT NULL, touched_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pr_reviews (
-    repo TEXT NOT NULL, number INTEGER NOT NULL, head_sha TEXT NOT NULL, session_id INTEGER NOT NULL,
-    reviewed_ms INTEGER NOT NULL, PRIMARY KEY (repo, number)
+    forge TEXT NOT NULL DEFAULT 'github',
+    forge_host TEXT NOT NULL DEFAULT '',
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    session_id INTEGER NOT NULL,
+    reviewed_ms INTEGER NOT NULL,
+    PRIMARY KEY (forge, forge_host, repo, number)
 );
 CREATE TABLE IF NOT EXISTS canvases (
     scope TEXT NOT NULL,

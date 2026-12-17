@@ -380,7 +380,14 @@ impl Sessions {
     }
 
     pub(super) fn add_project(&self, path: &str) -> Result<()> {
-        let folder = projects::look_project(path)?;
+        let mut folder = projects::look_project(path)?;
+        if folder.repository
+            && let Some(remote) = self.shared.forge_registry().detect_remote(&folder.path)
+        {
+            folder.slug = Some(remote.repo);
+            folder.forge = Some(remote.kind);
+            folder.forge_host = Some(remote.host);
+        }
         let mut store = self.store();
         let taken: Vec<String> = store.projects()?.into_iter().map(|project| project.name).collect();
         let name = projects::name(&folder.path, &taken);

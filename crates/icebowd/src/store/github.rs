@@ -5,7 +5,7 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use anyhow::Result;
-use icebow_proto::{Event, GitHubKind, GitHubLink, PrWatchState, SessionId};
+use icebow_proto::{Event, ForgeKind, GitHubKind, GitHubLink, PrWatchState, SessionId};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -51,10 +51,13 @@ impl Store {
         session: &SessionId,
         kind: GitHubKind,
         number: u64,
+        repo: Option<&str>,
+        forge: Option<ForgeKind>,
+        forge_host: Option<&str>,
     ) -> Result<Option<Event>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
         self.write(|tx| {
-            if delete_link(tx, id, kind, number)? == 0 {
+            if delete_link(tx, id, kind, number, repo, forge, forge_host)? == 0 {
                 return Ok(None);
             }
             Ok(Some(changed(tx, id)?))
@@ -167,9 +170,9 @@ impl Store {
 fn upsert_link(tx: &Transaction<'_>, id: i64, link: &GitHubLink) -> Result<()> {
     tx.execute(
         "INSERT INTO session_github_links
-            (session_id, kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, coalesce((SELECT turns FROM sessions WHERE id = ?1), 0))
-         ON CONFLICT (session_id, kind, repo, number) DO UPDATE SET
+            (session_id, forge, forge_host, kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, coalesce((SELECT turns FROM sessions WHERE id = ?1), 0))
+         ON CONFLICT (session_id, forge, forge_host, kind, repo, number) DO UPDATE SET
            title = CASE WHEN excluded.title != '' THEN excluded.title ELSE title END,
            url = CASE WHEN excluded.url != '' THEN excluded.url ELSE url END,
            state = CASE WHEN excluded.state != '' THEN excluded.state ELSE state END,
@@ -177,6 +180,8 @@ fn upsert_link(tx: &Transaction<'_>, id: i64, link: &GitHubLink) -> Result<()> {
            draft = excluded.draft",
         params![
             id,
+            link.forge.as_str(),
+            link.forge_host,
             link.kind.as_str(),
             link.repo,
             link.number as i64,
@@ -191,10 +196,27 @@ fn upsert_link(tx: &Transaction<'_>, id: i64, link: &GitHubLink) -> Result<()> {
     Ok(())
 }
 
-fn delete_link(tx: &Transaction<'_>, id: i64, kind: GitHubKind, number: u64) -> Result<usize> {
+fn delete_link(
+    tx: &Transaction<'_>,
+    id: i64,
+    kind: GitHubKind,
+    number: u64,
+    repo: Option<&str>,
+    forge: Option<ForgeKind>,
+    forge_host: Option<&str>,
+) -> Result<usize> {
+    let repo = repo.map(str::trim).filter(|s| !s.is_empty());
+    let forge = forge.map(ForgeKind::as_str);
+    let forge_host = forge_host.map(str::trim).filter(|s| !s.is_empty());
     Ok(tx.execute(
-        "DELETE FROM session_github_links WHERE session_id = ?1 AND kind = ?2 AND number = ?3",
-        params![id, kind.as_str(), number as i64],
+        "DELETE FROM session_github_links
+         WHERE session_id = ?1
+           AND kind = ?2
+           AND number = ?3
+           AND (?4 IS NULL OR lower(repo) = lower(?4))
+           AND (?5 IS NULL OR forge = ?5)
+           AND (?6 IS NULL OR lower(forge_host) = lower(?6))",
+        params![id, kind.as_str(), number as i64, repo, forge, forge_host],
     )?)
 }
 

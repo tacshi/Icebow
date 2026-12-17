@@ -230,6 +230,8 @@ fn asked(host: Host) -> impl Fn() -> Option<GitHubAct> + Copy {
 
 fn pr_link(summary: &PullSummary) -> GitHubLink {
     GitHubLink {
+        forge: summary.forge,
+        forge_host: summary.forge_host.clone(),
         kind: GitHubKind::PullRequest,
         number: summary.number,
         title: summary.title.clone(),
@@ -243,6 +245,8 @@ fn pr_link(summary: &PullSummary) -> GitHubLink {
 
 fn issue_link(summary: &IssueSummary) -> GitHubLink {
     GitHubLink {
+        forge: summary.forge,
+        forge_host: summary.forge_host.clone(),
         kind: GitHubKind::Issue,
         number: summary.number,
         title: summary.title.clone(),

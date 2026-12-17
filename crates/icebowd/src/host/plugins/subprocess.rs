@@ -1,7 +1,9 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt,
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -12,8 +14,9 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     AgentQuota, Canvas, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasPatch, CanvasScope, Item, MAX_CANVAS_HTML,
-    MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone,
-    PluginConfigField, PluginLink, PluginToolSpec, SessionId, SessionSummary, clamp_canvas_height, valid_canvas_slug,
+    MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginAuthSpec, PluginCardAction,
+    PluginCardTone, PluginConfigField, PluginDockBadge, PluginDockBadgeTone, PluginLink, PluginToolApproval,
+    PluginToolSpec, RequestDetail, SessionId, SessionSummary, clamp_canvas_height, valid_canvas_slug,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -28,7 +31,7 @@ use super::{
     secrets::SecretVault,
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use crate::machine::terminals::job::Tree;
+use crate::{host::connections::HostConnections, machine::terminals::job::Tree};
 
 pub(super) const PROTOCOL_VERSION: &str = "icebow-plugin/1";
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -160,6 +163,30 @@ pub(super) async fn read_bounded_line<R: AsyncRead + Unpin>(
     }
 }
 
+/// Approved per-tool security policy copied strictly from `icebow-plugin.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DeclaredToolPolicy {
+    pub(crate) auto_allow: bool,
+    pub(crate) read_only: bool,
+    pub(crate) approval: PluginToolApproval,
+    pub(crate) untrusted_output: bool,
+}
+
+/// Structured native approval card requested by a plugin (`sessions.request_approval`) or by
+/// `icebowd` before executing an `approval: "always"` plugin tool.
+#[derive(Debug, Clone)]
+pub(crate) struct PluginApprovalPrompt {
+    pub(crate) session: SessionId,
+    pub(crate) title: String,
+    pub(crate) summary: String,
+    pub(crate) details: Vec<RequestDetail>,
+    pub(crate) confirm_label: String,
+    pub(crate) cancel_label: String,
+    pub(crate) wait_secs: u64,
+}
+
+pub(crate) type BridgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 pub(crate) struct CanvasUpsert<'a> {
     pub(crate) scope: &'a CanvasScope,
     pub(crate) producer: &'a str,
@@ -255,20 +282,30 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
     fn report_quota(&self, _plugin: &str, _agent_id: &str, _quota: AgentQuota) -> Result<()> {
         Ok(())
     }
+
+    fn request_approval<'a>(&'a self, _prompt: PluginApprovalPrompt) -> BridgeFuture<'a, Result<bool>> {
+        Box::pin(async { bail!("Interactive approval cards are unavailable on this bridge.") })
+    }
 }
 
 pub(super) struct HostContext {
     pub(super) plugin_id: String,
     pub(super) inject: HashSet<String>,
     pub(super) allowed_secrets: HashSet<String>,
-    /// Approved `(auto_allow, read_only)` flags keyed by normalized tool name from `icebow-plugin.json`.
-    pub(super) declared_tool_policies: HashMap<String, (bool, bool)>,
+    pub(super) allowed_auth: HashSet<String>,
+    /// Auth requirements declared in `manifest.auth`, keyed by `auth.id`.
+    pub(super) declared_auth: HashMap<String, PluginAuthSpec>,
+    /// Approved tool policies keyed by normalized tool name from `icebow-plugin.json`.
+    pub(super) declared_tool_policies: HashMap<String, DeclaredToolPolicy>,
     /// Provider IDs explicitly declared in `manifest.providers`.
     pub(super) declared_providers: HashSet<String>,
+    /// Dock item IDs explicitly declared in `manifest.dock`.
+    pub(super) declared_dock_ids: HashSet<String>,
     pub(super) config_schema: Vec<PluginConfigField>,
     pub(super) scope: Arc<Mutex<EffectScope>>,
     pub(super) storage: Arc<PluginStorage>,
     pub(super) secrets: Arc<SecretVault>,
+    pub(super) connections: Arc<HostConnections>,
     pub(super) bridge: Arc<dyn HostBridge>,
     pub(super) schedules: Arc<Schedules>,
     pub(super) pgids: PgidRegistry,
@@ -366,15 +403,29 @@ impl PluginProcess {
             }
         });
 
-        // Single bounded, strictly FIFO worker per plugin for host callbacks (`storage.set`, `canvas.update`, etc.).
+        // Bounded worker per plugin for host callbacks; long-running async callbacks
+        // (`auth.get_token`, `sessions.request_approval`) run on async tasks so they never block
+        // concurrent `canvas.update` / `storage.set` callbacks while waiting for OAuth or user taps.
         let (host_req_tx, mut host_req_rx) = mpsc::channel::<Value>(HOST_REQ_QUEUE_CAP);
         let worker_ctx = ctx.clone();
         let worker_reply_tx = stdin_tx.clone();
         tokio::spawn(async move {
             while let Some(frame) = host_req_rx.recv().await {
-                let c = worker_ctx.clone();
-                if let Ok(Some(reply)) = tokio::task::spawn_blocking(move || handle_host_request(&c, &frame)).await {
-                    let _ = worker_reply_tx.send(format!("{reply}\n"));
+                let method = frame["method"].as_str().unwrap_or_default();
+                if is_async_host_method(method) {
+                    let c = worker_ctx.clone();
+                    let tx = worker_reply_tx.clone();
+                    tokio::spawn(async move {
+                        if let Some(reply) = handle_host_request_async(&c, &frame).await {
+                            let _ = tx.send(format!("{reply}\n"));
+                        }
+                    });
+                } else {
+                    let c = worker_ctx.clone();
+                    if let Ok(Some(reply)) = tokio::task::spawn_blocking(move || handle_host_request(&c, &frame)).await
+                    {
+                        let _ = worker_reply_tx.send(format!("{reply}\n"));
+                    }
                 }
             }
         });
@@ -385,6 +436,8 @@ impl PluginProcess {
         let read_tree = tree.clone();
         let read_pgids = ctx.pgids.clone();
         let read_plugin_id = ctx.plugin_id.clone();
+        let read_scope = ctx.scope.clone();
+        let read_bridge = ctx.bridge.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::with_capacity(4096);
@@ -435,6 +488,10 @@ impl PluginProcess {
             }
             child_handle.kill_and_wait().await;
             unregister_pgid(&read_pgids, child_pid);
+            let cleared_badges = read_scope.lock().unwrap_or_else(|p| p.into_inner()).clear_dock_badges();
+            if cleared_badges {
+                read_bridge.on_settings_changed();
+            }
             let _ = exit_tx.send(true);
             let drained: Vec<_> = read_pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
             for (_, tx) in drained {
@@ -553,10 +610,17 @@ impl Drop for PluginProcess {
     }
 }
 
+fn is_async_host_method(method: &str) -> bool {
+    matches!(method, "auth.get_token" | "sessions.request_approval")
+}
+
 fn required_capability(method: &str) -> Option<&'static str> {
     match method {
         "config.get" => Some(""),
         "canvas.open" | "canvas.update" | "canvas.read" | "canvas.close" => Some("canvas"),
+        "dock.set_badge" => Some("dock"),
+        "auth.list_accounts" | "auth.get_token" => Some("auth"),
+        "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
         "sessions.list" | "sessions.get" => Some("sessions.read"),
         "sessions.post_card" | "sessions.link_item" | "sessions.create" | "sessions.send" => Some("sessions.wake"),
@@ -568,7 +632,127 @@ fn required_capability(method: &str) -> Option<&'static str> {
     }
 }
 
-fn handle_host_request(ctx: &HostContext, frame: &Value) -> Option<Value> {
+pub(super) async fn handle_host_request_async(ctx: &HostContext, frame: &Value) -> Option<Value> {
+    let id = frame.get("id").cloned()?;
+    let method = frame["method"].as_str().unwrap_or_default();
+    let params = frame.get("params").unwrap_or(&Value::Null);
+
+    let Some(cap) = required_capability(method) else {
+        return Some(rpc_err(id, -32601, format!("Unknown Icebow host method `{method}`.")));
+    };
+    if !cap.is_empty() && !ctx.inject.contains(cap) {
+        return Some(rpc_err(
+            id,
+            -32001,
+            format!("Capability `{cap}` is not declared in `inject` for plugin `{}`.", ctx.plugin_id),
+        ));
+    }
+
+    let outcome = match method {
+        "auth.get_token" => dispatch_auth_get_token(ctx, params).await,
+        "sessions.request_approval" => dispatch_request_approval(ctx, params).await,
+        _ => dispatch_host_method(ctx, method, params),
+    };
+    match outcome {
+        Ok(result) => Some(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
+        Err(why) => Some(rpc_err(id, -32000, format!("{why:#}"))),
+    }
+}
+
+fn resolve_authorized_auth_spec<'a>(ctx: &'a HostContext, params: &Value) -> Result<&'a PluginAuthSpec> {
+    let auth_id = params["auth_id"].as_str().context("requires `auth_id`")?.trim();
+    if !ctx.allowed_auth.contains(auth_id) {
+        bail!("Auth id `{auth_id}` is not listed in `permissions.auth` for plugin `{}`.", ctx.plugin_id);
+    }
+    ctx.declared_auth
+        .get(auth_id)
+        .with_context(|| format!("Auth id `{auth_id}` is not declared in `auth` for plugin `{}`.", ctx.plugin_id))
+}
+
+async fn dispatch_auth_get_token(ctx: &HostContext, params: &Value) -> Result<Value> {
+    let spec = resolve_authorized_auth_spec(ctx, params)?;
+    let account_id = params["account_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let requested_scopes: Vec<String> = match params.get("scopes").and_then(Value::as_array) {
+        Some(arr) => arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect(),
+        None => spec.scopes.clone(),
+    };
+    for scope in &requested_scopes {
+        if !spec.scopes.is_empty() && !spec.scopes.iter().any(|allowed| allowed == scope) {
+            bail!(
+                "Scope `{scope}` is not declared in `auth` (`{}`) for plugin `{}`.",
+                spec.id,
+                ctx.plugin_id
+            );
+        }
+    }
+    let issued = ctx.connections.get_access_token(&spec.provider, account_id, &requested_scopes).await?;
+    // Register issued short-lived token for automatic stderr / host.log redaction.
+    ctx.secrets.register_ephemeral_scrub_value(&ctx.plugin_id, &issued.access_token);
+    Ok(json!({
+        "account_id": issued.account_id,
+        "access_token": issued.access_token,
+        "expires_at_ms": issued.expires_at_ms,
+        "scopes": issued.scopes,
+    }))
+}
+
+async fn dispatch_request_approval(ctx: &HostContext, params: &Value) -> Result<Value> {
+    let session_raw = params["session"].as_str().context("`sessions.request_approval` requires `session`")?.trim();
+    let title = params["title"].as_str().context("`sessions.request_approval` requires `title`")?.trim();
+    if session_raw.is_empty() || title.is_empty() {
+        bail!("`sessions.request_approval` requires non-empty `session` and `title`.");
+    }
+    let summary = params["summary"].as_str().unwrap_or_default().trim().chars().take(1_200).collect::<String>();
+    let confirm_label = params["confirm_label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Approve")
+        .chars()
+        .take(40)
+        .collect::<String>();
+    let cancel_label = params["cancel_label"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Cancel")
+        .chars()
+        .take(40)
+        .collect::<String>();
+    let wait_secs = params["wait_secs"].as_u64().unwrap_or(120).clamp(1, 300);
+    let mut details = Vec::new();
+    if let Some(fields) = params.get("fields").and_then(Value::as_array) {
+        for field in fields.iter().take(12) {
+            let label = field["label"].as_str().unwrap_or_default().trim();
+            let text = field["value"]
+                .as_str()
+                .or_else(|| field["text"].as_str())
+                .unwrap_or_default()
+                .trim();
+            if !label.is_empty() && !text.is_empty() {
+                details.push(RequestDetail {
+                    label: label.chars().take(80).collect(),
+                    text: text.chars().take(4_000).collect(),
+                });
+            }
+        }
+    }
+    let approved = ctx
+        .bridge
+        .request_approval(PluginApprovalPrompt {
+            session: SessionId(session_raw.to_owned()),
+            title: title.chars().take(160).collect(),
+            summary,
+            details,
+            confirm_label,
+            cancel_label,
+            wait_secs,
+        })
+        .await?;
+    Ok(json!({ "approved": approved }))
+}
+
+pub(super) fn handle_host_request(ctx: &HostContext, frame: &Value) -> Option<Value> {
     let id = frame.get("id").cloned()?;
     let method = frame["method"].as_str().unwrap_or_default();
     let params = frame.get("params").unwrap_or(&Value::Null);
@@ -681,24 +865,54 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).untrack_canvas(&scope, id);
             Ok(json!({ "removed": removed }))
         }
+        "dock.set_badge" => {
+            let id = params["id"].as_str().context("`dock.set_badge` requires `id`")?.trim();
+            if !ctx.declared_dock_ids.contains(id) {
+                bail!("Dock item `{id}` is not declared in `dock` for plugin `{}`.", ctx.plugin_id);
+            }
+            let clear = params["clear"].as_bool().unwrap_or(false);
+            let count = params
+                .get("count")
+                .and_then(Value::as_u64)
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+                .filter(|&n| n > 0);
+            let dot = params["dot"].as_bool().unwrap_or(false);
+            let tone: PluginDockBadgeTone =
+                params.get("tone").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+            let badge = if clear || (count.is_none() && !dot) {
+                None
+            } else {
+                Some(PluginDockBadge { count, dot, tone })
+            };
+            ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).set_dock_badge(id, badge.clone());
+            ctx.bridge.on_settings_changed();
+            Ok(json!({ "ok": true, "id": id, "badge": badge }))
+        }
         "tools.register" => {
             let name = params["name"].as_str().context("`tools.register` requires `name`")?.trim();
             let description = params["description"].as_str().unwrap_or_default().to_owned();
             let input_schema =
                 params.get("input_schema").cloned().unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-            // `auto_allow` and `read_only` come strictly from the approved manifest (`icebow-plugin.json`),
-            // never from runtime self-grant parameters.
-            let (auto_allow, read_only) = ctx.declared_tool_policies.get(name).copied().unwrap_or((false, false));
+            // `auto_allow`, `read_only`, `approval`, and `untrusted_output` come strictly from the
+            // approved manifest (`icebow-plugin.json`), never from runtime self-grant parameters.
+            let policy = ctx.declared_tool_policies.get(name).copied().unwrap_or_default();
             let spec: PluginToolSpec = ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).register_dynamic_tool(
                 &ctx.plugin_id,
                 name,
                 description,
                 input_schema,
-                read_only,
-                auto_allow,
+                policy.read_only,
+                policy.auto_allow,
+                policy.approval,
+                policy.untrusted_output,
             )?;
             ctx.bridge.on_tools_changed();
             Ok(json!({ "mcp_name": spec.mcp_name }))
+        }
+        "auth.list_accounts" => {
+            let spec = resolve_authorized_auth_spec(ctx, params)?;
+            let accounts = ctx.connections.list_accounts_for_provider(&spec.provider);
+            Ok(json!({ "accounts": accounts }))
         }
         "sessions.list" => Ok(json!({ "sessions": ctx.bridge.sessions_list()? })),
         "sessions.get" => {

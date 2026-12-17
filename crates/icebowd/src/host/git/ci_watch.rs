@@ -28,6 +28,7 @@ use crate::{
         self, Branch, BranchPr, ci,
         github::{PrRemark, PrSnapshot},
     },
+    forge::ForgeCtx,
     store::{Failed, PrWatchRecord, Store},
 };
 
@@ -472,7 +473,7 @@ impl CiWatch {
             .ok()
             .flatten();
             let run_dir = local_folder.as_deref().unwrap_or_else(|| watch.shared.home());
-            let meta = files::github::pull_link_meta(run_dir, &repo, number).await;
+            let meta = watch.shared.forge().pull_link_meta(ForgeCtx::new(run_dir, &repo), number).await;
             if strict_age
                 && turn_started_ms > 0
                 && let Some(ref meta) = meta
@@ -492,6 +493,7 @@ impl CiWatch {
                     repo,
                     head_sha: None,
                     draft: false,
+                    ..GitHubLink::default()
                 },
             };
             watch.link_pr_for_session(&session, &link, local_folder.as_deref(), None);
@@ -542,7 +544,7 @@ impl CiWatch {
             .unwrap_or_default();
             for (repo, number, local_folder, checked_out_branch, other_wt_branches) in resolved {
                 let run_dir = local_folder.as_deref().unwrap_or_else(|| watch.shared.home());
-                let Some(meta) = files::github::pull_link_meta(run_dir, &repo, number).await else {
+                let Some(meta) = watch.shared.forge().pull_link_meta(ForgeCtx::new(run_dir, &repo), number).await else {
                     continue;
                 };
                 let owned_by_other_worktree = !meta.head_ref.is_empty() && other_wt_branches.contains(&meta.head_ref);
@@ -579,16 +581,18 @@ impl CiWatch {
         let (watch, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
             let branch = Branch { name: pushed.branch.clone(), head: pushed.commit.clone() };
-            match BranchPr::of(&folder, &pushed.branch).await {
+            let forge = watch.shared.forge();
+            match forge.branch_pr(&folder, &pushed.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
                     watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
                     watch.follow_pr(&session, ci::following(&pushed.branch, pr, head), folder)
                 }
                 Some(ref merged @ BranchPr::Merged { ref pr, ref head }) if branch.merged_in(&folder, merged).await => {
                     if let Some(pr) = pr {
-                        let repo = files::parse_github_item_url(&pr.url)
+                        let repo = forge
+                            .parse_item_url(&pr.url)
                             .map(|(r, _, _)| r)
-                            .or_else(|| files::repo_slug(&folder))
+                            .or_else(|| forge.repo_slug(&folder))
                             .unwrap_or_default();
                         let link = GitHubLink {
                             kind: GitHubKind::PullRequest,
@@ -599,6 +603,7 @@ impl CiWatch {
                             repo,
                             head_sha: (!head.is_empty()).then(|| head.clone()),
                             draft: false,
+                            ..GitHubLink::default()
                         };
                         watch.link_pr_for_session(&session, &link, Some(&folder), None);
                     }
@@ -616,7 +621,7 @@ impl CiWatch {
         let Some((opening, folder)) = pending.filter(|(ci, _)| ci.state == CiState::PrOpening) else { return };
         let (watch, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
-            match BranchPr::of(&folder, &opening.branch).await {
+            match watch.shared.forge().branch_pr(&folder, &opening.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
                     watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
                     watch.follow_pr(&session, ci::following(&opening.branch, pr, head), folder)
@@ -636,9 +641,11 @@ impl CiWatch {
         folder: &Path,
         auto_wake: Option<bool>,
     ) {
-        let repo = files::parse_github_item_url(url)
+        let forge = self.shared.forge();
+        let repo = forge
+            .parse_item_url(url)
             .map(|(r, _, _)| r)
-            .or_else(|| files::repo_slug(folder))
+            .or_else(|| forge.repo_slug(folder))
             .unwrap_or_default();
         let link = GitHubLink {
             kind: GitHubKind::PullRequest,
@@ -649,6 +656,7 @@ impl CiWatch {
             repo,
             head_sha: (!head_sha.is_empty()).then(|| head_sha.to_owned()),
             draft: false,
+            ..GitHubLink::default()
         };
         self.link_pr_for_session(session, &link, Some(folder), auto_wake);
     }
@@ -954,14 +962,15 @@ impl CiWatch {
                         any_fresh = true;
                     }
                     let run_dir = if record.folder.is_dir() { record.folder.as_path() } else { watch.shared.home() };
-                    if let Some(q) = files::github::check_quota(watch.shared.home(), run_dir).await
+                    let forge = watch.shared.forge();
+                    if let Some(q) = forge.check_quota(watch.shared.home(), run_dir).await
                         && q.starved()
                     {
                         starved = true;
                         break;
                     }
                     let Some(snap) =
-                        files::github::pr_watch_snapshot_for_repo(run_dir, &record.repo, record.state.number).await
+                        forge.pr_watch_snapshot(ForgeCtx::new(run_dir, &record.repo), record.state.number).await
                     else {
                         continue;
                     };
@@ -1459,7 +1468,6 @@ mod tests {
         s.remarks.push(PrRemark {
             id: "c4".into(),
             author: "bob".into(),
-            author_association: None,
             body: "Please add a test".into(),
             path: Some("src/lib.rs".into()),
             line: Some(10),
@@ -1813,6 +1821,9 @@ mod tests {
                 repository: false,
                 github: false,
                 github_repo: None,
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
                 branch: None,
                 added_ms: 0,
             };
@@ -1823,6 +1834,9 @@ mod tests {
                 repository: true,
                 github: true,
                 github_repo: Some("tacshi/Portkey".into()),
+                forge: Some(icebow_proto::ForgeKind::GitHub),
+                forge_host: None,
+                forge_repo: Some("tacshi/Portkey".into()),
                 branch: None,
                 added_ms: 0,
             };
@@ -1901,6 +1915,9 @@ mod tests {
                 repository: false,
                 github: false,
                 github_repo: None,
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
                 branch: None,
                 added_ms: 0,
             };
@@ -1932,6 +1949,7 @@ mod tests {
                 repo: "tacshi/Portkey".into(),
                 head_sha: Some("e8daac9".into()),
                 draft: false,
+                ..GitHubLink::default()
             },
             None,
             None,

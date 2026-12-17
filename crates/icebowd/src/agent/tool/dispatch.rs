@@ -398,6 +398,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 repo: maybe("repo").unwrap_or_default(),
                 head_sha: None,
                 draft: false,
+                ..GitHubLink::default()
             };
             let answer = icebow_client::ask_once(home, Call::GitHubLink { session: session.clone(), link })?;
             let title = answer["link"]["title"].as_str().unwrap_or_default();

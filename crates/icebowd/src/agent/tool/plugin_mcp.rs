@@ -179,6 +179,8 @@ mod tests {
                 input_schema: json!({ "type": "object", "properties": {} }),
                 read_only: true,
                 auto_allow: true,
+                approval: Default::default(),
+                untrusted_output: false,
             },
             PluginToolSpec {
                 plugin: "preview-tunnel".into(),
@@ -188,6 +190,8 @@ mod tests {
                 input_schema: json!({ "type": "object", "properties": {} }),
                 read_only: false,
                 auto_allow: true,
+                approval: Default::default(),
+                untrusted_output: false,
             },
             PluginToolSpec {
                 plugin: "deploy-bot".into(),
@@ -197,6 +201,8 @@ mod tests {
                 input_schema: json!({ "type": "object", "properties": {} }),
                 read_only: false,
                 auto_allow: false,
+                approval: Default::default(),
+                untrusted_output: false,
             },
         ]);
 

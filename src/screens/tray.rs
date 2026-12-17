@@ -836,12 +836,15 @@ fn pull_requests(session: &SessionSummary) -> Vec<GitHubLink> {
             repo: github::parse_github_repo_slug(&pr.url).unwrap_or_default(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         });
     }
     if let Some(watch) = session.pr_watch.as_ref()
         && !all.iter().any(|seen| pr_matches_link(seen, watch.number, &watch.url))
     {
         all.push(GitHubLink {
+            forge: watch.forge,
+            forge_host: watch.forge_host.clone(),
             kind: GitHubKind::PullRequest,
             number: watch.number,
             title: String::new(),
@@ -1230,6 +1233,7 @@ mod tests {
             repo: "o/r".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
         session.links =
             vec![link(GitHubKind::PullRequest, 388), link(GitHubKind::PullRequest, 391), link(GitHubKind::Issue, 9)];
@@ -1299,6 +1303,7 @@ mod tests {
             repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         }];
         let all = rows(&session);
         assert_eq!(all.len(), 1);
@@ -1325,6 +1330,7 @@ mod tests {
             repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
         assert_eq!(pull_request_chip_state(&session, &pr), (PullRequestChipStatus::Open, "PR #153".into()));
 
@@ -1393,6 +1399,7 @@ mod tests {
             repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
         session.links = vec![pr];
         session.ci = Some(ci(CiState::Running, Some(183)));
@@ -1429,6 +1436,7 @@ mod tests {
             repo: "tacshi/Leaflet".into(),
             head_sha: Some("abc1234".into()),
             draft: false,
+            ..GitHubLink::default()
         };
         session.links = vec![pr.clone()];
         session.ci = Some(ci(CiState::Running, Some(144)));
@@ -1460,6 +1468,7 @@ mod tests {
             repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
         let pr2 = GitHubLink {
             kind: GitHubKind::PullRequest,
@@ -1470,6 +1479,7 @@ mod tests {
             repo: "tacshi/Icebow".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
         session.links = vec![pr1.clone(), pr2.clone()];
 
@@ -1499,6 +1509,7 @@ mod tests {
             repo: "tacshi/115Lab".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
         let portkey = GitHubLink {
             kind: GitHubKind::PullRequest,
@@ -1509,6 +1520,7 @@ mod tests {
             repo: "tacshi/Portkey".into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
         session.links = vec![lab.clone(), portkey.clone()];
         session.pr_watch = Some(PrWatchState {
@@ -1687,6 +1699,7 @@ mod tests {
             repo: "org/repo".to_owned(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         };
 
         // Older open PR is preferred over a newer merged or closed PR.
@@ -1708,14 +1721,9 @@ mod tests {
             url: "https://github.com/org/repo/pull/305".to_owned(),
             auto_wake: true,
             head_sha: "abc123".to_owned(),
-            conflicts: false,
             mergeable: Mergeability::Mergeable,
             ready_to_merge: true,
-            unaddressed_comments: 0,
-            wake_count: 0,
-            wake_limit: 0,
-            awaiting_approval: Vec::new(),
-            pending_offer: None,
+            ..PrWatchState::default()
         });
         assert_eq!(primary_pull_request(&s).map(|pr| pr.number), Some(305));
     }

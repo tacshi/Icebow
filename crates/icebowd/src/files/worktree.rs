@@ -10,6 +10,7 @@ use super::{
     },
     git, hooks, out, word,
 };
+use crate::forge::ForgeProvider;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Worktree {
@@ -233,7 +234,11 @@ impl Worktree {
 
     /// The branch Icebow made for this worktree once all of its work landed, at the commit it
     /// landed with: none while some of it waits, nor for a branch the person chose.
-    pub(crate) async fn landed_branch(&self, merged_shas: &[String], ask_github: bool) -> Option<Branch> {
+    pub(crate) async fn landed_branch(
+        &self,
+        merged_shas: &[String],
+        forge: Option<&dyn ForgeProvider>,
+    ) -> Option<Branch> {
         let worktree = self.clone();
         let shas = merged_shas.to_vec();
         let (made, known_merged) = tokio::task::spawn_blocking(move || {
@@ -250,8 +255,8 @@ impl Worktree {
         let made = made?;
         let landed = if known_merged {
             true
-        } else if ask_github {
-            made.landed(&self.origin).await
+        } else if let Some(forge) = forge {
+            made.landed(&self.origin, forge).await
         } else {
             made.landed_here(&self.origin).await
         };
@@ -261,7 +266,7 @@ impl Worktree {
     /// Whether the commit currently checked out in this worktree (even on trunk, a detached HEAD,
     /// or a carried-on branch) has already landed in trunk or a merged pull request. Used to decide
     /// whether disposable lock/setup files may be force-removed when cleaning up the worktree folder.
-    pub(crate) async fn head_landed(&self, merged_shas: &[String], ask_github: bool) -> bool {
+    pub(crate) async fn head_landed(&self, merged_shas: &[String], forge: Option<&dyn ForgeProvider>) -> bool {
         let worktree = self.clone();
         let shas = merged_shas.to_vec();
         let (local_landed, maybe_branch) = tokio::task::spawn_blocking(move || {
@@ -292,8 +297,10 @@ impl Worktree {
         if local_landed {
             return true;
         }
-        if ask_github && let Some(branch) = maybe_branch {
-            return branch.landed(&self.origin).await;
+        if let Some(forge) = forge
+            && let Some(branch) = maybe_branch
+        {
+            return branch.landed(&self.origin, forge).await;
         }
         false
     }
@@ -625,7 +632,7 @@ mod tests {
         run(&wt.at, &["checkout", "--quiet", "--detach", "main"]);
         std::fs::write(wt.at.join("Cargo.lock"), "disposable\n").unwrap();
         wt.made = false;
-        assert!(wt.head_landed(&[], false).await, "detached HEAD on trunk has landed");
+        assert!(wt.head_landed(&[], None).await, "detached HEAD on trunk has landed");
         assert!(wt.remove_settled(true), "disposable lockfile does not block removal once HEAD landed");
         assert!(!wt.at.exists());
 

@@ -2,6 +2,7 @@ mod agent;
 mod attached;
 mod errand;
 mod files;
+mod forge;
 mod host;
 mod http;
 mod machine;

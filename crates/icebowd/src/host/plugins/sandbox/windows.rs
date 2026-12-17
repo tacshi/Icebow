@@ -1612,7 +1612,12 @@ rl.on('line', async (line) => {
         .unwrap();
 
         let perms =
-            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "none".into(), secrets: Vec::new() };
+            PermissionsSpec {
+                network: NetworkPermission::Blocked,
+                filesystem: "none".into(),
+                secrets: Vec::new(),
+                auth: Vec::new(),
+            };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,
@@ -1690,6 +1695,7 @@ rl.on('line', async (line) => {
                     network: if idx % 2 == 0 { NetworkPermission::Blocked } else { NetworkPermission::Unrestricted },
                     filesystem: "none".into(),
                     secrets: Vec::new(),
+                    auth: Vec::new(),
                 };
                 let paths = SandboxPaths { icebow_home: &ah, plugin_dir: &pdir, data_dir: &ddir, workspace_roots: &[] };
                 let env = BTreeMap::new();
@@ -1778,7 +1784,12 @@ mod legacy_appcontainer_ace_tests {
         }
 
         let perms =
-            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "none".into(), secrets: Vec::new() };
+            PermissionsSpec {
+                network: NetworkPermission::Blocked,
+                filesystem: "none".into(),
+                secrets: Vec::new(),
+                auth: Vec::new(),
+            };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,

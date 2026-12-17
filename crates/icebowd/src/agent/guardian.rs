@@ -263,6 +263,8 @@ fn is_strictly_read_only_command(command: &[String], effective_cwd: Option<&Path
     match prog {
         "git" => is_read_only_git(command),
         "gh" => is_read_only_gh(command),
+        "glab" => is_read_only_glab(command),
+        "tea" => is_read_only_tea(command),
         "find" => !args.iter().any(|arg| {
             matches!(
                 arg.as_str(),
@@ -360,6 +362,29 @@ fn is_read_only_gh(command: &[String]) -> bool {
             | (Some("issue"), Some("view" | "list" | "status"))
             | (Some("run"), Some("view" | "list"))
             | (Some("repo"), Some("view"))
+    )
+}
+
+fn is_read_only_glab(command: &[String]) -> bool {
+    let sub = command.get(1).map(String::as_str);
+    let action = command.get(2).map(String::as_str);
+    matches!(
+        (sub, action),
+        (Some("mr"), Some("view" | "diff" | "list" | "ls" | "status"))
+            | (Some("issue"), Some("view" | "list" | "ls"))
+            | (Some("ci"), Some("view" | "status" | "list" | "get" | "trace"))
+            | (Some("repo"), Some("view"))
+    )
+}
+
+fn is_read_only_tea(command: &[String]) -> bool {
+    let sub = command.get(1).map(String::as_str);
+    let action = command.get(2).map(String::as_str);
+    matches!(
+        (sub, action),
+        (Some("pr" | "pulls"), Some("list" | "ls" | "detail"))
+            | (Some("issues" | "issue" | "i"), Some("list" | "ls"))
+            | (Some("repos" | "repo"), Some("list" | "ls"))
     )
 }
 
@@ -624,8 +649,8 @@ fn touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, 
     if prog == "git" {
         return git_touches_disallowed_path_at(command, effective_cwd, roots);
     }
-    if prog == "gh" {
-        return gh_touches_disallowed_path_at(command, effective_cwd, roots);
+    if matches!(prog, "gh" | "glab" | "tea") {
+        return forge_cli_touches_disallowed_path_at(command, effective_cwd, roots);
     }
     let inspects_paths = matches!(
         prog,
@@ -687,11 +712,11 @@ fn touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, 
     false
 }
 
-fn gh_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
+fn forge_cli_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
     let mut i = 1;
     while i < command.len() {
         let arg = command[i].as_str();
-        if matches!(arg, "-F" | "--body-file" | "--input") {
+        if matches!(arg, "-F" | "--body-file" | "--description-file" | "--input" | "--file") {
             let Some(file) = command.get(i + 1).map(String::as_str) else { return true };
             if file != "-" && is_disallowed_candidate_at(file, effective_cwd, roots, true) {
                 return true;
@@ -701,7 +726,9 @@ fn gh_touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path
         }
         if let Some(file) = arg
             .strip_prefix("--body-file=")
+            .or_else(|| arg.strip_prefix("--description-file="))
             .or_else(|| arg.strip_prefix("--input="))
+            .or_else(|| arg.strip_prefix("--file="))
             .or_else(|| (!arg.starts_with("--")).then(|| arg.strip_prefix("-F")).flatten())
             .filter(|rest| !rest.is_empty() && *rest != "-")
             && is_disallowed_candidate_at(file, effective_cwd, roots, true)
@@ -1141,6 +1168,7 @@ fn is_hard_gated_command(command: &[String]) -> bool {
     match prog {
         "git" => is_hard_gated_git(command),
         "gh" => {
+            let (sub, action, rest) = forge_cli_subcommand(command, &["-R", "--repo", "--hostname"]);
             matches!(
                 (sub, action),
                 (Some("pr"), Some("merge" | "review" | "close" | "comment"))
@@ -1149,7 +1177,30 @@ fn is_hard_gated_command(command: &[String]) -> bool {
                     | (Some("secret" | "variable"), Some("set" | "delete" | "remove"))
                     | (Some("auth"), Some("login" | "logout" | "token" | "refresh" | "switch"))
                     | (Some("issue"), Some("close" | "delete"))
-            ) || (sub == Some("api") && is_mutating_gh_api(args))
+            ) || (sub == Some("api") && is_mutating_gh_api(rest))
+        }
+        "glab" => {
+            let (sub, action, rest) = forge_cli_subcommand(command, &["-R", "--repo"]);
+            matches!(
+                (sub, action),
+                (Some("mr"), Some("merge" | "approve" | "revoke" | "close" | "reopen" | "note" | "delete"))
+                    | (Some("release"), Some("create" | "delete" | "upload"))
+                    | (Some("repo"), Some("delete" | "archive"))
+                    | (Some("variable"), Some("set" | "delete" | "update"))
+                    | (Some("auth"), Some("login" | "logout" | "status"))
+                    | (Some("issue"), Some("close" | "delete" | "note"))
+            ) || (sub == Some("api") && is_mutating_gh_api(rest))
+        }
+        "tea" => {
+            let (sub, action, _) = forge_cli_subcommand(command, &["-l", "--login", "-r", "--repo"]);
+            matches!(
+                (sub, action),
+                (Some("pr" | "pulls"), Some("merge" | "close" | "reopen" | "review" | "approve" | "reject"))
+                    | (Some("issues" | "issue" | "i"), Some("close" | "reopen"))
+                    | (Some("releases" | "release" | "r"), Some("create" | "delete" | "edit"))
+                    | (Some("login" | "logins"), Some("add" | "delete" | "default"))
+                    | (Some("repos" | "repo"), Some("delete"))
+            )
         }
         // `--config` can name any program for cargo to run (`build.rustc-wrapper`, `target.*.runner`).
         "cargo" => {
@@ -1282,6 +1333,38 @@ fn is_hard_gated_git(command: &[String]) -> bool {
         }
         "config" => args.iter().any(|a| matches!(a.as_str(), "--global" | "--system")),
         _ => false,
+    }
+}
+
+/// Extracts `(subcommand, action, rest_after_subcommand)` for forge CLIs (`gh`, `glab`, `tea`),
+/// skipping leading global flags such as `-R owner/repo` so flag reordering cannot bypass gates.
+fn forge_cli_subcommand<'a>(
+    command: &'a [String],
+    value_flags: &[&str],
+) -> (Option<&'a str>, Option<&'a str>, &'a [String]) {
+    let mut i = 1;
+    let mut sub_idx = None;
+    while i < command.len() {
+        let arg = command[i].as_str();
+        if value_flags.contains(&arg) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if sub_idx.is_none() {
+            sub_idx = Some(i);
+            i += 1;
+        } else {
+            let s = sub_idx.unwrap();
+            return (Some(command[s].as_str()), Some(arg), &command[s + 1..]);
+        }
+    }
+    match sub_idx {
+        Some(s) => (Some(command[s].as_str()), None, &command[s + 1..]),
+        None => (None, None, &[]),
     }
 }
 
@@ -1594,8 +1677,24 @@ mod tests {
         let roots = vec![PathBuf::from("/tmp/repo")];
         for cmd in [
             "gh pr merge 42 --squash",
+            "gh -R ada/repo pr merge 42 --squash",
             "gh pr review 42 --approve",
             "gh api repos/o/r/issues -X POST -f title=hi",
+            "glab mr merge 42",
+            "glab -R group/sub/repo mr merge 42",
+            "glab mr approve 42",
+            "glab mr close 42",
+            "glab mr note 42 -m hi",
+            "glab release create v1.0.0",
+            "glab variable set SECRET foo",
+            "glab auth login",
+            "glab api projects/1/merge_requests -X POST -f title=hi",
+            "tea pr merge 12",
+            "tea -l codeberg pr merge 12",
+            "tea pulls close 12",
+            "tea pr approve 12",
+            "tea releases create --tag v1.0.0",
+            "tea login add --name cb",
             "git push --force origin main",
             "git reset --hard HEAD~1",
             "git branch -D feature",

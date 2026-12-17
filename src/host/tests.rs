@@ -473,6 +473,9 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         branch: None,
         github: false,
         github_repo: None,
+        forge: None,
+        forge_host: None,
+        forge_repo: None,
         added_ms,
     };
     let session = |id: &str, projects: &[&str], updated_ms: u64| SessionSummary {
@@ -1081,6 +1084,9 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
             branch: None,
             github: false,
             github_repo: None,
+            forge: None,
+            forge_host: None,
+            forge_repo: None,
             added_ms: 100,
         };
         let cached_step = Step {

@@ -89,6 +89,7 @@ pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &Session
                     repo: watch_repo.unwrap_or_default(),
                     head_sha: None,
                     draft: false,
+                    ..GitHubLink::default()
                 };
                 open_link(host, open, &link, session);
             }

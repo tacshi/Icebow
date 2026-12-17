@@ -9,6 +9,8 @@ const RESERVED_PLUGIN_IDS: &[&str] =
 pub const MAX_PLUGIN_CARD_ACTIONS: usize = 3;
 pub const MAX_PLUGIN_LINKS_PER_SESSION: usize = 8;
 pub const MAX_SOURCE_ITEM_ID_LEN: usize = 64;
+pub const MAX_PLUGIN_DOCK_ITEMS: usize = 2;
+pub const MAX_PINNED_DOCK_ITEMS: usize = 3;
 
 /// Runtime tier of an installed Icebow plugin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +182,179 @@ pub struct PluginScheduleSummary {
     pub last_status: String,
 }
 
+/// Curated icon set for plugin `dock` entries (maps natively to Icebow `Icon` glyphs and iOS SF
+/// Symbols without untrusted SVG injection).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDockIcon {
+    Mail,
+    Calendar,
+    Inbox,
+    Board,
+    Chat,
+    Globe,
+    Doc,
+    People,
+    Bell,
+    Bolt,
+    Chart,
+    Code,
+    Folder,
+    Terminal,
+    Sparkles,
+    #[default]
+    #[serde(other)]
+    Plug,
+}
+
+/// Visual tone for a plugin `dock` badge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDockBadgeTone {
+    #[default]
+    Neutral,
+    Live,
+    Attention,
+    Danger,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Live badge state reported by a plugin via `dock.set_badge` and cleared by `EffectScope` on
+/// disable, crash, or reload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDockBadge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dot: bool,
+    #[serde(default)]
+    pub tone: PluginDockBadgeTone,
+}
+
+impl PluginDockBadge {
+    pub fn is_empty(&self) -> bool {
+        self.count.unwrap_or(0) == 0 && !self.dot
+    }
+
+    /// Formats the badge label for overlays (`Some("3")`, `Some("99+")`, `Some("")` for dot, or `None`).
+    pub fn label(&self) -> Option<String> {
+        match self.count {
+            Some(0) | None => self.dot.then(String::new),
+            Some(n) if n > 99 => Some("99+".to_owned()),
+            Some(n) => Some(n.to_string()),
+        }
+    }
+}
+
+/// One sidebar/capsule dock launcher declared in `icebow-plugin.json` (`"dock"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDockItem {
+    pub plugin: String,
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub icon: PluginDockIcon,
+    pub canvas: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<PluginDockBadge>,
+}
+
+impl PluginDockItem {
+    /// Stable `"<plugin>:<dock_id>"` pin key stored in `HostSettings.pinned_dock`.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.plugin, self.id)
+    }
+}
+
+/// Host-enforced human-approval policy for a plugin MCP tool (`Call::PluginToolCall`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginToolApproval {
+    /// Follows normal Icebow tool permission rules (`auto_allow` / Guardian / session settings).
+    #[default]
+    Auto,
+    /// Always requires an explicit native human approval card inside `icebowd` before executing
+    /// the tool, even when auto-allow (`unasked`) is enabled.
+    Always,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Truthful OAuth / connection requirement declared by a plugin in `icebow-plugin.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginAuthSpec {
+    pub id: String,
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// Plain-language warnings describing the full capability of requested scopes
+    /// (e.g. "Can create drafts and send email as you" for `gmail.compose`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_warnings: Vec<String>,
+}
+
+/// Live health status of a host-owned OAuth connection account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStatus {
+    #[default]
+    Connected,
+    Expiring,
+    NeedsReauth,
+    Error,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Write-only summary of one host-owned OAuth connection (`google:work@acme.com`, etc.).
+/// Access and refresh tokens are stored strictly in the host OS Keychain and never cross `icebow/2`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionAccountSummary {
+    pub id: String,
+    pub provider: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_warnings: Vec<String>,
+    #[serde(default)]
+    pub status: ConnectionStatus,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expires_at_ms: u64,
+}
+
+/// Write-only summary of a user-supplied (BYO) OAuth client configuration for a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthAppSummary {
+    pub provider: String,
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_client_secret: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub authorize_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub token_url: String,
+}
+
+/// Pending PKCE OAuth authorization session returned by `Call::StartConnectionAuth`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedConnectionAuth {
+    pub auth_id: String,
+    pub provider: String,
+    pub authorize_url: String,
+    pub state: String,
+    pub redirect_uri: String,
+    /// True when `icebowd` is listening on a local `127.0.0.1` callback port; false when a remote
+    /// device (phone/tablet) must intercept `icebow://oauth/callback` and call `connections.finishAuth`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loopback: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope_warnings: Vec<String>,
+}
+
 /// Custom file/diff opener contributed by an enabled plugin (`Call::OpenIn`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginOpenerSpec {
@@ -346,6 +521,10 @@ pub struct PluginSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub openers: Vec<PluginOpenerSpec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dock: Vec<PluginDockItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth: Vec<PluginAuthSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trouble: String,
@@ -366,6 +545,10 @@ pub struct PluginToolSpec {
     pub read_only: bool,
     #[serde(default)]
     pub auto_allow: bool,
+    #[serde(default)]
+    pub approval: PluginToolApproval,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted_output: bool,
 }
 
 fn default_object_schema() -> Value {
@@ -472,5 +655,47 @@ mod tests {
         assert_eq!(kind, PluginConfigKind::Unknown);
         let tone: PluginCardTone = serde_json::from_str("\"purple\"").unwrap();
         assert_eq!(tone, PluginCardTone::Unknown);
+
+        let icon: PluginDockIcon = serde_json::from_str("\"mail\"").unwrap();
+        assert_eq!(icon, PluginDockIcon::Mail);
+        let fallback: PluginDockIcon = serde_json::from_str("\"future_icon\"").unwrap();
+        assert_eq!(fallback, PluginDockIcon::Plug);
+
+        let badge = PluginDockBadge { count: Some(120), dot: false, tone: PluginDockBadgeTone::Attention };
+        assert_eq!(badge.label().as_deref(), Some("99+"));
+        let dot_badge = PluginDockBadge { count: None, dot: true, tone: PluginDockBadgeTone::Live };
+        assert_eq!(dot_badge.label().as_deref(), Some(""));
+        assert!(PluginDockBadge::default().is_empty());
+
+        let dock_item = PluginDockItem {
+            plugin: "gmail".into(),
+            id: "inbox".into(),
+            label: "Gmail".into(),
+            icon: PluginDockIcon::Mail,
+            canvas: "inbox".into(),
+            badge: Some(badge),
+        };
+        assert_eq!(dock_item.key(), "gmail:inbox");
+        let encoded = serde_json::to_string(&dock_item).unwrap();
+        let decoded: PluginDockItem = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, dock_item);
+
+        let approval: PluginToolApproval = serde_json::from_str("\"always\"").unwrap();
+        assert_eq!(approval, PluginToolApproval::Always);
+        let unknown_approval: PluginToolApproval = serde_json::from_str("\"biometric\"").unwrap();
+        assert_eq!(unknown_approval, PluginToolApproval::Unknown);
+
+        let conn = ConnectionAccountSummary {
+            id: "google:work@acme.com".into(),
+            provider: "google".into(),
+            label: "work@acme.com".into(),
+            scopes: vec!["https://www.googleapis.com/auth/calendar.readonly".into()],
+            scope_warnings: Vec::new(),
+            status: ConnectionStatus::Connected,
+            expires_at_ms: 1_800_000_000_000,
+        };
+        let decoded_conn: ConnectionAccountSummary =
+            serde_json::from_str(&serde_json::to_string(&conn).unwrap()).unwrap();
+        assert_eq!(decoded_conn, conn);
     }
 }

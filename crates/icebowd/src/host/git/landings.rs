@@ -19,6 +19,7 @@ use tokio::{sync::Notify, time::Instant};
 use crate::{
     agent,
     files::{self, Branch, BranchPr},
+    forge::ForgeCtx,
     host::shared::{Change, Shared},
     store::Landing,
 };
@@ -176,21 +177,23 @@ async fn look(
     folders: &[PathBuf],
     github: bool,
 ) -> Looked {
+    let forge = shared.forge();
     let mut just_merged: Vec<(String, u64)> = Vec::new();
     for landing in left {
         let branch = Branch { name: landing.branch.clone(), head: landing.head.clone() };
         if branch.landed_here(&landing.path).await {
             continue;
         }
-        let pr = if github { BranchPr::of(&landing.path, &landing.branch).await } else { None };
+        let pr = if github { forge.branch_pr(&landing.path, &landing.branch).await } else { None };
         match pr {
             Some(ref merged @ BranchPr::Merged { pr: ref merged_pr, ref head })
                 if branch.merged_in(&landing.path, merged).await =>
             {
                 if let Some(merged_pr) = merged_pr {
-                    let repo = files::parse_github_item_url(&merged_pr.url)
+                    let repo = forge
+                        .parse_item_url(&merged_pr.url)
                         .map(|(r, _, _)| r)
-                        .or_else(|| files::repo_slug(&landing.path))
+                        .or_else(|| forge.repo_slug(&landing.path))
                         .unwrap_or_default();
                     if !repo.is_empty() {
                         let sha = (!head.is_empty()).then_some(head.as_str());
@@ -237,7 +240,7 @@ async fn look(
                 .iter()
                 .find(|f| {
                     repo.is_empty()
-                        || files::repo_slug(f).as_deref().is_some_and(|slug| slug.eq_ignore_ascii_case(repo))
+                        || forge.repo_slug(f).as_deref().is_some_and(|slug| slug.eq_ignore_ascii_case(repo))
                 })
                 .cloned()
                 .or_else(|| {
@@ -247,7 +250,8 @@ async fn look(
                             .find(|p| {
                                 p.repository
                                     && (p.github_repo.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo))
-                                        || files::repo_slug(std::path::Path::new(&p.path))
+                                        || forge
+                                            .repo_slug(std::path::Path::new(&p.path))
                                             .as_deref()
                                             .is_some_and(|s| s.eq_ignore_ascii_case(repo)))
                             })
@@ -256,7 +260,7 @@ async fn look(
                     })
                 });
             let Some(folder) = folder else { return Looked::Waiting { open: None } };
-            let Some(meta) = files::github::pull_link_meta(&folder, repo, *number).await else {
+            let Some(meta) = forge.pull_link_meta(ForgeCtx::new(&folder, repo), *number).await else {
                 return Looked::Waiting { open: None };
             };
             let target_repo = if !repo.is_empty() { repo.as_str() } else { meta.repo.as_str() };
@@ -427,6 +431,7 @@ mod tests {
                         state: "merged".into(),
                         head_sha: Some("c1".into()),
                         draft: false,
+                        ..GitHubLink::default()
                     },
                 )
                 .unwrap();
@@ -468,6 +473,7 @@ mod tests {
                     state: "open".into(),
                     head_sha: Some("c2".into()),
                     draft: false,
+                    ..GitHubLink::default()
                 },
             )
             .unwrap();

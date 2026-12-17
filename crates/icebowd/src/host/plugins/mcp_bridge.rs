@@ -12,7 +12,8 @@ use std::{
 };
 
 use icebow_proto::{
-    Bytes, CanvasCsp, PluginToolSpec, encode_plugin_tool_name, sanitize_canvas_csp, valid_plugin_tool_name,
+    Bytes, CanvasCsp, PluginAuthSpec, PluginToolApproval, PluginToolSpec, encode_plugin_tool_name, sanitize_canvas_csp,
+    valid_plugin_tool_name,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -28,7 +29,7 @@ use super::{
         register_pgid, scrub_secret_values, unregister_pgid,
     },
 };
-use crate::machine::terminals::job::Tree;
+use crate::{host::connections::HostConnections, http, machine::terminals::job::Tree};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MCP_APPS_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
@@ -317,16 +318,18 @@ impl McpBridgeProcess {
             let input_schema =
                 item.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
             // Policy flags come strictly from `icebow-plugin.json`, never from server-provided `readOnlyHint`.
-            let (auto_allow, read_only) =
-                ctx.declared_tool_policies.get(&normalized).copied().unwrap_or((false, false));
+            let policy = ctx.declared_tool_policies.get(&normalized).copied().unwrap_or_default();
+            name_map.insert(normalized.clone(), raw_name.to_owned());
             fresh_specs.push(PluginToolSpec {
                 plugin: ctx.plugin_id.clone(),
                 name: normalized,
                 mcp_name,
                 description,
                 input_schema,
-                read_only,
-                auto_allow,
+                read_only: policy.read_only,
+                auto_allow: policy.auto_allow && policy.approval != PluginToolApproval::Always,
+                approval: policy.approval,
+                untrusted_output: policy.untrusted_output,
             });
         }
         *self.orig_tool_names.lock().unwrap_or_else(|p| p.into_inner()) = name_map;
@@ -675,4 +678,228 @@ pub(super) fn extract_mcp_app_title(call_result: &Value, arguments: &Value, fall
     let chosen = direct.or_else(from_text_json).unwrap_or_else(|| fallback.trim().to_owned());
     let chosen = if chosen.is_empty() { "App".to_owned() } else { chosen };
     chosen.chars().take(120).collect()
+}
+/// Remote MCP client speaking Streamable HTTP JSON-RPC 2.0 (`transport: "streamable_http"`).
+///
+/// Injects and automatically refreshes `Authorization: Bearer <token>` from `HostConnections`
+/// when `runtime.auth` is declared, tracks `Mcp-Session-Id` across calls, and accepts both
+/// `application/json` and `text/event-stream` SSE responses.
+pub(super) struct StreamableHttpMcpClient {
+    plugin_id: String,
+    url: String,
+    auth: Option<PluginAuthSpec>,
+    connections: Arc<HostConnections>,
+    alive: AtomicBool,
+    next_id: AtomicU64,
+    session_id: Mutex<Option<String>>,
+    orig_tool_names: Mutex<HashMap<String, String>>,
+}
+
+impl StreamableHttpMcpClient {
+    pub(super) async fn connect(
+        url: String,
+        auth: Option<PluginAuthSpec>,
+        ctx: Arc<HostContext>,
+    ) -> std::result::Result<Arc<Self>, RpcCallError> {
+        let client = Arc::new(Self {
+            plugin_id: ctx.plugin_id.clone(),
+            url,
+            auth,
+            connections: ctx.connections.clone(),
+            alive: AtomicBool::new(true),
+            next_id: AtomicU64::new(1),
+            session_id: Mutex::new(None),
+            orig_tool_names: Mutex::new(HashMap::new()),
+        });
+        let init_params = json!({
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "icebowd", "version": env!("CARGO_PKG_VERSION") },
+        });
+        client.request("initialize", init_params, MCP_INIT_TIMEOUT).await?;
+        let _ = client.notify("notifications/initialized", json!({})).await;
+        client.refresh_tools(&ctx).await?;
+        Ok(client)
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn terminate(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        *self.session_id.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    pub(super) async fn refresh_tools(&self, ctx: &HostContext) -> std::result::Result<(), RpcCallError> {
+        let listed = self.request("tools/list", json!({}), MCP_INIT_TIMEOUT).await?;
+        let Some(arr) = listed["tools"].as_array() else {
+            return Ok(());
+        };
+        let mut fresh_specs = Vec::new();
+        let mut name_map = HashMap::new();
+        for item in arr {
+            let Some(raw_name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+            let normalized = normalize_mcp_tool_slug(raw_name);
+            if !valid_plugin_tool_name(&normalized) {
+                continue;
+            }
+            let Some(mcp_name) = encode_plugin_tool_name(&ctx.plugin_id, &normalized) else {
+                continue;
+            };
+            let description = item["description"].as_str().unwrap_or_default().to_owned();
+            let input_schema =
+                item.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            let policy = ctx.declared_tool_policies.get(&normalized).copied().unwrap_or_default();
+            name_map.insert(normalized.clone(), raw_name.to_owned());
+            fresh_specs.push(PluginToolSpec {
+                plugin: ctx.plugin_id.clone(),
+                name: normalized,
+                mcp_name,
+                description,
+                input_schema,
+                read_only: policy.read_only,
+                auto_allow: policy.auto_allow && policy.approval != PluginToolApproval::Always,
+                approval: policy.approval,
+                untrusted_output: policy.untrusted_output,
+            });
+        }
+        *self.orig_tool_names.lock().unwrap_or_else(|p| p.into_inner()) = name_map;
+        ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).replace_dynamic_tools(fresh_specs);
+        ctx.bridge.on_tools_changed();
+        Ok(())
+    }
+
+    pub(super) async fn call_tool(
+        &self,
+        tool: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        let wire_name = self
+            .orig_tool_names
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(tool)
+            .cloned()
+            .unwrap_or_else(|| tool.to_owned());
+        let res = self.request("tools/call", json!({ "name": wire_name, "arguments": arguments }), timeout).await?;
+        let text = extract_mcp_content_text(&res);
+        if res["isError"].as_bool() == Some(true) {
+            let msg = if text.is_empty() { "MCP tool returned `isError: true`.".to_owned() } else { text };
+            return Err(RpcCallError::App(msg));
+        }
+        if !text.is_empty() { Ok(json!({ "text": text, "raw": res })) } else { Ok(res) }
+    }
+
+    async fn bearer_header(&self) -> std::result::Result<Option<String>, RpcCallError> {
+        let Some(auth) = &self.auth else {
+            return Ok(None);
+        };
+        let issued = self
+            .connections
+            .get_access_token(&auth.provider, None, &auth.scopes)
+            .await
+            .map_err(|e| RpcCallError::App(format!("OAuth token unavailable for `{}`: {e:#}", self.plugin_id)))?;
+        Ok(Some(issued.access_token))
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> std::result::Result<(), RpcCallError> {
+        let payload = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+        let client = http::client(MCP_INIT_TIMEOUT)
+            .map_err(|e| RpcCallError::Transport(format!("HTTP client error for `{}`: {e:#}", self.plugin_id)))?;
+        let mut req = client
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&payload);
+        if let Some(tok) = self.bearer_header().await? {
+            req = req.bearer_auth(tok);
+        }
+        if let Some(sid) = self.session_id.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            req = req.header("Mcp-Session-Id", sid);
+        }
+        let _ = req.send().await;
+        Ok(())
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        if !self.is_alive() {
+            return Err(RpcCallError::Transport(format!("Remote MCP plugin `{}` is disconnected.", self.plugin_id)));
+        }
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let client = http::client(timeout)
+            .map_err(|e| RpcCallError::Transport(format!("HTTP client error for `{}`: {e:#}", self.plugin_id)))?;
+        let mut req = client
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&payload);
+        if let Some(tok) = self.bearer_header().await? {
+            req = req.bearer_auth(tok);
+        }
+        if let Some(sid) = self.session_id.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            req = req.header("Mcp-Session-Id", sid);
+        }
+        let resp = req.send().await.map_err(|e| {
+            RpcCallError::Transport(format!("Remote MCP plugin `{}` request `{method}` failed: {e}", self.plugin_id))
+        })?;
+        if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::trim)
+            && !sid.is_empty()
+        {
+            *self.session_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(sid.to_owned());
+        }
+        let status = resp.status();
+        let content_type =
+            resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
+        let body = resp.text().await.map_err(|e| {
+            RpcCallError::Transport(format!("Remote MCP plugin `{}` read failed: {e}", self.plugin_id))
+        })?;
+        if !status.is_success() {
+            return Err(RpcCallError::Transport(format!(
+                "Remote MCP plugin `{}` returned HTTP {status} on `{method}`.",
+                self.plugin_id
+            )));
+        }
+        let frame = parse_streamable_http_frame(&body, &content_type, id).map_err(|e| {
+            RpcCallError::Transport(format!("Remote MCP plugin `{}` returned invalid frame on `{method}`: {e}", self.plugin_id))
+        })?;
+        if let Some(err) = frame.get("error").filter(|v| !v.is_null()) {
+            let msg = err["message"].as_str().map(str::to_owned).unwrap_or_else(|| err.to_string());
+            return Err(RpcCallError::App(msg));
+        }
+        Ok(frame.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
+fn parse_streamable_http_frame(body: &str, content_type: &str, expected_id: u64) -> Result<Value, String> {
+    if content_type.contains("text/event-stream") || body.trim_start().starts_with("event:") || body.trim_start().starts_with("data:") {
+        let mut last_json = None;
+        for line in body.lines() {
+            let Some(rest) = line.strip_prefix("data:") else { continue };
+            let trimmed = rest.trim();
+            if trimmed.is_empty() || trimmed == "[DONE]" {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if val["id"].as_u64() == Some(expected_id) {
+                    return Ok(val);
+                }
+                last_json = Some(val);
+            }
+        }
+        return last_json.ok_or_else(|| "empty SSE response stream".to_owned());
+    }
+    serde_json::from_str::<Value>(body).map_err(|e| e.to_string())
 }

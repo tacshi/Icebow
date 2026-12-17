@@ -288,6 +288,7 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
             repo: "ada/tide-tables".into(),
             head_sha: None,
             draft: false,
+            ..icebow_proto::GitHubLink::default()
         },
     };
     let linked = (0..200).any(|_| {
@@ -337,6 +338,7 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
             repo: "ada/tide-tables".into(),
             head_sha: None,
             draft: false,
+            ..icebow_proto::GitHubLink::default()
         },
     };
     for (number, title) in [(12, "Fix the Tuesday times"), (13, "Revert \"Fix the Tuesday times\"")] {

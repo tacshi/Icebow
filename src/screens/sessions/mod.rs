@@ -10,6 +10,7 @@ mod changes;
 mod chrome;
 mod composer;
 mod diff_comment;
+pub(crate) mod dock;
 mod feed;
 mod files;
 mod glance;

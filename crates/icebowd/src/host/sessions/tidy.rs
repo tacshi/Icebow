@@ -77,7 +77,7 @@ impl Sessions {
     pub(in crate::host) async fn branches(&self, project: &ProjectId) -> Result<Branches> {
         let known = self.store().projects()?.into_iter().find(|known| known.id == *project);
         let folder = PathBuf::from(known.context("That project is no longer on this host.")?.path);
-        files::branches(project.clone(), &folder, self.busy_paths()).await
+        files::branches(project.clone(), &folder, self.busy_paths(), self.shared.forge().as_ref()).await
     }
 
     pub(super) fn retire_settled(&self, session: &SessionId) -> bool {
@@ -285,6 +285,7 @@ impl Sessions {
         if left.is_empty() && made_places.is_empty() && !links_merged {
             return;
         }
+        let forge = host.shared.forge();
         let ask_github = if ask_github {
             let sample = left
                 .first()
@@ -292,14 +293,13 @@ impl Sessions {
                 .or_else(|| made_places.first().map(|p| p.folder.as_path()))
                 .or_else(|| folders.iter().find(|f| files::is_repository(f)).map(PathBuf::as_path));
             match sample {
-                Some(folder) => {
-                    files::github::check_quota(host.shared.home(), folder).await.is_none_or(|q| !q.starved())
-                }
+                Some(folder) => forge.check_quota(host.shared.home(), folder).await.is_none_or(|q| !q.starved()),
                 None => false,
             }
         } else {
             false
         };
+        let active_forge = ask_github.then_some(forge.as_ref());
         let mut merged_shas: Vec<String> = Vec::new();
         for p in &made_places {
             for (_, sha) in &p.merged_prs {
@@ -326,16 +326,16 @@ impl Sessions {
             }
         }
         for worktree in &left {
-            if let Some(branch) = worktree.landed_branch(&merged_shas, ask_github).await {
-                if ask_github {
-                    let _ = files::BranchPr::delete_merged_ref(&worktree.origin, &branch.name).await;
+            if let Some(branch) = worktree.landed_branch(&merged_shas, active_forge).await {
+                if let Some(forge) = active_forge {
+                    let _ = forge.delete_merged_ref(&worktree.origin, &branch.name).await;
                 }
                 if !sync_folders.contains(&worktree.origin) {
                     sync_folders.push(worktree.origin.clone());
                 }
                 head_landed.insert(worktree.at.clone());
                 landed.insert(worktree.at.clone(), branch);
-            } else if worktree.head_landed(&merged_shas, ask_github).await {
+            } else if worktree.head_landed(&merged_shas, active_forge).await {
                 head_landed.insert(worktree.at.clone());
             }
         }
@@ -351,13 +351,13 @@ impl Sessions {
                 continue;
             }
             let branches = place.branches;
-            if ask_github {
+            if let Some(forge) = active_forge {
                 for (number, sha) in place.merged_prs.iter().chain(&place.open_prs) {
                     let relevant = refs.has_sha(sha) || branches.iter().any(|b| refs.remotes.contains_key(b));
                     if !relevant {
                         continue;
                     }
-                    if let Ok(Some(merged)) = files::github::merged_branch(&place.folder, *number).await
+                    if let Ok(Some(merged)) = forge.merged_branch(&place.folder, *number).await
                         && !merged.fork
                     {
                         let owned = if refs.has_branch(&merged.name) {
@@ -371,7 +371,7 @@ impl Sessions {
                         }
                         let mut remote_gone = !merged.there;
                         if let Some(id) = &merged.deletable_there
-                            && files::github::delete_ref(&place.folder, id).await.is_ok()
+                            && forge.delete_ref(&place.folder, id).await.is_ok()
                         {
                             remote_gone = true;
                         }
@@ -397,14 +397,16 @@ impl Sessions {
                     let in_links = merged_shas.contains(&head);
                     let did_land = if in_links {
                         true
-                    } else if ask_github {
-                        candidate.landed(&place.folder).await
+                    } else if let Some(forge) = active_forge {
+                        candidate.landed(&place.folder, forge).await
                     } else {
                         candidate.landed_here(&place.folder).await
                     };
                     if did_land {
                         let mut remote_gone = !refs.remotes.contains_key(branch);
-                        if !remote_gone && ask_github && files::BranchPr::delete_merged_ref(&place.folder, branch).await
+                        if !remote_gone
+                            && let Some(forge) = active_forge
+                            && forge.delete_merged_ref(&place.folder, branch).await
                         {
                             remote_gone = true;
                         }
@@ -414,7 +416,10 @@ impl Sessions {
                         landed_made.push((place.folder.clone(), branch.clone(), Some(head), remote_gone));
                     }
                 } else if refs.remotes.contains_key(branch) {
-                    let remote_gone = ask_github && files::BranchPr::delete_merged_ref(&place.folder, branch).await;
+                    let remote_gone = match active_forge {
+                        Some(forge) => forge.delete_merged_ref(&place.folder, branch).await,
+                        None => false,
+                    };
                     if !sync_folders.contains(&place.folder) {
                         sync_folders.push(place.folder.clone());
                     }

@@ -5,13 +5,14 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use icebow_proto::{
-    BuiltInPlugin, Call, CanvasScope, PluginConfigField, PluginConfigKind, PluginScheduleSummary, PluginSecretStatus,
-    PluginSourceKind, PluginSummary, PluginTier,
+    BuiltInPlugin, Call, CanvasScope, MAX_PINNED_DOCK_ITEMS, PluginConfigField, PluginConfigKind, PluginDockItem,
+    PluginScheduleSummary, PluginSecretStatus, PluginSourceKind, PluginSummary, PluginTier,
 };
 use nsh_base::{input, theme};
 use nsh_core::{color::rgb, file_dialog::OpenDialog, prelude::*};
 use serde_json::Value;
 
+use super::super::sessions::dock;
 use super::workspace::{Open, called, per_computer};
 use crate::{
     desk::Desk,
@@ -836,6 +837,58 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 })
             };
 
+            let dock_row = {
+                let dock_items = move || plugin.with(|p| p.dock.clone());
+                when(
+                    move || !dock_items().is_empty(),
+                    move || {
+                        let one_dock = move |item: ReadSignal<PluginDockItem>, _| {
+                            let dock_key = item.with_untracked(PluginDockItem::key);
+                            let dock_label = item.with_untracked(|it| it.label.clone());
+                            let key_a = dock_key.clone();
+                            let key_b = dock_key.clone();
+                            let key_c = dock_key.clone();
+                            let key_d = dock_key.clone();
+                            let is_pinned = move || {
+                                host.settings()
+                                    .is_some_and(|s| s.pinned_dock.iter().any(|existing| existing == &key_a))
+                            };
+                            let at_limit = move || {
+                                host.settings().is_some_and(|s| {
+                                    s.pinned_dock.len() >= MAX_PINNED_DOCK_ITEMS
+                                        && !s.pinned_dock.iter().any(|existing| existing == &key_b)
+                                })
+                            };
+                            let toggle_pin = move |key: &str| {
+                                let cur = host.settings().map(|s| s.pinned_dock).unwrap_or_default();
+                                if let Some(next) = dock::toggle_pin_key(&cur, key) {
+                                    host.set("pinned_dock", &next.join(","));
+                                }
+                            };
+                            let caption = move || {
+                                if is_pinned() {
+                                    SharedString::from(format!("Pinned to dock: {dock_label}"))
+                                } else {
+                                    SharedString::from(format!("Pin to dock: {dock_label}"))
+                                }
+                            };
+                            button(Variant::Soft, Size::Xs, caption)
+                                .disabled(at_limit)
+                                .on_press(move || toggle_pin(&key_c))
+                                .nav_focus_in_trap(2, 145, false, move || {
+                                    toggle_pin(&key_d);
+                                    true
+                                })
+                        };
+                        view().flex_row().flex_wrap().items_center().gap_2().child(each(
+                            dock_items,
+                            PluginDockItem::key,
+                            one_dock,
+                        ))
+                    },
+                )
+            };
+
             let config_fields = {
                 let pid_cfg = stored(pid.clone());
                 let schema = move || plugin.with(|p| p.config_schema.clone());
@@ -1172,6 +1225,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .child(scorecard)
                 .child(schedules_row)
                 .child(canvases_row)
+                .child(dock_row)
                 .child(config_fields)
                 .child(secret_fields)
                 .child(actions)

@@ -14,8 +14,9 @@ use tokio::sync::Notify;
 use anyhow::{Result, bail};
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
-    KeepAwake, MachineInfo, OptionKind, ProxyMode, ProxySettings, SessionId, SessionState, SharedConfig, Shell,
-    SyncedPiece, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState, provider_handles,
+    KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, OptionKind, ProxyMode, ProxySettings, SessionId, SessionState,
+    SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState, provider_handles,
+    valid_plugin_id, valid_plugin_tool_name,
 };
 
 mod told;
@@ -51,6 +52,7 @@ const KEEP_AWAKE: &str = "keep_awake";
 const ALLOW_TUNNELS: &str = "allow_tunnels";
 const AUTO_FAILOVER: &str = "auto_failover";
 const FAILOVER_ORDER: &str = "failover_order";
+const PINNED_DOCK: &str = "pinned_dock";
 const BRING_IN_NEW: &str = "bring_in_new";
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
 const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
@@ -1076,12 +1078,16 @@ impl Setup {
             bring_in_new: self.bring_in_new(),
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             github_disabled: !self.github(),
+            forge_connections: self.shared.forge_connections().list(),
+            connections: self.shared.oauth_connections().list_accounts(),
+            oauth_apps: self.shared.oauth_connections().list_apps(),
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
             prefer_managed_agents: !self.prefer_global_agents(),
             supports_plugins: true,
             plugins: self.plugins.get().map(|m| m.list()).unwrap_or_default(),
             built_in_plugins: self.plugins.get().map(|m| m.built_in_catalog()).unwrap_or_default(),
+            pinned_dock: self.pinned_dock(),
         }
     }
 
@@ -1133,6 +1139,22 @@ impl Setup {
         };
         let mut out = Vec::new();
         for part in raw.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+            if !out.iter().any(|existing| existing == part) {
+                out.push(part.to_owned());
+            }
+        }
+        out
+    }
+
+    pub(super) fn pinned_dock(&self) -> Vec<String> {
+        let Some(raw) = self.setting(PINNED_DOCK) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for part in raw.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+            if out.len() >= MAX_PINNED_DOCK_ITEMS {
+                break;
+            }
             if !out.iter().any(|existing| existing == part) {
                 out.push(part.to_owned());
             }
@@ -1577,6 +1599,32 @@ impl Setup {
             } else {
                 self.set_setting(FAILOVER_ORDER, &ids.join(","))
             };
+        }
+        if key == PINNED_DOCK {
+            let mut keys = Vec::new();
+            for part in value.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+                let Some((plugin_id, dock_id)) = part.split_once(':') else {
+                    bail!("Pinned dock entry `{part}` must be formatted as `<plugin>:<dock_id>`.");
+                };
+                if !valid_plugin_id(plugin_id) || !valid_plugin_tool_name(dock_id) {
+                    bail!("Pinned dock entry `{part}` contains an invalid plugin or dock id.");
+                }
+                if !keys.iter().any(|existing| existing == part) {
+                    if keys.len() >= MAX_PINNED_DOCK_ITEMS {
+                        bail!("You can pin at most {MAX_PINNED_DOCK_ITEMS} plugin apps to the dock.");
+                    }
+                    keys.push(part.to_owned());
+                }
+            }
+            let res = if keys.is_empty() {
+                self.unset_setting(PINNED_DOCK)
+            } else {
+                self.set_setting(PINNED_DOCK, &keys.join(","))
+            };
+            if res.is_ok() {
+                self.tell(Change::Settings);
+            }
+            return res;
         }
         if key == KEEP_AWAKE {
             let Some(mode) = KeepAwake::parse(value) else {

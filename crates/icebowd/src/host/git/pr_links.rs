@@ -119,6 +119,7 @@ pub(super) fn link_from_meta(meta: &files::PrLinkMeta) -> GitHubLink {
         repo: meta.repo.clone(),
         head_sha: (!meta.head_sha.is_empty()).then(|| meta.head_sha.clone()),
         draft: meta.draft,
+        ..GitHubLink::default()
     }
 }
 

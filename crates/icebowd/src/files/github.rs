@@ -421,7 +421,7 @@ impl BranchPr {
 }
 
 /// The open pull requests of the repository in `folder`, including forks.
-pub(super) async fn open_pulls(folder: &Path) -> Vec<OpenPull> {
+pub(crate) async fn open_pulls(folder: &Path) -> Vec<OpenPull> {
     let fields = "number,title,headRefName,isCrossRepository,isDraft";
     let asked = ask(folder, &["pr", "list", "--state", "open", "--limit", "30", "--json", fields]).await;
     asked.as_ref().and_then(Value::as_array).map(|told| told.iter().filter_map(open_pull).collect()).unwrap_or_default()
@@ -532,13 +532,45 @@ pub(crate) struct PrSnapshot {
     pub remarks: Vec<PrRemark>,
 }
 
+/// Normalized, forge-agnostic author trust level for unattended PR Watch auto-wakes.
+///
+/// Fails closed (`Untrusted`) by default so unknown associations, external contributors, and
+/// unverified bot logins cannot wake a local coding session unattended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum AuthorTrust {
+    #[default]
+    Untrusted,
+    Trusted,
+}
+
+pub(crate) fn github_author_trust(author: &str, author_is_bot: bool, association: Option<&str>) -> AuthorTrust {
+    let login = author.trim().to_ascii_lowercase();
+    let verified_bot = author_is_bot || login.ends_with("[bot]");
+    let known_bot = verified_bot
+        && matches!(
+            login.as_str(),
+            "coderabbitai"
+                | "coderabbitai[bot]"
+                | "copilot-pull-request-reviewer"
+                | "copilot-pull-request-reviewer[bot]"
+                | "github-actions"
+                | "github-actions[bot]"
+        );
+    if known_bot {
+        return AuthorTrust::Trusted;
+    }
+    match association {
+        Some("OWNER" | "MEMBER" | "COLLABORATOR") => AuthorTrust::Trusted,
+        _ => AuthorTrust::Untrusted,
+    }
+}
+
 /// A review thread comment or PR conversation comment seen by PR Watch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PrRemark {
     pub id: String,
     pub author: String,
-    pub author_is_bot: bool,
-    pub author_association: Option<String>,
+    pub trust: AuthorTrust,
     pub body: String,
     pub path: Option<String>,
     pub line: Option<u32>,
@@ -549,25 +581,7 @@ impl PrRemark {
     /// Whether this remark comes from a trusted repository collaborator or known review bot
     /// eligible to wake a local session unattended when `auto_wake` is enabled.
     pub(crate) fn trusted_for_auto_wake(&self) -> bool {
-        let author = self.author.trim().to_ascii_lowercase();
-        let verified_bot = self.author_is_bot || author.ends_with("[bot]");
-        let known_bot = verified_bot
-            && matches!(
-                author.as_str(),
-                "coderabbitai"
-                    | "coderabbitai[bot]"
-                    | "copilot-pull-request-reviewer"
-                    | "copilot-pull-request-reviewer[bot]"
-                    | "github-actions"
-                    | "github-actions[bot]"
-            );
-        if known_bot {
-            return true;
-        }
-        match self.author_association.as_deref() {
-            None => false,
-            Some(assoc) => matches!(assoc, "OWNER" | "MEMBER" | "COLLABORATOR"),
-        }
+        self.trust == AuthorTrust::Trusted
     }
 }
 
@@ -1366,6 +1380,8 @@ fn parse_pull_summary(v: &Value, repo: &str) -> Option<PullSummary> {
         .or_else(|| v["comments"]["totalCount"].as_u64().map(|n| n as u32))
         .unwrap_or(0);
     Some(PullSummary {
+        forge: icebow_proto::ForgeKind::GitHub,
+        forge_host: String::new(),
         number,
         title: v["title"].as_str().unwrap_or_default().to_owned(),
         url: v["url"].as_str().unwrap_or_default().to_owned(),
@@ -1393,6 +1409,8 @@ fn parse_issue_summary(v: &Value, repo: &str) -> Option<IssueSummary> {
     let number = v["number"].as_u64()?;
     let comment_count = v["comments"].as_array().map(|a| a.len() as u32).unwrap_or(0);
     Some(IssueSummary {
+        forge: icebow_proto::ForgeKind::GitHub,
+        forge_host: String::new(),
         number,
         title: v["title"].as_str().unwrap_or_default().to_owned(),
         url: v["url"].as_str().unwrap_or_default().to_owned(),
@@ -1422,6 +1440,7 @@ fn parse_view_pull_detail(v: &Value, repo: &str) -> Option<PullDetail> {
         comments,
         allowed_merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge, MergeMethod::Rebase],
         branch: BranchLeft::Kept,
+        capabilities: icebow_proto::ForgeCapabilities::github(),
     })
 }
 
@@ -1495,6 +1514,7 @@ fn parse_graphql_pull_detail(told: &Value, repo: &str) -> Option<PullDetail> {
         comments,
         allowed_merge_methods: allowed,
         branch: BranchLeft::Kept,
+        capabilities: icebow_proto::ForgeCapabilities::github(),
     })
 }
 
@@ -1513,11 +1533,13 @@ pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
             let last = t["comments"]["nodes"].as_array()?.last()?;
             let id = last["id"].as_str().or_else(|| t["id"].as_str())?.to_owned();
             let path = t["path"].as_str().unwrap_or_default().to_owned();
+            let author = last["author"]["login"].as_str().unwrap_or_default().to_owned();
+            let author_is_bot = last["author"]["__typename"].as_str() == Some("Bot");
+            let trust = github_author_trust(&author, author_is_bot, last["authorAssociation"].as_str());
             Some(PrRemark {
                 id,
-                author: last["author"]["login"].as_str().unwrap_or_default().to_owned(),
-                author_is_bot: last["author"]["__typename"].as_str() == Some("Bot"),
-                author_association: last["authorAssociation"].as_str().map(str::to_owned),
+                author,
+                trust,
                 body: last["body"].as_str().unwrap_or_default().to_owned(),
                 path: (!path.is_empty()).then_some(path),
                 line: t["line"].as_u64().map(|n| n as u32),
@@ -1527,11 +1549,13 @@ pub(crate) fn parse_watch_snapshot(told: &Value) -> Option<PrSnapshot> {
         .collect();
     for node in pr["comments"]["nodes"].as_array().map(Vec::as_slice).unwrap_or_default() {
         let Some(id) = node["id"].as_str().filter(|id| !id.is_empty()) else { continue };
+        let author = node["author"]["login"].as_str().unwrap_or_default().to_owned();
+        let author_is_bot = node["author"]["__typename"].as_str() == Some("Bot");
+        let trust = github_author_trust(&author, author_is_bot, node["authorAssociation"].as_str());
         remarks.push(PrRemark {
             id: id.to_owned(),
-            author: node["author"]["login"].as_str().unwrap_or_default().to_owned(),
-            author_is_bot: node["author"]["__typename"].as_str() == Some("Bot"),
-            author_association: node["authorAssociation"].as_str().map(str::to_owned),
+            author,
+            trust,
             body: node["body"].as_str().unwrap_or_default().to_owned(),
             path: None,
             line: None,
@@ -1606,27 +1630,16 @@ mod tests {
 
     #[test]
     fn pr_remark_auto_wake_fails_closed_on_missing_association_and_unverified_bot_logins() {
-        let missing_assoc = PrRemark { author: "stranger".into(), author_association: None, ..Default::default() };
-        assert!(!missing_assoc.trusted_for_auto_wake());
+        assert_eq!(github_author_trust("stranger", false, None), AuthorTrust::Untrusted);
+        assert_eq!(github_author_trust("coderabbitai", false, Some("NONE")), AuthorTrust::Untrusted);
+        assert_eq!(github_author_trust("coderabbitai", true, Some("NONE")), AuthorTrust::Trusted);
+        assert_eq!(github_author_trust("ada", false, Some("MEMBER")), AuthorTrust::Trusted);
 
-        let spoofed_bot = PrRemark {
-            author: "coderabbitai".into(),
-            author_is_bot: false,
-            author_association: Some("NONE".into()),
-            ..Default::default()
-        };
-        assert!(!spoofed_bot.trusted_for_auto_wake());
+        let default_remark = PrRemark { author: "stranger".into(), ..Default::default() };
+        assert!(!default_remark.trusted_for_auto_wake());
 
-        let verified_bot = PrRemark {
-            author: "coderabbitai".into(),
-            author_is_bot: true,
-            author_association: Some("NONE".into()),
-            ..Default::default()
-        };
-        assert!(verified_bot.trusted_for_auto_wake());
-
-        let member = PrRemark { author: "ada".into(), author_association: Some("MEMBER".into()), ..Default::default() };
-        assert!(member.trusted_for_auto_wake());
+        let trusted_remark = PrRemark { author: "ada".into(), trust: AuthorTrust::Trusted, ..Default::default() };
+        assert!(trusted_remark.trusted_for_auto_wake());
     }
 
     #[test]

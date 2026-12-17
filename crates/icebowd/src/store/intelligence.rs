@@ -120,21 +120,24 @@ fn session_claims(db: &Connection, session_id: i64) -> Result<Vec<String>> {
 
 fn session_pr_links(db: &Connection, session_id: i64) -> Result<Vec<GitHubLink>> {
     let mut stmt = db.prepare(
-        "SELECT kind, number, title, url, state, repo, head_sha, draft
+        "SELECT forge, forge_host, kind, number, title, url, state, repo, head_sha, draft
          FROM session_github_links WHERE session_id = ?1 AND kind = 'pull_request'
          ORDER BY linked_ms DESC LIMIT 2",
     )?;
     let rows = stmt
         .query_map([session_id], |r| {
+            let forge_raw: String = r.get(0)?;
             Ok(GitHubLink {
+                forge: icebow_proto::ForgeKind::from_db(&forge_raw),
+                forge_host: r.get(1)?,
                 kind: GitHubKind::PullRequest,
-                number: r.get::<_, i64>(1)? as u64,
-                title: r.get(2)?,
-                url: r.get(3)?,
-                state: r.get(4)?,
-                repo: r.get(5)?,
-                head_sha: r.get(6)?,
-                draft: r.get::<_, i64>(7)? != 0,
+                number: r.get::<_, i64>(3)? as u64,
+                title: r.get(4)?,
+                url: r.get(5)?,
+                state: r.get(6)?,
+                repo: r.get(7)?,
+                head_sha: r.get(8)?,
+                draft: r.get::<_, i64>(9)? != 0,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -611,10 +614,20 @@ mod tests {
             repository: true,
             branch: Some("main".into()),
             slug: slug.map(str::to_owned),
+            forge: slug.map(|_| icebow_proto::ForgeKind::GitHub),
+            forge_host: slug.map(|_| "github.com".to_owned()),
         };
         let event = store.add_project(name, &folder).unwrap();
         if let Some(slug) = slug {
-            store.branches.insert(dir.to_owned(), Repository { branch: Some("main".into()), slug: Some(slug.into()) });
+            store.branches.insert(
+                dir.to_owned(),
+                Repository {
+                    branch: Some("main".into()),
+                    slug: Some(slug.into()),
+                    forge: Some(icebow_proto::ForgeKind::GitHub),
+                    forge_host: Some("github.com".into()),
+                },
+            );
         }
         let Some(icebow_proto::Event::Projects { projects, .. }) = event else { panic!("expected Projects") };
         projects.into_iter().find(|p| p.path == dir).unwrap()
@@ -713,6 +726,7 @@ mod tests {
                     repo: "acme/icebow".into(),
                     head_sha: Some("abc1234".into()),
                     draft: false,
+                    ..GitHubLink::default()
                 },
             )
             .unwrap();

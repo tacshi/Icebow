@@ -14,7 +14,9 @@ use tokio::sync::broadcast;
 
 pub(super) use settings::{NAME, Settings};
 
+use super::connections::HostConnections;
 use crate::{
+    forge::{ForgeConnections, ForgeProvider, ForgeRegistry},
     machine::screen,
     store::{Store, Timed},
 };
@@ -46,16 +48,46 @@ pub(super) struct Shared {
     home: std::path::PathBuf,
     store: Mutex<Store>,
     changes: broadcast::Sender<Change>,
+    forge_registry: Arc<ForgeRegistry>,
+    forge: Arc<dyn ForgeProvider>,
+    oauth_connections: Arc<HostConnections>,
 }
 
 impl Shared {
     pub(super) fn open(home: &Path) -> Result<Arc<Self>> {
         let store = Store::open(&home.join("state.sqlite"))?;
-        Ok(Arc::new(Self { home: home.to_path_buf(), store: Mutex::new(store), changes: broadcast::channel(256).0 }))
+        let connections = ForgeConnections::open(home)?;
+        let forge_registry = ForgeRegistry::new(connections);
+        let forge: Arc<dyn ForgeProvider> = forge_registry.clone();
+        let oauth_connections = HostConnections::open(home)?;
+        Ok(Arc::new(Self {
+            home: home.to_path_buf(),
+            store: Mutex::new(store),
+            changes: broadcast::channel(256).0,
+            forge_registry,
+            forge,
+            oauth_connections,
+        }))
     }
 
     pub(super) fn home(&self) -> &Path {
         &self.home
+    }
+
+    pub(super) fn forge(&self) -> &Arc<dyn ForgeProvider> {
+        &self.forge
+    }
+
+    pub(super) fn forge_registry(&self) -> &Arc<ForgeRegistry> {
+        &self.forge_registry
+    }
+
+    pub(super) fn forge_connections(&self) -> &Arc<ForgeConnections> {
+        self.forge_registry.connections()
+    }
+
+    pub(super) fn oauth_connections(&self) -> &Arc<HostConnections> {
+        &self.oauth_connections
     }
 
     pub(super) fn store(&self) -> MutexGuard<'_, Store> {

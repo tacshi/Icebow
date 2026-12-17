@@ -920,7 +920,12 @@ mod tests {
         std::fs::write(xdg.join("bus"), "").unwrap();
 
         let perms =
-            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "none".into(), secrets: Vec::new() };
+            PermissionsSpec {
+                network: NetworkPermission::Blocked,
+                filesystem: "none".into(),
+                secrets: Vec::new(),
+                auth: Vec::new(),
+            };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,
@@ -937,7 +942,12 @@ mod tests {
         assert!(profile.contains(".netrc"));
 
         let host_fs_perms =
-            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "host".into(), secrets: Vec::new() };
+            PermissionsSpec {
+                network: NetworkPermission::Blocked,
+                filesystem: "host".into(),
+                secrets: Vec::new(),
+                auth: Vec::new(),
+            };
         let bwrap_args = build_linux_bwrap_args(
             "node",
             &["server.mjs".into()],
@@ -967,6 +977,7 @@ mod tests {
             network: NetworkPermission::Blocked,
             filesystem: "worktree_read".into(),
             secrets: Vec::new(),
+            auth: Vec::new(),
         };
         let home_root_paths = SandboxPaths {
             icebow_home: &icebow_home,
@@ -1023,6 +1034,7 @@ mod tests {
             network: NetworkPermission::Blocked,
             filesystem: "worktree_read".into(),
             secrets: Vec::new(),
+            auth: Vec::new(),
         };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
@@ -1050,7 +1062,12 @@ mod tests {
 
         // 2. `filesystem: "none"` must mask `$HOME/Code`, `$HOME/Projects`, and configured project roots.
         let fs_none =
-            PermissionsSpec { network: NetworkPermission::Blocked, filesystem: "none".into(), secrets: Vec::new() };
+            PermissionsSpec {
+                network: NetworkPermission::Blocked,
+                filesystem: "none".into(),
+                secrets: Vec::new(),
+                auth: Vec::new(),
+            };
         let sbpl_none = build_macos_sbpl(&fs_none, &paths, Some(&fake_home));
         let canon_home = canonical_or_clean(&fake_home);
         let canon_ext = canonical_or_clean(&external_proj);
@@ -1170,6 +1187,7 @@ mod tests {
             network: NetworkPermission::Blocked,
             filesystem: "worktree_read".into(),
             secrets: Vec::new(),
+            auth: Vec::new(),
         };
         let wt_profile = build_macos_sbpl(&wt_read_perms, &paths, Some(&fake_home));
         let ok_wt = std::process::Command::new("/usr/bin/sandbox-exec")
@@ -1320,6 +1338,7 @@ process.stdout.write(JSON.stringify(result) + '\n');
             network: NetworkPermission::Unrestricted,
             filesystem: "worktree_write".into(),
             secrets: Vec::new(),
+            auth: Vec::new(),
         };
         let roots = vec![user_repo.clone()];
         let paths = SandboxPaths {
