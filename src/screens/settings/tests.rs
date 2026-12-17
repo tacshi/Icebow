@@ -13,7 +13,7 @@ use super::{
     host_sidebar_detail,
     network::{
         embedded_tailscale_status_line, proxy_about, proxy_mode_controls, proxy_status, reach_way_chosen, reach_ways,
-        rex_host_status_line, rex_peer_suggestions, rex_section_visible, tailscale_says,
+        rex_host_compact_status, rex_peer_suggestions, rex_section_visible, tailscale_says,
     },
     own_relay::{normalize_relay_domain, own_relay_panel, relay_setup_command},
     paired::computer_state,
@@ -132,10 +132,13 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         ..RexHostStatus::default()
     };
     assert_eq!(
-        rex_host_status_line(&rex_connected, true),
-        (true, "Connected \u{00b7} 2 sessions \u{00b7} rex -C icebow".to_owned())
+        rex_host_compact_status(&rex_connected, true),
+        (crate::ui::RexSettingsTone::Connected, "2 sessions".to_owned(), None)
     );
-    assert_eq!(rex_host_status_line(&rex_connected, false), (false, "Waiting for built-in Tailscale".to_owned()));
+    assert_eq!(
+        rex_host_compact_status(&rex_connected, false),
+        (crate::ui::RexSettingsTone::Paused, "Waiting for Tailscale".to_owned(), None)
+    );
     let rex_ssh = RexHostStatus {
         id: "bwg".into(),
         label: "BWG".into(),
@@ -150,11 +153,23 @@ fn reach_ways_and_tailscale_notes_reflect_live_tailscale_status() {
         ..RexHostStatus::default()
     };
     assert_eq!(
-        rex_host_status_line(&rex_ssh, false),
-        (true, "Connected \u{00b7} no sessions \u{00b7} rex -C icebow".to_owned())
+        rex_host_compact_status(&rex_ssh, false),
+        (crate::ui::RexSettingsTone::Connected, "0 sessions".to_owned(), None)
     );
     let rex_paused = RexHostStatus { enabled: false, ..rex_connected.clone() };
-    assert_eq!(rex_host_status_line(&rex_paused, true), (false, "Paused".to_owned()));
+    assert_eq!(
+        rex_host_compact_status(&rex_paused, true),
+        (crate::ui::RexSettingsTone::Paused, "Paused".to_owned(), None)
+    );
+    let rex_err = RexHostStatus {
+        state: RexHostState::Error,
+        error: Some("Handshake timed out".into()),
+        ..rex_connected.clone()
+    };
+    assert_eq!(
+        rex_host_compact_status(&rex_err, true),
+        (crate::ui::RexSettingsTone::Error, "Error".to_owned(), Some("Handshake timed out".into()))
+    );
 
     let peers = vec![
         TailscalePeer {

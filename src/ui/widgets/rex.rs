@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::{
@@ -988,6 +988,118 @@ pub fn rex_tab_row(
         .child(trailing_tray_open)
 }
 
+/// Connection status tone for a Rex server row in `Settings → Network`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RexSettingsTone {
+    Connected,
+    Paused,
+    Error,
+}
+
+/// Compact single-band header inside the `Settings → Network → Rex` card: delegates to the shared
+/// [`crate::ui::settings::rows::card_status_header`] so Network cards share one header rhythm.
+pub fn rex_settings_header<C>(
+    title: impl IntoReactive<SharedString>,
+    subtitle: impl IntoReactive<SharedString>,
+    pill: impl Fn() -> Option<(bool, SharedString)> + Copy + 'static,
+    controls: impl IntoChild<C>,
+) -> View {
+    use crate::ui::settings::rows::{StatusPillTone, card_status_header};
+    card_status_header(
+        title,
+        subtitle,
+        move || {
+            let (live, count) = pill()?;
+            Some((if live { StatusPillTone::Live } else { StatusPillTone::Muted }, count))
+        },
+        controls,
+    )
+}
+
+/// Square icon button matching `Size::Sm` row-button height; delegates to
+/// [`crate::ui::settings::rows::row_icon_button`].
+pub fn rex_settings_icon_button(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> ButtonElement {
+    crate::ui::settings::rows::row_icon_button(glyph, active, spoken)
+}
+
+/// Single-row Rex server entry for `Settings → Network`: leading 30pt icon tile with live status
+/// dot, compact title + status tag and endpoint lines, optional error message, and trailing
+/// actions anchored on the same row (never stacked below on mobile).
+pub fn rex_settings_server_row<A>(
+    glyph: Icon,
+    title: impl Into<SharedString>,
+    status_tag: impl Into<SharedString>,
+    endpoint: impl Into<SharedString>,
+    tone: RexSettingsTone,
+    error_detail: Option<SharedString>,
+    actions: impl IntoChild<A>,
+) -> View {
+    let dot_bg = move || match tone {
+        RexSettingsTone::Connected => tokens::ink(Ink::Success),
+        RexSettingsTone::Error => theme().destructive,
+        RexSettingsTone::Paused => theme().border,
+    };
+    let dot_ring = move || if tokens::grouped() { tokens::grouped_card() } else { theme().card };
+    let tile = view()
+        .relative()
+        .size(px(30.0))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .text_color(|| theme().muted_foreground)
+        .child(icon(glyph, 15.0))
+        .child(
+            view()
+                .absolute()
+                .right(px(-2.0))
+                .bottom(px(-2.0))
+                .size(px(9.0))
+                .rounded_full()
+                .border(px(2.0))
+                .border_color(dot_ring)
+                .bg(dot_bg)
+                .pointer_events(PointerEvents::None),
+        );
+
+    let title_str: SharedString = title.into();
+    let tag_str = SharedString::from(format!("\u{00b7} {}", status_tag.into()));
+    let endpoint_str: SharedString = endpoint.into();
+    let name_line = view()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .min_w(px(0.0))
+        .child(label(title_str, Type::Step).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+        .child(label(tag_str, Type::Micro).number_of_lines(1).flex_shrink_0().text_color(move || match tone {
+            RexSettingsTone::Error => theme().destructive,
+            RexSettingsTone::Connected | RexSettingsTone::Paused => theme().muted_foreground,
+        }));
+    let err_line = error_detail.map(|err| label(err, Type::Micro).text_pretty().text_color(|| theme().destructive));
+    let meta = view()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .gap_0p5()
+        .child(name_line)
+        .child(label(endpoint_str, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+        .child(err_line);
+
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2p5()
+        .py_2()
+        .child(tile)
+        .child(meta)
+        .child(view().flex_row().items_center().gap_1p5().flex_shrink_0().child(actions))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{
@@ -1178,6 +1290,140 @@ mod tests {
             assert_eq!(app.screen().count("id:rex-tab-0")?, 0);
             app.press("id:rex-session-rockymac-default-toggle")?;
             app.wait_for("id:rex-tab-0")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rex_settings_rows_keep_trailing_actions_inline_and_toggle_bell() -> Result<(), String> {
+        use crate::ui::settings::rows::{group_footnote, group_of_with_footnote, row_button, rule, rule_inset};
+
+        #[component]
+        fn RexSettingsBench() -> impl IntoElement {
+            let alerts_on = signal(true);
+            let body = move || {
+                let controls = view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .child(row_button("Open", false).test_id("rex-open-btn"))
+                    .child(
+                        rex_settings_icon_button(|| Icon::Plus, || false, || SharedString::from("Add a Rex server"))
+                            .test_id("rex-add-btn"),
+                    );
+                let header = rex_settings_header(
+                    "Rex servers",
+                    "Two-way messaging over built-in Tailscale.",
+                    || Some((true, SharedString::from("1/2"))),
+                    controls,
+                );
+                let bell = rex_settings_icon_button(
+                    move || if alerts_on.get() { Icon::Bell } else { Icon::BellOff },
+                    move || alerts_on.get(),
+                    move || {
+                        SharedString::from(if alerts_on.get() {
+                            "Phone alerts on for RockyMac"
+                        } else {
+                            "Phone alerts off for RockyMac"
+                        })
+                    },
+                )
+                .test_id("rex-bell-rockymac")
+                .on_press(move || alerts_on.update(|v| *v = !*v));
+                let menu = rex_settings_icon_button(
+                    || Icon::More,
+                    || false,
+                    || SharedString::from("More actions for Rex server RockyMac"),
+                )
+                .test_id("rex-menu-rockymac");
+                let row1 = view().test_id("rex-row-rockymac").child(rex_settings_server_row(
+                    Icon::Terminal,
+                    "RockyMac",
+                    "1 session",
+                    "rockymac-rex.taild4099.ts.net",
+                    RexSettingsTone::Connected,
+                    None,
+                    view().flex_row().items_center().gap_1p5().child(bell).child(menu),
+                ));
+                let menu2 = rex_settings_icon_button(
+                    || Icon::More,
+                    || false,
+                    || SharedString::from("More actions for Rex server BWG"),
+                )
+                .test_id("rex-menu-bwg");
+                let row2 = view().test_id("rex-row-bwg").child(rex_settings_server_row(
+                    Icon::Terminal,
+                    "BWG",
+                    "Paused",
+                    "ssh://shibang@66.112.219.194 \u{00b7} via RockyMac",
+                    RexSettingsTone::Paused,
+                    None,
+                    menu2,
+                ));
+                view().w_full().p_4().child(group_of_with_footnote(
+                    "Rex \u{00b7} RockyMac",
+                    view().child(header).child(rule()).child(row1).child(rule_inset()).child(row2),
+                    group_footnote(
+                        "Tap the bell on a connected server to notify your phone when a Rex pane needs approval, \
+                         finishes, or errors.",
+                    ),
+                ))
+            };
+            if is_desktop() {
+                nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+            } else {
+                body().into_element()
+            }
+        }
+
+        for (os, idiom, width) in [(Os::Ios, Idiom::Phone, 390.0_f32), (Os::MacOs, Idiom::Desktop, 800.0_f32)] {
+            let mut cfg = EngineConfig::new(Root::of::<RexSettingsBench>());
+            cfg.environment.os = os;
+            cfg.environment.idiom = idiom;
+            cfg.environment.reduce_motion = true;
+            cfg.viewport = nsh_core::Size::new(Points(width), Points(640.0));
+            let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+            app.wait_for("id:rex-bell-rockymac")?;
+            app.wait_for("id:rex-menu-bwg")?;
+
+            // Header controls sit on the trailing edge beside the title, not stacked below.
+            let open_btn = app.screen().layout("id:rex-open-btn")?.ok_or("missing Open")?.bounds;
+            let add_btn = app.screen().layout("id:rex-add-btn")?.ok_or("missing Add")?.bounds;
+            assert!(
+                (open_btn.origin.y.0 - add_btn.origin.y.0).abs() <= 1.0,
+                "{os:?}: Open and + buttons must align on one row: {open_btn:?} vs {add_btn:?}"
+            );
+            assert!(add_btn.origin.x.0 > open_btn.origin.x.0, "{os:?}: + must trail Open");
+
+            // Server trailing actions sit on the right side of the row, never orphaned on the left below.
+            let row1 = app.screen().layout("id:rex-row-rockymac")?.ok_or("missing row1")?.bounds;
+            let bell = app.screen().layout("id:rex-bell-rockymac")?.ok_or("missing bell")?.bounds;
+            let menu = app.screen().layout("id:rex-menu-rockymac")?.ok_or("missing menu")?.bounds;
+            assert!(
+                bell.origin.x.0 > row1.origin.x.0 + row1.size.width.0 * 0.5,
+                "{os:?}: bell must sit on trailing half of row: {bell:?} in {row1:?}"
+            );
+            assert!(menu.origin.x.0 > bell.origin.x.0, "{os:?}: menu must trail bell");
+            assert!(
+                (bell.origin.y.0 - menu.origin.y.0).abs() <= 1.0,
+                "{os:?}: bell and menu must align horizontally: {bell:?} vs {menu:?}"
+            );
+            assert!(row1.size.height.0 < 72.0, "{os:?}: compact server row must not stack actions below: {row1:?}");
+
+            // BWG menu is also trailing on the right side of its compact row.
+            let row2 = app.screen().layout("id:rex-row-bwg")?.ok_or("missing row2")?.bounds;
+            let menu2 = app.screen().layout("id:rex-menu-bwg")?.ok_or("missing menu2")?.bounds;
+            assert!(
+                menu2.origin.x.0 > row2.origin.x.0 + row2.size.width.0 * 0.5,
+                "{os:?}: BWG menu must sit on trailing side of row: {menu2:?} in {row2:?}"
+            );
+
+            // Pressing the bell toggles Phone alerts on -> off -> on.
+            app.wait_for("label:Phone alerts on for RockyMac")?;
+            app.press("id:rex-bell-rockymac")?;
+            app.wait_for("label:Phone alerts off for RockyMac")?;
+            app.press("id:rex-bell-rockymac")?;
+            app.wait_for("label:Phone alerts on for RockyMac")?;
         }
         Ok(())
     }

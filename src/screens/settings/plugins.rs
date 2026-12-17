@@ -19,9 +19,9 @@ use crate::{
     stage::SurfaceId,
     ui::{
         Corner, Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
-        fingers, group_of, ink, kept_field, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip,
-        plugin_secret_field, plugin_source_card, plugin_update_box, pressable, row_button, rule, segmented, setting,
-        spaced, toggle,
+        fingers, group_of, ink, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip,
+        plugin_secret_field, plugin_source_card, plugin_update_box, pressable, quiet_kept_field, row_button, rule,
+        segmented, setting, spaced, toggle,
     },
 };
 
@@ -896,7 +896,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                     )
                                     .into_element()
                                 }
-                                PluginConfigKind::String => kept_field(
+                                PluginConfigKind::String => quiet_kept_field(
                                     lbl_initial,
                                     move || SharedString::from(cur_val().as_str().unwrap_or_default().to_owned()),
                                     "",

@@ -3,10 +3,16 @@
 use nsh_base::{Input, input, theme};
 use nsh_core::{AutoFill, element::IntoChild, prelude::*};
 
-use super::rows::{note, row_button};
+#[cfg(test)]
+use super::rows::note;
+use super::rows::row_button;
+#[cfg(test)]
+use crate::ui::tokens::Ink;
 use crate::ui::{
     button::{NavFocusable, Size, Variant, button},
-    tokens::{self, Corner, Ink},
+    motion,
+    text::{Type, label},
+    tokens::{self, Corner},
 };
 
 /// What the person types in place of words kept elsewhere, until they keep it or let it go.
@@ -54,7 +60,7 @@ where
     }
 }
 
-fn styled_input(placeholder: &'static str, field_label: SharedString) -> Input {
+fn styled_input(placeholder: impl IntoReactive<String>, field_label: SharedString) -> Input {
     let height = Size::Md.height();
     let field = input()
         .placeholder(placeholder)
@@ -141,6 +147,7 @@ pub fn quiet_kept_field(
     view().flex_row().items_center().gap_2().child(field).child(save)
 }
 
+#[cfg(test)]
 pub(crate) struct MaskedFieldCopy {
     pub saved_note: &'static str,
     pub show_dot: bool,
@@ -152,6 +159,7 @@ pub(crate) struct MaskedFieldCopy {
 }
 
 /// Shared masked write-only credential control used by Face ID unlock passwords and plugin Keychain secrets.
+#[cfg(test)]
 pub(crate) fn masked_secret_field(
     field_label: impl Fn() -> SharedString + Copy + 'static,
     kept: impl Fn() -> bool + Copy + 'static,
@@ -257,6 +265,283 @@ pub(crate) fn masked_secret_field(
         },
     );
     view().gap_1p5().child(saved).child(entry)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SecretDrawerCopy {
+    pub title: &'static str,
+    pub saved_hint: &'static str,
+    pub unset_hint: &'static str,
+    pub placeholder_unset: &'static str,
+    pub placeholder_saved: &'static str,
+    pub clear_label: &'static str,
+    pub password_autofill: bool,
+    pub trim_input: bool,
+}
+
+/// Collapsible inline box for editing a write-only credential on demand (without outer indent).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn secret_edit_box(
+    field_label: impl Fn() -> SharedString + Copy + 'static,
+    open: Signal<bool>,
+    kept: impl Fn() -> bool + Copy + 'static,
+    busy: impl Fn() -> bool + Copy + 'static,
+    copy: SecretDrawerCopy,
+    on_save: impl Fn(String) + Copy + 'static,
+    on_clear: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    let title = copy.title;
+    let saved_hint = copy.saved_hint;
+    let unset_hint = copy.unset_hint;
+    let placeholder_unset = copy.placeholder_unset;
+    let placeholder_saved = copy.placeholder_saved;
+    let clear_lbl = copy.clear_label;
+    let autofill = copy.password_autofill;
+    let trim_input = copy.trim_input;
+    when(
+        move || open.get(),
+        move || {
+            let typed = signal(String::new());
+            let close = move || {
+                motion::glides();
+                open.set(false);
+                dismiss_keyboard();
+            };
+            let commit = move || {
+                let raw = typed.get_untracked();
+                let val = if trim_input { raw.trim().to_owned() } else { raw };
+                if val.is_empty() || busy() {
+                    return;
+                }
+                typed.set(String::new());
+                close();
+                on_save(val);
+            };
+            let header = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    label(title, Type::Meta)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().muted_foreground)
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    label(move || SharedString::from(if kept() { saved_hint } else { unset_hint }), Type::Micro)
+                        .text_color(|| theme().muted_foreground)
+                        .flex_shrink_0(),
+                );
+            let mut field = styled_input(
+                move || (if kept() { placeholder_saved } else { placeholder_unset }).to_owned(),
+                field_label(),
+            )
+            .w_full()
+            .value(move || typed.get())
+            .on_change(move |text: &str| typed.set(text.to_owned()))
+            .on_submit(move |_: &str| commit())
+            .masked(true)
+            .auto_capitalize(AutoCapitalize::None)
+            .auto_correct(false);
+            if autofill {
+                field = field.auto_fill(AutoFill::Password);
+            }
+            let can_save =
+                move || !busy() && typed.with(|s| !(if trim_input { s.trim().is_empty() } else { s.is_empty() }));
+            let forget = when(kept, move || {
+                row_button(clear_lbl, true)
+                    .on_press(move || {
+                        typed.set(String::new());
+                        close();
+                        on_clear();
+                    })
+                    .nav_focus_in_scope(2, 140, false, move || {
+                        typed.set(String::new());
+                        close();
+                        on_clear();
+                        true
+                    })
+            });
+            let cancel = row_button("Cancel", false)
+                .on_press(move || {
+                    typed.set(String::new());
+                    close();
+                })
+                .nav_focus_in_scope(2, 150, false, move || {
+                    typed.set(String::new());
+                    close();
+                    true
+                });
+            let save_label = move || SharedString::from(if busy() { "Saving\u{2026}" } else { "Save" });
+            let save = button(Variant::Primary, Size::Sm, save_label)
+                .disabled(move || !can_save())
+                .on_press(commit)
+                .nav_focus_ring_in_scope_when(2, 160, false, can_save, move || {
+                    commit();
+                    true
+                });
+            let actions = view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(forget)
+                .child(view().flex_1())
+                .child(cancel)
+                .child(save);
+            view()
+                .gap_2()
+                .p_2p5()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .bg(|| theme().muted)
+                .child(header)
+                .child(field)
+                .child(actions)
+        },
+    )
+}
+
+/// Collapsible inline drawer for editing a write-only credential under an indented icon-tile row
+/// (such as a computer's Face ID unlock password).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn secret_edit_drawer(
+    field_label: impl Fn() -> SharedString + Copy + 'static,
+    open: Signal<bool>,
+    kept: impl Fn() -> bool + Copy + 'static,
+    busy: impl Fn() -> bool + Copy + 'static,
+    copy: SecretDrawerCopy,
+    on_save: impl Fn(String) + Copy + 'static,
+    on_clear: impl Fn() + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || open.get(),
+        move || {
+            view().pl(px(40.0)).pt_1().pb_2().child(secret_edit_box(
+                field_label,
+                open,
+                kept,
+                busy,
+                copy,
+                on_save,
+                on_clear,
+            ))
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TextDrawerCopy {
+    pub title: &'static str,
+    pub saved_hint: &'static str,
+    pub unset_hint: &'static str,
+    pub placeholder: &'static str,
+    pub clear_label: &'static str,
+    pub plain: bool,
+}
+
+/// Collapsible inline drawer for editing a plain-text per-item setting (such as a computer's
+/// desktop `SSH host`) on demand, eliminating always-open inputs and disabled `Save` buttons.
+pub(crate) fn text_edit_drawer(
+    field_label: impl Fn() -> SharedString + Copy + 'static,
+    open: Signal<bool>,
+    kept: impl Fn() -> SharedString + Copy + 'static,
+    copy: TextDrawerCopy,
+    on_save: impl Fn(String) + Copy + 'static,
+) -> impl IntoElement {
+    when(
+        move || open.get(),
+        move || {
+            let initial = untracked(kept).to_string();
+            let typed = signal(initial);
+            let close = move || {
+                motion::glides();
+                open.set(false);
+                dismiss_keyboard();
+            };
+            let differs = move || typed.with(|t| t.trim() != kept().trim());
+            let has_kept = move || !kept().trim().is_empty();
+            let commit = move || {
+                if !differs() {
+                    return;
+                }
+                let next = typed.get_untracked().trim().to_owned();
+                close();
+                on_save(next);
+            };
+            let header = view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    label(copy.title, Type::Meta)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(|| theme().muted_foreground)
+                        .flex_1()
+                        .min_w(px(0.0)),
+                )
+                .child(
+                    label(
+                        move || SharedString::from(if has_kept() { copy.saved_hint } else { copy.unset_hint }),
+                        Type::Micro,
+                    )
+                    .text_color(|| theme().muted_foreground)
+                    .flex_shrink_0(),
+                );
+            let mut field = styled_input(copy.placeholder, field_label())
+                .w_full()
+                .value(move || typed.get())
+                .on_change(move |text: &str| typed.set(text.to_owned()))
+                .on_submit(move |_: &str| commit());
+            if copy.plain {
+                field = field.auto_capitalize(AutoCapitalize::None).auto_correct(false);
+            }
+            let clear = when(has_kept, move || {
+                row_button(copy.clear_label, true)
+                    .on_press(move || {
+                        close();
+                        on_save(String::new());
+                    })
+                    .nav_focus_in_scope(2, 140, false, move || {
+                        close();
+                        on_save(String::new());
+                        true
+                    })
+            });
+            let cancel = row_button("Cancel", false).on_press(close).nav_focus_in_scope(2, 150, false, move || {
+                close();
+                true
+            });
+            let save = button(Variant::Primary, Size::Sm, "Save")
+                .disabled(move || !differs())
+                .on_press(commit)
+                .nav_focus_ring_in_scope_when(2, 160, false, differs, move || {
+                    commit();
+                    true
+                });
+            let actions = view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(clear)
+                .child(view().flex_1())
+                .child(cancel)
+                .child(save);
+            view().pl(px(40.0)).pt_1().pb_2().child(
+                view()
+                    .gap_2()
+                    .p_2p5()
+                    .rounded(|| tokens::corner(Corner::Medium))
+                    .bg(|| theme().muted)
+                    .child(header)
+                    .child(field)
+                    .child(actions),
+            )
+        },
+    )
 }
 
 /// How tall a field of words starts, and how tall it grows before it scrolls.

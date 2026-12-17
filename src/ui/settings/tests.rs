@@ -203,3 +203,281 @@ fn segmented_compact_keeps_short_labels_wider_than_tall_across_platforms() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn secret_edit_drawer_stays_collapsed_until_edit_and_round_trips_save_forget() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::{
+        fields::{SecretDrawerCopy, secret_edit_drawer},
+        rows::{listed, row_button, row_toggle_button},
+    };
+    use crate::ui::Icon;
+
+    static SAVED_PASSWORDS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    static FORGOT_COUNT: OnceLock<Mutex<usize>> = OnceLock::new();
+    SAVED_PASSWORDS.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+    *FORGOT_COUNT.get_or_init(|| Mutex::new(0)).lock().unwrap() = 0;
+
+    #[component]
+    fn ComputerUnlockBench() -> impl IntoElement {
+        let open = signal(false);
+        let kept = signal(false);
+        let subtitle = move || {
+            SharedString::from(if kept.get() {
+                "Here now \u{00b7} Tailscale \u{00b7} Face ID"
+            } else {
+                "Here now \u{00b7} Tailscale"
+            })
+        };
+        let edit =
+            row_toggle_button(move || SharedString::from(if open.get() { "Done" } else { "Edit" }), move || open.get())
+                .on_press(move || open.update(|v| *v = !*v));
+        let remove = row_button("Remove", true);
+        let end = view().flex_row().items_center().gap_1p5().child(edit).child(remove);
+        let drawer = secret_edit_drawer(
+            || SharedString::from("Face ID unlock password"),
+            open,
+            move || kept.get(),
+            || false,
+            SecretDrawerCopy {
+                title: "Face ID unlock password",
+                saved_hint: "Saved in Keychain",
+                unset_hint: "Optional",
+                placeholder_unset: "Enter computer password",
+                placeholder_saved: "Enter new computer password",
+                clear_label: "Forget",
+                password_autofill: true,
+                trim_input: false,
+            },
+            move |password| {
+                SAVED_PASSWORDS.get().unwrap().lock().unwrap().push(password);
+                kept.set(true);
+            },
+            move || {
+                *FORGOT_COUNT.get().unwrap().lock().unwrap() += 1;
+                kept.set(false);
+            },
+        );
+        view()
+            .w_full()
+            .p_4()
+            .test_id("computer-block")
+            .child(listed(Icon::Computer, "RockyMac", subtitle, || true, end))
+            .child(drawer)
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ComputerUnlockBench>());
+    config.environment.os = Os::Ios;
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(640.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("RockyMac")?;
+
+    // Collapsed at rest: Edit is present, no password input or Save button is rendered.
+    assert!(app.screen().layout("role:button[Edit]")?.is_some(), "Edit button should be visible at rest");
+    assert!(
+        app.screen().layout("label:Face ID unlock password")?.is_none(),
+        "password input must be hidden until Edit is pressed"
+    );
+    assert!(app.screen().layout("role:button[Save]")?.is_none(), "Save button must be hidden until Edit is pressed");
+    let collapsed_h = app
+        .screen()
+        .layout("id:computer-block")?
+        .ok_or_else(|| "computer-block missing".to_owned())?
+        .bounds
+        .size
+        .height
+        .0;
+
+    // Open drawer via Edit.
+    app.press("role:button[Edit]")?;
+    app.wait_for("label:Face ID unlock password")?;
+    app.wait_for("role:button[Done]")?;
+    app.wait_for("text:Optional")?;
+    assert!(app.screen().layout("role:button[Forget]")?.is_none(), "Forget must stay hidden when no password is saved");
+    let expanded_h = app
+        .screen()
+        .layout("id:computer-block")?
+        .ok_or_else(|| "computer-block missing".to_owned())?
+        .bounds
+        .size
+        .height
+        .0;
+    assert!(
+        expanded_h > collapsed_h + 60.0,
+        "drawer should expand below the compact row: {collapsed_h} -> {expanded_h}"
+    );
+
+    // Cancel discards draft and collapses back to the exact resting height.
+    app.type_text("label:Face ID unlock password", "draft-discarded")?;
+    app.press("role:button[Cancel]")?;
+    app.wait_for("role:button[Edit]")?;
+    assert!(app.screen().layout("label:Face ID unlock password")?.is_none());
+    let after_cancel_h = app
+        .screen()
+        .layout("id:computer-block")?
+        .ok_or_else(|| "computer-block missing".to_owned())?
+        .bounds
+        .size
+        .height
+        .0;
+    assert!((after_cancel_h - collapsed_h).abs() <= 0.5, "collapsing must reclaim all drawer height");
+    assert!(SAVED_PASSWORDS.get().unwrap().lock().unwrap().is_empty());
+
+    // Reopen, save a password, and verify it collapses + updates subtitle.
+    app.press("role:button[Edit]")?;
+    app.wait_for("label:Face ID unlock password")?;
+    app.type_text("label:Face ID unlock password", "s3cr3t")?;
+    app.press("role:button[Save]")?;
+    app.wait_for("role:button[Edit]")?;
+    app.wait_for("text:/Face ID/")?;
+    assert!(app.screen().layout("label:Face ID unlock password")?.is_none());
+    assert_eq!(*SAVED_PASSWORDS.get().unwrap().lock().unwrap(), vec!["s3cr3t".to_owned()]);
+
+    // Reopen while saved: Forget is visible and clears the password.
+    app.press("role:button[Edit]")?;
+    app.wait_for("text:Saved in Keychain")?;
+    app.wait_for("role:button[Forget]")?;
+    app.press("role:button[Forget]")?;
+    app.wait_for("role:button[Edit]")?;
+    assert!(app.screen().layout("label:Face ID unlock password")?.is_none());
+    assert_eq!(*FORGOT_COUNT.get().unwrap().lock().unwrap(), 1);
+
+    Ok(())
+}
+
+#[test]
+fn text_edit_drawer_and_plugin_secret_stay_collapsed_until_edit_and_round_trip() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use super::{
+        fields::{TextDrawerCopy, text_edit_drawer},
+        rows::{StatusPillTone, card_status_header, listed, row_button, row_toggle_button},
+    };
+    use crate::ui::{Icon, plugin_secret_field};
+
+    #[component]
+    fn SettingsPolishBench() -> impl IntoElement {
+        let open_ssh = signal(false);
+        let ssh_host = signal(String::new());
+        let secret_set = signal(false);
+        let body = move || {
+            let subtitle = move || {
+                let s = ssh_host.get();
+                if s.is_empty() {
+                    SharedString::from("Here now \u{00b7} Tailscale")
+                } else {
+                    SharedString::from(format!("Here now \u{00b7} Tailscale \u{00b7} ssh: {s}"))
+                }
+            };
+            let edit = row_toggle_button(
+                move || SharedString::from(if open_ssh.get() { "Done" } else { "Edit" }),
+                move || open_ssh.get(),
+            )
+            .test_id("ssh-edit-btn")
+            .on_press(move || open_ssh.update(|v| *v = !*v));
+            let ssh_drawer = text_edit_drawer(
+                || SharedString::from("SSH host"),
+                open_ssh,
+                move || SharedString::from(ssh_host.get()),
+                TextDrawerCopy {
+                    title: "SSH host",
+                    saved_hint: "Saved",
+                    unset_hint: "Optional",
+                    placeholder: "mac-studio or user@studio.local",
+                    clear_label: "Clear",
+                    plain: true,
+                },
+                move |next| ssh_host.set(next),
+            );
+            let secret = plugin_secret_field(
+                || SharedString::from("API token"),
+                move || secret_set.get(),
+                move |_| secret_set.set(true),
+                move || secret_set.set(false),
+            );
+            let header = card_status_header(
+                "Proxy mode",
+                "Direct (none configured).",
+                || Some((StatusPillTone::Muted, SharedString::from("Direct"))),
+                row_button("Edit", false).test_id("proxy-header-edit"),
+            );
+            view()
+                .w_full()
+                .p_4()
+                .gap_3()
+                .child(view().test_id("proxy-header").child(header))
+                .child(
+                    view()
+                        .child(listed(
+                            Icon::Computer,
+                            "Studio",
+                            subtitle,
+                            || true,
+                            view().flex_row().items_center().gap_1p5().child(edit).child(row_button("Remove", true)),
+                        ))
+                        .child(ssh_drawer),
+                )
+                .child(secret)
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SettingsPolishBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(720.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("Studio")?;
+
+    // Header keeps Edit trailing on the top band (not stacked below).
+    let hdr = app.screen().layout("id:proxy-header")?.ok_or("missing proxy-header")?.bounds;
+    let hdr_edit = app.screen().layout("id:proxy-header-edit")?.ok_or("missing proxy-header-edit")?.bounds;
+    assert!(
+        hdr_edit.origin.x.0 > hdr.origin.x.0 + hdr.size.width.0 * 0.5,
+        "header Edit button must sit on trailing side: {hdr_edit:?} in {hdr:?}"
+    );
+
+    // Neither SSH host input nor plugin secret input is rendered at rest.
+    assert!(app.screen().layout("label:SSH host")?.is_none());
+    assert!(app.screen().layout("label:API token")?.is_none());
+    app.wait_for("text:Not set")?;
+
+    // Desktop SSH host drawer round-trips save and clear.
+    app.press("id:ssh-edit-btn")?;
+    app.wait_for("label:SSH host")?;
+    app.type_text("label:SSH host", "studio.local")?;
+    app.press("role:button[Save]")?;
+    app.wait_for("text:/ssh: studio\\.local/")?;
+    assert!(app.screen().layout("label:SSH host")?.is_none());
+    app.press("id:ssh-edit-btn")?;
+    app.wait_for("role:button[Clear]")?;
+    app.press("role:button[Clear]")?;
+    app.wait_for("id:ssh-edit-btn")?;
+    assert!(app.screen().layout("label:SSH host")?.is_none());
+
+    // Plugin secret field round-trips Set -> Save -> Edit -> Clear.
+    app.press("label:Set API token")?;
+    app.wait_for("label:API token")?;
+    app.type_text("label:API token", "tok_live_123")?;
+    app.press("role:button[Save]")?;
+    app.wait_for("text:Stored in host Keychain")?;
+    assert!(app.screen().layout("label:API token")?.is_none());
+    app.press("label:Edit API token")?;
+    app.wait_for("role:button[Clear]")?;
+    app.press("role:button[Clear]")?;
+    app.wait_for("text:Not set")?;
+    assert!(app.screen().layout("label:API token")?.is_none());
+
+    Ok(())
+}
