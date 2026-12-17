@@ -145,6 +145,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             (CompactKind::NativeRpc, Ok(val)) => {
                 if let Some(usage) = shape::prompt_usage(&val, now_ms()) {
+                    self.context_used = usage.used;
                     (self.did)(turn, Did::ContextUsage(usage));
                 }
                 if !saw_native_update {
@@ -165,6 +166,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             (CompactKind::NativeSlash, Ok(ended)) => {
                 if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
+                    self.context_used = usage.used;
                     (self.did)(turn, Did::ContextUsage(usage));
                 }
                 if !saw_native_update {
@@ -184,6 +186,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             (CompactKind::FreshHandoff, Ok(ended)) => {
                 if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
+                    self.context_used = usage.used;
                     (self.did)(turn, Did::ContextUsage(usage));
                 }
                 let summary = message.trim().to_owned();

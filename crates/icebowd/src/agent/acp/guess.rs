@@ -13,6 +13,8 @@ use super::{
 use crate::agent::{Did, dialect::Guessing, shape};
 
 const OWN: Duration = Duration::from_secs(2);
+/// The most context a session may hold for a prediction to be asked in it: each one reads it all.
+const MOST_CONTEXT: u64 = 100_000;
 const OWN_ASIDE: Duration = Duration::from_millis(200);
 const GUESS: usize = 160;
 const ASIDE_SAID: usize = 800;
@@ -57,14 +59,18 @@ fn aside_prompt(said: &str, replied: &str) -> String {
     )
 }
 
-fn asks_for_predictions_from(guessing: Guessing, env_value: Option<&str>) -> bool {
+fn asks_for_predictions_from(guessing: Guessing, env_value: Option<&str>, context_used: u64) -> bool {
     let normalized = env_value.map(|say| say.trim().to_ascii_lowercase());
     match guessing {
         Guessing::Off => false,
         // Aside predictions spawn an extra agent session with full system prompt + tool schemas
         // and burn real quota after every turn, so keep them opt-in via ICEBOW_PREDICT=on.
         Guessing::Aside => matches!(normalized.as_deref(), Some("on" | "1" | "true")),
-        Guessing::InSession => !matches!(normalized.as_deref(), Some("off" | "0" | "false")),
+        Guessing::InSession => match normalized.as_deref() {
+            Some("on" | "1" | "true") => true,
+            Some("off" | "0" | "false") => false,
+            _ => context_used <= MOST_CONTEXT,
+        },
     }
 }
 
@@ -106,9 +112,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return false;
         }
         if let Some(value) = self.start.env.get("ICEBOW_PREDICT") {
-            return asks_for_predictions_from(guessing, Some(value.as_str()));
+            return asks_for_predictions_from(guessing, Some(value.as_str()), self.context_used);
         }
-        asks_for_predictions_from(guessing, std::env::var("ICEBOW_PREDICT").ok().as_deref())
+        asks_for_predictions_from(guessing, std::env::var("ICEBOW_PREDICT").ok().as_deref(), self.context_used)
     }
 
     pub(super) fn after(&self, turn: u64, waiting_on_plan: bool) -> Doing {
@@ -357,17 +363,22 @@ mod tests {
 
     #[test]
     fn aside_predictions_default_off_and_require_explicit_opt_in() {
-        assert!(!asks_for_predictions_from(Guessing::Aside, None));
-        assert!(!asks_for_predictions_from(Guessing::Aside, Some("")));
-        assert!(!asks_for_predictions_from(Guessing::Aside, Some("off")));
-        assert!(asks_for_predictions_from(Guessing::Aside, Some("on")));
-        assert!(asks_for_predictions_from(Guessing::Aside, Some("TRUE")));
-        assert!(asks_for_predictions_from(Guessing::Aside, Some("1")));
+        assert!(!asks_for_predictions_from(Guessing::Aside, None, 0));
+        assert!(!asks_for_predictions_from(Guessing::Aside, Some(""), 0));
+        assert!(!asks_for_predictions_from(Guessing::Aside, Some("off"), 0));
+        assert!(asks_for_predictions_from(Guessing::Aside, Some("on"), 0));
+        assert!(asks_for_predictions_from(Guessing::Aside, Some("TRUE"), 0));
+        assert!(asks_for_predictions_from(Guessing::Aside, Some("1"), 0));
 
-        assert!(asks_for_predictions_from(Guessing::InSession, None));
-        assert!(!asks_for_predictions_from(Guessing::InSession, Some("off")));
-        assert!(!asks_for_predictions_from(Guessing::InSession, Some("false")));
-        assert!(!asks_for_predictions_from(Guessing::Off, Some("on")));
+        assert!(asks_for_predictions_from(Guessing::InSession, None, 0));
+        assert!(!asks_for_predictions_from(Guessing::InSession, Some("off"), 0));
+        assert!(!asks_for_predictions_from(Guessing::InSession, Some("false"), 0));
+        assert!(!asks_for_predictions_from(Guessing::Off, Some("on"), 0));
+
+        let long = MOST_CONTEXT + 1;
+        assert!(asks_for_predictions_from(Guessing::InSession, None, MOST_CONTEXT));
+        assert!(!asks_for_predictions_from(Guessing::InSession, None, long), "a long session is not read again");
+        assert!(asks_for_predictions_from(Guessing::InSession, Some("on"), long), "unless asked for");
     }
 
     #[test]

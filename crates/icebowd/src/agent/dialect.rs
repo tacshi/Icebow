@@ -1,7 +1,11 @@
 //! Isolates ACP capability detection and vendor-specific protocol/environment quirks away from
 //! the core JSON-RPC transport in [`super::acp`].
 
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
 
@@ -61,6 +65,31 @@ fn is_codex_command(command: &[String]) -> bool {
     let joined = command.join(" ").to_ascii_lowercase();
     let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
     bin.contains("codex") || joined.contains("codex-acp")
+}
+
+const CLAUDE_COMPACT_WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+const CLAUDE_COMPACT_PCT: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+/// The context a Claude Code session compacts near unless the person says otherwise, for the same
+/// reason as [`AGY_COMPACT_AT_DEFAULT`].
+const CLAUDE_COMPACT_WINDOW_DEFAULT: &str = "200000";
+
+/// Whether the person chose where Claude Code compacts: in an environment, or in its own settings,
+/// as `/autocompact` does. The window in the environment would go before that choice.
+fn claude_compacts_as_chosen(env: &BTreeMap<String, String>) -> bool {
+    if [CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT]
+        .iter()
+        .any(|key| env.contains_key(*key) || std::env::var_os(key).is_some())
+    {
+        return true;
+    }
+    let folder = env
+        .get("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+        .or_else(|| crate::projects::home_dir().map(|home| home.join(".claude")));
+    folder.and_then(|folder| std::fs::read_to_string(folder.join("settings.json")).ok()).is_some_and(|settings| {
+        ["autoCompactWindow", CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT].iter().any(|key| settings.contains(key))
+    })
 }
 
 const AGY_COMPACT_AT: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
@@ -198,8 +227,8 @@ impl Dialect {
     }
 
     /// Injects provider-specific automatic compaction thresholds into `env`: those a profile asks
-    /// for, and for Antigravity an early one when nothing else says where it compacts. Never
-    /// overrides explicit user env keys or clobbers existing `CODEX_CONFIG` entries.
+    /// for, and for Antigravity and Claude Code an early one when nothing else says where they
+    /// compact. Never overrides explicit user env keys or clobbers existing `CODEX_CONFIG` entries.
     pub(crate) fn apply_compaction_env(
         command: &[String],
         pct: Option<u8>,
@@ -219,23 +248,23 @@ impl Dialect {
             env.entry(AGY_COMPACT_AT.to_owned()).or_insert(limit);
             return;
         }
-        if pct.is_none() && window.is_none() {
-            return;
-        }
         let Some(first) = command.first() else { return };
         let joined = command.join(" ").to_ascii_lowercase();
         let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
 
         if bin.contains("claude") || joined.contains("claude-agent-acp") || joined.contains("claude-acp") {
+            if pct.is_none() && window.is_none() && !claude_compacts_as_chosen(env) {
+                env.insert(CLAUDE_COMPACT_WINDOW.to_owned(), CLAUDE_COMPACT_WINDOW_DEFAULT.to_owned());
+            }
             if let Some(p) = pct {
-                env.entry("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_owned()).or_insert_with(|| p.to_string());
+                env.entry(CLAUDE_COMPACT_PCT.to_owned()).or_insert_with(|| p.to_string());
             }
             if let Some(w) = window {
-                env.entry("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned()).or_insert_with(|| w.to_string());
+                env.entry(CLAUDE_COMPACT_WINDOW.to_owned()).or_insert_with(|| w.to_string());
             }
             return;
         }
-        if is_codex_command(command) {
+        if is_codex_command(command) && (pct.is_some() || window.is_some()) {
             let mut config = env
                 .get("CODEX_CONFIG")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -345,6 +374,22 @@ mod tests {
         claude_env.insert("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".into(), "55".into());
         Dialect::apply_compaction_env(&["claude-agent-acp".into()], Some(80), None, &mut claude_env);
         assert_eq!(claude_env.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE").map(String::as_str), Some("55"));
+
+        // Claude Code compacts early unless the person chose otherwise, in its own settings too.
+        let folder = std::env::temp_dir().join(format!("icebow-claude-compact-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let window_with = |settings: &str| {
+            std::fs::write(folder.join("settings.json"), settings).unwrap();
+            let mut env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), folder.to_string_lossy().into_owned())]);
+            Dialect::apply_compaction_env(&["claude-agent-acp".into()], None, None, &mut env);
+            env.remove(CLAUDE_COMPACT_WINDOW)
+        };
+        assert_eq!(window_with(r#"{ "model": "opus" }"#).as_deref(), Some("200000"));
+        assert_eq!(window_with(r#"{ "autoCompactWindow": 500000 }"#), None);
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut plain_codex = BTreeMap::new();
+        Dialect::apply_compaction_env(&["codex-acp".into()], None, None, &mut plain_codex);
+        assert!(plain_codex.is_empty());
 
         // Codex merges into CODEX_CONFIG while keeping `tools.update_plan.enabled`.
         let mut codex_env = BTreeMap::new();

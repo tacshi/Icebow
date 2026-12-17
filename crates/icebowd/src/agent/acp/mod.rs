@@ -763,6 +763,8 @@ struct Runner<F> {
     /// What the person last asked and what the agent last replied, carried into an aside guess.
     last_said: String,
     last_replied: String,
+    /// Tokens of context the session last said it holds, 0 while unknown.
+    context_used: u64,
     /// An in-flight side-session `session/new` whose guess was abandoned before it opened.
     opening_guesser: Option<u64>,
     /// An in-flight side-session `session/prompt` cancelled when real work resumed.
@@ -1080,6 +1082,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(turn, Did::Commands(opened.commands));
         }
         if let Some(usage) = opened.usage {
+            self.context_used = usage.used;
             (self.did)(turn, Did::ContextUsage(usage));
         }
         if let Some(name) = opened.name {
@@ -1643,6 +1646,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(self.last, Did::Commands(cmds));
         }
         if let Some(usage) = shape::context_usage(update, now_ms()) {
+            self.context_used = usage.used;
             (self.did)(self.last, Did::ContextUsage(usage));
         }
         if let Some(name) = shape::session_name(update) {
@@ -1812,6 +1816,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
         if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
+            self.context_used = usage.used;
             (self.did)(*turn, Did::ContextUsage(usage));
         }
         *wait = PromptWait::Draining;
@@ -2224,6 +2229,7 @@ pub(super) async fn run(
         before: None,
         last_said: String::new(),
         last_replied: String::new(),
+        context_used: 0,
         opening_guesser: None,
         cancelling_guesser: None,
         read_only_denied: None,
@@ -2622,6 +2628,7 @@ mod tests {
             before: None,
             last_said: String::new(),
             last_replied: String::new(),
+            context_used: 0,
             opening_guesser: None,
             cancelling_guesser: None,
             read_only_denied: None,
@@ -2717,6 +2724,7 @@ mod tests {
             before: None,
             last_said: String::new(),
             last_replied: String::new(),
+            context_used: 0,
             opening_guesser: None,
             cancelling_guesser: None,
             read_only_denied: None,
@@ -2842,6 +2850,7 @@ mod tests {
             before: None,
             last_said: String::new(),
             last_replied: String::new(),
+            context_used: 0,
             opening_guesser: None,
             cancelling_guesser: None,
             read_only_denied: None,
@@ -2989,6 +2998,7 @@ mod tests {
             before: None,
             last_said: String::new(),
             last_replied: String::new(),
+            context_used: 0,
             opening_guesser: None,
             cancelling_guesser: None,
             read_only_denied: None,
@@ -3217,6 +3227,7 @@ mod tests {
             before: None,
             last_said: String::new(),
             last_replied: String::new(),
+            context_used: 0,
             opening_guesser: None,
             cancelling_guesser: None,
             read_only_denied: None,
@@ -3379,6 +3390,7 @@ mod tests {
             before: None,
             last_said: String::new(),
             last_replied: String::new(),
+            context_used: 0,
             opening_guesser: None,
             cancelling_guesser: None,
             read_only_denied: None,
