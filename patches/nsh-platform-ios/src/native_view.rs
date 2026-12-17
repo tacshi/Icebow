@@ -220,9 +220,9 @@ impl NshScrollView {
         let layer = f.target.layer();
         let Some(stops) = stops else {
             f.stops = None;
-            if let Some(mask) = &f.mask
-                && is_mask_of(&layer, mask)
-            {
+            let clear_mask = f.mask.as_ref().is_some_and(|mask| is_mask_of(&layer, mask));
+            drop(slot);
+            if clear_mask {
                 // SAFETY: clearing the holder's mask, ours.
                 crate::decor::quiet(|| unsafe { layer.setMask(None) });
             }
