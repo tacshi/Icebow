@@ -13,10 +13,10 @@ use icebow_client::{Client, Link, Printed, Said, Step, Update};
 use icebow_link::{Given, Invitation};
 use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, Branches, Branching, Brought, BrowseSort, Call, Canvas,
-    CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing, Found,
-    FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId, HostSettings, KeptFolder, Opener, Patched,
-    Permissions, PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
+    CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing,
+    ForgeCliStatus, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId, HostSettings,
+    KeptFolder, Opener, Patched, Permissions, PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request,
+    Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
 };
 use nsh_core::{
     element::create_root,
@@ -913,6 +913,13 @@ pub(crate) struct Host {
     place: Stored<Place>,
     elsewhere: bool,
     settings: Signal<Option<HostSettings>>,
+    /// Latest forge CLI (`gh`, `glab`) sign-in probe for this host; `None` until the first probe
+    /// answers. Kept across Settings tab switches so Connections opens already populated.
+    forge_clis: Signal<Option<Vec<ForgeCliStatus>>>,
+    /// Id of the probe currently in flight, if any. A completion applies only while it still
+    /// owns this slot, so forget/sign-out supersede a stale probe instead of being overwritten by it.
+    forge_clis_probe: Stored<Option<u64>>,
+    forge_clis_gen: Stored<u64>,
     checking_agents: Signal<bool>,
     updating: Signal<Option<(Vec<AgentOffer>, bool)>>,
     permissions: Signal<Option<Permissions>>,
@@ -1088,6 +1095,9 @@ impl Host {
                 place: stored(place),
                 elsewhere,
                 settings: signal(None),
+                forge_clis: signal(None),
+                forge_clis_probe: stored(None),
+                forge_clis_gen: stored(0),
                 checking_agents: signal(false),
                 updating: signal(None),
                 permissions: signal(None),
@@ -1333,6 +1343,9 @@ impl Host {
 
     fn forget_host_state(&self) {
         self.settings.set(None);
+        self.forge_clis.set(None);
+        let _ = self.forge_clis_gen.try_with(|generation| *generation = generation.wrapping_add(1));
+        let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
         self.checking_agents.set(false);
         self.updating.set(None);
         self.permissions.set(None);
@@ -1872,6 +1885,68 @@ impl Host {
 
     pub(crate) fn look_settings(&self) {
         self.ask(Call::Settings {});
+    }
+
+    /// Latest GitHub/GitLab CLI sign-in status from this host, or `None` while its first probe
+    /// is still running. Reading subscribes the caller to updates.
+    pub(crate) fn forge_clis(&self) -> Option<Vec<ForgeCliStatus>> {
+        self.forge_clis.get()
+    }
+
+    pub(crate) fn forge_clis_untracked(&self) -> Option<Vec<ForgeCliStatus>> {
+        self.forge_clis.try_get().flatten()
+    }
+
+    /// Records a probe result obtained outside [`Self::refresh_forge_clis`] (sign-out), superseding
+    /// any probe still in flight so its older answer cannot resurrect the previous state.
+    pub(crate) fn set_forge_clis(&self, statuses: Vec<ForgeCliStatus>) {
+        let _ = self.forge_clis_gen.try_with(|generation| *generation = generation.wrapping_add(1));
+        let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
+        let _ = self.forge_clis.try_set(Some(statuses));
+    }
+
+    /// Asks the host which forge CLIs (`gh`, `glab`) are signed in. Keeps the previous answer
+    /// until a new one arrives and skips overlapping probes. A failed probe keeps the previous
+    /// answer (or stays unloaded, so the next trigger retries) rather than claiming nothing is
+    /// connected.
+    pub(crate) fn refresh_forge_clis(self) {
+        if !self.connected() {
+            return;
+        }
+        let Some(probe_id) = self.forge_clis_gen.try_with(|generation| {
+            *generation = generation.wrapping_add(1);
+            *generation
+        }) else {
+            return;
+        };
+        let claimed = self.forge_clis_probe.try_with(|probe| {
+            if probe.is_some() {
+                false
+            } else {
+                *probe = Some(probe_id);
+                true
+            }
+        });
+        if claimed != Some(true) {
+            return;
+        }
+        let asker = self.asker();
+        self.task(async move {
+            let outcome = off_thread(move || {
+                let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(6))?;
+                let val = raw.get("clis").cloned().unwrap_or(raw);
+                serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
+            })
+            .await;
+            // Superseded by forget/sign-out (or disposed): leave the slot to its new owner.
+            if self.forge_clis_probe.try_with(|probe| *probe == Some(probe_id)) != Some(true) {
+                return;
+            }
+            let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
+            if let Some(Ok(list)) = outcome {
+                let _ = self.forge_clis.try_set(Some(list));
+            }
+        });
     }
 
     pub(crate) fn set(&self, key: &str, value: &str) {
