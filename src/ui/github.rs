@@ -6,7 +6,7 @@ use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, LinkElement, diff_view
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
-    button::{NavFocusable, Size, Variant, button, focus_ring, small_icon_button},
+    button::{NavFocusable, Size, Variant, button, focus_ring, small_icon_button, small_icon_button_sized},
     icons::{Icon, icon},
     motion, status,
     text::{STRONG, Type, label, mono, printout},
@@ -1083,15 +1083,12 @@ pub fn gh_search_input(
     let clear = when(
         move || !value().is_empty(),
         move || {
-            small_icon_button(Icon::Close, || "Clear filter".into()).on_press(on_clear).nav_focus_in_scope(
-                0,
-                50,
-                false,
-                move || {
+            small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || "Clear filter".into())
+                .on_press(on_clear)
+                .nav_focus_in_scope(0, 50, false, move || {
                     on_clear();
                     true
-                },
-            )
+                })
         },
     );
     view()
@@ -1102,7 +1099,7 @@ pub fn gh_search_input(
         .gap_1p5()
         .h(px(tokens::control()))
         .pl_2p5()
-        .pr_1()
+        .pr_0p5()
         .rounded(|| corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
@@ -1318,5 +1315,42 @@ mod tests {
         app.wait_for("id:gh-file-diff").unwrap();
         let bounds = app.screen().layout("id:gh-file-diff").unwrap().expect("diff_view laid out").bounds;
         assert!(bounds.size.height.0 >= 40.0, "expanded diff_view should have non-zero height: {:?}", bounds);
+    }
+
+    #[test]
+    fn gh_search_input_clear_button_stays_concentrically_inside_border_on_mobile() {
+        #[component]
+        fn MobileSearchBench() -> impl IntoElement {
+            let query = signal("pr".to_owned());
+            view().w_full().p_4().child(
+                gh_search_input(
+                    move || query.get(),
+                    "Filter pull requests",
+                    move |next| query.set(next),
+                    || {},
+                    move || query.set(String::new()),
+                )
+                .test_id("gh-search-box"),
+            )
+        }
+
+        for (os, width) in [(Os::Ios, 390.0_f32), (Os::Android, 360.0_f32)] {
+            let mut config = EngineConfig::new(Root::of::<MobileSearchBench>());
+            config.environment.os = os;
+            config.viewport = nsh_core::Size::new(Points(width), Points(800.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:gh-search-box").unwrap();
+            app.wait_for("label:Clear filter").unwrap();
+
+            let frame = app.screen().layout("id:gh-search-box").unwrap().unwrap().bounds;
+            let clear = app.screen().layout("label:Clear filter").unwrap().unwrap().bounds;
+            let top_inset = clear.origin.y.0 - frame.origin.y.0;
+            let bottom_inset = (frame.origin.y.0 + frame.size.height.0) - (clear.origin.y.0 + clear.size.height.0);
+            let right_inset = (frame.origin.x.0 + frame.size.width.0) - (clear.origin.x.0 + clear.size.width.0);
+            assert!(
+                (top_inset - 3.0).abs() < 0.5 && (bottom_inset - 3.0).abs() < 0.5 && (right_inset - 3.0).abs() < 0.5,
+                "os={os:?}: clear ({clear:?}) must sit 3pt inside outer border (1pt border + 2pt pad) of frame ({frame:?}); got T={top_inset}, B={bottom_inset}, R={right_inset}"
+            );
+        }
     }
 }

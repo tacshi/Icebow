@@ -13,7 +13,8 @@ use crate::{
         Corner, INSTANT, Icon, Ink, NavFocusable, RemoteKey, ScreenAction, ScreenInputMode, Size, Type, Variant,
         animate_popover, button, check_option, corner, corner_icon_button_of, filling, icon_button, icon_of, ink,
         key_bar_divider, key_button, key_toggle_button, label, live_text_field, picker_button, result_frame_with,
-        screen_picture, secret_field, secret_field_with_focus, small_icon_button, system_menu, waiting_icon_button,
+        screen_picture, secret_field, secret_field_with_focus, small, small_icon_button, small_icon_button_sized,
+        system_menu, waiting_icon_button,
     },
     unlock,
 };
@@ -878,6 +879,13 @@ fn mobile_guide_overlay(looking: impl Fn() -> Looking + Copy + 'static, controls
     )
 }
 
+/// Visual height shared by pills and circular icon buttons inside the mobile thumb-zone HUD,
+/// matching `key_toggle_button` (`34pt` iOS / `38dp` Android) while preserving full touch targets
+/// via `hit_slop`.
+fn mobile_hud_button_height() -> f32 {
+    (small() - 10.0).max(32.0)
+}
+
 /// Compact labeled pill used inside the mobile thumb-zone HUD so controls need no hover tooltips.
 fn hud_pill(
     glyph: impl Fn() -> Icon + Copy + 'static,
@@ -886,15 +894,17 @@ fn hud_pill(
     active: impl Fn() -> bool + Copy + 'static,
     primary_active: bool,
 ) -> nsh_base::ButtonElement {
+    let height = mobile_hud_button_height();
+    let reach_y = ((small() - height) / 2.0).max(0.0);
     crate::ui::pressable()
         .flex_row()
         .flex_shrink_0()
         .items_center()
         .gap_1()
-        .h(px(32.0))
+        .h(px(height))
         .px_2p5()
         .rounded_full()
-        .hit_slop(EdgeInsets { top: px(6.0), right: px(2.0), bottom: px(6.0), left: px(2.0) })
+        .hit_slop(EdgeInsets { top: px(reach_y), right: px(2.0), bottom: px(reach_y), left: px(2.0) })
         .transition_all()
         .duration(INSTANT)
         .ease_out()
@@ -1008,12 +1018,14 @@ fn mobile_thumb_hud(
                             });
                         });
 
-                let collapse_btn = small_icon_button(Icon::ChevronDown, || "Hide controls".into())
-                    .test_id("screen-hud-collapse")
-                    .on_press(move || {
-                        controls.hud_shown.set(false);
-                        haptic(Haptic::Selection);
-                    });
+                let collapse_btn =
+                    small_icon_button_sized(Icon::ChevronDown, mobile_hud_button_height(), || "Hide controls".into())
+                        .rounded_full()
+                        .test_id("screen-hud-collapse")
+                        .on_press(move || {
+                            controls.hud_shown.set(false);
+                            haptic(Haptic::Selection);
+                        });
 
                 let status_hint = move || -> SharedString {
                     if controls.drag_locked.get() {
@@ -1061,8 +1073,7 @@ fn mobile_thumb_hud(
                                 .flex_row()
                                 .items_center()
                                 .gap_1()
-                                .px_1p5()
-                                .py_1()
+                                .p_1()
                                 .rounded_full()
                                 .border_1()
                                 .border_color(|| theme().border)
@@ -1221,14 +1232,18 @@ fn clipboard_control(host: Host) -> impl IntoElement {
     let synced = move || host.screen_clipboard_sync();
     let computer = move || host.computer_name();
     let spoken = move || -> SharedString { if synced() { "Clipboard (sync on)".into() } else { "Clipboard".into() } };
-    let trigger = small_icon_button(Icon::Clipboard, spoken)
-        .test_id("screen-clipboard-menu")
-        .selected(move || listed.get())
-        .style_when(synced, |s| s.text_color(|| theme().foreground))
-        .nav_focus_in_trap(0, 30, false, move || {
-            listed.update(|open| *open = !*open);
-            true
-        });
+    let trigger = if is_desktop() {
+        small_icon_button(Icon::Clipboard, spoken)
+    } else {
+        small_icon_button_sized(Icon::Clipboard, mobile_hud_button_height(), spoken).rounded_full()
+    }
+    .test_id("screen-clipboard-menu")
+    .selected(move || listed.get())
+    .style_when(synced, |s| s.text_color(|| theme().foreground))
+    .nav_focus_in_trap(0, 30, false, move || {
+        listed.update(|open| *open = !*open);
+        true
+    });
     if !is_desktop() {
         let items = move || {
             let name = computer();
@@ -1378,13 +1393,18 @@ fn clipboard_control(host: Host) -> impl IntoElement {
 /// local OS or window manager normally intercepts, such as Switch app, Spotlight/Start, or Close tab).
 fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> impl IntoElement {
     let listed = signal(false);
-    let trigger = small_icon_button(Icon::Command, || "Keyboard shortcuts".into())
-        .test_id("screen-shortcuts-menu")
-        .selected(move || listed.get())
-        .nav_focus_in_trap(0, 20, false, move || {
-            listed.update(|open| *open = !*open);
-            true
-        });
+    let trigger = if is_desktop() {
+        small_icon_button(Icon::Command, || "Keyboard shortcuts".into())
+    } else {
+        small_icon_button_sized(Icon::Command, mobile_hud_button_height(), || "Keyboard shortcuts".into())
+            .rounded_full()
+    }
+    .test_id("screen-shortcuts-menu")
+    .selected(move || listed.get())
+    .nav_focus_in_trap(0, 20, false, move || {
+        listed.update(|open| *open = !*open);
+        true
+    });
     let entries = move || {
         let is_mac = looking().is_macos();
         let edit = [

@@ -14,7 +14,7 @@ use nsh_core::{element::IntoChild, prelude::*};
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button, system_menu},
+        button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button_sized, system_menu},
         icons::{Icon, icon, icon_of},
         motion,
         text::{STRONG, Type, label},
@@ -539,6 +539,16 @@ pub fn rex_session_header<A>(
     view().flex_row().min_h(px(head_h)).items_center().justify_between().gap_1().child(title_btn).child(trailing)
 }
 
+/// Inner corner radius of [`rex_pill_card`] inside its `1pt` border (`13pt` desktop, `23pt` touch),
+/// so inset focus outlines and single-row buttons follow the card's curve without getting clipped.
+pub fn rex_pill_inner_radius() -> f32 {
+    if is_desktop() {
+        theme().number("radius-lg").unwrap_or(14.0) - 1.0
+    } else {
+        theme().number("radius-2xl").unwrap_or(24.0) - 1.0
+    }
+}
+
 /// Inset-grouped pill card container for a Rex session's tab rows: large continuous pill corners
 /// (`Corner::Pill` = 24pt) on touch devices and crisp `Corner::Large` (14pt) card on desktop.
 pub fn rex_pill_card<M>(content: impl IntoChild<M>) -> View {
@@ -767,10 +777,11 @@ pub fn rex_tab_row(
     let Some(swipes) = swipes.filter(|_| touch) else {
         let row_btn = build_row_btn(Box::new(on_press));
         let ack_test_id = format!("{key}-ack");
+        let ack_side = tokens::small().min(min_h - 4.0);
         let ack_btn = when(can_ack, move || {
-            small_icon_button(Icon::Settle, || "Acknowledge".into())
+            small_icon_button_sized(Icon::Settle, ack_side, || "Acknowledge".into())
                 .absolute()
-                .top(px((min_h - 28.0) / 2.0))
+                .top(px((min_h - ack_side) / 2.0))
                 .right(px(6.0))
                 .opacity(0.0)
                 .pointer_events(PointerEvents::None)

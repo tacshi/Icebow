@@ -38,6 +38,7 @@ use super::{
     button::{
         NavFocusable, capsule_action_size, capsule_commit_icon_button, capsule_height, capsule_inset,
         capsule_secondary_commit_icon_button, commit_icon_button, secondary_commit_icon_button, small_icon_button,
+        small_icon_button_sized,
     },
     icons::{Icon, icon},
     motion,
@@ -145,15 +146,16 @@ fn dropped(uri: &str) -> Option<PathBuf> {
 /// The words and pictures quoted to go with the next message, each with what the person said
 /// about it, and a button that leaves it out. A picture goes with a small thumbnail when it loads.
 pub fn quotes_going(quotes: Signal<Vec<Quote>>) -> impl IntoElement {
-    quotes_going_with(quotes, None)
+    quotes_going_with(quotes, None, false)
 }
 
-fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) -> impl IntoElement {
+fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, capsule: bool) -> impl IntoElement {
     let one = move |quote: ReadSignal<Quote>, _| {
         let gone = quote.with_untracked(|quote| quote.words.clone());
         let picture = quote.with_untracked(|quote| {
             quote.quoted_picture().map(|(name, address)| (name.to_owned(), address.to_owned()))
         });
+        let has_picture = picture.is_some();
         let role = quote
             .with_untracked(|quote| quote.quoted_sidecar().map(|(handle, body)| (handle.to_owned(), body.to_owned())));
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -198,7 +200,8 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
                         Some(src) => view()
                             .size(px(side))
                             .flex_shrink_0()
-                            .rounded(|| tokens::corner(Corner::Small))
+                            .when(capsule, |v| v.rounded_full())
+                            .when(!capsule, |v| v.rounded(|| tokens::corner(Corner::Small)))
                             .overflow_hidden()
                             .border_1()
                             .border_color(|| theme().border)
@@ -231,13 +234,16 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
                 .child(icon(Icon::Quote, 13.0))
                 .into_element(),
         };
-        view()
+        let capsule_h = capsule_action_size();
+        let row = view()
             .flex_row()
             .items_center()
             .gap_2()
-            .pl_2p5()
-            .pr_0p5()
-            .rounded(|| tokens::corner(Corner::Small))
+            .when(capsule, |v| {
+                let lead_pad = if has_picture { ((capsule_h - 24.0) / 2.0).max(6.0) } else { 12.0 };
+                v.h(px(capsule_h)).pl(px(lead_pad)).pr_0().rounded_full()
+            })
+            .when(!capsule, |v| v.pl_2p5().pr_0().rounded(|| tokens::corner(Corner::Medium)))
             .bg(|| theme().muted)
             .accessible(true)
             .label(name)
@@ -267,13 +273,20 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>) 
             }))
             .child({
                 let gone_nav = gone.clone();
-                small_icon_button(Icon::Close, || "Ask without this".into())
+                let close = if capsule {
+                    small_icon_button_sized(Icon::Close, capsule_h, || "Ask without this".into()).rounded_full()
+                } else {
+                    small_icon_button(Icon::Close, || "Ask without this".into())
+                        .rounded(|| tokens::corner(Corner::Medium))
+                };
+                close
                     .on_press(move || quotes.update(|quotes| quotes.retain(|kept| kept.words != gone)))
                     .nav_focus_in_scope(1, 60, false, move || {
                         quotes.update(|quotes| quotes.retain(|kept| kept.words != gone_nav));
                         true
                     })
-            })
+            });
+        row
     };
     when(
         move || quotes.with(|quotes| !quotes.is_empty()),
@@ -443,7 +456,7 @@ where
                         .right_0()
                         .top_0()
                         .h(px(least))
-                        .pl_2p5()
+                        .pl_1p5()
                         .pr_1()
                         .flex_row()
                         .items_center()
@@ -471,7 +484,7 @@ where
                     .right_0()
                     .top_0()
                     .h(px(least))
-                    .when(capsule, |v| v.pl_2p5().pr_1())
+                    .when(capsule, |v| v.pl_1p5().pr_1())
                     .when(!capsule, |v| v.px_3())
                     .flex_row()
                     .items_center()
@@ -721,14 +734,7 @@ where
         let capsule_pad = capsule_inset();
         let capsule_radius = capsule_height() / 2.0;
         let line = view()
-            .when(capsule, |v| {
-                v.flex_1()
-                    .min_w(px(0.0))
-                    .py(px(capsule_pad))
-                    .pl(px(2.0))
-                    .pr(px(capsule_pad))
-                    .rounded(px(capsule_radius))
-            })
+            .when(capsule, |v| v.flex_1().min_w(px(0.0)).p(px(capsule_pad)).rounded(px(capsule_radius)))
             .when(!capsule, |v| v.p_2p5().rounded(|| tokens::corner(Corner::Largest)))
             .border_1()
             .border_color(|| theme().border)
@@ -753,7 +759,7 @@ where
                 .style_when(move || held.get(), |s| s.border_color(|| theme().ring).bg(|| tokens::ink(Ink::Selection))),
             None => line,
         };
-        let about = quotes_going_with(quotes, picture_at);
+        let about = quotes_going_with(quotes, picture_at, capsule);
         super::layout::register_line_composer();
         if capsule {
             if let Some(sig) = super::layout::line_scope_height_signal() {
@@ -768,7 +774,7 @@ where
                 .child(talk_extra)
                 .child(commit);
             let inner_row = view().flex_row().items_end().gap_0p5().child(field.flex_1().min_w(px(0.0))).child(actions);
-            let pill = line.test_id("phone-composer-capsule").gap_1().child(about).child(inner_row);
+            let pill = line.test_id("phone-composer-capsule").gap(px(capsule_pad)).child(about).child(inner_row);
             let plus = adds.map(|plus| view().flex_shrink_0().child(plus));
             let row = view().flex_row().items_end().gap_2().child(plus).child(pill);
             let scope_row = scope.map(|scope| view().flex_row().items_center().min_w(px(0.0)).px_1().child(scope));
@@ -2020,5 +2026,97 @@ mod tests {
         app.press("label:Stop listening").unwrap();
         app.press("label:Send").unwrap();
         app.wait_for("text:sent:ship it").unwrap();
+    }
+
+    #[test]
+    fn phone_capsule_quote_banner_is_concentric_and_aligned_with_capsule_actions() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn QuotedCapsuleLine() -> impl IntoElement {
+            let quotes = signal(vec![Quote {
+                words: "Committed `331dc907` on `w24` (rebased cleanly onto origin/main)".to_owned(),
+                reply: String::new(),
+            }]);
+            let line = Line {
+                draft: signal(String::new()),
+                quotes,
+                predicts: || None,
+                asks: || "Ask about this\u{2026}",
+                field: LineField::default(),
+                ready: || true,
+                on_send: |_| {},
+                on_talk: Some(Box::new(|| {})),
+                talking: Some(signal(false)),
+                voice_level: Some(signal(0.0_f32)),
+                stop: None,
+                over: None,
+                has_files: None,
+                on_files: None,
+                on_choose_files: None,
+                takes_return: None,
+                naming: None,
+                picture_at: None,
+                spell_check: None,
+            }
+            .build_capsule(None::<View>, None::<View>);
+            view().w_full().p_4().child(line)
+        }
+
+        for (os, width, expected_h, expected_action, expected_inset) in
+            [(Os::Ios, 390.0_f32, 52.0_f32, 38.0_f32, 7.0_f32), (Os::Android, 360.0_f32, 58.0_f32, 42.0_f32, 8.0_f32)]
+        {
+            let mut config = EngineConfig::new(Root::of::<QuotedCapsuleLine>());
+            config.environment.os = os;
+            config.viewport = Size::new(Points(width), Points(844.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:phone-composer-capsule").unwrap();
+            app.wait_for("label:Ask without this").unwrap();
+            app.wait_for("label:Talk").unwrap();
+
+            let capsule = app.screen().layout("id:phone-composer-capsule").unwrap().unwrap().bounds;
+            let quote = app.screen().layout("label:/^Quoted:/").unwrap().unwrap().bounds;
+            let dismiss = app.screen().layout("label:Ask without this").unwrap().unwrap().bounds;
+            let talk = app.screen().layout("label:Talk").unwrap().unwrap().bounds;
+
+            // Quote pill is symmetrically inset from top, left, and right inside the outer capsule
+            // (1pt border + capsule_inset()), preventing corners from bleeding across the outer curve.
+            let left_inset = quote.origin.x.0 - capsule.origin.x.0;
+            let right_inset = (capsule.origin.x.0 + capsule.size.width.0) - (quote.origin.x.0 + quote.size.width.0);
+            let top_inset = quote.origin.y.0 - capsule.origin.y.0;
+            assert!(
+                (left_inset - expected_inset).abs() < 0.5
+                    && (right_inset - expected_inset).abs() < 0.5
+                    && (top_inset - expected_inset).abs() < 0.5,
+                "os={os:?}: quote ({quote:?}) must sit symmetrically inset by {expected_inset}pt inside capsule ({capsule:?}); got L={left_inset}, R={right_inset}, T={top_inset}"
+            );
+            assert!(
+                (quote.size.height.0 - expected_action).abs() < 0.5,
+                "os={os:?}: quote pill height ({}) must match capsule action ({expected_action}pt)",
+                quote.size.height.0
+            );
+            assert!(
+                (dismiss.size.width.0 - expected_action).abs() < 0.5
+                    && (dismiss.size.height.0 - expected_action).abs() < 0.5,
+                "os={os:?}: quote close button ({dismiss:?}) must match {expected_action}x{expected_action}pt"
+            );
+            let dismiss_cx = dismiss.origin.x.0 + dismiss.size.width.0 / 2.0;
+            let talk_cx = talk.origin.x.0 + talk.size.width.0 / 2.0;
+            assert!(
+                (dismiss_cx - talk_cx).abs() < 0.5,
+                "os={os:?}: quote close center ({dismiss_cx}) must align with Talk center ({talk_cx})"
+            );
+
+            // Dismissing the quote collapses the capsule cleanly back to its single-row height.
+            app.press("label:Ask without this").unwrap();
+            app.wait_for_gone("label:Ask without this", std::time::Duration::from_secs(2)).unwrap();
+            let collapsed = app.screen().layout("id:phone-composer-capsule").unwrap().unwrap().bounds;
+            assert!(
+                (collapsed.size.height.0 - expected_h).abs() < 0.5,
+                "os={os:?}: collapsed capsule height must return to {expected_h}pt, got {collapsed:?}"
+            );
+        }
     }
 }

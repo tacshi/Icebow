@@ -13,7 +13,7 @@ use nsh_core::{
 use crate::{
     looking::{FrameGeometry, ZoomView},
     ui::{
-        button::{NavFocusable, commit_icon_button},
+        button::{NavFocusable, inline_commit_icon_button},
         icons::Icon,
         motion,
         tokens::{self, Ink, ink},
@@ -1507,7 +1507,7 @@ pub fn secret_field_with_focus(
         Some(handle) => field.element_ref(handle),
         None => field,
     };
-    let go = commit_icon_button(|| Icon::Onward, acts)
+    let go = inline_commit_icon_button(|| Icon::Onward, acts)
         .disabled(move || typed.with(String::is_empty))
         .on_press(send)
         .nav_focus_in_scope_when(
@@ -1527,7 +1527,7 @@ pub fn secret_field_with_focus(
         .items_center()
         .gap_1()
         .max_w(px(SECRET))
-        .pr_1()
+        .pr(px(3.0))
         .rounded_full()
         .border_1()
         .border_color(|| theme().border)
@@ -2513,5 +2513,58 @@ mod tests {
             "MountItem::Input fired {} extra times on unchanged locked frames!",
             after - initial
         );
+    }
+
+    #[test]
+    fn secret_field_commit_button_stays_concentric_across_touch_and_narrow_viewports() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SecretPillBench() -> impl IntoElement {
+            let content = || {
+                view().w_full().p_4().child(
+                    secret_field(
+                        "Type password",
+                        || "Password".to_owned(),
+                        || "Unlock",
+                        || true,
+                        false,
+                        None,
+                        |_| {},
+                        None::<fn()>,
+                    )
+                    .test_id("secret-pill"),
+                )
+            };
+            if is_desktop() {
+                nsh_core::element::desktop::window().id("main").open(true).content(content).into_element()
+            } else {
+                content().into_element()
+            }
+        }
+
+        for (os, width) in
+            [(Os::Ios, 390.0_f32), (Os::Android, 360.0_f32), (Os::MacOs, 420.0_f32), (Os::MacOs, 800.0_f32)]
+        {
+            let mut config = EngineConfig::new(Root::of::<SecretPillBench>());
+            config.environment.os = os;
+            config.viewport = Size::new(Points(width), Points(800.0));
+            let mut app = Headless::start(config).unwrap();
+            app.wait_for("id:secret-pill").unwrap();
+            app.wait_for("label:Unlock").unwrap();
+
+            let pill = app.screen().layout("id:secret-pill").unwrap().unwrap().bounds;
+            let submit = app.screen().layout("label:Unlock").unwrap().unwrap().bounds;
+            let top_inset = submit.origin.y.0 - pill.origin.y.0;
+            let bottom_inset = (pill.origin.y.0 + pill.size.height.0) - (submit.origin.y.0 + submit.size.height.0);
+            let right_inset = (pill.origin.x.0 + pill.size.width.0) - (submit.origin.x.0 + submit.size.width.0);
+            // 1pt border + 3pt concentric inset = 4pt from outer pill boundary on top, bottom, and right.
+            assert!(
+                (top_inset - 4.0).abs() < 0.5 && (bottom_inset - 4.0).abs() < 0.5 && (right_inset - 4.0).abs() < 0.5,
+                "os={os:?} width={width}: submit ({submit:?}) must sit 4pt inside outer pill ({pill:?}); got T={top_inset}, B={bottom_inset}, R={right_inset}"
+            );
+        }
     }
 }

@@ -195,7 +195,7 @@ fn along(seen: Memo<Glanced>) -> View {
                 .duration(motion::BASE)
                 .ease_out()
                 .style_with(move |s| s.w(relative(fraction())));
-            let track = view().flex_1().h(px(4.0)).rounded_full().bg(|| theme().muted).child(filled);
+            let track = view().flex_1().h(px(4.0)).rounded_full().overflow_hidden().bg(|| theme().muted).child(filled);
             let counted = move || {
                 let (done, all) = todos().unwrap_or_default();
                 SharedString::from(format!("{done} of {all}"))
