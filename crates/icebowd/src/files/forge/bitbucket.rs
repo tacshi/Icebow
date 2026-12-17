@@ -117,11 +117,9 @@ impl BitbucketProvider {
         "https://api.bitbucket.org/2.0".to_owned()
     }
 
-    fn require_token(&self, host: &str) -> Result<String> {
-        self.connections.token_for(ForgeKind::Bitbucket, host).with_context(|| {
-            format!(
-                "Bitbucket token is not configured for {host}. Add an Access Token (or username:app_password) in Settings \u{2192} Connections."
-            )
+    async fn require_token(&self, host: &str) -> Result<String> {
+        self.connections.credential_for(ForgeKind::Bitbucket, host).await.with_context(|| {
+            format!("Bitbucket is not connected for {host}. Connect it in Settings \u{2192} Connections.")
         })
     }
 
@@ -141,7 +139,7 @@ impl BitbucketProvider {
         body: Option<Value>,
         timeout: Duration,
     ) -> Result<Value> {
-        let token = self.require_token(host)?;
+        let token = self.require_token(host).await?;
         let url = format!("{}{path_and_query}", self.api_base());
         let client = http::client(timeout)?;
         let mut req = self.apply_auth(client.request(method, &url), &token).header("Accept", "application/json");
@@ -162,7 +160,7 @@ impl BitbucketProvider {
     }
 
     async fn api_text(&self, host: &str, path_and_query: &str, timeout: Duration) -> Result<String> {
-        let token = self.require_token(host)?;
+        let token = self.require_token(host).await?;
         let url = format!("{}{path_and_query}", self.api_base());
         let client = http::client(timeout)?;
         let resp = self
@@ -233,7 +231,7 @@ impl BitbucketProvider {
     }
 
     async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
-        let token = self.require_token(&remote.host)?;
+        let token = self.require_token(&remote.host).await?;
         let (ws, slug) = split_workspace_repo(&remote.repo)?;
         let b = encode_path_segment(branch);
         let url = format!("{}/repositories/{ws}/{slug}/refs/branches/{b}", self.api_base());
@@ -1073,7 +1071,7 @@ mod tests {
         init_repo(&repo_dir, "https://bitbucket.org/acme/web.git");
 
         let conns = ForgeConnections::open(&home).unwrap();
-        conns.set(ForgeKind::Bitbucket, "bitbucket.org", Some("bb-bearer-token")).unwrap();
+        conns.set(ForgeKind::Bitbucket, "bitbucket.org", Some("bb-bearer-token"), None).unwrap();
 
         let pr_json = json!({
             "id": 33,

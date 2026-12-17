@@ -344,6 +344,7 @@ impl Host {
         let forges = ForgeConnections::open(home)?;
         let forge = ForgeRegistry::new(forges.clone());
         let connections = HostConnections::open(home)?;
+        forges.attach_oauth(connections.clone());
         let pairing = Pairing::new(shared.clone());
         let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
         {
@@ -934,7 +935,6 @@ impl Host {
                 "oauth_apps": self.connections.list_apps(),
             })),
             Call::ConfigureOAuthApp { provider, client_id, client_secret, authorize_url, token_url } => {
-                own_screen(screen, "OAuth client credentials are changed")?;
                 let apps = self.connections.configure_app(
                     &provider,
                     &client_id,
@@ -944,6 +944,28 @@ impl Host {
                 )?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "oauth_apps": apps }))
+            }
+            Call::DiscoverOAuth { issuer } => {
+                let (authorize_url, token_url) = plugins::discover_oauth(&issuer).await?;
+                Ok(json!({ "authorize_url": authorize_url, "token_url": token_url }))
+            }
+            Call::ExportConnectionSecrets { forges, oauth_apps, accounts } => {
+                let bundle = icebow_proto::ConnectionSecretBundle {
+                    forges: self.forges.export_secrets(&forges),
+                    oauth_apps: self.connections.export_app_secrets(&oauth_apps),
+                    accounts: self.connections.export_account_secrets(&accounts),
+                };
+                Ok(json!({ "bundle": bundle }))
+            }
+            Call::ImportConnectionSecrets { bundle } => {
+                let mut imported = false;
+                imported |= self.forges.import_secrets(&bundle.forges)?;
+                imported |= self.connections.import_app_secrets(&bundle.oauth_apps)?;
+                imported |= self.connections.import_account_secrets(&bundle.accounts)?;
+                if imported {
+                    self.shared.tell(Change::Settings);
+                }
+                Ok(json!({ "imported": imported }))
             }
             Call::StartConnectionAuth { provider, scopes, mobile_callback } => {
                 let shared = self.shared.clone();
@@ -1181,10 +1203,33 @@ impl Host {
                 let told = self.github.request_approval(&self.sessions, &self.ci, &session, approval, wait).await?;
                 Ok(json!({ "told": told }))
             }
-            Call::SetForgeConnection { kind, host, token } => {
-                let connections = self.forges.set(kind, &host, token.as_deref())?;
+            Call::SetForgeConnection { kind, host, token, account } => {
+                let connections = self.forges.set(kind, &host, token.as_deref(), account.as_deref())?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "forge_connections": connections }))
+            }
+            Call::VerifyForgeConnection { kind, host, token } => {
+                let account = self.forges.verify_connection(kind, &host, token.as_deref()).await?;
+                Ok(json!({ "account": account }))
+            }
+            Call::ProbeForgeCli {} => {
+                let clis = self.forges.probe_cli().await;
+                Ok(json!({ "clis": clis }))
+            }
+            Call::ImportForgeCli { kind, host } => {
+                let (connections, account) = self.forges.import_cli(kind, &host).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "forge_connections": connections, "account": account }))
+            }
+            Call::StartForgeCliLogin { kind } => {
+                let (code, url) = self.forges.start_cli_login(kind).await?;
+                Ok(json!({ "code": code, "url": url }))
+            }
+            Call::ForgeCliLogout { kind } => {
+                self.forges.cli_logout(kind).await?;
+                self.shared.tell(Change::Settings);
+                let clis = self.forges.probe_cli().await;
+                Ok(json!({ "clis": clis }))
             }
             Call::RemoveForgeConnection { kind, host } => {
                 let connections = self.forges.remove(kind, &host)?;

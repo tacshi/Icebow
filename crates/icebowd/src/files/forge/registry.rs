@@ -281,8 +281,8 @@ mod tests {
         let home = std::env::temp_dir().join(format!("icebow-forge-reg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let conns = ForgeConnections::open(&home).unwrap();
-        conns.set(ForgeKind::GitLab, "git.acme.internal", Some("glpat-1")).unwrap();
-        conns.set(ForgeKind::Gitea, "gitea.acme.internal", Some("gt-1")).unwrap();
+        conns.set(ForgeKind::GitLab, "git.acme.internal", Some("glpat-1"), None).unwrap();
+        conns.set(ForgeKind::Gitea, "gitea.acme.internal", Some("gt-1"), None).unwrap();
         let reg = ForgeRegistry::new(conns);
 
         assert_eq!(

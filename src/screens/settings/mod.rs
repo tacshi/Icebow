@@ -128,7 +128,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "Connections",
         Icon::Plug,
         workspace,
-        "connections forges gitlab codeberg gitea forgejo bitbucket pat token keychain oauth google calendar gmail linear slack accounts",
+        "connections accounts services sync github gitlab codeberg gitea forgejo bitbucket self-hosted google calendar gmail microsoft outlook linear slack notion atlassian jira figma discord oauth oidc sso token pat keychain",
     ));
     if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.supports_plugins)) {
         parts.push(part(

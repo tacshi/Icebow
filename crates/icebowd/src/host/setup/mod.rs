@@ -98,6 +98,15 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
         piece.updated_ms = piece.updated_ms.min(max_ms);
     }
     config.own_words.updated_ms = config.own_words.updated_ms.min(max_ms);
+    for forge in config.forges.values_mut() {
+        forge.updated_ms = forge.updated_ms.min(max_ms);
+    }
+    for app in config.oauth_apps.values_mut() {
+        app.updated_ms = app.updated_ms.min(max_ms);
+    }
+    for conn in config.connections.values_mut() {
+        conn.updated_ms = conn.updated_ms.min(max_ms);
+    }
 }
 
 const HOST_NAME: usize = 40;
@@ -464,7 +473,13 @@ impl Setup {
         })
         .unwrap_or_default();
 
-        SharedConfig { instructions, own_words }
+        SharedConfig {
+            instructions,
+            own_words,
+            forges: self.forges.synced_snapshot(),
+            oauth_apps: self.connections.synced_apps(),
+            connections: self.connections.synced_accounts(),
+        }
     }
 
     /// Merges incoming portable cross-device config (instructions + own_words) into this host via LWW.
@@ -530,6 +545,16 @@ impl Setup {
                 }
                 Ok(wrote)
             })?;
+        }
+
+        if merged.forges != before.forges {
+            any_applied |= self.forges.apply_synced(&merged.forges)?;
+        }
+        if merged.oauth_apps != before.oauth_apps {
+            any_applied |= self.connections.apply_synced_apps(&merged.oauth_apps)?;
+        }
+        if merged.connections != before.connections {
+            any_applied |= self.connections.apply_synced_accounts(&merged.connections)?;
         }
 
         if any_applied {
@@ -1095,6 +1120,7 @@ impl Setup {
             forge_connections: self.forges.list(),
             connections: self.connections.list_accounts(),
             oauth_apps: self.connections.list_apps(),
+            builtin_oauth_providers: self.connections.builtin_ready_providers(),
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
             prefer_managed_agents: !self.prefer_global_agents(),

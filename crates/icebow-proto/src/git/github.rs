@@ -177,6 +177,27 @@ pub struct ForgeConnectionSummary {
     pub host: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub configured: bool,
+    /// Verified username or account label (e.g. `alice`), if known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+    /// Local secret version stored in this host's vault (`0` when no token is stored locally).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub secret_version: u64,
+}
+
+/// Result of probing a locally installed forge CLI (`gh`, `glab`) on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeCliStatus {
+    pub kind: ForgeKind,
+    pub host: String,
+    /// CLI executable name (`"gh"`, `"glab"`).
+    pub cli: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub authenticated: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
 }
 
 /// Whether a forge item is a pull/merge request or an issue.

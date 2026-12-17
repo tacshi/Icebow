@@ -20,7 +20,11 @@ use icebow_proto::{
     PullSummary, ReviewVerdict,
 };
 
-pub(crate) use self::{auth::ForgeConnections, github::GitHubProvider, registry::ForgeRegistry};
+pub(crate) use self::{
+    auth::{ForgeConnections, ForgeOAuthSource},
+    github::GitHubProvider,
+    registry::ForgeRegistry,
+};
 use crate::files::{
     BranchPr, PrLinkMeta,
     github::{MergedBranch, PrSnapshot, QuotaStatus},

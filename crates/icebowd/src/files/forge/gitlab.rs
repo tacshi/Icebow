@@ -120,11 +120,9 @@ impl GitLabProvider {
         format!("https://{host}/api/v4")
     }
 
-    fn require_token(&self, host: &str) -> Result<String> {
-        self.connections.token_for(ForgeKind::GitLab, host).with_context(|| {
-            format!(
-                "GitLab token is not configured for {host}. Add a Personal Access Token in Settings \u{2192} Connections (or set GITLAB_TOKEN)."
-            )
+    async fn require_token(&self, host: &str) -> Result<String> {
+        self.connections.credential_for(ForgeKind::GitLab, host).await.with_context(|| {
+            format!("GitLab is not connected for {host}. Connect it in Settings \u{2192} Connections.")
         })
     }
 
@@ -136,7 +134,7 @@ impl GitLabProvider {
         body: Option<Value>,
         timeout: Duration,
     ) -> Result<Value> {
-        let token = self.require_token(host)?;
+        let token = self.require_token(host).await?;
         let url = format!("{}{path_and_query}", self.api_base(host));
         let client = http::client(timeout)?;
         // Not `PRIVATE-TOKEN`: only `Authorization` is left behind when a redirect leaves this host, as
@@ -159,7 +157,7 @@ impl GitLabProvider {
     }
 
     async fn api_text(&self, host: &str, path_and_query: &str, timeout: Duration) -> Result<String> {
-        let token = self.require_token(host)?;
+        let token = self.require_token(host).await?;
         let url = format!("{}{path_and_query}", self.api_base(host));
         let client = http::client(timeout)?;
         let resp = client
@@ -178,7 +176,7 @@ impl GitLabProvider {
     }
 
     async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
-        let token = self.require_token(&remote.host)?;
+        let token = self.require_token(&remote.host).await?;
         let pid = encode_path_segment(&remote.repo);
         let b = encode_path_segment(branch);
         let url = format!("{}/projects/{pid}/repository/branches/{b}", self.api_base(&remote.host));
@@ -1216,7 +1214,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("icebow-gl-parse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let conns = ForgeConnections::open(&home).unwrap();
-        conns.set(ForgeKind::GitLab, "git.corp.internal", Some("glpat-test")).unwrap();
+        conns.set(ForgeKind::GitLab, "git.corp.internal", Some("glpat-test"), None).unwrap();
         let gl = GitLabProvider::new(conns);
 
         assert_eq!(
@@ -1266,7 +1264,7 @@ mod tests {
         init_gitlab_repo(&repo_dir, "https://gitlab.com/org/sub/app.git");
 
         let conns = ForgeConnections::open(&home).unwrap();
-        conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token")).unwrap();
+        conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token"), None).unwrap();
 
         let mr_json = json!({
             "iid": 19,
@@ -1440,7 +1438,7 @@ mod tests {
         let repo_dir = home.join("repo");
         init_gitlab_repo(&repo_dir, "https://gitlab.com/org/app.git");
         let conns = ForgeConnections::open(&home).unwrap();
-        conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token")).unwrap();
+        conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token"), None).unwrap();
 
         let merged = json!([{
             "iid": 4, "state": "merged", "sha": "aaaa1111", "source_branch": "feat/x", "target_branch": "main",
