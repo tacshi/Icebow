@@ -143,18 +143,18 @@ When composing toward a remote computer (`host.elsewhere()`, including all phone
 
 # Mobile Terminal Direction Wheel
 
-The circular Direction Wheel beside the mobile terminal soft-key pill (`key_direction_wheel` / `terminal-direction-wheel`) keeps its layout hit box fixed at the platform touch target (`44pt` iOS / `48dp` Android, expanded with vertical `hit_slop` for thumb reach) while giving tactile 1:1 haptic and visual feedback for both quadrant taps and continuous thumbstick steering. Drag sampling applies deadzone hysteresis (`7pt` engage / `4.5pt` release) and diagonal axis stickiness (`1.35×`) so slight thumb tremor never triggers stray arrows or accidental history jumps, paired with a quadratic pull-to-speed curve (`175ms` precision → `55ms` turbo across `36pt`) and a comfortable single-flick initial repeat delay (`270ms` from neutral, `220ms` on direction switch). Every emitted arrow maps 1:1 to a haptic cue (`HapticImpact::Light` on directional lock, axis switch, or quadrant tap; `Haptic::Selection` on sustained auto-repeat ticks).
+The circular Direction Wheel beside the mobile terminal soft-key pill (`key_direction_wheel` / `terminal-direction-wheel`) keeps its layout hit box fixed at the platform touch target (`44pt` iOS / `48dp` Android, expanded with vertical `hit_slop` for thumb reach) and stays statically layered (`z_index(10)`) above sibling pills so touch tracking never reorders native views mid-gesture. Drag sampling applies Rex-like calm deadzone hysteresis (`10pt` engage / `6pt` release), diagonal axis stickiness (`1.55×`), and same-direction re-engage cooldown (`180ms`) so slight thumb tremor never triggers stray arrows or accidental history jumps, paired with a gentle quadratic pull-to-speed curve (`280ms` precision → `120ms` max pull across `64pt`) and a comfortable single-flick initial repeat delay (`420ms`→`340ms` from neutral, `360ms`→`290ms` on direction switch). Every emitted arrow maps 1:1 to a haptic cue (`HapticImpact::Light` on directional lock, axis switch, or quadrant tap; `Haptic::Selection` on sustained auto-repeat ticks).
 
 ## Motion inventory
 
 | Change | Tool & tokens | Reduced motion |
 | --- | --- | --- |
-| Wheel dial engagement bloom & elevation (`idle` ↔ `engaged`) | Inner frosted dial scales `1.0` → `1.22` (`INSTANT`, ease-out) with `z_index` lift and primary inner wash/border transition | Instant tint & border, no scale (`1.0`) |
-| Center puck tracking during drag | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`, circularly clamped to `12pt`) with `transition_colors` (`INSTANT`) + soft primary halo ring | Same 1:1 position tracking, instant color |
+| Wheel dial engagement bloom (`idle` ↔ `engaged`) | Inner frosted dial scales `1.0` → `1.22` (`INSTANT`, ease-out) with primary inner wash/border transition | Instant tint & border, no scale (`1.0`) |
+| Center puck tracking during drag | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`, circularly clamped to `10.5pt`) with `transition_colors` (`INSTANT`) + soft primary halo ring | Same 1:1 position tracking, instant color |
 | Center puck snap-back on release / terminate | Snappy thumbstick `AnimatedValue::spring` (`stiffness: 380`, `damping: 28`) back to `(0, 0)` | Jumps immediately to `(0, 0)` |
 | Quadrant tap directional nudge & chevron flash | Brief `5.5pt` puck kick springing immediately home + `130ms` active chevron accent flash (`INSTANT`, ease-out) | `130ms` active chevron tint only, no puck kick |
 | Active vs. inactive cardinal rim chevrons | Active chevron shifts to `primary` (`1.0`) and scales `1.22`; siblings dim to `muted_foreground` (`0.28`) (`INSTANT`, ease-out) | Instant color emphasis, no scale |
-| Above-thumb floating directional indicator (`engaged && active_dir`) | Persistent non-interactive `30×30pt` `primary` circular badge (`opacity`, `scale`, `translate_y` over `INSTANT`, ease-out; chevron swaps in place without re-entering; subtle `1.10` turbo scale at high pull) | Instant show/hide and in-place chevron swap, no scale/slide |
+| Above-thumb floating directional indicator (`engaged && active_dir`) | Persistent non-interactive `30×30pt` `primary` circular badge (`opacity`, `scale`, `translate_y` over `INSTANT`, ease-out; chevron swaps in place without re-entering; subtle `1.12` turbo scale at high pull) | Instant show/hide and in-place chevron swap, no scale/slide |
 
 
 

@@ -1908,7 +1908,7 @@ pub fn key_direction_wheel(
                 None if engaged() => theme().foreground.opacity(0.68),
                 None => theme().muted_foreground.opacity(0.68),
             })
-            .child(icon(glyph, 10.0))
+            .child(icon(glyph, 9.0))
     };
 
     let puck_active = move || engaged() || active_dir().is_some();
@@ -1974,10 +1974,10 @@ pub fn key_direction_wheel(
                 theme().primary.opacity(0.0)
             }
         })
-        .child(view().absolute().top(px(3.0)).child(rim_chevron(WheelDirection::Up, Icon::ChevronUp)))
-        .child(view().absolute().bottom(px(3.0)).child(rim_chevron(WheelDirection::Down, Icon::ChevronDown)))
-        .child(view().absolute().left(px(3.0)).child(rim_chevron(WheelDirection::Left, Icon::ChevronLeft)))
-        .child(view().absolute().right(px(3.0)).child(rim_chevron(WheelDirection::Right, Icon::ChevronRight)))
+        .child(view().absolute().top(px(2.5)).child(rim_chevron(WheelDirection::Up, Icon::ChevronUp)))
+        .child(view().absolute().bottom(px(2.5)).child(rim_chevron(WheelDirection::Down, Icon::ChevronDown)))
+        .child(view().absolute().left(px(2.5)).child(rim_chevron(WheelDirection::Left, Icon::ChevronLeft)))
+        .child(view().absolute().right(px(2.5)).child(rim_chevron(WheelDirection::Right, Icon::ChevronRight)))
         .child(puck_halo)
         .child(puck);
 
@@ -2031,7 +2031,9 @@ pub fn key_direction_wheel(
         .items_center()
         .justify_center()
         .hit_slop(EdgeInsets { top: px(6.0), right: px(2.0), bottom: px(6.0), left: px(2.0) })
-        .z_index(move || if engaged() || active_dir().is_some() { 10 } else { 0 })
+        // Keep the wheel statically layered above sibling key-bar pills so engaging/releasing a
+        // touch never reorders native subviews mid-gesture.
+        .z_index(10)
         .accessible(true)
         .label("Direction wheel, drag or tap to move cursor")
         .test_id("terminal-direction-wheel")
