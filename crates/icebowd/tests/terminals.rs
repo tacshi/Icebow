@@ -71,6 +71,34 @@ fn a_shell_opened_on_one_device_is_shared_with_the_next_and_closed_for_both() {
 }
 
 #[test]
+fn acting_on_a_closed_terminal_is_ignored_instead_of_refused() {
+    let home = home("terminals-closed");
+    let _host = host(&home, 10);
+    let (device, heard) = device(&home);
+    connected(&heard);
+    let size = Cells { cols: 100, rows: 30 };
+    assert!(device.ask(Call::OpenTerminal { session: None, projects: Vec::new(), size, tag: None }));
+    let (shell, _) = opened(&heard);
+    device.ask(Call::CloseTerminal { terminal: shell.id.clone() });
+    listed(&heard, <[Shell]>::is_empty);
+
+    // A stale pane or reconnecting device may still act on the terminal it already saw close.
+    device.ask(Call::AttachTerminal { terminal: shell.id.clone() });
+    device.ask(Call::Input { terminal: shell.id.clone(), data: Bytes(b"ls\r".to_vec()) });
+    device.ask(Call::Resize { terminal: shell.id.clone(), size: Cells { cols: 120, rows: 40 } });
+    device.ask(Call::CloseTerminal { terminal: shell.id.clone() });
+    device.ask(Call::Terminals {});
+    let mut refused = Vec::new();
+    common::until(&heard, |update| {
+        if let Update::Refused(why) = update {
+            refused.push(why.clone());
+        }
+        matches!(update, Update::Terminals(shells) if shells.is_empty()).then_some(())
+    });
+    assert!(refused.is_empty(), "stale terminal calls must not refuse: {refused:?}");
+}
+
+#[test]
 fn what_a_program_in_a_shell_copies_reaches_the_device_typing_into_it_as_text() {
     let home = home("terminals-copied");
     let _host = host(&home, 10);

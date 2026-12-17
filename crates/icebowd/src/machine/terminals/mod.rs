@@ -374,8 +374,8 @@ impl Terminals {
         let _ = self.listing.send(self.list());
     }
 
-    fn pty(&self, id: &TerminalId) -> Result<Arc<Pty>> {
-        held(&self.all).get(id).cloned().ok_or_else(|| anyhow!("That terminal is closed."))
+    fn pty(&self, id: &TerminalId) -> Option<Arc<Pty>> {
+        held(&self.all).get(id).cloned()
     }
 
     pub(crate) fn open(self: &Arc<Self>, folder: &Path, session: Option<SessionId>, size: Cells) -> Result<Shell> {
@@ -506,7 +506,7 @@ impl Terminals {
     }
 
     fn snapshot_dev_server(&self, id: &TerminalId) -> Result<(Shell, String, bool)> {
-        let pty = self.pty(id)?;
+        let pty = self.pty(id).ok_or_else(|| anyhow!("That terminal is closed."))?;
         let shell = held(&pty.shell).clone();
         let (shown, cut) = {
             let tail = held(&pty.tail);
@@ -518,7 +518,7 @@ impl Terminals {
 
     fn sync_detected_url(&self, id: &TerminalId, text: &str) -> Option<Shell> {
         let (port, url) = dev_server::detect_loopback_url(text)?;
-        let pty = self.pty(id).ok()?;
+        let pty = self.pty(id)?;
         if let Some(want) = pty.pinned_port
             && port != want
             && !dev_server::has_explicit_loopback_url(text, port)
@@ -808,14 +808,15 @@ impl Terminals {
     }
 
     pub(crate) fn watch(&self, id: &TerminalId) -> Result<Watch> {
-        let pty = self.pty(id)?;
+        let pty = self.pty(id).ok_or_else(|| anyhow!("That terminal is closed."))?;
         let tail = held(&pty.tail);
         Ok(Watch { replay: tail.replay(), heard: pty.out.subscribe() })
     }
 
     /// What the person at `from` (`None`: this computer's own screen) typed into terminal `id`.
+    /// Typing after the terminal closes is ignored: the person is already looking at it go.
     pub(crate) fn input(&self, id: &TerminalId, data: &[u8], from: Option<&DeviceId>) -> Result<()> {
-        let pty = self.pty(id)?;
+        let Some(pty) = self.pty(id) else { return Ok(()) };
         let Some(process) = &pty.process else {
             return Err(anyhow!("This terminal shows what the agent ran. Type in a shell of your own."));
         };
@@ -830,7 +831,7 @@ impl Terminals {
     /// Terminal `id` was opened from `device` (`None`: this computer's own screen): what its
     /// programs copy goes there until someone types into it.
     pub(crate) fn opened_from(&self, id: &TerminalId, device: Option<&DeviceId>) -> Result<()> {
-        let pty = self.pty(id)?;
+        let Some(pty) = self.pty(id) else { return Ok(()) };
         if let Some(process) = &pty.process {
             *held(&process.used_from) = device.cloned();
         }
@@ -916,7 +917,7 @@ impl Terminals {
     }
 
     pub(crate) fn resize(&self, id: &TerminalId, size: Cells) -> Result<()> {
-        let pty = self.pty(id)?;
+        let Some(pty) = self.pty(id) else { return Ok(()) };
         if !size.usable() {
             return Ok(());
         }
@@ -934,7 +935,7 @@ impl Terminals {
     }
 
     pub(crate) fn close(&self, id: &TerminalId) -> Result<()> {
-        let pty = held(&self.all).remove(id).ok_or_else(|| anyhow!("That terminal is closed already."))?;
+        let Some(pty) = held(&self.all).remove(id) else { return Ok(()) };
         pty.closed.store(true, Ordering::Relaxed);
         if let Some(process) = &pty.process {
             process.end();
@@ -1154,7 +1155,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&replay).contains("icebow-42"));
         terminals.close(&shell.id).unwrap();
         assert!(terminals.list().is_empty());
-        assert!(terminals.input(&shell.id, b"x", None).is_err());
+        assert!(terminals.input(&shell.id, b"x", None).is_ok(), "typing into a closed terminal is ignored");
     }
 
     #[test]
@@ -1173,7 +1174,7 @@ mod tests {
             told = Some(shells);
         }
         assert_eq!(told, Some(Vec::new()), "every device hears that it went");
-        assert!(terminals.input(&shell.id, b"x", None).is_err());
+        assert!(terminals.input(&shell.id, b"x", None).is_ok(), "typing after a shell exits is ignored");
     }
 
     #[cfg(not(windows))]
