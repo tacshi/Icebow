@@ -1145,11 +1145,9 @@ fn chat_machine_pill(
         .duration(motion::INSTANT)
         .ease_out()
         .hover(move |s| {
-            if active() {
-                s.bg(|| tokens::ink(Ink::LiveWash))
-            } else {
-                s.bg(|| theme().muted).border_color(|| theme().muted_foreground.opacity(0.45))
-            }
+            s.bg(move || if active() { tokens::ink(Ink::LiveWash) } else { theme().card }).border_color(move || {
+                if active() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
+            })
         })
         .active(move |s| s.bg(|| theme().border.opacity(0.7)).scale(scale))
         .focus_visible(focus_ring)
@@ -1231,7 +1229,11 @@ fn chat_machine_overflow(
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
-        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .hover(|s| {
+            s.bg(|| theme().card)
+                .border_color(|| theme().muted_foreground.opacity(0.45))
+                .text_color(|| theme().foreground)
+        })
         .active(move |s| s.bg(|| theme().border.opacity(0.7)).scale(scale))
         .focus_visible(focus_ring)
         .selected(move || open.get())
@@ -1349,6 +1351,7 @@ pub fn just_chat_row(
             let overflow = computed(move || split.with(|(_, rest)| rest.clone()));
             let has_overflow = move || overflow.with(|rest| !rest.is_empty());
 
+            let pressed = signal(false);
             let main = nsh_base::button()
                 .flex_1()
                 .min_w(px(0.0))
@@ -1357,14 +1360,11 @@ pub fn just_chat_row(
                 .gap_2p5()
                 .p_1p5()
                 .rounded(|| tokens::corner(Corner::Small))
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .hover(move |s| if picked() { s.bg(|| theme().muted.opacity(0.45)) } else { s.bg(|| theme().muted) })
-                .active(|s| s.bg(|| theme().border))
                 .focus_visible(focus_ring)
                 .selected(picked)
                 .accessibility_label("No project, full agent")
+                .on_press_down(move || pressed.set(true))
+                .on_press_up(move || pressed.set(false))
                 .on_press(on_chat)
                 .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
                     on_chat();
@@ -1394,16 +1394,29 @@ pub fn just_chat_row(
                     chat_machine_overflow(move || overflow.get(), picked, on_pick_machine)
                 }));
 
-            if is_compact {
-                return view()
-                    .test_id("just-chat-row")
-                    .gap_1()
-                    .pb_1p5()
+            let row_surface = |v: View| {
+                v.test_id("just-chat-row")
                     .rounded(|| tokens::corner(Corner::Small))
                     .transition_all()
                     .duration(motion::INSTANT)
                     .ease_out()
                     .style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection)))
+                    .style_when(move || !picked() && pressed.get(), |s| s.bg(|| theme().border))
+                    .hover(move |s| {
+                        s.bg(move || {
+                            if picked() {
+                                tokens::ink(Ink::Selection)
+                            } else if pressed.get() {
+                                theme().border
+                            } else {
+                                theme().muted
+                            }
+                        })
+                    })
+            };
+
+            if is_compact {
+                return row_surface(view().gap_1().pb_1p5())
                     .child(
                         view().flex_row().items_center().child(main).child(key_hint.map(|h| view().pr_1p5().child(h))),
                     )
@@ -1413,19 +1426,7 @@ pub fn just_chat_row(
 
             let trail = view().flex_row().flex_shrink_0().items_center().gap_2().pr_1p5().child(pills).child(key_hint);
 
-            view()
-                .test_id("just-chat-row")
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .rounded(|| tokens::corner(Corner::Small))
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
-                .style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                .child(main)
-                .child(trail)
-                .into_element()
+            row_surface(view().flex_row().items_center().gap_2()).child(main).child(trail).into_element()
         })
     })
     .into_element()
@@ -1906,6 +1907,93 @@ mod tests {
         app.wait_for("label:This Mac").unwrap();
         app.press("label:This Mac").unwrap();
         app.wait_for("text:State: This Mac · No project").unwrap();
+    }
+
+    #[test]
+    fn just_chat_row_hover_uses_unified_row_surface_and_reactive_pill_states() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size { width: px(800.0), height: px(600.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+        app.wait_for("text:State: This Mac · Project").unwrap();
+
+        let is_transparent = |bg: Option<u32>| bg.is_none_or(|c| c & 0xff == 0);
+        let main = "label:No project, full agent";
+
+        // At rest while unselected, both the outer row and inner label button are transparent.
+        let rest_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
+        let rest_main = app.screen().view_style(main).unwrap().unwrap();
+        assert!(is_transparent(rest_row.background_color), "unselected row at rest should be transparent");
+        assert!(is_transparent(rest_main.background_color), "inner main button should stay transparent");
+
+        // Hovering the No project side tints the whole outer row without painting a split inner box.
+        app.hover(main).unwrap();
+        app.settle();
+        let hovered_unselected_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
+        let hovered_unselected_main = app.screen().view_style(main).unwrap().unwrap();
+        assert!(
+            hovered_unselected_row.background_color.is_some_and(|c| c & 0xff > 0),
+            "hovering unselected row should tint the unified outer row"
+        );
+        assert!(
+            is_transparent(hovered_unselected_main.background_color),
+            "inner main button must not paint a separate half-row hover box, got {:?}",
+            hovered_unselected_main.background_color
+        );
+
+        // Selecting No project while still hovering it switches the unified row to selection fill
+        // and leaves the inner main button transparent (no two-tone split seam).
+        app.press(main).unwrap();
+        app.wait_for("text:State: This Mac · No project").unwrap();
+        app.hover(main).unwrap();
+        app.settle();
+        let hovered_selected_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
+        let hovered_selected_main = app.screen().view_style(main).unwrap().unwrap();
+        assert!(
+            is_transparent(hovered_selected_main.background_color),
+            "selected main button must remain transparent under hover, got {:?}",
+            hovered_selected_main.background_color
+        );
+
+        // Moving the pointer off the row keeps the exact same selection surface.
+        app.hover("id:machine-chip").unwrap();
+        app.settle();
+        let rest_selected_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
+        assert!(rest_selected_row.background_color.is_some_and(|c| c & 0xff > 0));
+        assert_eq!(
+            hovered_selected_row.background_color, rest_selected_row.background_color,
+            "hovering a selected No project row should preserve its unified selection fill"
+        );
+
+        // Switching to ROCKYPC updates both pills' hover styles reactively (no stale mount-time hover).
+        app.press("id:just-chat-machine-pc").unwrap();
+        app.wait_for("text:State: ROCKYPC · No project").unwrap();
+        app.hover("id:machine-chip").unwrap();
+        app.settle();
+        let pc_active_rest = app.screen().view_style("id:just-chat-machine-pc").unwrap().unwrap();
+
+        app.hover("id:just-chat-machine-pc").unwrap();
+        app.settle();
+        let pc_active_hovered = app.screen().view_style("id:just-chat-machine-pc").unwrap().unwrap();
+        assert_eq!(
+            pc_active_hovered.background_color, pc_active_rest.background_color,
+            "hovering the newly active machine pill should keep its active fill"
+        );
+        assert_eq!(
+            pc_active_hovered.border_colors, pc_active_rest.border_colors,
+            "hovering the newly active machine pill should keep its active border"
+        );
+
+        app.hover("id:just-chat-machine-mac").unwrap();
+        app.settle();
+        let mac_inactive_hovered = app.screen().view_style("id:just-chat-machine-mac").unwrap().unwrap();
+        assert_ne!(
+            mac_inactive_hovered.border_colors, pc_active_rest.border_colors,
+            "hovering the previously active machine pill should use inactive hover border"
+        );
     }
 
     #[test]
