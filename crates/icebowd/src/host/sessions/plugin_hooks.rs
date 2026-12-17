@@ -68,7 +68,8 @@ impl Sessions {
         true
     }
 
-    /// Applies `agent.spawn.before` additive `PLUGIN_*` env, instruction, and tool-restriction patches.
+    /// Applies `agent.spawn.before` additive `PLUGIN_*` env, instruction, and tool-restriction patches,
+    /// and appends the `<plugin_skills>` index for main sessions that have Icebow MCP tools enabled.
     pub(super) async fn plugin_before_agent_spawn(&self, session: &SessionId, agent: &str, start: &mut Start) {
         let patch = self.plugins.intercept_agent_spawn(session, agent, &start.folders, start.read_only).await;
         for (k, v) in patch.env {
@@ -85,6 +86,22 @@ impl Sessions {
             if !start.disabled_tools.contains(&tool) {
                 start.disabled_tools.push(tool);
             }
+        }
+        let is_sidecar = self.store().summary(session).ok().flatten().is_some_and(|s| s.role.is_some());
+        let skill_tool = crate::agent::READ_PLUGIN_SKILL;
+        if is_sidecar {
+            if !start.disabled_tools.iter().any(|t| t == skill_tool) {
+                start.disabled_tools.push(skill_tool.to_owned());
+            }
+        } else if start.tool.is_some()
+            && !start.disabled_tools.iter().any(|t| t == skill_tool)
+            && let Some(index) = self.plugins.skill_index_prompt()
+        {
+            if !start.told.is_empty() && !start.told.ends_with('\n') {
+                start.told.push('\n');
+            }
+            start.told.push_str("\n\n");
+            start.told.push_str(&index);
         }
     }
 

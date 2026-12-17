@@ -125,6 +125,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
         call,
         Call::Busy { .. }
             | Call::ListPluginTools {}
+            | Call::ReadPluginSkill { .. }
             | Call::PluginToolCall { .. }
             | Call::ProposePlugin { .. }
             | Call::Survey { .. }
@@ -1787,6 +1788,7 @@ mod tests {
         for allowed in [
             Call::Busy { session: SessionId("w1".into()), text: Some("Working".into()), call: None },
             Call::ListPluginTools {},
+            Call::ReadPluginSkill { plugin: "linear".into(), skill: "triage".into(), path: None },
             Call::Survey { computer: None },
             Call::Terminals {},
             Call::RexList { host: None },

@@ -672,6 +672,28 @@ pub(super) fn compute_update_warnings(
     if next.inject.iter().any(|c| c == "sessions.wake") {
         warnings.push("Can create or message sessions and post timeline cards (`sessions.wake`).".to_owned());
     }
+    if !next.resolved_skills.is_empty() {
+        let prev_by_name: BTreeMap<&str, &super::skills::ResolvedSkill> =
+            prev.resolved_skills.iter().map(|s| (s.name.as_str(), s)).collect();
+        let added_skills: Vec<&str> = next
+            .resolved_skills
+            .iter()
+            .filter(|s| !prev_by_name.contains_key(s.name.as_str()))
+            .map(|s| s.name.as_str())
+            .collect();
+        let changed_skills: Vec<&str> = next
+            .resolved_skills
+            .iter()
+            .filter(|s| prev_by_name.get(s.name.as_str()).is_some_and(|old| old.content_hash != s.content_hash))
+            .map(|s| s.name.as_str())
+            .collect();
+        if !added_skills.is_empty() {
+            warnings.push(format!("Adds bundled agent skills (instructions): {}.", added_skills.join(", ")));
+        }
+        if !changed_skills.is_empty() {
+            warnings.push(format!("Modifies bundled agent skills (instructions): {}.", changed_skills.join(", ")));
+        }
+    }
     if !next.providers.is_empty() {
         let provs: Vec<&str> = next.providers.iter().map(|p| p.id.as_str()).collect();
         warnings.push(format!("Declares unsandboxed custom agent providers: {}.", provs.join(", ")));

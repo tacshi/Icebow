@@ -8,7 +8,10 @@ use std::{path::Path, sync::OnceLock};
 use anyhow::{Context, Result, bail};
 use icebow_proto::BuiltInPlugin;
 
-use super::manifest::{MANIFEST_FILE, PluginManifest, hash_files};
+use super::{
+    manifest::{MANIFEST_FILE, PluginManifest, hash_files},
+    skills::extract_bundled_skill_names,
+};
 
 struct BundledPlugin {
     id: &'static str,
@@ -50,12 +53,18 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
             bundled_file!("ios-ota", "icebow-plugin.json"),
             bundled_file!("ios-ota", "server.mjs"),
             bundled_file!("ios-ota", "ui/panel.html"),
+            bundled_file!("ios-ota", "skills/release/SKILL.md"),
         ],
     },
     BundledPlugin { id: "tv-remote", seeded: false, files: &[bundled_file!("tv-remote", "icebow-plugin.json")] },
 ];
 
-fn manifest_to_catalog_entry(manifest: PluginManifest) -> BuiltInPlugin {
+fn manifest_to_catalog_entry(manifest: PluginManifest, files: &[(&str, &str)]) -> BuiltInPlugin {
+    let skills = manifest
+        .skills
+        .as_deref()
+        .map(|rel| extract_bundled_skill_names(rel, files))
+        .unwrap_or_default();
     BuiltInPlugin {
         id: manifest.id,
         name: manifest.name,
@@ -63,6 +72,7 @@ fn manifest_to_catalog_entry(manifest: PluginManifest) -> BuiltInPlugin {
         description: manifest.description,
         tier: manifest.tier,
         commands: manifest.commands.into_iter().map(|c| c.name).collect(),
+        skills,
         sources: manifest.sources.into_iter().map(|s| s.prefix).collect(),
         canvases: manifest.canvases.into_iter().map(|c| c.id).collect(),
         tools: manifest.tools.into_iter().map(|t| t.name).collect(),
@@ -81,7 +91,7 @@ pub(crate) fn catalog() -> Vec<BuiltInPlugin> {
                 .filter_map(|bundle| {
                     let (_, raw) = bundle.files.iter().find(|(rel, _)| *rel == MANIFEST_FILE)?;
                     let manifest: PluginManifest = serde_json::from_str(raw).ok()?;
-                    Some(manifest_to_catalog_entry(manifest))
+                    Some(manifest_to_catalog_entry(manifest, bundle.files))
                 })
                 .collect()
         })
