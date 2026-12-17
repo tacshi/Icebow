@@ -879,6 +879,9 @@ where
             Placement::Top,
             Align::Start,
         )
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .into_element()
     }
 }
@@ -933,7 +936,13 @@ fn sheet<E: IntoElement>(
             .on_cancel(close)
             .child(stack(page, None::<View>))
     };
-    view().child(button.on_press(move || listed.set(true))).child(when(move || listed.get(), sheet))
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .child(button.on_press(move || listed.set(true)))
+        .child(when(move || listed.get(), sheet))
 }
 
 impl<Computers, Choose> MachinePicker<Computers, Choose>
@@ -977,6 +986,10 @@ where
                     .child(stack(page, None::<View>))
             };
             return view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
                 .child(trigger.on_press(move || open.set(true)))
                 .child(when(move || open.get(), sheet_view))
                 .into_element();
@@ -1026,6 +1039,9 @@ where
             Placement::Top,
             Align::Start,
         )
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
         .into_element()
     }
 }
@@ -2019,5 +2035,169 @@ mod tests {
         assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
         app.press("label:No project, full agent").unwrap();
         app.wait_for("text:Mode: No project").unwrap();
+    }
+
+    #[component]
+    fn PhoneNewSessionScopeBench() -> impl IntoElement {
+        use crate::ui::{
+            chip::{where_chip, where_chip_group},
+            line::{BranchChoice, BranchMenu},
+        };
+
+        let long_name = signal(false);
+        let body = move || {
+            let computers = move || {
+                let folder_name: SharedString =
+                    if long_name.get() { "VeryLongProjectRepositoryName".into() } else { "Icebow".into() };
+                vec![
+                    Computer {
+                        key: "mac".into(),
+                        name: "RockyMac".into(),
+                        here: true,
+                        says: "".into(),
+                        chosen: true,
+                        browsed: false,
+                        places: vec![Place {
+                            key: "p1".into(),
+                            name: folder_name,
+                            path: "~/Code/Icebow".into(),
+                            repository: true,
+                            chosen: true,
+                        }],
+                    },
+                    Computer {
+                        key: "pc".into(),
+                        name: "ROCKYPC".into(),
+                        here: true,
+                        says: "".into(),
+                        chosen: false,
+                        browsed: true,
+                        places: vec![],
+                    },
+                ]
+            };
+            let machine = MachinePicker { computers, on_choose: |_: &SharedString| {} }.build();
+            let picker = WherePicker {
+                computers,
+                listed: signal(false),
+                on_choose: |_: &SharedString| {},
+                on_pick: |_: &SharedString, _: &SharedString| {},
+                on_toggle: |_: &SharedString, _: &SharedString| {},
+                on_chat: || {},
+                on_add: || {},
+                browser: FolderBrowser {
+                    listing: || None,
+                    on_open: |_: Option<SharedString>| {},
+                    on_take: |_: SharedString| {},
+                },
+            };
+            let chip = where_chip(
+                || None,
+                move || vec![if long_name.get() { "VeryLongProjectRepositoryName".into() } else { "Icebow".into() }],
+                || None,
+            )
+            .test_id("where-chip");
+            let folder_chip = where_chip_group(picker.build(chip), || true, || {});
+            let where_row = view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap(px(4.0))
+                .child(machine)
+                .child(folder_chip);
+            let branch = BranchMenu {
+                ways: || {
+                    vec![BranchChoice {
+                        key: "trunk".into(),
+                        title: "A new branch from the trunk".into(),
+                        about: "In a folder of its own".into(),
+                        chosen: true,
+                        enabled: true,
+                    }]
+                },
+                others: Vec::<BranchChoice>::new,
+                on_take: |_: &SharedString| {},
+                on_open: || {},
+            }
+            .build(|| "New from the trunk".into(), || "Branch: a new one from the trunk".into());
+
+            let scope = view()
+                .test_id("scope-row")
+                .flex_1()
+                .flex_row()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .items_center()
+                .gap(px(4.0))
+                .child(where_row)
+                .child(branch);
+
+            view()
+                .size_full()
+                .px_4()
+                .py_6()
+                .gap_3()
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-long-folder")
+                        .on_press(move || long_name.update(|v| *v = !*v))
+                        .child(text("Toggle long")),
+                )
+                .child(view().flex_row().items_center().min_w(px(0.0)).px_1().child(scope))
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    #[test]
+    fn phone_new_session_scope_chips_do_not_overlap_clear_and_branch_icons() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        for (os, width) in [(Os::Ios, 390.0), (Os::Ios, 320.0), (Os::MacOs, 340.0)] {
+            let mut config = EngineConfig::new(Root::of::<PhoneNewSessionScopeBench>());
+            config.environment.os = os;
+            config.viewport = Size { width: px(width), height: px(600.0) };
+            let mut app = nsh_testing::Headless::start(config).unwrap();
+
+            for step in ["short-folder", "long-folder"] {
+                app.wait_for("id:machine-chip").unwrap();
+                app.wait_for("id:where-chip").unwrap();
+                app.wait_for("label:Switch to No project").unwrap();
+                app.wait_for("label:Branch: a new one from the trunk").unwrap();
+
+                let row = app.screen().layout("id:scope-row").unwrap().unwrap().bounds;
+                let machine = app.screen().layout("id:machine-chip").unwrap().unwrap().bounds;
+                let folder = app.screen().layout("id:where-chip").unwrap().unwrap().bounds;
+                let clear = app.screen().layout("label:Switch to No project").unwrap().unwrap().bounds;
+                let branch = app.screen().layout("label:Branch: a new one from the trunk").unwrap().unwrap().bounds;
+
+                assert!(
+                    machine.origin.x.0 + machine.size.width.0 <= folder.origin.x.0 + 0.5,
+                    "{os:?}@{width} ({step}): machine overlaps folder: machine={machine:?}, folder={folder:?}"
+                );
+                assert!(
+                    folder.origin.x.0 + folder.size.width.0 <= clear.origin.x.0 + 0.5,
+                    "{os:?}@{width} ({step}): folder overlaps clear 'x': folder={folder:?}, clear={clear:?}"
+                );
+                assert!(
+                    clear.origin.x.0 + clear.size.width.0 <= branch.origin.x.0 + 0.5,
+                    "{os:?}@{width} ({step}): clear 'x' overlaps branch chip: clear={clear:?}, branch={branch:?}"
+                );
+                assert!(
+                    branch.origin.x.0 + branch.size.width.0 <= row.origin.x.0 + row.size.width.0 + 0.5,
+                    "{os:?}@{width} ({step}): branch overflows scope row: branch={branch:?}, row={row:?}"
+                );
+
+                if step == "short-folder" {
+                    app.press("id:toggle-long-folder").unwrap();
+                    app.settle();
+                }
+            }
+        }
     }
 }

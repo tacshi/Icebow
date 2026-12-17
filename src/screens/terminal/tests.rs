@@ -687,3 +687,219 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
     assert!(tablet.screen().layout("id:terminal-pane-close-1")?.is_none(), "tablet 1-pane hides redundant Close");
     Ok(())
 }
+
+#[test]
+fn terminal_auto_scrolls_on_output_viewport_shrink_and_reveal_unless_scrolled_up()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nsh_base::{TerminalApi, TerminalEvent};
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn AutoScrollBench() -> impl IntoElement {
+        crate::screens::terminal::emulators();
+        let term = component_ref::<nsh_base::Terminal>();
+        let keyboard_open = signal(false);
+        let hidden = signal(false);
+        let sized = std::cell::Cell::new(false);
+
+        view()
+            .size_full()
+            .child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-burst-1")
+                            .on_press(move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    let mut out = String::new();
+                                    for i in 0..80 {
+                                        out.push_str(&format!("burst1-line-{i:03}\r\n"));
+                                    }
+                                    out.push_str("burst1-prompt> ");
+                                    api.write_bytes(out.as_bytes());
+                                }
+                            })
+                            .child(text("B1")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-keyboard")
+                            .on_press(move || keyboard_open.update(|v| *v = !*v))
+                            .child(text("Kb")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-burst-2")
+                            .on_press(move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    let mut out = String::new();
+                                    for i in 0..60 {
+                                        out.push_str(&format!("burst2-line-{i:03}\r\n"));
+                                    }
+                                    out.push_str("burst2-prompt> ");
+                                    api.write_bytes(out.as_bytes());
+                                }
+                            })
+                            .child(text("B2")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-hide")
+                            .on_press(move || hidden.update(|v| *v = !*v))
+                            .child(text("Hide")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-burst-3")
+                            .on_press(move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    let mut out = String::new();
+                                    for i in 0..60 {
+                                        out.push_str(&format!("burst3-line-{i:03}\r\n"));
+                                    }
+                                    out.push_str("burst3-prompt> ");
+                                    api.write_bytes(out.as_bytes());
+                                }
+                            })
+                            .child(text("B3")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-burst-4")
+                            .on_press(move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    let mut out = String::new();
+                                    for i in 0..40 {
+                                        out.push_str(&format!("burst4-line-{i:03}\r\n"));
+                                    }
+                                    out.push_str("burst4-prompt> ");
+                                    api.write_bytes(out.as_bytes());
+                                }
+                            })
+                            .child(text("B4")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-to-bottom")
+                            .on_press(move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.scroll_to_bottom();
+                                }
+                            })
+                            .child(text("End")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("btn-burst-5")
+                            .on_press(move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    let mut out = String::new();
+                                    for i in 0..40 {
+                                        out.push_str(&format!("burst5-line-{i:03}\r\n"));
+                                    }
+                                    out.push_str("burst5-prompt> ");
+                                    api.write_bytes(out.as_bytes());
+                                }
+                            })
+                            .child(text("B5")),
+                    ),
+            )
+            .child(
+                view()
+                    .test_id("term-shell")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .style_when(move || hidden.get(), |s| s.hidden())
+                    .child(screen().test_id("auto-scroll-term").component_ref(&term).on_resize(
+                        move |ev: &TerminalEvent| {
+                            if matches!(ev, TerminalEvent::Resize(c, r) if *c > 0 && *r > 0) {
+                                sized.set(true);
+                            }
+                        },
+                    )),
+            )
+            .child(view().h(move || px(if keyboard_open.get() { 320.0 } else { 0.0 })).flex_shrink_0())
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<AutoScrollBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.viewport = Size::new(Points(393.0), Points(620.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:auto-scroll-term")?;
+
+    let is_in_viewport = |app: &Headless, needle: &str| -> Result<bool, Box<dyn std::error::Error>> {
+        let term_b = app.screen().layout("id:auto-scroll-term")?.ok_or("missing auto-scroll-term")?.bounds;
+        let Some(line) = app.screen().layout(needle)? else {
+            return Ok(false);
+        };
+        let line_b = line.bounds;
+        Ok(line_b.origin.y.0 >= term_b.origin.y.0 - 0.5
+            && line_b.origin.y.0 + line_b.size.height.0 <= term_b.origin.y.0 + term_b.size.height.0 + 0.5)
+    };
+    let assert_visible = |app: &mut Headless, needle: &str, context: &str| -> Result<(), Box<dyn std::error::Error>> {
+        app.wait_for(needle)?;
+        let term_b = app.screen().layout("id:auto-scroll-term")?.ok_or("missing auto-scroll-term")?.bounds;
+        let line_b = app.screen().layout(needle)?.ok_or_else(|| format!("missing {needle} ({context})"))?.bounds;
+        assert!(
+            line_b.origin.y.0 >= term_b.origin.y.0 - 0.5
+                && line_b.origin.y.0 + line_b.size.height.0 <= term_b.origin.y.0 + term_b.size.height.0 + 0.5,
+            "{context}: {needle} must stay inside terminal viewport: line={line_b:?}, term={term_b:?}"
+        );
+        Ok(())
+    };
+
+    // 1. Initial burst of 80 lines auto-scrolls to the latest prompt.
+    app.press("id:btn-burst-1")?;
+    app.settle();
+    assert_visible(&mut app, "burst1-prompt>", "initial burst")?;
+
+    // 2. Opening the software keyboard shrinks the viewport by 320pt: latest prompt must stay in view
+    //    both immediately and after the resize settle delay fires.
+    app.press("id:btn-keyboard")?;
+    app.settle();
+    assert_visible(&mut app, "burst1-prompt>", "after keyboard shrink (immediate)")?;
+    app.wait(std::time::Duration::from_millis(120))?;
+    assert_visible(&mut app, "burst1-prompt>", "after keyboard shrink (settled)")?;
+
+    // 3. Streaming another 60 lines while keyboard is open continues auto-scrolling.
+    app.press("id:btn-burst-2")?;
+    app.settle();
+    assert_visible(&mut app, "burst2-prompt>", "second burst while keyboard open")?;
+
+    // 4. Hiding the terminal (e.g. switching host/tab), writing 60 lines while hidden, and revealing
+    //    at the exact same size must show the newest output at the bottom.
+    app.press("id:btn-hide")?;
+    app.settle();
+    app.press("id:btn-burst-3")?;
+    app.settle();
+    app.press("id:btn-hide")?;
+    app.settle();
+    assert_visible(&mut app, "burst3-prompt>", "after hidden writes and reveal")?;
+
+    // 5. Scrolling up to inspect scrollback pauses auto-scroll on incoming output.
+    app.scroll("burst3-prompt>", px(-400.0))?;
+    app.settle();
+    assert!(!is_in_viewport(&app, "burst3-prompt>")?, "scrolling up should move away from bottom");
+    app.press("id:btn-burst-4")?;
+    app.settle();
+    assert!(
+        !is_in_viewport(&app, "burst4-prompt>")?,
+        "new output must not hijack scrollback position while user is scrolled up"
+    );
+
+    // 6. Calling scroll_to_bottom (as mobile key-bar input does) snaps back to the prompt and
+    //    resumes auto-scrolling for subsequent output.
+    app.press("id:btn-to-bottom")?;
+    app.settle();
+    assert_visible(&mut app, "burst4-prompt>", "after scroll_to_bottom")?;
+    app.press("id:btn-burst-5")?;
+    app.settle();
+    assert_visible(&mut app, "burst5-prompt>", "resumes auto-scroll after scroll_to_bottom")?;
+
+    Ok(())
+}

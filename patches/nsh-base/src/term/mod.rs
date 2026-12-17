@@ -195,6 +195,12 @@ impl TerminalApi {
     pub fn clear_input(&self) {
         self.term.clear_input();
     }
+
+    /// Scrolls the terminal back to the active prompt/bottom and resumes
+    /// following new output (used when an external key bar sends input).
+    pub fn scroll_to_bottom(&self) {
+        self.term.scroll_to_active(false);
+    }
 }
 
 /// A safe `http://` or `https://` URL under the pointer while the platform link-open modifier is
@@ -294,6 +300,9 @@ struct Term {
     /// (such as restoring from fullscreen or keyboard show/hide) keep the active
     /// screen in view instead of exposing scrollback when the viewport shrinks.
     at_end: Rc<Cell<bool>>,
+    /// Whether the user is currently dragging the scrollback list, so live
+    /// output does not fight an active touch drag.
+    dragging: Rc<Cell<bool>>,
     /// The component's owner: the wait for a pending size runs under it,
     /// not under whatever asked for the size (the effect that sizes the
     /// grid to a new font, which runs again and would cancel it).
@@ -548,6 +557,9 @@ impl Term {
             emu.take_events()
         };
         self.rev.update(|r| *r += 1);
+        if self.at_end.get() && !self.dragging.get() {
+            self.scroll_to_active(false);
+        }
         for event in events {
             match event {
                 TerminalEmulatorEvent::Title(t) => {
@@ -639,9 +651,9 @@ impl Term {
         if self.auto_resize.get_untracked() {
             self.emu.borrow_mut().resize(size);
             self.rev.update(|r| *r += 1);
-            if self.at_end.get() {
-                self.scroll_to_active(false);
-            }
+        }
+        if self.at_end.get() && !self.dragging.get() {
+            self.scroll_to_active(false);
         }
         self.cx
             .emit(TerminalEvent::Resize(size.cols as u32, size.rows as u32));
@@ -923,6 +935,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         pending: Rc::new(Cell::new(None)),
         hidden: Rc::new(Cell::new(false)),
         at_end: Rc::new(Cell::new(true)),
+        dragging: Rc::new(Cell::new(false)),
         owner: Owner::current(),
         rev: signal(0),
         cx,
@@ -970,9 +983,12 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     };
     let row_term = term.clone();
     let touched = Rc::new(Cell::new(f64::MIN));
-    let (wheeled, dragged) = (touched.clone(), touched.clone());
+    let (wheeled, dragged, drag_ended_at) = (touched.clone(), touched.clone(), touched.clone());
     let seen_scroll = Cell::new((0.0_f32, 0.0_f32, 0.0_f32));
     let scroll_at_end = term.at_end.clone();
+    let drag_start = term.dragging.clone();
+    let drag_end = term.dragging.clone();
+    let scroll_dragging = term.dragging.clone();
     let scroll_y = Rc::new(Cell::new(0.0));
     let press_scroll_y = scroll_y.clone();
     let move_scroll_y = scroll_y.clone();
@@ -984,7 +1000,14 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
     .follow_end(move || lh.get() * 2.0)
     .estimated_item_size(lh.get_untracked())
     .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
-    .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
+    .on_scroll_drag_start(move |_: &Point<Points>| {
+        drag_start.set(true);
+        dragged.set(unix_ms());
+    })
+    .on_scroll_drag_end(move |_: &Point<Points>| {
+        drag_end.set(false);
+        drag_ended_at.set(unix_ms());
+    })
     .on_scroll(move |moved: &ScrollEvent| {
         let content_h = moved.content_size.height.0;
         let view_h = moved.size.height.0;
@@ -998,11 +1021,13 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         let went_up = at < prev_y - 1.0;
         let same_geometry =
             (content_h - prev_content_h).abs() <= 0.5 && (view_h - prev_view_h).abs() <= 0.5;
-        let by_person = unix_ms() - touched.get() < 600.0;
+        let by_person = scroll_dragging.get() || unix_ms() - touched.get() < 600.0;
         let threshold = lh.get_untracked().0 * 2.0;
-        if end - at <= threshold {
+        if went_up && (by_person || (same_geometry && end - at > threshold)) {
+            scroll_at_end.set(false);
+        } else if end - at <= threshold {
             scroll_at_end.set(true);
-        } else if went_up && (by_person || same_geometry) {
+        } else if scroll_dragging.get() {
             scroll_at_end.set(false);
         }
     })
@@ -1074,15 +1099,25 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
                 .flex_1()
                 .min_h(px(0.0))
                 .on_layout(move |b: &Bounds<Points>| {
-                    if layout_term.rows_frame.get_untracked() != *b {
+                    let prev = layout_term.rows_frame.get_untracked();
+                    if prev != *b {
                         layout_term.rows_frame.set(*b);
                     }
+                    let row_h = lh.get_untracked();
                     fit_cells(
                         &layout_term,
                         *b,
                         cell_width.get_untracked(),
-                        lh.get_untracked(),
+                        row_h,
                     );
+                    let height_changed = (prev.size.height.0 - b.size.height.0).abs() > 0.5;
+                    if height_changed
+                        && b.size.height >= row_h
+                        && layout_term.at_end.get()
+                        && !layout_term.dragging.get()
+                    {
+                        layout_term.scroll_to_active(false);
+                    }
                 }),
         )
         .child(sink(term, props, cell_width, lh))
