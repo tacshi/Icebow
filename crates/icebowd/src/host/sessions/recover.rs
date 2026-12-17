@@ -34,23 +34,22 @@ pub(super) const LIMIT: u32 = 2;
 const BACKOFF: [Duration; LIMIT as usize] = [Duration::from_secs(10), Duration::from_secs(60)];
 /// How long a host paced at zero, as the headless tests start it, waits before each retry.
 const BACKOFF_UNPACED: Duration = Duration::from_millis(200);
-/// How long a turn may go without a word from its agent, and with nothing running, before it is
-/// taken for stuck.
+/// How long a turn may go without a word from its agent before the host-wide monitor treats a
+/// wedged runner as stuck.
 const STALL_AFTER: Duration = Duration::from_secs(15 * 60);
-/// How long an idle turn goes quiet before showing an early warning.
-const IDLE_WARN_AFTER: Duration = Duration::from_secs(5 * 60);
-/// How long a silent foreground tool call (e.g. a hung command/test) goes quiet before warning.
+/// How long an idle turn goes quiet before Icebow sends one automatic check-in (or warns if the
+/// agent cannot accept mid-turn steers).
+pub(super) const IDLE_WARN_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long Icebow waits for an agent reply after a quiet check-in before showing the warning card.
+pub(super) const CHECK_IN_WAIT: Duration = Duration::from_secs(2 * 60);
+/// How long "Keep waiting" snoozes the quiet-turn warning before re-checking.
+pub(super) const KEEP_WAITING_SNOOZE: Duration = Duration::from_secs(15 * 60);
+/// How long a silent foreground tool call (e.g. an upload, build, or test) goes quiet before asking.
 pub(super) const TOOL_WARN_AFTER: Duration = Duration::from_secs(5 * 60);
-/// How long a silent foreground tool call goes quiet before Icebow stops and retries the turn.
-pub(super) const TOOL_STALL_AFTER: Duration = Duration::from_secs(10 * 60);
-/// How long a silent subagent step goes quiet before warning.
+/// How long a silent subagent step goes quiet before asking.
 pub(super) const SUBAGENT_WARN_AFTER: Duration = Duration::from_secs(15 * 60);
-/// How long a silent subagent step goes quiet before Icebow stops and retries the turn.
-pub(super) const SUBAGENT_STALL_AFTER: Duration = Duration::from_secs(30 * 60);
-/// How long an unacknowledged mid-turn user steer goes without progress before warning.
+/// How long an unacknowledged mid-turn user steer goes without progress before asking.
 pub(super) const STEER_WARN_AFTER: Duration = Duration::from_secs(45);
-/// How long an unacknowledged mid-turn user steer goes without progress before auto-recovery.
-pub(super) const STEER_STALL_AFTER: Duration = Duration::from_secs(2 * 60);
 /// How often a running turn is looked at for being stuck.
 pub(super) const STALL_CHECK: Duration = Duration::from_secs(15);
 /// How often the host-wide monitor sweeps all running sessions for orphans or wedged pre-turn hooks.
@@ -100,11 +99,37 @@ fn format_stall_why(after: Duration, step: Option<&str>) -> String {
     }
 }
 
-fn format_steer_stall_why(step: Option<&str>) -> String {
+/// Non-destructive check-in prompt sent automatically once when an idle turn goes quiet.
+pub(super) fn idle_check_in_prompt() -> String {
+    "This is Icebow: this turn has been quiet for 5 minutes with no active tool call. \
+     Are you still working or waiting on something, or stuck? Please reply briefly with your \
+     status or continue."
+        .to_owned()
+}
+
+/// Non-destructive check-in prompt sent when the person clicks "Ask agent" on a quiet-turn card.
+fn manual_check_in_prompt(step: Option<&str>) -> String {
     match step.map(brief_step).filter(|s| !s.is_empty()) {
-        Some(step) => format!("It did not respond to your message while running \u{201c}{step}\u{201d}."),
-        None => "It did not respond to your message for 2 minutes.".to_owned(),
+        Some(step) => format!(
+            "This is Icebow: the person is checking in on \u{201c}{step}\u{201d}, which has been \
+             quiet for a while. Are you still waiting on it or stuck? Reply briefly with a status \
+             update or continue."
+        ),
+        None => "This is Icebow: the person is checking in because this turn has been quiet for a \
+                 while. Are you still working or stuck? Reply briefly with a status update or \
+                 continue."
+            .to_owned(),
     }
+}
+
+/// Pending quiet-turn user actions queued on `Live` for `attend()`'s `Watch` loop to consume.
+#[derive(Debug, Default)]
+pub(super) struct QuietControl {
+    /// Set by `keep_waiting`; suppresses quiet warnings until this instant.
+    pub(super) snooze_until: Option<Instant>,
+    /// Set by `nudge_quiet` immediately before sending `Ask::Steer` so `attend()` records a
+    /// quiet check-in rather than an unacknowledged user steer.
+    pub(super) pending_check_in: Option<Instant>,
 }
 
 /// What the agent of a retried turn is told.
@@ -128,11 +153,15 @@ struct RunningStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum WatchState {
     Active,
+    /// An idle turn (no running foreground tool or subagent) went quiet and should be probed once.
+    AutoCheckIn {
+        turn: u64,
+    },
+    /// Ask the person whether to keep waiting, check in, restart, or stop (never auto-restarts).
     Warn(StallWarning),
-    Stuck { turn: u64, why: String },
 }
 
-/// What a running turn has been heard doing, to tell a stuck turn from a busy one.
+/// What a running turn has been heard doing, to tell a quiet turn from an active one.
 #[derive(Debug)]
 pub(super) struct Watch {
     turn: Option<u64>,
@@ -142,11 +171,26 @@ pub(super) struct Watch {
     running: HashMap<String, RunningStep>,
     /// Earliest unacknowledged mid-turn user steer, cleared once the agent makes real progress.
     steered: Option<(Instant, u64)>,
+    /// When a quiet check-in (automatic idle probe or manual "Ask agent") was sent.
+    checked_in_at: Option<Instant>,
+    /// True once Icebow has sent its one automatic idle check-in during this quiet stretch.
+    auto_checked_in: bool,
+    /// Suppresses quiet warnings until this instant after the person chooses "Keep waiting".
+    snoozed_until: Option<Instant>,
 }
 
 impl Default for Watch {
     fn default() -> Self {
-        Self { turn: None, heard: Instant::now(), heard_ms: now_ms(), running: HashMap::new(), steered: None }
+        Self {
+            turn: None,
+            heard: Instant::now(),
+            heard_ms: now_ms(),
+            running: HashMap::new(),
+            steered: None,
+            checked_in_at: None,
+            auto_checked_in: false,
+            snoozed_until: None,
+        }
     }
 }
 
@@ -156,11 +200,33 @@ impl Watch {
     }
 
     /// Records that the person sent a mid-turn steer. Preserves the earliest unacknowledged steer
-    /// timestamp so repeated nudges do not keep postponing recovery.
+    /// timestamp so repeated nudges do not keep postponing the warning, while waking any snooze.
     pub(super) fn steered(&mut self) {
-        if self.turn.is_some() && self.steered.is_none() {
-            self.steered = Some((Instant::now(), now_ms()));
+        if self.turn.is_some() {
+            self.snoozed_until = None;
+            self.checked_in_at = None;
+            if self.steered.is_none() {
+                self.steered = Some((Instant::now(), now_ms()));
+            }
         }
+    }
+
+    /// Records that Icebow sent a quiet check-in (automatic idle probe or user-triggered "Ask agent").
+    pub(super) fn mark_check_in(&mut self, at: Instant, automatic: bool) {
+        self.checked_in_at = Some(at);
+        self.snoozed_until = None;
+        self.steered = None;
+        if automatic {
+            self.auto_checked_in = true;
+        }
+    }
+
+    /// Snoozes quiet warnings until `until` while preserving whether the one automatic idle
+    /// check-in already ran during this quiet stretch.
+    pub(super) fn snooze_until(&mut self, until: Instant) {
+        self.snoozed_until = Some(until);
+        self.checked_in_at = None;
+        self.steered = None;
     }
 
     pub(super) fn has_foreground_tool(&self) -> bool {
@@ -176,7 +242,7 @@ impl Watch {
                 return;
             }
             // Session metadata / capability notices keep startup warm without clearing an active
-            // user steer waiting for a real response from the agent.
+            // user steer or quiet check-in waiting for a real response from the agent.
             Did::Steers(_)
             | Did::Offers(_)
             | Did::Commands(_)
@@ -197,6 +263,9 @@ impl Watch {
         self.heard = now;
         self.heard_ms = ms;
         self.steered = None;
+        self.checked_in_at = None;
+        self.auto_checked_in = false;
+        self.snoozed_until = None;
         for step in self.running.values_mut() {
             step.last_heard = now;
             step.last_heard_ms = ms;
@@ -223,6 +292,9 @@ impl Watch {
         self.heard = now;
         self.heard_ms = ms;
         self.steered = None;
+        self.checked_in_at = None;
+        self.auto_checked_in = false;
+        self.snoozed_until = None;
         for step in self.running.values_mut() {
             step.last_heard = now;
             step.last_heard_ms = ms;
@@ -242,75 +314,89 @@ impl Watch {
             .min_by_key(|step| step.last_heard)
     }
 
-    /// Evaluates whether the running turn is active, quietly warning, or stuck and ready for
-    /// automatic recovery.
-    pub(super) fn evaluate(&self, now: Instant, idle_stall_after: Duration) -> WatchState {
+    /// Evaluates whether the running turn is active, ready for its one automatic idle check-in, or
+    /// quiet enough to ask the person whether to keep waiting or restart.
+    pub(super) fn evaluate(&self, now: Instant, can_nudge: bool) -> WatchState {
         let Some(turn) = self.turn else { return WatchState::Active };
+        if self.snoozed_until.is_some_and(|until| now < until) {
+            return WatchState::Active;
+        }
         let active_step = self
             .quietest_step(false)
             .or_else(|| self.quietest_step(true))
             .map(|step| brief_step(&step.label))
             .unwrap_or_default();
 
-        if let Some((steered_at, steered_ms)) = self.steered {
-            let elapsed = now.saturating_duration_since(steered_at);
-            if elapsed >= STEER_STALL_AFTER {
-                let step_ref = (!active_step.is_empty()).then_some(active_step.as_str());
-                return WatchState::Stuck { turn, why: format_steer_stall_why(step_ref) };
+        if let Some(checked_at) = self.checked_in_at {
+            if now.saturating_duration_since(checked_at) < CHECK_IN_WAIT {
+                return WatchState::Active;
             }
-            if elapsed >= STEER_WARN_AFTER {
-                return WatchState::Warn(StallWarning {
-                    since_ms: steered_ms,
-                    retry_at_ms: steered_ms.saturating_add(STEER_STALL_AFTER.as_millis() as u64),
-                    step: active_step,
-                    steered: true,
-                });
-            }
+            let since_ms = self
+                .quietest_step(false)
+                .or_else(|| self.quietest_step(true))
+                .map_or(self.heard_ms, |step| step.last_heard_ms);
+            return WatchState::Warn(StallWarning {
+                since_ms,
+                retry_at_ms: 0,
+                step: active_step,
+                steered: false,
+                checked_in: true,
+                can_nudge,
+            });
+        }
+
+        if let Some((steered_at, steered_ms)) = self.steered
+            && now.saturating_duration_since(steered_at) >= STEER_WARN_AFTER
+        {
+            return WatchState::Warn(StallWarning {
+                since_ms: steered_ms,
+                retry_at_ms: 0,
+                step: active_step,
+                steered: true,
+                checked_in: false,
+                can_nudge,
+            });
         }
 
         if let Some(step) = self.quietest_step(false) {
-            let silence = now.saturating_duration_since(step.last_heard);
-            if silence >= TOOL_STALL_AFTER {
-                return WatchState::Stuck { turn, why: format_stall_why(TOOL_STALL_AFTER, Some(&step.label)) };
-            }
-            if silence >= TOOL_WARN_AFTER {
+            if now.saturating_duration_since(step.last_heard) >= TOOL_WARN_AFTER {
                 return WatchState::Warn(StallWarning {
                     since_ms: step.last_heard_ms,
-                    retry_at_ms: step.last_heard_ms.saturating_add(TOOL_STALL_AFTER.as_millis() as u64),
+                    retry_at_ms: 0,
                     step: brief_step(&step.label),
                     steered: false,
+                    checked_in: false,
+                    can_nudge,
                 });
             }
             return WatchState::Active;
         }
 
         if let Some(step) = self.quietest_step(true) {
-            let silence = now.saturating_duration_since(step.last_heard);
-            if silence >= SUBAGENT_STALL_AFTER {
-                return WatchState::Stuck { turn, why: format_stall_why(SUBAGENT_STALL_AFTER, Some(&step.label)) };
-            }
-            if silence >= SUBAGENT_WARN_AFTER {
+            if now.saturating_duration_since(step.last_heard) >= SUBAGENT_WARN_AFTER {
                 return WatchState::Warn(StallWarning {
                     since_ms: step.last_heard_ms,
-                    retry_at_ms: step.last_heard_ms.saturating_add(SUBAGENT_STALL_AFTER.as_millis() as u64),
+                    retry_at_ms: 0,
                     step: brief_step(&step.label),
                     steered: false,
+                    checked_in: false,
+                    can_nudge,
                 });
             }
             return WatchState::Active;
         }
 
-        let silence = now.saturating_duration_since(self.heard);
-        if silence >= idle_stall_after {
-            return WatchState::Stuck { turn, why: format_stall_why(idle_stall_after, None) };
-        }
-        let warn_after = IDLE_WARN_AFTER.min(idle_stall_after);
-        if silence >= warn_after && warn_after < idle_stall_after {
+        if now.saturating_duration_since(self.heard) >= IDLE_WARN_AFTER {
+            if can_nudge && !self.auto_checked_in {
+                return WatchState::AutoCheckIn { turn };
+            }
             return WatchState::Warn(StallWarning {
                 since_ms: self.heard_ms,
-                retry_at_ms: self.heard_ms.saturating_add(idle_stall_after.as_millis() as u64),
+                retry_at_ms: 0,
                 step: String::new(),
                 steered: false,
+                checked_in: self.auto_checked_in,
+                can_nudge,
             });
         }
         WatchState::Active
@@ -631,6 +717,64 @@ impl Sessions {
         })
     }
 
+    /// Snoozes an active quiet-turn warning so a long-running upload, build, or wait continues
+    /// without interruption.
+    pub(in crate::host) fn keep_waiting(&self, session: &SessionId) -> Result<()> {
+        let Some(summary) = self.store().summary(session)? else {
+            bail!("That session does not exist.");
+        };
+        if summary.state != SessionState::Running || summary.settled || summary.archived {
+            bail!("That session is not running.");
+        }
+        let until = Instant::now() + KEEP_WAITING_SNOOZE;
+        if let Some(live) = self.live().get_mut(session) {
+            live.quiet.snooze_until = Some(until);
+            live.quiet.pending_check_in = None;
+            live.last_progress = Instant::now();
+        }
+        self.keep_stall_warning(session, None);
+        Ok(())
+    }
+
+    /// Sends a non-destructive mid-turn status check to a quiet running agent without stopping or
+    /// restarting its turn.
+    pub(in crate::host) fn nudge_quiet(&self, session: &SessionId) -> Result<()> {
+        let Some(summary) = self.store().summary(session)? else {
+            bail!("That session does not exist.");
+        };
+        if summary.state != SessionState::Running || summary.settled || summary.archived {
+            bail!("That session is not running.");
+        }
+        let step = summary.stall_warning.as_ref().map(|w| w.step.as_str()).filter(|s| !s.is_empty());
+        let prompt = manual_check_in_prompt(step);
+        let sent = {
+            let mut live_map = self.live();
+            let Some(live) = live_map.get_mut(session) else {
+                bail!("That session has no active agent.");
+            };
+            if !live.steers || live.asks.is_closed() {
+                bail!("This agent does not accept mid-turn check-ins.");
+            }
+            let now = Instant::now();
+            live.quiet.snooze_until = None;
+            live.quiet.pending_check_in = Some(now);
+            live.last_progress = now;
+            let turn = live.turn;
+            if live.asks.send(Ask::Steer { turn, text: prompt, files: Vec::new() }).is_err() {
+                live.quiet.pending_check_in = None;
+                false
+            } else {
+                true
+            }
+        };
+        if !sent {
+            bail!("That session has no active agent.");
+        }
+        self.keep_stall_warning(session, None);
+        self.moment(session, "Asked agent for a status update");
+        Ok(())
+    }
+
     /// Host-wide sweep over all `Running` sessions to catch orphaned sessions (missing or closed
     /// live runner) and turns wedged before `attend()`'s event loop ticks.
     pub(super) fn sweep_stuck_sessions(self: &Arc<Self>, now: Instant, now_epoch_ms: u64) {
@@ -884,26 +1028,64 @@ mod tests {
     }
 
     #[test]
-    fn idle_turn_warns_then_stalls_and_clears_on_finish() {
+    fn idle_turn_auto_checks_in_once_then_warns_without_auto_killing() {
         let mut watch = Watch::default();
         let t0 = Instant::now();
-        assert_eq!(watch.evaluate(t0, STALL_AFTER), WatchState::Active, "no turn runs");
+        assert_eq!(watch.evaluate(t0, true), WatchState::Active, "no turn runs");
 
         watch.began(3);
         let start = watch.heard;
-        assert_eq!(watch.evaluate(start + Duration::from_secs(60), STALL_AFTER), WatchState::Active);
-        assert!(matches!(watch.evaluate(start + IDLE_WARN_AFTER, STALL_AFTER), WatchState::Warn(w) if !w.steered));
-        assert!(matches!(
-            watch.evaluate(start + STALL_AFTER, STALL_AFTER),
-            WatchState::Stuck { turn: 3, ref why } if why.contains("15 minutes")
-        ));
+        assert_eq!(watch.evaluate(start + Duration::from_secs(60), true), WatchState::Active);
+
+        // Steerable idle turn triggers one automatic check-in at 5m.
+        assert_eq!(watch.evaluate(start + IDLE_WARN_AFTER, true), WatchState::AutoCheckIn { turn: 3 });
+
+        // During CHECK_IN_WAIT, the banner stays hidden while waiting for the agent's reply.
+        let check_at = start + IDLE_WARN_AFTER;
+        watch.mark_check_in(check_at, true);
+        assert_eq!(watch.evaluate(check_at + Duration::from_secs(60), true), WatchState::Active);
+
+        // Once CHECK_IN_WAIT elapses with no reply, warn with checked_in=true and never auto-kill.
+        match watch.evaluate(check_at + CHECK_IN_WAIT, true) {
+            WatchState::Warn(w) => {
+                assert!(w.checked_in);
+                assert!(w.can_nudge);
+                assert!(!w.steered);
+                assert_eq!(w.retry_at_ms, 0);
+            }
+            other => panic!("expected checked-in warning after grace period, got {other:?}"),
+        }
+        assert!(matches!(watch.evaluate(start + Duration::from_secs(60 * 60), true), WatchState::Warn(_)));
+
+        // Snoozing hides the banner, and after snooze expires Icebow warns directly without a
+        // second automatic check-in.
+        let snooze_until = check_at + CHECK_IN_WAIT + KEEP_WAITING_SNOOZE;
+        watch.snooze_until(snooze_until);
+        assert_eq!(watch.evaluate(snooze_until - Duration::from_secs(1), true), WatchState::Active);
+        match watch.evaluate(snooze_until, true) {
+            WatchState::Warn(w) => assert!(w.checked_in, "must not auto-check-in a second time"),
+            other => panic!("expected warning after snooze without second auto check-in, got {other:?}"),
+        }
+
+        // Non-steerable idle turn warns directly at 5m without attempting AutoCheckIn.
+        let mut non_steerable = Watch::default();
+        non_steerable.began(4);
+        let ns_start = non_steerable.heard;
+        match non_steerable.evaluate(ns_start + IDLE_WARN_AFTER, false) {
+            WatchState::Warn(w) => {
+                assert!(!w.checked_in);
+                assert!(!w.can_nudge);
+                assert_eq!(w.retry_at_ms, 0);
+            }
+            other => panic!("expected direct warning for non-steerable idle turn, got {other:?}"),
+        }
 
         watch.heard(&Did::Finished("Done.".into()));
-        assert_eq!(watch.evaluate(start + STALL_AFTER, STALL_AFTER), WatchState::Active, "turn ended");
+        assert_eq!(watch.evaluate(start + Duration::from_secs(60 * 60), true), WatchState::Active, "turn ended");
     }
 
     #[test]
-    fn silent_foreground_tool_warns_at_5m_and_stalls_at_10m_while_heartbeats_keep_it_alive() {
+    fn silent_foreground_tool_never_auto_nudges_or_restarts_and_supports_snooze_and_check_in() {
         let step = |id: &str, text: &str, kind: Option<StepKind>, status| Did::Step {
             text: text.into(),
             detail: Some(StepDetail { id: id.into(), status, kind, ..StepDetail::default() }),
@@ -911,38 +1093,47 @@ mod tests {
         };
         let mut watch = Watch::default();
         watch.began(1);
-        watch.heard(&step("t1", "Run single hung CI test", Some(StepKind::Command), StepStatus::Running));
+        watch.heard(&step("t1", "Upload universal Mac archive", Some(StepKind::Command), StepStatus::Running));
         assert!(watch.has_foreground_tool());
 
         let t_step = watch.heard;
-        assert_eq!(watch.evaluate(t_step + Duration::from_secs(4 * 60), STALL_AFTER), WatchState::Active);
-        match watch.evaluate(t_step + TOOL_WARN_AFTER, STALL_AFTER) {
+        assert_eq!(watch.evaluate(t_step + Duration::from_secs(4 * 60), true), WatchState::Active);
+        match watch.evaluate(t_step + TOOL_WARN_AFTER, true) {
             WatchState::Warn(w) => {
-                assert_eq!(w.step, "Run single hung CI test");
+                assert_eq!(w.step, "Upload universal Mac archive");
                 assert!(!w.steered);
-                assert!(w.retry_at_ms > w.since_ms);
+                assert!(!w.checked_in);
+                assert!(w.can_nudge);
+                assert_eq!(w.retry_at_ms, 0);
             }
-            other => panic!("expected tool warning at 5m, got {other:?}"),
+            other => panic!("expected tool warning at 5m without auto check-in, got {other:?}"),
         }
-        match watch.evaluate(t_step + TOOL_STALL_AFTER, STALL_AFTER) {
-            WatchState::Stuck { turn: 1, why } => {
-                assert!(why.contains("10 minutes"), "{why}");
-                assert!(why.contains("Run single hung CI test"), "{why}");
+        // Even 30m later, a long-running foreground upload must never be forcibly killed.
+        assert!(matches!(watch.evaluate(t_step + Duration::from_secs(30 * 60), true), WatchState::Warn(_)));
+
+        // Manual check-in ("Ask agent") suppresses banner during CHECK_IN_WAIT, then marks checked_in.
+        let ask_at = t_step + TOOL_WARN_AFTER;
+        watch.mark_check_in(ask_at, false);
+        assert_eq!(watch.evaluate(ask_at + Duration::from_secs(30), true), WatchState::Active);
+        match watch.evaluate(ask_at + CHECK_IN_WAIT, true) {
+            WatchState::Warn(w) => {
+                assert!(w.checked_in);
+                assert_eq!(w.step, "Upload universal Mac archive");
             }
-            other => panic!("expected tool stall at 10m, got {other:?}"),
+            other => panic!("expected checked-in tool warning after grace, got {other:?}"),
         }
 
-        // Streaming output heartbeat resets the running tool's silence window.
+        // Streaming output heartbeat resets the running tool's silence window and check-in state.
         watch.heard(&Did::Heartbeat);
-        assert_eq!(watch.evaluate(watch.heard + Duration::from_secs(60), STALL_AFTER), WatchState::Active);
+        assert_eq!(watch.evaluate(watch.heard + Duration::from_secs(60), true), WatchState::Active);
 
         // Completing the step clears foreground tracking.
-        watch.heard(&step("t1", "Run single hung CI test", Some(StepKind::Command), StepStatus::Done));
+        watch.heard(&step("t1", "Upload universal Mac archive", Some(StepKind::Command), StepStatus::Done));
         assert!(!watch.has_foreground_tool());
     }
 
     #[test]
-    fn silent_subagent_uses_longer_thresholds_than_foreground_commands() {
+    fn silent_subagent_uses_longer_thresholds_and_never_auto_restarts() {
         let mut watch = Watch::default();
         watch.began(2);
         watch.heard(&Did::Step {
@@ -957,22 +1148,23 @@ mod tests {
         });
         assert!(!watch.has_foreground_tool());
         let t0 = watch.heard;
-        assert_eq!(watch.evaluate(t0 + TOOL_STALL_AFTER, STALL_AFTER), WatchState::Active);
-        assert!(
-            matches!(watch.evaluate(t0 + SUBAGENT_WARN_AFTER, STALL_AFTER), WatchState::Warn(w) if w.step == "Researcher")
-        );
+        assert_eq!(watch.evaluate(t0 + Duration::from_secs(10 * 60), true), WatchState::Active);
         assert!(matches!(
-            watch.evaluate(t0 + SUBAGENT_STALL_AFTER, STALL_AFTER),
-            WatchState::Stuck { turn: 2, ref why } if why.contains("30 minutes") && why.contains("Researcher")
+            watch.evaluate(t0 + SUBAGENT_WARN_AFTER, true),
+            WatchState::Warn(w) if w.step == "Researcher" && !w.checked_in && w.retry_at_ms == 0
+        ));
+        assert!(matches!(
+            watch.evaluate(t0 + Duration::from_secs(45 * 60), true),
+            WatchState::Warn(w) if w.step == "Researcher"
         ));
     }
 
     #[test]
-    fn unresponsive_user_steer_warns_at_45s_stalls_at_2m_and_ignores_repeated_nudges_or_metadata() {
+    fn unresponsive_user_steer_warns_at_45s_without_auto_killing_and_ignores_metadata() {
         let mut watch = Watch::default();
         watch.began(4);
         watch.heard(&Did::Step {
-            text: "Run single hung CI test".into(),
+            text: "Upload universal Mac archive".into(),
             detail: Some(StepDetail {
                 id: "cmd_1".into(),
                 status: StepStatus::Running,
@@ -989,26 +1181,25 @@ mod tests {
         watch.steered();
         assert_eq!(watch.steered.expect("steer preserved").0, steered_at);
 
-        assert_eq!(watch.evaluate(steered_at + Duration::from_secs(30), STALL_AFTER), WatchState::Active);
-        match watch.evaluate(steered_at + STEER_WARN_AFTER, STALL_AFTER) {
+        assert_eq!(watch.evaluate(steered_at + Duration::from_secs(30), true), WatchState::Active);
+        match watch.evaluate(steered_at + STEER_WARN_AFTER, true) {
             WatchState::Warn(w) => {
                 assert!(w.steered);
-                assert_eq!(w.step, "Run single hung CI test");
+                assert_eq!(w.retry_at_ms, 0);
+                assert_eq!(w.step, "Upload universal Mac archive");
             }
             other => panic!("expected steer warning at 45s, got {other:?}"),
         }
-        match watch.evaluate(steered_at + STEER_STALL_AFTER, STALL_AFTER) {
-            WatchState::Stuck { turn: 4, why } => {
-                assert!(why.contains("did not respond to your message"), "{why}");
-                assert!(why.contains("Run single hung CI test"), "{why}");
-            }
-            other => panic!("expected steer stall at 2m, got {other:?}"),
-        }
+        // Still warns without killing the active upload past 2 minutes.
+        assert!(matches!(
+            watch.evaluate(steered_at + Duration::from_secs(10 * 60), true),
+            WatchState::Warn(w) if w.steered
+        ));
 
         // Real progress clears the steer timer.
-        watch.heard(&Did::Saying("Stopping that test now".into()));
+        watch.heard(&Did::Saying("Still uploading".into()));
         assert!(watch.steered.is_none());
-        assert_eq!(watch.evaluate(watch.heard + Duration::from_secs(30), STALL_AFTER), WatchState::Active);
+        assert_eq!(watch.evaluate(watch.heard + Duration::from_secs(30), true), WatchState::Active);
     }
 
     #[test]

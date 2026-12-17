@@ -1619,9 +1619,11 @@ mod tests {
             settled: false,
             stall_warning: Some(icebow_proto::StallWarning {
                 since_ms: since(5.0),
-                retry_at_ms: (now + 5.0 * 60_000.0) as u64,
+                retry_at_ms: 0,
                 step: "Run single hung CI test".into(),
                 steered: false,
+                checked_in: false,
+                can_nudge: true,
             }),
             ..of(SessionState::Running, since(8.0), since(5.0))
         };

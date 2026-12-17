@@ -310,13 +310,14 @@ impl SessionSummary {
     }
 }
 
-/// Quiet-turn warning shown while a running turn has made no progress for a while, before Icebow
-/// automatically stops and retries it.
+/// Quiet-turn warning shown while a running turn has made no progress for a while, asking the
+/// person whether to keep waiting, check in with the agent, restart, or stop.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StallWarning {
     /// Epoch milliseconds when the quiet stretch began (last heard activity or user steer).
     pub since_ms: u64,
-    /// Epoch milliseconds when Icebow will automatically stop and retry the turn if still quiet.
+    /// Deprecated auto-retry deadline (always `0` now that Icebow asks instead of auto-restarting
+    /// live quiet turns). Kept for backward-compatible deserialization.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub retry_at_ms: u64,
     /// Label of the active step that went quiet, if any (e.g. `"Run single hung CI test"`).
@@ -325,6 +326,12 @@ pub struct StallWarning {
     /// True when the person sent a mid-turn message that the agent has not responded to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steered: bool,
+    /// True when Icebow already sent a quiet check-in to the agent and got no reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked_in: bool,
+    /// True when the active runner accepts mid-turn steers so the UI can offer "Ask agent".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_nudge: bool,
 }
 
 /// Icebow's retries of a turn that stopped by itself: its agent went, failed, or made no progress,

@@ -393,6 +393,12 @@ pub enum Call {
     /// Immediately stops a stuck/quiet running turn and triggers Icebow's recovery retry now.
     #[serde(rename = "sessions.recoverNow")]
     RecoverNow { session: SessionId },
+    /// Snoozes an active quiet-turn warning so a long-running command or wait continues undisturbed.
+    #[serde(rename = "sessions.keepWaiting")]
+    KeepWaiting { session: SessionId },
+    /// Sends a non-destructive mid-turn check-in to a quiet running agent without stopping it.
+    #[serde(rename = "sessions.nudgeQuiet")]
+    NudgeQuiet { session: SessionId },
     /// Compacts a resting session's context via native provider compaction or host-driven fresh handoff.
     #[serde(rename = "sessions.compact")]
     Compact {

@@ -379,8 +379,8 @@ pub(super) fn stopped_error_strip<A>(
         )
 }
 
-/// Inline attention card shown under the live feed when a running turn has gone unusually quiet
-/// (silent command/tool or unacknowledged user steer) before Icebow automatically stops and retries it.
+/// Inline attention card shown under the live feed when a running turn has gone unusually quiet,
+/// asking the person whether to keep waiting, check in with the agent, restart, or stop.
 pub(super) fn stall_warning_strip<A>(
     title: impl IntoReactive<SharedString>,
     badge: impl IntoReactive<SharedString>,
@@ -408,21 +408,12 @@ pub(super) fn stall_warning_strip<A>(
         .child(status_badge(badge_opt, tone));
 
     let copy_col = view()
+        .w_full()
         .gap_1()
-        .style_with(|s| if tokens::compact() { s.w_full() } else { s.flex_1().min_w(px(0.0)) })
         .child(header)
         .child(label(move || body.get(), Type::Step).text_pretty().text_color(|| theme().muted_foreground));
 
-    let main_row = view()
-        .style_with(|s| {
-            if tokens::compact() {
-                s.flex_col().items_start().gap_2p5()
-            } else {
-                s.flex_row().items_center().justify_between().gap_3()
-            }
-        })
-        .child(copy_col)
-        .child(action);
+    let main_row = view().w_full().flex_col().items_start().gap_2p5().child(copy_col).child(action);
 
     view()
         .test_id("stall-warning")
@@ -573,17 +564,30 @@ mod tests {
     #[component]
     fn StallWarningHarness() -> impl IntoElement {
         let body = || {
-            let retried = signal(false);
+            let kept_waiting = signal(false);
+            let asked_agent = signal(false);
+            let restarted = signal(false);
             let actions = view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(button(Variant::Default, ButtonSize::Sm, "Stop").test_id("stall-stop"))
                 .child(
-                    button(Variant::Primary, ButtonSize::Sm, "Retry now")
-                        .test_id("stall-retry-now")
-                        .on_press(move || retried.set(true)),
-                );
+                    button(Variant::Primary, ButtonSize::Sm, "Keep waiting")
+                        .test_id("stall-keep-waiting")
+                        .on_press(move || kept_waiting.set(true)),
+                )
+                .child(
+                    button(Variant::Default, ButtonSize::Sm, "Ask agent")
+                        .test_id("stall-ask-agent")
+                        .on_press(move || asked_agent.set(true)),
+                )
+                .child(
+                    button(Variant::Default, ButtonSize::Sm, "Restart")
+                        .test_id("stall-restart")
+                        .on_press(move || restarted.set(true)),
+                )
+                .child(button(Variant::Ghost, ButtonSize::Sm, "Stop").test_id("stall-stop"));
             view()
                 .w_full()
                 .max_w(px(520.0))
@@ -592,10 +596,12 @@ mod tests {
                 .child(stall_warning_strip(
                     "Turn has gone quiet",
                     "Quiet 5m",
-                    "No progress on \u{201c}Run single hung CI test\u{201d}. Icebow retries in 5m.",
+                    "No progress on \u{201c}Upload universal Mac archive on updated proxy\u{201d} yet. Keep waiting, or restart?",
                     actions,
                 ))
-                .child(when(move || retried.get(), || label("Retried", Type::Step).test_id("retried-flag")))
+                .child(when(move || kept_waiting.get(), || label("Kept waiting", Type::Step).test_id("kept-flag")))
+                .child(when(move || asked_agent.get(), || label("Asked agent", Type::Step).test_id("asked-flag")))
+                .child(when(move || restarted.get(), || label("Restarted", Type::Step).test_id("restarted-flag")))
         };
         if is_desktop() {
             nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
@@ -605,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn stall_warning_strip_renders_cleanly_across_desktop_and_mobile_and_triggers_retry() {
+    fn stall_warning_strip_renders_cleanly_across_desktop_and_mobile_and_triggers_actions() {
         for (os, width) in [(Os::MacOs, 900.0), (Os::Ios, 390.0), (Os::Android, 400.0)] {
             let mut config = EngineConfig::new(Root::of::<StallWarningHarness>());
             config.environment.os = os;
@@ -615,7 +621,7 @@ mod tests {
             app.wait_for("id:stall-warning").unwrap();
             assert!(app.screen().matches("Turn has gone quiet").unwrap());
             assert!(app.screen().matches("Quiet 5m").unwrap());
-            assert!(app.screen().matches("text:/Run single hung CI test/").unwrap());
+            assert!(app.screen().matches("text:/Upload universal Mac archive/").unwrap());
             let bounds = app.screen().layout("id:stall-warning").unwrap().unwrap().bounds;
             assert!(
                 bounds.size.width.0 <= width,
@@ -623,8 +629,12 @@ mod tests {
                 bounds.size.width.0
             );
 
-            app.press("id:stall-retry-now").unwrap();
-            app.wait_for("id:retried-flag").unwrap();
+            app.press("id:stall-keep-waiting").unwrap();
+            app.wait_for("id:kept-flag").unwrap();
+            app.press("id:stall-ask-agent").unwrap();
+            app.wait_for("id:asked-flag").unwrap();
+            app.press("id:stall-restart").unwrap();
+            app.wait_for("id:restarted-flag").unwrap();
         }
     }
 }

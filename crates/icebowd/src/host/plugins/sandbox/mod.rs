@@ -1128,6 +1128,7 @@ mod tests {
             network: NetworkPermission::Unrestricted,
             filesystem: "none".into(),
             secrets: Vec::new(),
+            auth: Vec::new(),
         };
         let roots = vec![icebow_home.join("worktrees")];
         let paths = SandboxPaths {
