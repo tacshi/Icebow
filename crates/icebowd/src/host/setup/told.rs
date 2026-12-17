@@ -94,14 +94,13 @@ const PIECES: [Piece; 10] = [
     theirs(
         "tools",
         "Icebow\u{2019}s tools",
-        "The `icebow` MCP server extends this session across devices, sessions, and Icebow\u{2019}s UI (check its tools \
-         as needed). For interactive inline cards and Right Stage UI, use `canvas_*` (and `preview_*` or \
-         `http://localhost:<port>` links for live dev previews). When waiting on an external build, GitHub Actions \
-         workflow/release, or background command to finish before continuing, call `watch_background` (or \
-         `watch_pull_request` for PR CI) so Icebow tracks live progress and wakes this session automatically instead \
-         of ending idle. Use `claim` / `release_claim` strictly around \
-         exclusive host resources (the screen, simulators, shared build folders, or shared pushes)\u{2014}claim right \
-         before use and release immediately after, never while building or preparing.",
+        "The `icebow` MCP server reaches other devices, sessions, and Icebow\u{2019}s UI; check its tools as needed. \
+         Use `canvas_*` for interactive inline cards and Right Stage UI, and `preview_*` or \
+         `http://localhost:<port>` links for live dev previews. To wait on a build, GitHub Actions run, or background \
+         command, call `watch_background` (PR CI: `watch_pull_request` with `auto_wake: true`) instead of ending \
+         idle; Icebow shows progress and wakes this session. Hold `claim` on exclusive host resources (screen, \
+         simulators, shared build folders, shared pushes) only during use, never while preparing, then \
+         `release_claim` immediately.",
         Goes::Tools,
     ),
     theirs(
