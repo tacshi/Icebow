@@ -29,12 +29,110 @@ struct Kept {
     screen: Vec<Option<TerminalLine>>,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum BlinkParseState {
+    #[default]
+    Ground,
+    Esc,
+    CsiStart,
+    CsiPrivate {
+        param: u16,
+        has_digit: bool,
+        saw_twelve: bool,
+    },
+    CsiDecscusr {
+        param: u16,
+        has_digit: bool,
+        saw_space: bool,
+    },
+}
+
+/// Streaming parser for explicit cursor-blink sequences (`CSI ? 12 h/l`, DECSCUSR `CSI Ps SP q`,
+/// and `ESC c` full reset) so `Ghostty` distinguishes an explicit program steady/blinking request
+/// (`Some(false)` / `Some(true)`) from the untouched terminal default (`None`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct CursorBlinkTracker {
+    state: BlinkParseState,
+    explicit: Option<bool>,
+}
+
+impl CursorBlinkTracker {
+    fn reset(&mut self, explicit: Option<bool>) {
+        self.state = BlinkParseState::Ground;
+        self.explicit = explicit;
+    }
+
+    fn effective(&self, ghostty_blinking: bool) -> Option<bool> {
+        self.explicit.or_else(|| ghostty_blinking.then_some(true))
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.state = match (self.state, byte) {
+                (_, 0x1b) => BlinkParseState::Esc,
+                (BlinkParseState::Esc, b'[') => BlinkParseState::CsiStart,
+                (BlinkParseState::Esc, b'c') => {
+                    self.explicit = None;
+                    BlinkParseState::Ground
+                }
+                (BlinkParseState::CsiStart, b'?') => {
+                    BlinkParseState::CsiPrivate { param: 0, has_digit: false, saw_twelve: false }
+                }
+                (BlinkParseState::CsiStart, b'0'..=b'9') => {
+                    BlinkParseState::CsiDecscusr { param: u16::from(byte - b'0'), has_digit: true, saw_space: false }
+                }
+                (BlinkParseState::CsiStart, b' ') => {
+                    BlinkParseState::CsiDecscusr { param: 0, has_digit: false, saw_space: true }
+                }
+                (BlinkParseState::CsiPrivate { param, saw_twelve, .. }, b'0'..=b'9') => BlinkParseState::CsiPrivate {
+                    param: param.saturating_mul(10).saturating_add(u16::from(byte - b'0')),
+                    has_digit: true,
+                    saw_twelve,
+                },
+                (BlinkParseState::CsiPrivate { param, has_digit, saw_twelve }, b';') => BlinkParseState::CsiPrivate {
+                    param: 0,
+                    has_digit: false,
+                    saw_twelve: saw_twelve || (has_digit && param == 12),
+                },
+                (BlinkParseState::CsiPrivate { param, has_digit, saw_twelve }, b'h' | b'l') => {
+                    if saw_twelve || (has_digit && param == 12) {
+                        self.explicit = Some(byte == b'h');
+                    }
+                    BlinkParseState::Ground
+                }
+                (BlinkParseState::CsiDecscusr { param, saw_space: false, .. }, b'0'..=b'9') => {
+                    BlinkParseState::CsiDecscusr {
+                        param: param.saturating_mul(10).saturating_add(u16::from(byte - b'0')),
+                        has_digit: true,
+                        saw_space: false,
+                    }
+                }
+                (BlinkParseState::CsiDecscusr { param, has_digit, saw_space: false }, b' ') => {
+                    BlinkParseState::CsiDecscusr { param, has_digit, saw_space: true }
+                }
+                (BlinkParseState::CsiDecscusr { param, has_digit, saw_space: true }, b'q') => {
+                    let style = if has_digit { param } else { 0 };
+                    self.explicit = match style {
+                        0 => None,
+                        1 | 3 | 5 => Some(true),
+                        2 | 4 | 6 => Some(false),
+                        _ => self.explicit,
+                    };
+                    BlinkParseState::Ground
+                }
+                _ => BlinkParseState::Ground,
+            };
+        }
+    }
+}
+
 struct Ghostty {
     term: Terminal,
     size: TerminalSize,
     max_scrollback: usize,
     events: Vec<TerminalEmulatorEvent>,
     kept: RefCell<Kept>,
+    blink: CursorBlinkTracker,
 }
 
 impl Ghostty {
@@ -42,7 +140,14 @@ impl Ghostty {
         let options = Options { cols: size.cols, rows: size.rows, max_scrollback: scrollback * BYTES_A_LINE };
         let mut term = Terminal::new(options).ok()?;
         term.set_scrollback_max_lines(Some(scrollback)).ok()?;
-        Some(Self { term, size, max_scrollback: scrollback, events: Vec::new(), kept: RefCell::default() })
+        Some(Self {
+            term,
+            size,
+            max_scrollback: scrollback,
+            events: Vec::new(),
+            kept: RefCell::default(),
+            blink: CursorBlinkTracker::default(),
+        })
     }
 
     fn scrolled_off(&self) -> usize {
@@ -175,6 +280,7 @@ impl TerminalEmulator for Ghostty {
         let before = self.scrolled_off();
         let cleared_history = contains_scrollback_clear(bytes);
         self.term.vt_write(bytes);
+        self.blink.feed(bytes);
         self.forget_screen(before, cleared_history);
         for event in self.term.events() {
             match event {
@@ -232,6 +338,7 @@ impl TerminalEmulator for Ghostty {
         let mut cursor = TerminalCursor::default();
         cursor.col = self.term.cursor_x().unwrap_or(0);
         cursor.row = self.term.cursor_y().unwrap_or(0);
+        cursor.blinking = self.blink.effective(self.term.mode(Mode::CURSOR_BLINKING).unwrap_or(false));
         cursor
     }
 
@@ -277,8 +384,10 @@ impl TerminalEmulator for Ghostty {
         // against the exact server grid until an explicit resize arrives.
         let cols = restored.cols().ok().unwrap_or(self.size.cols);
         let rows = restored.rows().ok().unwrap_or(self.size.rows);
+        let snap_blinking = restored.mode(Mode::CURSOR_BLINKING).unwrap_or(false);
         self.size = TerminalSize::new(cols, rows);
         self.term = restored;
+        self.blink.reset(snap_blinking.then_some(true));
         self.events.clear();
         *self.kept.borrow_mut() = Kept::default();
         Ok(Some(consumed))
@@ -461,5 +570,55 @@ mod tests {
         assert_eq!(consumed, snap.len());
         assert!(client.cursor().is_none(), "restored snapshot must keep DECTCEM hidden");
         assert!(client.line(1).text().ends_with("high"));
+    }
+
+    #[test]
+    fn cursor_blink_tracks_dec_mode_12_decscusr_split_chunks_and_snapshots() {
+        let mut emu = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        assert_eq!(emu.cursor().unwrap().blinking, None);
+
+        // DEC mode 12 on/off (including multi-parameter forms).
+        emu.feed(b"\x1b[?25;12h");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(true));
+        emu.feed(b"\x1b[?12l");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(false));
+
+        // DECSCUSR split across chunks: blinking bar (5), steady block (2), reset (0).
+        emu.feed(b"\x1b[5");
+        emu.feed(b" q");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(true));
+        emu.feed(b"\x1b[2 ");
+        emu.feed(b"q");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(false));
+        emu.feed(b"\x1b[0 q");
+        assert_eq!(emu.cursor().unwrap().blinking, None);
+
+        // Full reset (RIS) restores untouched default.
+        emu.feed(b"\x1b[1 q");
+        assert_eq!(emu.cursor().unwrap().blinking, Some(true));
+        emu.feed(b"\x1bc");
+        assert_eq!(emu.cursor().unwrap().blinking, None);
+
+        // Rex snapshot with default non-blinking server state restores `None` (follows app default),
+        // while a snapshot with explicit blinking restores `Some(true)`.
+        let mut plain_server = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        plain_server.feed(b"$ ");
+        let plain_snap = ghostty_vt::snapshot::encode(&plain_server.term).unwrap();
+        let mut client = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        client.restore_snapshot(plain_snap.as_ref()).unwrap().unwrap();
+        assert_eq!(client.cursor().unwrap().blinking, None);
+
+        // Live DECSCUSR after snapshot overrides and resets cleanly.
+        client.feed(b"\x1b[2 q");
+        assert_eq!(client.cursor().unwrap().blinking, Some(false));
+        client.feed(b"\x1b[0 q");
+        assert_eq!(client.cursor().unwrap().blinking, None);
+
+        let mut blinking_server = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        blinking_server.feed(b"\x1b[5 q$ ");
+        let blinking_snap = ghostty_vt::snapshot::encode(&blinking_server.term).unwrap();
+        let mut client2 = Ghostty::new(TerminalSize::new(20, 4), 100).unwrap();
+        client2.restore_snapshot(blinking_snap.as_ref()).unwrap().unwrap();
+        assert_eq!(client2.cursor().unwrap().blinking, Some(true));
     }
 }

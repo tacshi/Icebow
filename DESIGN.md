@@ -168,6 +168,17 @@ On desktop, dragging an inactive, unpinned terminal tab from the Stage header ta
 | Drag ghost pill tracking pointer (`terminal-drag-ghost`) | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`) clamped inside stage bounds | Same 1:1 pointer tracking |
 | Directional split preview overlay (`terminal-drop-preview`) | Immediate target half rect & label update on zone boundary crossing using `theme().ring` border/wash | Same immediate zone switch |
 
+# Terminal Cursor Blink
+
+Both built-in Terminal and Rex panes share `nsh_base::Terminal`'s native cursor blink controller (`TerminalCursorBlink`), driven by a single per-terminal `AnimatedValue` (`bind_opacity`) and `Animation::keyframes` step loop (`530ms` half-period, `500ms` solid hold after typing or cursor movement). Blinking runs only while the terminal is focused, visible, active (`Lifecycle::Active`), not composing IME text, and allowed by both the user's `Blink terminal cursor` preference (`Settings → Appearance`, on by default) and terminal escape sequences (`CSI ? 12 h/l`, DECSCUSR `CSI 0..=6 SP q`, `ESC c`). Unfocused panes, hidden hardware cursors (`DECTCEM` off), and disabled settings stop the animation and leave visible cursors steady at full opacity.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Active terminal cursor blink (`terminal-cursor`) | Native `AnimatedValue` (`bind_opacity`) driven by `Animation::sequence([delay(500ms / 530ms), keyframes(1060ms, Steps(1, JumpEnd), infinite)])`; snaps solid (`1.0`) on input or cursor move and stops at `1.0` on blur/background/steady mode | Steady at `opacity(1.0)`, no animation |
+| `Blink terminal cursor` toggle in Settings → Appearance | Shared `ui::toggle` switch motion (`INSTANT`, ease-out) | Instant toggle state |
+
 
 
 

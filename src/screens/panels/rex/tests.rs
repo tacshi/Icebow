@@ -5043,3 +5043,146 @@ fn resolve_rex_host_presentation_uses_this_mac_on_desktop_and_real_name_on_mobil
     assert!(prompt.contains("on This Mac."), "{prompt}");
     assert!(prompt.contains("host=\"rockymac-rex\""), "{prompt}");
 }
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+#[test]
+fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_modes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nsh_base::{TerminalApi, TerminalEvent};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    fn encode_snap(bytes: &[u8]) -> Vec<u8> {
+        let mut server = ghostty_vt::terminal::Terminal::new(ghostty_vt::terminal::Options {
+            cols: 40,
+            rows: 10,
+            max_scrollback: 100,
+        })
+        .unwrap();
+        server.vt_write(bytes);
+        ghostty_vt::snapshot::encode(&server).unwrap().as_ref().to_vec()
+    }
+
+    #[component]
+    fn RexCursorBlinkBench() -> impl IntoElement {
+        crate::screens::terminal::emulators();
+        let root = std::env::temp_dir().join(format!(
+            "icebow-rex-blink-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let prefs = crate::prefs::Prefs::start(root.clone());
+        let term = component_ref::<nsh_base::Terminal>();
+        let status = signal(String::from("init"));
+        let refresh = move || {
+            let blinking = term.api::<TerminalApi>().is_some_and(|api| api.cursor_blinking());
+            status.set(format!("REX_BLINK:{blinking}"));
+        };
+        let cleanup_root = root;
+        cleanup(move || {
+            prefs.set_terminal_cursor_blink(true);
+            let _ = std::fs::remove_dir_all(&cleanup_root);
+        });
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .w(px(640.0))
+                .h(px(280.0))
+                .child(text(move || status.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-restore-shell").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    let snap = encode_snap(b"zsh% ");
+                                    let _ = api.restore_snapshot(&snap);
+                                    api.focus();
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-restore-hidden").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    let snap = encode_snap(b"\x1b[?25l> \x1b[7m \x1b[0m");
+                                    let _ = api.restore_snapshot(&snap);
+                                    api.focus();
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-live-steady").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.write_bytes(b"\x1b[2 q");
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-live-reset").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.write_bytes(b"\x1b[0 q");
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-pref-off").on_press(move || {
+                            prefs.set_terminal_cursor_blink(false);
+                            refresh();
+                        }))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("rex-poll").on_press(refresh)),
+                )
+                .child(
+                    nsh_base::terminal()
+                        .component_ref(&term)
+                        .answers(false)
+                        .auto_resize(false)
+                        .scrollback(5000)
+                        .font_size(px(13.0))
+                        .line_height(px(17.0))
+                        .cursor_class("bg-foreground/60")
+                        .cursor_blink(crate::prefs::terminal_cursor_blink)
+                        .test_id("rex-blink-term")
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .on_resize(|_: &TerminalEvent| {}),
+                )
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RexCursorBlinkBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(700.0), Points(320.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-blink-term")?;
+
+    // Restoring a default non-blinking Rex server GHOSTSNP snapshot still blinks when focused.
+    app.press("id:rex-restore-shell")?;
+    app.wait_for("text:/zsh%/")?;
+    app.press("id:rex-poll")?;
+    app.wait_for("REX_BLINK:true")?;
+    assert_eq!(app.screen().count("id:terminal-cursor")?, 1);
+
+    // Live DECSCUSR steady / reset sequences after snapshot take effect immediately.
+    app.press("id:rex-live-steady")?;
+    app.press("id:rex-poll")?;
+    app.wait_for("REX_BLINK:false")?;
+    app.press("id:rex-live-reset")?;
+    app.press("id:rex-poll")?;
+    app.wait_for("REX_BLINK:true")?;
+
+    // Disabling the preference turns off blinking in Rex immediately.
+    app.press("id:rex-pref-off")?;
+    app.press("id:rex-poll")?;
+    app.wait_for("REX_BLINK:false")?;
+
+    // Hidden-cursor TUI snapshot (DECTCEM off) never renders or blinks the hardware cursor.
+    app.press("id:rex-restore-hidden")?;
+    app.press("id:rex-poll")?;
+    app.wait_for("REX_BLINK:false")?;
+    assert_eq!(app.screen().count("id:terminal-cursor")?, 0);
+
+    Ok(())
+}

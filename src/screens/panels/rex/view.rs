@@ -1074,6 +1074,7 @@ fn phone_rex_pane(
         .font_size(px(13.0))
         .line_height(px(17.0))
         .cursor_class("bg-foreground/60")
+        .cursor_blink(crate::prefs::terminal_cursor_blink)
         .accessibility_label("Rex terminal")
         .test_id(&term_test_id)
         .flex_1()

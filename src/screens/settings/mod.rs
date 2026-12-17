@@ -90,7 +90,7 @@ fn parts(desk: Desk) -> Vec<Part> {
         "Appearance",
         Icon::Contrast,
         None,
-        "theme light dark system app icon look colours notifications alerts push quota strip usage",
+        "theme light dark system app icon look colours notifications alerts push quota strip usage terminal cursor blink",
     ));
     if is_desktop() {
         parts.push(part(
