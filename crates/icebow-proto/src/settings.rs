@@ -381,15 +381,8 @@ impl AgentQuota {
     /// when the pool has one, since nothing runs then, else its 5-hour window, else its weekly
     /// one, else its tightest.
     pub fn glance_window(&self, model: Option<&str>) -> Option<&QuotaWindow> {
-        let named = model.and_then(|model| {
-            self.windows
-                .iter()
-                .filter_map(|window| window.draws_on(model).map(|len| (len, window)))
-                .max_by_key(|(len, _)| *len)
-                .map(|(_, window)| window)
-        });
-        let pool = &named.or_else(|| self.windows.first())?.pool;
-        let pooled = || self.windows.iter().filter(move |window| &window.pool == pool);
+        let pool = model.and_then(|model| self.pool_of(model)).or_else(|| Some(&self.windows.first()?.pool))?;
+        let pooled = || self.windows.iter().filter(move |window| window.pool == pool);
         let lowest_of =
             |mins: u64| pooled().filter(|window| window.window_mins == mins).min_by_key(|w| w.remaining_pct);
         pooled()
@@ -397,6 +390,21 @@ impl AgentQuota {
             .or_else(|| lowest_of(FIVE_HOUR_MINS))
             .or_else(|| lowest_of(WEEKLY_MINS))
             .or_else(|| pooled().min_by_key(|window| window.remaining_pct))
+    }
+
+    /// The pool whose windows name `model`, or `None` when no window does.
+    pub fn pool_of(&self, model: &str) -> Option<&str> {
+        self.windows
+            .iter()
+            .filter_map(|window| window.draws_on(model).map(|len| (len, window)))
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, window)| window.pool.as_str())
+    }
+
+    /// Whether the agent's models draw on more than one pool (Antigravity's Gemini and Claude/GPT),
+    /// so that one being spent or working says nothing of another.
+    pub fn has_pools(&self) -> bool {
+        self.windows.iter().any(|window| window.pool != self.windows[0].pool)
     }
 
     /// Whether the agent's included quota is currently exhausted.

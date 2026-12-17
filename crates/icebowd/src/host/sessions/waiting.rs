@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use icebow_proto::{Item, Paused, SessionId, SessionState};
+use icebow_proto::{AgentQuota, Item, Paused, SessionId, SessionState};
 
 use super::Sessions;
 use crate::{
@@ -68,6 +68,44 @@ fn should_auto_failover(out: Out, now: u64) -> bool {
     }
 }
 
+/// Checks whether a live `quota` snapshot has headroom for a paused session running `model`.
+/// Returns `(can_resume, resets_at_ms)` for that model's quota pool (or overall quota when no
+/// pools are reported).
+fn quota_allows_model(quota: &AgentQuota, model: Option<&str>) -> (bool, u64) {
+    if let Some(window) = quota.glance_window(model) {
+        if window.remaining_pct == 0 || quota.spent {
+            return (false, window.resets_at_ms);
+        }
+        return (true, 0);
+    }
+    if quota.is_spent() {
+        return (false, quota.binding_window().map_or(0, |w| w.resets_at_ms));
+    }
+    (true, 0)
+}
+
+/// How long `wait_for` should sleep before checking `waiting` sessions again.
+/// When every waiting session has a known future reset time, sleep until the earliest reset plus
+/// `AFTER_RESET`; if any waiting session has an unknown or already-elapsed reset time, cap at
+/// `TRY_EVERY` so it is not starved behind a longer-resetting pool.
+fn next_wait(waiting: &[(SessionId, Paused)], now: u64) -> Duration {
+    let mut earliest_future: Option<u64> = None;
+    let mut has_unknown_or_due = false;
+    for (_, paused) in waiting {
+        match paused.until_ms.checked_sub(now) {
+            Some(left) if left > 0 => {
+                earliest_future = Some(earliest_future.map_or(left, |cur| cur.min(left)));
+            }
+            _ => has_unknown_or_due = true,
+        }
+    }
+    match (earliest_future, has_unknown_or_due) {
+        (Some(left), false) => Duration::from_millis(left) + AFTER_RESET,
+        (Some(left), true) => (Duration::from_millis(left) + AFTER_RESET).min(TRY_EVERY),
+        (None, _) => TRY_EVERY,
+    }
+}
+
 impl Sessions {
     fn waiting(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
         self.waiting.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -75,6 +113,15 @@ impl Sessions {
 
     pub(super) fn clear_failover_tried(&self, session: &SessionId) {
         self.failover_tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(session);
+    }
+
+    fn doubting(&self) -> MutexGuard<'_, std::collections::HashSet<SessionId>> {
+        self.quota_doubted.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The session's agent did finish a turn, so what its quota says can be trusted again.
+    pub(super) fn trust_quota(&self, session: &SessionId) {
+        self.doubting().remove(session);
     }
 
     pub(super) fn record_failover_tried(
@@ -111,10 +158,15 @@ impl Sessions {
         tokio::spawn(async move {
             let until_ms = match out {
                 Out::Spent { until_ms } => {
-                    host.setup.mark_agent_spent(&choice, until_ms);
+                    let model = host.session_model_name(&session, &name);
+                    host.setup.mark_agent_spent(&choice, model.as_deref(), until_ms);
                     until_ms
                 }
-                Out::Refused => 0,
+                Out::Refused => {
+                    // An account can have quota left and still be turned down.
+                    host.doubting().insert(session.clone());
+                    0
+                }
             };
             let now = now_ms();
             if host.setup.auto_failover() && should_auto_failover(out, now) {
@@ -183,7 +235,9 @@ impl Sessions {
     }
 
     /// Tries the agent called `name` now and then, while sessions wait for it, and goes on with them
-    /// once it works.
+    /// once it works. An agent that tells its quota is asked that first, which costs no tokens: it is
+    /// tried with a prompt only once it has quota left for a session that its quota alone does not
+    /// answer for.
     fn wait_for(self: &Arc<Self>, name: String) {
         if !self.waiting().insert(name.clone()) {
             return;
@@ -197,16 +251,29 @@ impl Sessions {
                     sessions.waiting().remove(&name);
                     return;
                 };
-                let until = waiting.iter().map(|(_, paused)| paused.until_ms).max().unwrap_or_default();
-                let wait = match until.checked_sub(now_ms()) {
-                    Some(left) if left > 0 => Duration::from_millis(left) + AFTER_RESET,
-                    _ => TRY_EVERY,
-                };
+                let wait = next_wait(&waiting, now_ms());
                 let (setup, choice) = (sessions.setup.clone(), first.agent.clone());
                 drop(sessions);
                 tokio::select! {
                     () = tokio::time::sleep(wait) => {}
                     () = setup.signed_in_again() => {}
+                }
+                let mut unsure = None;
+                match setup.check_agent_quota(&choice).await {
+                    Some(agent::QuotaOutcome::Available(quota)) => {
+                        let Some(sessions) = host.upgrade() else { return };
+                        let doubted = sessions.resume_from_quota(&name, &quota);
+                        if doubted.is_empty() {
+                            continue;
+                        }
+                        unsure = Some(doubted);
+                    }
+                    Some(agent::QuotaOutcome::SignedOut | agent::QuotaOutcome::Unavailable) => {
+                        // Agent supports live quota polling; never burn real LLM tokens via
+                        // `agent::works()` while signed out or transiently unreachable.
+                        continue;
+                    }
+                    None | Some(agent::QuotaOutcome::Unsupported) => {}
                 }
                 let Some((_, command)) = setup.taking_by(&choice) else { continue };
                 let env = setup.effective_agent_env_by(&choice);
@@ -217,7 +284,14 @@ impl Sessions {
                 match agent::works(&command, &folder, &env).await {
                     Ok(None) => {
                         if let Some(sessions) = host.upgrade() {
-                            sessions.go_on_with(&name);
+                            match unsure {
+                                Some(mut doubted) => {
+                                    let still = sessions.paused(Some(&name));
+                                    doubted.retain(|session| still.iter().any(|(paused, _)| paused == session));
+                                    sessions.go_on_all(&name, doubted);
+                                }
+                                None => sessions.go_on_with(&name),
+                            }
                         }
                     }
                     Ok(Some(_)) => {}
@@ -227,12 +301,84 @@ impl Sessions {
         });
     }
 
+    fn session_model_name(&self, session: &SessionId, agent_name: &str) -> Option<String> {
+        let options = self.setup.options_of(agent_name);
+        let model_opt = options.iter().find(|opt| opt.category == "model" || opt.id == "model");
+        let chosen = self.chosen(session, agent_name).ok().unwrap_or_default();
+        let value = model_opt
+            .and_then(|opt| chosen.iter().find(|(id, _)| id == &opt.id).map(|(_, val)| val.as_str()))
+            .or_else(|| chosen.iter().find(|(id, _)| id == "model").map(|(_, val)| val.as_str()))
+            .or_else(|| model_opt.map(|opt| opt.current.as_str()).filter(|v| !v.is_empty()))?;
+        if let Some(opt) = model_opt
+            && let Some(choice) = opt.choices.iter().find(|c| c.value == value)
+            && !choice.name.is_empty()
+        {
+            return Some(choice.name.clone());
+        }
+        Some(value.to_owned())
+    }
+
+    /// Resumes only paused sessions whose model's quota pool actually has headroom, and updates
+    /// `until_ms` for still-exhausted sessions so `wait_for` sleeps until their pool resets. A
+    /// session goes on so once: if it stops again before a turn of it ends well, or its account was
+    /// turned down, quota left is no sign that it can work. Gives back such sessions, for the agent
+    /// itself to be tried.
+    fn resume_from_quota(self: &Arc<Self>, name: &str, quota: &AgentQuota) -> Vec<SessionId> {
+        let mut doubted = Vec::new();
+        for (session, mut paused) in self.paused(Some(name)) {
+            let model = self.session_model_name(&session, name);
+            let (can_resume, resets_at_ms) = quota_allows_model(quota, model.as_deref());
+            if can_resume {
+                if !self.doubting().insert(session.clone()) {
+                    doubted.push(session);
+                    continue;
+                }
+                if let Err(why) = self.go_on(&session, name) {
+                    crate::host_log!("{} did not go on once {name} quota recovered: {why:#}", session.0);
+                }
+            } else if resets_at_ms > 0 && resets_at_ms != paused.until_ms {
+                paused.until_ms = resets_at_ms;
+                let _ = self.keep_paused(&session, Some(&paused));
+            }
+        }
+        doubted
+    }
+
     /// The agent called `name` worked: each session that waited for it goes on where it stopped.
     pub(super) fn go_on_with(self: &Arc<Self>, name: &str) {
         if !self.waiting().contains(name) {
             return;
         }
-        for (session, _) in self.paused(Some(name)) {
+        self.go_on_all(name, self.paused(Some(name)).into_iter().map(|(session, _)| session).collect());
+    }
+
+    fn go_on_all(self: &Arc<Self>, name: &str, sessions: Vec<SessionId>) {
+        for session in sessions {
+            if let Err(why) = self.go_on(&session, name) {
+                crate::host_log!("{} did not go on once {name} could work: {why:#}", session.0);
+            }
+        }
+    }
+
+    /// Called when `finished_session` completed a turn on `name`: wakes paused sessions on the
+    /// same agent, except when the agent exposes multiple independent model pools (e.g. Antigravity
+    /// Gemini vs Claude/GPT) and a paused session belongs to a different pool that is still spent.
+    pub(super) fn go_on_with_after(self: &Arc<Self>, name: &str, finished_session: &SessionId) {
+        if !self.waiting().contains(name) {
+            return;
+        }
+        let finished_model = self.session_model_name(finished_session, name);
+        for (session, paused) in self.paused(Some(name)) {
+            if let Some(quota) = self.setup.cached_agent_quota(&paused.agent)
+                && quota.has_pools()
+            {
+                let paused_model = self.session_model_name(&session, name);
+                let finished_pool = quota.glance_window(finished_model.as_deref()).map(|w| w.pool.as_str());
+                let paused_pool = quota.glance_window(paused_model.as_deref()).map(|w| w.pool.as_str());
+                if finished_pool != paused_pool && !quota_allows_model(&quota, paused_model.as_deref()).0 {
+                    continue;
+                }
+            }
             if let Err(why) = self.go_on(&session, name) {
                 crate::host_log!("{} did not go on once {name} could work: {why:#}", session.0);
             }
@@ -292,5 +438,89 @@ mod tests {
         assert!(should_auto_failover(Out::Spent { until_ms: now + SHORT_RESET_MS + 1 }, now));
         assert!(should_auto_failover(Out::Spent { until_ms: 0 }, now));
         assert!(should_auto_failover(Out::Refused, now));
+    }
+
+    #[test]
+    fn quota_allows_model_separates_antigravity_model_pools() {
+        let quota = AgentQuota {
+            checked_ms: 1_000,
+            spent: false,
+            windows: vec![
+                icebow_proto::QuotaWindow {
+                    id: "gemini-5h".into(),
+                    label: "Gemini 5h".into(),
+                    remaining_pct: 80,
+                    window_mins: 300,
+                    resets_at_ms: 2_000_000,
+                    pool: "gemini".into(),
+                    models: vec!["Gemini 3.1 Pro".into(), "Gemini 3 Flash".into()],
+                },
+                icebow_proto::QuotaWindow {
+                    id: "claude-5h".into(),
+                    label: "Claude/GPT 5h".into(),
+                    remaining_pct: 0,
+                    window_mins: 300,
+                    resets_at_ms: 5_000_000,
+                    pool: "claude_gpt".into(),
+                    models: vec!["Claude Opus 4.6".into(), "Claude Sonnet 4.6".into()],
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(quota.has_pools());
+        assert_eq!(quota_allows_model(&quota, Some("Gemini 3.1 Pro (High)")), (true, 0));
+        assert_eq!(quota_allows_model(&quota, Some("Claude Opus 4.6 (Thinking)")), (false, 5_000_000));
+    }
+
+    #[test]
+    fn next_wait_uses_earliest_future_reset_and_caps_when_unknown() {
+        let now = 1_000_000;
+        let paused = |id: &str, until_ms: u64| {
+            (
+                SessionId(id.into()),
+                Paused { agent: "agy".into(), name: "Antigravity".into(), why: String::new(), since_ms: now, until_ms },
+            )
+        };
+        // Two known resets -> wait for the earlier one, not the later one.
+        let both_known = vec![paused("a", now + 20 * 60_000), paused("b", now + 4 * 3_600_000)];
+        assert_eq!(next_wait(&both_known, now), Duration::from_secs(20 * 60) + AFTER_RESET);
+
+        // One unknown reset + one long reset -> cap at TRY_EVERY so the unknown one isn't starved.
+        let mixed = vec![paused("a", 0), paused("b", now + 4 * 3_600_000)];
+        assert_eq!(next_wait(&mixed, now), TRY_EVERY);
+
+        // Only unknown reset -> TRY_EVERY.
+        let unknown = vec![paused("a", 0)];
+        assert_eq!(next_wait(&unknown, now), TRY_EVERY);
+    }
+
+    #[tokio::test]
+    async fn a_session_goes_on_by_quota_alone_once_until_a_turn_ends_well() {
+        let home = std::env::temp_dir().join(format!("icebow-quota-doubted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let terminals = Arc::new(crate::machine::terminals::Terminals::default());
+        let host = crate::host::Host::open(&home, Duration::ZERO, None, vec![], vec![], None, terminals).unwrap();
+        let sessions = &host.sessions;
+        let session = sessions.begin("Quota", "", &[], "agy", 0, &icebow_proto::Saying::default()).unwrap();
+        let name = "Antigravity";
+        let pause = || {
+            let paused =
+                Paused { agent: "agy".into(), name: name.into(), why: String::new(), since_ms: 1, until_ms: 0 };
+            sessions.keep_paused(&session, Some(&paused)).unwrap();
+        };
+        let left = AgentQuota::default();
+
+        pause();
+        assert!(sessions.resume_from_quota(name, &left).is_empty(), "quota left is trusted at first");
+        pause();
+        assert_eq!(sessions.resume_from_quota(name, &left), [session.clone()], "it stopped again, so it is doubted");
+        assert_eq!(sessions.paused(Some(name)).len(), 1, "a doubted session keeps waiting");
+        let spent = AgentQuota { spent: true, ..Default::default() };
+        assert!(sessions.resume_from_quota(name, &spent).is_empty(), "nothing is tried while the quota is spent");
+        sessions.trust_quota(&session);
+        assert!(sessions.resume_from_quota(name, &left).is_empty());
+        drop(host);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

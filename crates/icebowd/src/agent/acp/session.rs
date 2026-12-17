@@ -163,20 +163,6 @@ impl EarlyUpdates {
     }
 }
 
-pub(super) fn is_mode_option(options: &[AgentOption], id: &str) -> bool {
-    options.iter().find(|option| option.id == id).map_or_else(
-        || id.eq_ignore_ascii_case("mode"),
-        |option| option.id == "mode" || option.category.eq_ignore_ascii_case("mode"),
-    )
-}
-
-pub(super) fn is_model_option(options: &[AgentOption], id: &str) -> bool {
-    options.iter().find(|option| option.id == id).map_or_else(
-        || id.eq_ignore_ascii_case("model"),
-        |option| option.id == "model" || option.category.eq_ignore_ascii_case("model"),
-    )
-}
-
 /// Applies a `current_mode_update` mode id to the mode option in `options`, returning its option id
 /// and whether its active value actually changed.
 pub(super) fn apply_mode_update(options: &mut [AgentOption], mode_id: &str) -> Option<(String, bool)> {

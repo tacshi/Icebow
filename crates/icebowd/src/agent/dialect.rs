@@ -63,6 +63,18 @@ fn is_codex_command(command: &[String]) -> bool {
     bin.contains("codex") || joined.contains("codex-acp")
 }
 
+const AGY_COMPACT_AT: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+/// Where an Antigravity session compacts its context unless the person says otherwise. Its own
+/// threshold lets a session grow to several hundred thousand tokens, sent again with every call.
+const AGY_COMPACT_AT_DEFAULT: &str = "200000";
+
+fn is_antigravity_command(command: &[String]) -> bool {
+    command
+        .first()
+        .and_then(|program| Path::new(program).file_stem())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("agy"))
+}
+
 fn ensure_codex_update_plan(config: &mut Value) {
     if let Some(obj) = config.as_object_mut() {
         let tools = obj.entry("tools").or_insert_with(|| json!({}));
@@ -185,8 +197,9 @@ impl Dialect {
         merged.into_iter().collect()
     }
 
-    /// Injects opt-in provider-specific automatic compaction thresholds into `env` without
-    /// overriding explicit user env keys or clobbering existing `CODEX_CONFIG` entries.
+    /// Injects provider-specific automatic compaction thresholds into `env`: those a profile asks
+    /// for, and for Antigravity an early one when nothing else says where it compacts. Never
+    /// overrides explicit user env keys or clobbers existing `CODEX_CONFIG` entries.
     pub(crate) fn apply_compaction_env(
         command: &[String],
         pct: Option<u8>,
@@ -195,6 +208,17 @@ impl Dialect {
     ) {
         let pct = pct.map(|p| p.clamp(10, 99));
         let window = window.filter(|w| *w > 0);
+        if is_antigravity_command(command) {
+            let limit = match (window, pct) {
+                (Some(w), p) => (u128::from(w) * u128::from(p.unwrap_or(100)) / 100).to_string(),
+                (None, Some(p)) => format!("{p}%"),
+                // One set for the whole computer reaches the agent by itself.
+                (None, None) if std::env::var_os(AGY_COMPACT_AT).is_some() => return,
+                (None, None) => AGY_COMPACT_AT_DEFAULT.to_owned(),
+            };
+            env.entry(AGY_COMPACT_AT.to_owned()).or_insert(limit);
+            return;
+        }
         if pct.is_none() && window.is_none() {
             return;
         }
@@ -330,10 +354,24 @@ mod tests {
         assert_eq!(parsed["model_context_window"], 400_000);
         assert_eq!(parsed["model_auto_compact_token_limit"], 300_000);
 
+        // Antigravity takes one threshold: a token count, or a share of the model's window.
+        let agy = |pct, window| {
+            let mut env = BTreeMap::new();
+            Dialect::apply_compaction_env(&["C:/agents/agy/agy.exe".into(), "acp".into()], pct, window, &mut env);
+            env.remove(AGY_COMPACT_AT)
+        };
+        assert_eq!(agy(None, None).as_deref(), Some("200000"), "it compacts early unless told otherwise");
+        let mut own = BTreeMap::from([(AGY_COMPACT_AT.to_owned(), "600K".to_owned())]);
+        Dialect::apply_compaction_env(&["agy".into(), "acp".into()], None, None, &mut own);
+        assert_eq!(own[AGY_COMPACT_AT], "600K", "the person's own threshold stands");
+        assert_eq!(agy(Some(70), Some(1_000_000)).as_deref(), Some("700000"));
+        assert_eq!(agy(None, Some(200_000)).as_deref(), Some("200000"));
+        assert_eq!(agy(Some(20), None).as_deref(), Some("20%"));
+
         // Unrelated agents stay clean.
-        let mut agy_env = BTreeMap::new();
-        Dialect::apply_compaction_env(&["agy".into(), "acp".into()], Some(70), Some(1_000_000), &mut agy_env);
-        assert!(agy_env.is_empty());
+        let mut other_env = BTreeMap::new();
+        Dialect::apply_compaction_env(&["opencode".into(), "acp".into()], Some(70), Some(1_000_000), &mut other_env);
+        assert!(other_env.is_empty());
     }
 
     #[test]

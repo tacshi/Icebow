@@ -42,6 +42,11 @@ pub struct AgentError {
 }
 
 impl AgentError {
+    /// Whether this error represents exhausted usage/model quota rather than a transient burst limit.
+    pub fn is_quota_exhausted(&self) -> bool {
+        self.kind == AgentErrorKind::RateLimit && !self.retryable
+    }
+
     /// Formats a concise single-line summary naming `agent` (e.g. `"Antigravity"`) when known.
     pub fn summary_for(&self, agent: Option<&str>) -> String {
         let Some(agent) = agent.map(str::trim).filter(|name| !name.is_empty()) else {
@@ -56,6 +61,9 @@ impl AgentError {
                 format!("{agent} isn\u{2019}t available in your current network region. {}", self.guidance)
             }
             AgentErrorKind::Auth => format!("{agent} couldn\u{2019}t authenticate. {}", self.guidance),
+            AgentErrorKind::RateLimit if self.is_quota_exhausted() => {
+                format!("{agent} reached its usage quota. {}", self.guidance)
+            }
             AgentErrorKind::RateLimit => match self.badge.as_deref() {
                 Some(badge) => format!("{agent} is temporarily busy ({badge}). {}", self.guidance),
                 None => format!("{agent} is temporarily busy. {}", self.guidance),
@@ -121,6 +129,7 @@ pub fn parse_stopped_error(why: &str) -> Option<AgentError> {
     let visible_lower = visible.to_ascii_lowercase();
     let (kind, default_title, default_badge) = classify_friendly_stopped(&visible_lower);
     let (title, badge, guidance) = split_friendly_head(visible, default_title, default_badge);
+    let quota_exhausted = is_quota_exhausted_error(&visible_lower);
     Some(AgentError {
         kind,
         title,
@@ -129,7 +138,7 @@ pub fn parse_stopped_error(why: &str) -> Option<AgentError> {
         host: extract_url_host(trimmed),
         summary: visible.to_owned(),
         detail: detail.map(str::to_owned),
-        retryable: kind == AgentErrorKind::Network || kind == AgentErrorKind::RateLimit,
+        retryable: !quota_exhausted && (kind == AgentErrorKind::Network || kind == AgentErrorKind::RateLimit),
     })
 }
 
@@ -163,6 +172,7 @@ fn split_friendly_head(
                 || first_lower.starts_with("couldn't reach ")
                 || first_lower.contains("isn\u{2019}t available in your current network region")
                 || first_lower.contains("couldn\u{2019}t authenticate")
+                || first_lower.contains("reached its usage quota")
                 || first_lower.contains("is temporarily busy")
                 || first_lower.contains("context limit")
             {
@@ -258,7 +268,24 @@ fn classify_raw_error(raw: &str) -> AgentError {
         };
     }
 
-    // 5. Rate limit / capacity
+    // 5. Quota exhaustion (non-retryable) vs transient rate limit / capacity
+    if is_quota_exhausted_error(&lower) {
+        let title = "Agent usage quota reached".to_owned();
+        let badge = Some("Quota reached".to_owned());
+        let guidance = "Wait for quota to reset or switch to another model or agent.".to_owned();
+        let summary = format!("{title}. {guidance}");
+        return AgentError {
+            kind: AgentErrorKind::RateLimit,
+            title,
+            badge,
+            guidance,
+            host,
+            summary,
+            detail: Some(raw.to_owned()),
+            retryable: false,
+        };
+    }
+
     if is_rate_limit_error(&lower) {
         let badge = if lower.contains("overloaded") || lower.contains("capacity") {
             "Overloaded".to_owned()
@@ -583,6 +610,87 @@ fn is_auth_error(lower: &str) -> bool {
         || lower.contains("authentication required")
 }
 
+/// Whether `text` describes exhausted usage/model quota (which will not recover on immediate
+/// retry and should pause or fail over instead of wasting automatic retry turns).
+pub fn is_quota_exhausted_text(text: &str) -> bool {
+    is_quota_exhausted_error(&text.to_ascii_lowercase())
+}
+
+/// The longest wait an error can name and still be a passing limit, worth retrying by itself.
+const PASSING_WAIT_MS: u64 = 5 * 60 * 1000;
+
+fn is_quota_exhausted_error(lower: &str) -> bool {
+    names_spent_quota(lower)
+        && !lower.contains("per minute")
+        && !lower.contains("per second")
+        && named_wait_ms(lower).is_none_or(|wait| wait > PASSING_WAIT_MS)
+}
+
+/// Whether the words are ones used for an account's quota, whether it is spent for hours or only
+/// for this minute. The service itself being at capacity is not among them.
+fn names_spent_quota(lower: &str) -> bool {
+    const WORDS: [&str; 18] = [
+        "quota exceeded",
+        "exceeded your current quota",
+        "quota exhausted",
+        "quota reached",
+        "quota will reset",
+        "out of quota",
+        "usage quota",
+        "exhausted your capacity",
+        "usage limit",
+        "out of usage",
+        "out of extra usage",
+        "out of credits",
+        "credit balance is too low",
+        "daily limit",
+        "weekly limit",
+        "5-hour limit",
+        "your session limit",
+        "exceeded your quota",
+    ];
+    WORDS.iter().any(|words| lower.contains(words))
+}
+
+/// How long an error says to wait, in milliseconds, as in "Your quota will reset after 4h20m",
+/// "Please retry in 12.5s" or "Try again in 3 minutes".
+pub fn named_wait_ms(text: &str) -> Option<u64> {
+    const LEADS: [&str; 8] = [
+        "reset after ",
+        "resets after ",
+        "reset in ",
+        "resets in ",
+        "retry in ",
+        "retry after ",
+        "try again in ",
+        "try again after ",
+    ];
+    let lower = text.to_ascii_lowercase();
+    LEADS.iter().find_map(|lead| lower.split(lead).skip(1).find_map(leading_duration_ms))
+}
+
+fn leading_duration_ms(text: &str) -> Option<u64> {
+    let mut rest = text.trim_start();
+    let mut total = None;
+    loop {
+        let digits = rest.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(rest.len());
+        let Ok(amount) = rest[..digits].parse::<f64>() else { break };
+        let after = rest[digits..].trim_start();
+        let letters = after.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(after.len());
+        let unit = match &after[..letters] {
+            "ms" | "millisecond" | "milliseconds" => 1.0,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1_000.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
+            "d" | "day" | "days" => 86_400_000.0,
+            _ => break,
+        };
+        total = Some(total.unwrap_or(0_u64).saturating_add((amount * unit) as u64));
+        rest = after[letters..].trim_start_matches([' ', ',']);
+    }
+    total
+}
+
 fn is_rate_limit_error(lower: &str) -> bool {
     lower.contains("429")
         || lower.contains("too many requests")
@@ -590,6 +698,7 @@ fn is_rate_limit_error(lower: &str) -> bool {
         || lower.contains("rate limit")
         || lower.contains("overloaded")
         || lower.contains("capacity exhausted")
+        || names_spent_quota(lower)
 }
 
 fn is_context_limit_error(lower: &str) -> bool {
@@ -677,6 +786,36 @@ mod tests {
                 true,
             ),
             (
+                "\u{26a0} agent executor error: generating and executing: RESOURCE_EXHAUSTED (429): You have exhausted your capacity on this model. Your quota will reset after 4h20m.",
+                AgentErrorKind::RateLimit,
+                Some("Quota reached"),
+                false,
+            ),
+            (
+                "\u{26a0} agent executor error: generating and executing: model quota exceeded for claude-opus-4-6",
+                AgentErrorKind::RateLimit,
+                Some("Quota reached"),
+                false,
+            ),
+            (
+                "\u{26a0} agent executor error: generating and executing: RESOURCE_EXHAUSTED (429): You exceeded your current quota. Please retry in 12.5s.",
+                AgentErrorKind::RateLimit,
+                Some("Rate limited"),
+                true,
+            ),
+            (
+                "\u{26a0} agent executor error: generating and executing: Quota exceeded for requests per minute",
+                AgentErrorKind::RateLimit,
+                Some("Rate limited"),
+                true,
+            ),
+            (
+                "\u{26a0} agent executor error: generating and executing: model capacity exhausted",
+                AgentErrorKind::RateLimit,
+                Some("Overloaded"),
+                true,
+            ),
+            (
                 "\u{26a0} failed to construct executor: unknown model key MODEL_PLACEHOLDER_M427: model not found",
                 AgentErrorKind::Model,
                 Some("Model error"),
@@ -691,6 +830,15 @@ mod tests {
             assert_eq!(err.retryable, expected_retryable, "raw={raw}");
             assert!(!err.summary.contains("https://"), "summary leaked URL for {raw}: {}", err.summary);
         }
+    }
+
+    #[test]
+    fn reads_how_long_an_error_says_to_wait() {
+        assert_eq!(named_wait_ms("Your quota will reset after 4h20m."), Some(15_600_000));
+        assert_eq!(named_wait_ms("Please retry in 12.5s."), Some(12_500));
+        assert_eq!(named_wait_ms("Try again in 3 minutes, 5 seconds"), Some(185_000));
+        assert_eq!(named_wait_ms("Quota resets in a while"), None);
+        assert!(!is_quota_exhausted_text("The 5-hour build timed out"));
     }
 
     #[test]

@@ -14,9 +14,9 @@ use std::collections::{HashMap, HashSet};
 use icebow_proto::{CompactionStatus, CompactionTrigger, StepDetail, StepKind, StepStatus, Todo, TodoState};
 use serde_json::{Value, json};
 
-pub(super) use self::calls::{call_title, is_mcp_call, mcp_tool_identity};
 pub(crate) use self::calls::cap_step_output;
 use self::calls::{Call, EmittedStep};
+pub(super) use self::calls::{call_title, is_mcp_call, mcp_tool_identity};
 pub(crate) use self::directives::{Piece as DirectivePiece, split_complete as split_directives};
 pub(crate) use self::requests::ALLOW_WHILE_PLANNING;
 #[cfg(test)]
@@ -24,8 +24,8 @@ use self::requests::KEEP_PLANNING;
 pub(super) use self::{
     requests::{allow_once, approval, asking_mode, auto_edits_mode, planning, reject_once, request, while_planning},
     session::{
-        Replay, commands, context_usage, current_mode_update, extract_compaction_summary, legacy_option_kinds, options,
-        point, predicted, prompt_usage, session_name,
+        Replay, commands, context_usage, current_mode_update, extract_compaction_summary, is_mode_option,
+        is_model_option, legacy_option_kinds, options, point, predicted, prompt_usage, session_name,
     },
 };
 

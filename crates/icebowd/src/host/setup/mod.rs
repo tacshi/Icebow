@@ -1270,10 +1270,18 @@ impl Setup {
         self.agents.check(again, move || host.tell(Change::Settings));
     }
 
-    /// Resolves a session's agent choice (`auto` or a known agent id) to its concrete known id.
+    /// Resolves a session's agent choice to the known agent whose account it works with: a known
+    /// agent id, `auto`, or a profile that starts a known agent just as it is. A profile with its own
+    /// environment or command may sign in to another account, so nothing known of the agent's quota
+    /// is true of it.
     fn known_id(&self, choice: &str) -> Option<String> {
         if self.agents.knows(choice) {
             return Some(choice.to_owned());
+        }
+        if let Some(profile) = self.profile(choice) {
+            let base = profile.base_agent.filter(|base| self.agents.knows(base))?;
+            let (_, command) = self.agents.start(&base)?;
+            return (profile.env.is_empty() && profile.command == command).then_some(base);
         }
         if choice == AGENT_AUTO {
             let (name, _) = self.taking_by(choice)?;
@@ -1282,10 +1290,27 @@ impl Setup {
         None
     }
 
-    /// Records that the agent behind `choice` just hit a usage limit and broadcasts updated settings.
-    pub(super) fn mark_agent_spent(&self, choice: &str, until_ms: u64) {
+    /// Returns the latest cached quota snapshot for `choice`, if known.
+    pub(super) fn cached_agent_quota(&self, choice: &str) -> Option<icebow_proto::AgentQuota> {
+        let id = self.known_id(choice)?;
+        self.agents.cached_quota(&id)
+    }
+
+    /// Checks live quota for `choice` without sending an LLM prompt when supported.
+    pub(super) async fn check_agent_quota(&self, choice: &str) -> Option<agent::QuotaOutcome> {
+        let id = self.known_id(choice)?;
+        let (outcome, changed) = self.agents.check_quota(&id).await?;
+        if changed {
+            self.tell(Change::Settings);
+        }
+        Some(outcome)
+    }
+
+    /// Records that the agent behind `choice` just hit a usage limit working with `model`, and
+    /// broadcasts updated settings.
+    pub(super) fn mark_agent_spent(&self, choice: &str, model: Option<&str>, until_ms: u64) {
         if let Some(id) = self.known_id(choice)
-            && self.agents.mark_spent(&id, until_ms)
+            && self.agents.mark_spent(&id, model, until_ms)
         {
             self.tell(Change::Settings);
         }

@@ -593,6 +593,20 @@ impl Wire {
         Ok(id)
     }
 
+    /// Asks for `option` of `session` to be `value`, as this agent's version of ACP says it.
+    pub(super) async fn set_option(&mut self, session: &str, option: &str, value: &str) -> Result<u64> {
+        let mut params = json!({ "sessionId": session, "configId": option, "value": value });
+        if self.dialect.is_v2() {
+            params["type"] = json!("id");
+        }
+        self.request("session/set_config_option", params).await
+    }
+
+    /// Asks for `session` to work with `model`, of an agent that offers its models the older way.
+    pub(super) async fn set_legacy_model(&mut self, session: &str, model: &str) -> Result<u64> {
+        self.request("session/set_model", json!({ "sessionId": session, "modelId": model })).await
+    }
+
     pub(super) async fn notify(&mut self, method: &str, params: Value) -> Result<()> {
         self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params })).await
     }

@@ -24,7 +24,7 @@ use self::{
     compact::CompactKind,
     guess::Guess,
     permissions::{Pending, ToolCalls},
-    session::{apply_mode_update, is_mode_option, is_model_option, open, reconnect},
+    session::{apply_mode_update, open, reconnect},
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
 };
 pub(crate) use self::{
@@ -89,7 +89,7 @@ fn wanted(options: &[AgentOption], option: &str, value: &str, force: bool) -> bo
         Some(offered) => {
             (force || offered.current != value) && offered.choices.iter().any(|choice| choice.value == value)
         }
-        None => is_model_option(options, option),
+        None => shape::is_model_option(options, option),
     }
 }
 
@@ -126,7 +126,7 @@ fn detect_executor_model_error(message: &str) -> Option<ExecutorModelError> {
 }
 
 fn has_model_options(options: &[AgentOption]) -> bool {
-    options.iter().any(|option| is_model_option(options, &option.id) && !option.choices.is_empty())
+    options.iter().any(|option| shape::is_model_option(options, &option.id) && !option.choices.is_empty())
 }
 
 /// Formats a persistent executor model failure with the most specific available cause (backend
@@ -1185,7 +1185,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn fallback_model_option(&self) -> Option<(String, String)> {
-        let opt = self.options.iter().find(|option| is_model_option(&self.options, &option.id))?;
+        let opt = self.options.iter().find(|option| shape::is_model_option(&self.options, &option.id))?;
         let value = (!opt.current.is_empty())
             .then(|| opt.current.clone())
             .or_else(|| opt.choices.first().map(|choice| choice.value.clone()))?;
@@ -1214,7 +1214,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn defer_unoffered(&mut self, option: String, value: String) {
-        if self.start.read_only && is_mode_option(&self.options, &option) {
+        if self.start.read_only && shape::is_mode_option(&self.options, &option) {
             return;
         }
         if self.options.iter().any(|offered| offered.id == option && offered.current == value) {
@@ -1233,7 +1233,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let mut still_deferred = Vec::with_capacity(self.deferred_chosen.len());
         for (option, value) in std::mem::take(&mut self.deferred_chosen) {
-            if self.start.read_only && is_mode_option(&self.options, &option) {
+            if self.start.read_only && shape::is_mode_option(&self.options, &option) {
                 continue;
             }
             if wanted(&self.options, &option, &value, false) {
@@ -1270,7 +1270,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return;
         }
         if self.confirm_model {
-            if let Some(pos) = self.chosen.iter().position(|(option, _)| is_model_option(&self.options, option)) {
+            if let Some(pos) = self.chosen.iter().position(|(option, _)| shape::is_model_option(&self.options, option))
+            {
                 if pos > 0
                     && let Some(model) = self.chosen.remove(pos)
                 {
@@ -1283,18 +1284,18 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         }
         if self.start.read_only {
-            self.deferred_chosen.retain(|(option, _)| !is_mode_option(&self.options, option));
+            self.deferred_chosen.retain(|(option, _)| !shape::is_mode_option(&self.options, option));
             if let Some((mode, asks)) = shape::asking_mode(&self.options) {
                 // A read-only role stays in a mode where the agent asks before it edits or runs
                 // anything, whatever was chosen for it, so every such step meets the read-only gate.
-                self.chosen.retain(|(option, _)| *option != mode && !is_mode_option(&self.options, option));
+                self.chosen.retain(|(option, _)| *option != mode && !shape::is_mode_option(&self.options, option));
                 self.chosen.push_front((mode, asks));
             } else {
-                self.chosen.retain(|(option, _)| !is_mode_option(&self.options, option));
+                self.chosen.retain(|(option, _)| !shape::is_mode_option(&self.options, option));
             }
         }
         while let Some((option, value)) = self.chosen.pop_front() {
-            let force = self.confirm_model && is_model_option(&self.options, &option);
+            let force = self.confirm_model && shape::is_model_option(&self.options, &option);
             if force {
                 self.confirm_model = false;
             }
@@ -1303,19 +1304,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 continue;
             }
             let Some(session) = self.session.as_mut() else { return };
-            let (method, params) = if self.legacy_modes && is_mode_option(&self.options, &option) {
-                ("session/set_mode", json!({ "sessionId": session.id, "modeId": value }))
-            } else if self.legacy_models && is_model_option(&self.options, &option) {
-                ("session/set_model", json!({ "sessionId": session.id, "modelId": value }))
-            } else if session.wire.dialect.is_v2() {
-                (
-                    "session/set_config_option",
-                    json!({ "sessionId": session.id, "configId": option, "type": "id", "value": value }),
-                )
+            let asked = if self.legacy_modes && shape::is_mode_option(&self.options, &option) {
+                let mode = json!({ "sessionId": session.id, "modeId": value });
+                session.wire.request("session/set_mode", mode).await
+            } else if self.legacy_models && shape::is_model_option(&self.options, &option) {
+                session.wire.set_legacy_model(&session.id, &value).await
             } else {
-                ("session/set_config_option", json!({ "sessionId": session.id, "configId": option, "value": value }))
+                session.wire.set_option(&session.id, &option, &value).await
             };
-            if let Ok(asked) = session.wire.request(method, params).await {
+            if let Ok(asked) = asked {
                 self.choosing =
                     Some(Choosing { asked, option, value, deadline: tokio::time::Instant::now() + CONFIG_TIMEOUT });
             }
@@ -1324,7 +1321,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn chose(&mut self, choosing: Choosing, result: Result<Value, Refused>) {
-        let setting_model = is_model_option(&self.options, &choosing.option);
+        let setting_model = shape::is_model_option(&self.options, &choosing.option);
         match result {
             Ok(now) => {
                 if setting_model {
@@ -1511,8 +1508,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Some(id) if main.is_some_and(|main| main != id) => {
                 if matches!(self.tasks.hear_child_session(id, update, now_ms()), Noticed::Listed) {
                     (self.did)(self.last, Did::Tasks(self.tasks.listed()));
-                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } =
-                        &mut self.doing
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing
                     {
                         speaking.tasks_changed(*turn, self.tasks.waiting_label(), &self.did);
                     }
@@ -1562,7 +1558,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     if let Some(exec_err) = icebow_proto::session_error::parse_executor_error(&message) {
                         let why = self.executor_runtime_error_message(&exec_err);
                         (self.did)(turn, Did::Saying(String::new()));
-                        (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
+                        if exec_err.is_quota_exhausted() {
+                            (self.did)(turn, Did::Out { out: super::out::spent(&message), said: why });
+                        } else {
+                            (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
+                        }
                     } else {
                         self.last_replied = message.clone();
                         (self.did)(turn, Did::Finished(message));
@@ -1574,7 +1574,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         } else {
                             false
                         };
-                        self.doing = self.after(turn, waiting_on_plan);
+                        // Autonomous background wakeups (`OnItsOwn`) should not trigger synthetic
+                        // aside prediction turns.
+                        self.doing = if self.aside() { Doing::Idle } else { self.after(turn, waiting_on_plan) };
                     }
                 }
             }
@@ -1732,9 +1734,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         if self.cancelling_guesser.take_if(|asked| *asked == id).is_some() {
-            if result.is_err()
-                && let Some(session) = self.session.as_mut()
-            {
+            if let Some(session) = self.session.as_mut() {
                 session.guesser = None;
             }
             return Ok(());
@@ -1783,6 +1783,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Doing::Guessing { state: Guess::Opening(asked), .. } if *asked == id => {
                 self.finish_guess_opening(result).await;
+            }
+            Doing::Guessing { state: Guess::Configuring { asked, guess_id }, .. } if *asked == id => {
+                let guess_id = guess_id.clone();
+                self.ask_aside(guess_id).await;
             }
             Doing::Guessing { state: Guess::Asked(asked), .. } if *asked == id => {
                 if self.is_v2() && result.as_ref().is_ok_and(|val| val.get("stopReason").is_none()) {
@@ -1875,7 +1879,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         self.confirm_model = true;
                         self.chosen = self.last_chosen.clone().into();
                         if let Some((opt, val)) = model_target
-                            && !self.chosen.iter().any(|(id, _)| is_model_option(&self.options, id))
+                            && !self.chosen.iter().any(|(id, _)| shape::is_model_option(&self.options, id))
                         {
                             self.chosen.push_front((opt, val));
                         }
@@ -1905,7 +1909,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.start.words.clear();
             self.doing = Doing::Idle;
             (self.did)(turn, Did::Saying(String::new()));
-            (self.did)(turn, Did::Failed { why: message, retryable: exec_err.retryable });
+            if exec_err.is_quota_exhausted() {
+                let out = super::out::spent(exec_err.detail.as_deref().unwrap_or_default());
+                (self.did)(turn, Did::Out { out, said: message });
+            } else {
+                (self.did)(turn, Did::Failed { why: message, retryable: exec_err.retryable });
+            }
             return Ok(());
         }
         let plan_answered = std::mem::take(&mut self.plan_answered);
@@ -1954,14 +1963,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
             Ask::Turn { turn, of, text, files, chosen, .. } => {
-                self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
+                self.desired_model = chosen.iter().find(|(id, _)| shape::is_model_option(&self.options, id)).cloned();
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 self.deferred_chosen.clear();
                 self.queue(Said { turn, of, text, files, wakes: false }).await
             }
             Ask::Choose(chosen) => {
-                self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
+                self.desired_model = chosen.iter().find(|(id, _)| shape::is_model_option(&self.options, id)).cloned();
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 self.deferred_chosen.clear();
@@ -2576,6 +2585,7 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
+                skip_predictions: false,
                 env: BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -2662,6 +2672,7 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
+                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -2794,6 +2805,7 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
+                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -2940,6 +2952,7 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
+                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -3167,6 +3180,7 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
+                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -3328,6 +3342,7 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
+                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,

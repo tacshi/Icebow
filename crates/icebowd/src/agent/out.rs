@@ -44,12 +44,21 @@ pub(crate) fn of(error: &Value) -> (Option<Out>, String) {
     let out = match data["errorKind"].as_str() {
         Some("billing_error" | "account_on_hold") => Some(Out::Spent { until_ms: 0 }),
         Some("rate_limit") if resets.is_some() => Some(Out::Spent { until_ms: ms(resets.unwrap_or_default()) }),
-        _ if SPENT.iter().any(|spent| said.starts_with(spent)) => {
-            Some(Out::Spent { until_ms: resets.map(ms).unwrap_or_default() })
+        _ if SPENT.iter().any(|spent| said.starts_with(spent))
+            || icebow_proto::session_error::is_quota_exhausted_text(&said) =>
+        {
+            Some(resets.map_or_else(|| spent(&said), |at| Out::Spent { until_ms: ms(at) }))
         }
         _ => None,
     };
     (out, said)
+}
+
+/// Spent usage, until the reset the agent's words name, if any.
+pub(super) fn spent(said: &str) -> Out {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64);
+    let until_ms = icebow_proto::session_error::named_wait_ms(said).map_or(0, |wait| now.saturating_add(wait));
+    Out::Spent { until_ms }
 }
 
 /// A time an agent gave in seconds, or already in milliseconds, in milliseconds.
@@ -78,6 +87,13 @@ mod tests {
         let busy =
             json!({ "code": -32603, "message": "Internal error: Overloaded", "data": { "errorKind": "rate_limit" } });
         assert_eq!(of(&busy).0, None, "a passing rate limit with no reset is the agent's own to retry");
+        let agy_quota = json!({
+            "code": -32603,
+            "message": "RESOURCE_EXHAUSTED: You have exhausted your capacity on this model. Your quota will reset after 4h."
+        });
+        assert!(matches!(of(&agy_quota).0, Some(Out::Spent { until_ms }) if until_ms > 0), "its reset is kept");
+        let passing = json!({ "code": -32603, "message": "You exceeded your current quota. Please retry in 12s." });
+        assert_eq!(of(&passing).0, None, "a limit that passes in seconds is retried");
         assert_eq!(of(&json!({ "code": -32603, "message": "Boom" })), (None, "Boom".to_owned()));
     }
 }

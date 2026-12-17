@@ -3,10 +3,11 @@
 
 use std::time::Duration;
 
+use icebow_proto::AgentOption;
 use serde_json::{Value, json};
 
 use super::{
-    CANCEL_GRACE, Doing, Runner,
+    CANCEL_GRACE, Doing, Runner, detect_executor_model_error,
     wire::{Refused, trim_tail},
 };
 use crate::agent::{Did, dialect::Guessing, shape};
@@ -26,6 +27,8 @@ pub(super) enum Guess {
     Waiting(tokio::time::Instant),
     /// Waiting for `session/new` to open the side session (`Guessing::Aside`).
     Opening(u64),
+    /// Waiting for `session/set_config_option` / `session/set_model` on the side session before asking.
+    Configuring { asked: u64, guess_id: String },
     /// Waiting for the prediction `session/prompt` response (v1) or acceptance ack (v2).
     Asked(u64),
     /// ACP v2: `session/prompt` was accepted and we wait for an idle `state_update`.
@@ -54,8 +57,43 @@ fn aside_prompt(said: &str, replied: &str) -> String {
     )
 }
 
-fn asks_for_predictions() -> bool {
-    std::env::var("ICEBOW_PREDICT").map_or(true, |say| say != "off")
+fn asks_for_predictions_from(guessing: Guessing, env_value: Option<&str>) -> bool {
+    let normalized = env_value.map(|say| say.trim().to_ascii_lowercase());
+    match guessing {
+        Guessing::Off => false,
+        // Aside predictions spawn an extra agent session with full system prompt + tool schemas
+        // and burn real quota after every turn, so keep them opt-in via ICEBOW_PREDICT=on.
+        Guessing::Aside => matches!(normalized.as_deref(), Some("on" | "1" | "true")),
+        Guessing::InSession => !matches!(normalized.as_deref(), Some("off" | "0" | "false")),
+    }
+}
+
+/// Splits `text` into lowercase ASCII alphanumeric tokens so `"mini"` matches `"gpt-5-mini"`
+/// without false-matching inside `"gemini-3-pro"`.
+fn has_token(text: &str, token: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part.eq_ignore_ascii_case(token))
+}
+
+/// Picks the lightest/cheapest offered model choice for synthetic aside predictions when the agent
+/// exposes a model selector with flash/lite/mini/haiku-class choices.
+fn cheapest_model_option(options: &[AgentOption]) -> Option<(String, String)> {
+    let opt = options.iter().find(|option| shape::is_model_option(options, &option.id))?;
+    let matches_any = |choice: &icebow_proto::OptionChoice, tokens: &[&str]| {
+        tokens.iter().any(|tok| has_token(&choice.value, tok) || has_token(&choice.name, tok))
+    };
+    // Tier 1: flash + lite (e.g. gemini-2.5-flash-lite / Gemini 2.5 Flash Lite)
+    if let Some(choice) = opt.choices.iter().find(|c| matches_any(c, &["flash"]) && matches_any(c, &["lite"])) {
+        return Some((opt.id.clone(), choice.value.clone()));
+    }
+    // Tier 2..4: flash/haiku/mini/nano, then lite/small/fast, then spark/instant.
+    const TIERS: [&[&str]; 3] =
+        [&["flash", "haiku", "mini", "nano"], &["lite", "small", "fast"], &["spark", "instant"]];
+    for tokens in TIERS {
+        if let Some(choice) = opt.choices.iter().find(|c| matches_any(c, tokens)) {
+            return Some((opt.id.clone(), choice.value.clone()));
+        }
+    }
+    None
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -63,12 +101,22 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.session.as_ref().is_some_and(|session| session.wire.dialect.guessing == Guessing::Aside)
     }
 
+    fn asks_for_predictions(&self, guessing: Guessing) -> bool {
+        if self.start.skip_predictions {
+            return false;
+        }
+        if let Some(value) = self.start.env.get("ICEBOW_PREDICT") {
+            return asks_for_predictions_from(guessing, Some(value.as_str()));
+        }
+        asks_for_predictions_from(guessing, std::env::var("ICEBOW_PREDICT").ok().as_deref())
+    }
+
     pub(super) fn after(&self, turn: u64, waiting_on_plan: bool) -> Doing {
         if !self.waiting.is_empty() || !self.pending.is_empty() || waiting_on_plan || self.needs_folder_reconnect {
             return Doing::Idle;
         }
         let guessing = self.session.as_ref().map_or(Guessing::Off, |session| session.wire.dialect.guessing);
-        if guessing == Guessing::Off {
+        if !self.asks_for_predictions(guessing) {
             return Doing::Idle;
         }
         let aside = guessing == Guessing::Aside;
@@ -94,6 +142,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.opening_guesser = Some(*id);
                 self.doing = Doing::Idle;
             }
+            Doing::Guessing { state: Guess::Configuring { .. }, .. } => {
+                if let Some(session) = self.session.as_mut() {
+                    session.guesser = None;
+                }
+                self.doing = Doing::Idle;
+            }
             Doing::Guessing { state: Guess::Asked(id), .. } if aside => {
                 self.cancelling_guesser = Some(*id);
                 self.doing = Doing::Idle;
@@ -106,7 +160,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Doing::Guessing { state: Guess::WaitingIdle, .. } if aside => {
                 self.doing = Doing::Idle;
                 if let Some(session) = self.session.as_mut()
-                    && let Some(guesser) = session.guesser.as_deref()
+                    && let Some(guesser) = session.guesser.take()
                 {
                     let _ = session.wire.notify("session/cancel", json!({ "sessionId": guesser })).await;
                 }
@@ -134,30 +188,50 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.doing = Doing::Idle;
             return;
         };
+        if let Some((option, value)) = cheapest_model_option(&self.options)
+            && let Some(session) = self.session.as_mut()
+        {
+            let asked = if self.legacy_models {
+                session.wire.set_legacy_model(&guess_id, &value).await
+            } else {
+                session.wire.set_option(&guess_id, &option, &value).await
+            };
+            if let Ok(asked) = asked {
+                if let Doing::Guessing { state, .. } = &mut self.doing {
+                    *state = Guess::Configuring { asked, guess_id };
+                    return;
+                }
+            }
+        }
         self.ask_aside(guess_id).await;
     }
 
     pub(super) fn finish_guess_asked(&mut self, turn: u64, seen: &shape::Turn, result: Result<Value, Refused>) {
         let aside = self.aside();
         self.stopping = None;
+        // Never reuse the aside session across turns: each aside prompt already carries the latest
+        // exchange, so reusing it would accumulate O(N^2) prompt history across a long conversation.
+        if aside && let Some(session) = self.session.as_mut() {
+            session.guesser = None;
+        }
         let Ok(ended) = result else {
-            if aside && let Some(session) = self.session.as_mut() {
-                session.guesser = None;
-            }
             self.doing = Doing::Idle;
             return;
         };
         let message = seen.message();
+        let is_error = detect_executor_model_error(&message).is_some()
+            || icebow_proto::session_error::parse_executor_error(&message).is_some();
         let guess = message.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
         let guess = guess.trim_matches(['"', '\'', '`', '*', '\u{201c}', '\u{201d}']).trim();
-        let usable = ended["stopReason"] != "cancelled" && !guess.is_empty() && guess.chars().count() <= GUESS;
+        let usable =
+            !is_error && ended["stopReason"] != "cancelled" && !guess.is_empty() && guess.chars().count() <= GUESS;
         if usable {
             (self.did)(turn, Did::Next(Some(guess.to_owned())));
         }
         self.doing = Doing::Idle;
     }
 
-    async fn ask_aside(&mut self, guess_id: String) {
+    pub(super) async fn ask_aside(&mut self, guess_id: String) {
         let Some(session) = self.session.as_mut() else {
             self.doing = Doing::Idle;
             return;
@@ -180,14 +254,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     pub(super) async fn guess(&mut self) {
-        if !asks_for_predictions() {
-            self.doing = Doing::Idle;
-            return;
-        }
         let Some(guessing) = self.session.as_ref().map(|session| session.wire.dialect.guessing) else {
             self.doing = Doing::Idle;
             return;
         };
+        if !self.asks_for_predictions(guessing) {
+            self.doing = Doing::Idle;
+            return;
+        }
         match guessing {
             Guessing::Off => {
                 self.doing = Doing::Idle;
@@ -246,7 +320,28 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
 #[cfg(test)]
 mod tests {
+    use icebow_proto::OptionChoice;
+
     use super::*;
+
+    fn model_option(choices: &[(&str, &str)], current: &str) -> AgentOption {
+        AgentOption {
+            id: "model".into(),
+            name: "Model".into(),
+            about: String::new(),
+            category: "model".into(),
+            choices: choices
+                .iter()
+                .map(|(value, name)| OptionChoice {
+                    value: (*value).into(),
+                    name: (*name).into(),
+                    about: String::new(),
+                })
+                .collect(),
+            current: current.into(),
+            chosen: String::new(),
+        }
+    }
 
     #[test]
     fn aside_prompt_keeps_utf8_boundaries_and_the_tail_of_long_replies() {
@@ -258,5 +353,43 @@ mod tests {
         assert!(prompt.contains("most likely to send you next"), "{prompt}");
         assert!(prompt.contains("Person:\nCheck cargo speed"), "{prompt}");
         assert!(prompt.contains("Agent:\nVerification passed. Open a PR?"), "{prompt}");
+    }
+
+    #[test]
+    fn aside_predictions_default_off_and_require_explicit_opt_in() {
+        assert!(!asks_for_predictions_from(Guessing::Aside, None));
+        assert!(!asks_for_predictions_from(Guessing::Aside, Some("")));
+        assert!(!asks_for_predictions_from(Guessing::Aside, Some("off")));
+        assert!(asks_for_predictions_from(Guessing::Aside, Some("on")));
+        assert!(asks_for_predictions_from(Guessing::Aside, Some("TRUE")));
+        assert!(asks_for_predictions_from(Guessing::Aside, Some("1")));
+
+        assert!(asks_for_predictions_from(Guessing::InSession, None));
+        assert!(!asks_for_predictions_from(Guessing::InSession, Some("off")));
+        assert!(!asks_for_predictions_from(Guessing::InSession, Some("false")));
+        assert!(!asks_for_predictions_from(Guessing::Off, Some("on")));
+    }
+
+    #[test]
+    fn cheapest_model_option_prefers_flash_lite_then_flash_over_frontier_models() {
+        let agy_options = vec![model_option(
+            &[
+                ("claude-opus-4-6", "Claude Opus 4.6"),
+                ("gemini-3-pro", "Gemini 3 Pro"),
+                ("gemini-3-flash", "Gemini 3 Flash"),
+                ("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite"),
+            ],
+            "claude-opus-4-6",
+        )];
+        assert_eq!(cheapest_model_option(&agy_options), Some(("model".into(), "gemini-2.5-flash-lite".into())));
+
+        let flash_only = vec![model_option(
+            &[("gemini-3-pro", "Gemini 3 Pro"), ("gemini-3-flash", "Gemini 3 Flash")],
+            "gemini-3-pro",
+        )];
+        assert_eq!(cheapest_model_option(&flash_only), Some(("model".into(), "gemini-3-flash".into())));
+
+        let no_light_tier = vec![model_option(&[("default", "Default"), ("large", "Large")], "default")];
+        assert_eq!(cheapest_model_option(&no_light_tier), None);
     }
 }
