@@ -11,7 +11,7 @@ use icebow_proto::{
 use rusqlite::{Connection, params};
 use serde::Serialize;
 
-use super::{Store, as_it_stands, ci_from, now_ms, row, state_named};
+use super::{Store, as_it_stands, ci_from, now_ms, state_named};
 
 const MAX_PROJECTS: usize = 3;
 const MAX_ACTIVE_SIBLINGS: usize = 5;
@@ -151,7 +151,7 @@ fn load_siblings(
 ) -> Result<Vec<SiblingRow>> {
     let placeholders = (0..states.len()).map(|i| format!("?{}", i + 5)).collect::<Vec<_>>().join(", ");
     let sql = format!(
-        "SELECT DISTINCT s.id, s.title, s.state, s.says, s.changes, s.handed, s.ci, s.recovery,
+        "SELECT DISTINCT s.id, COALESCE(s.public_id, 'w' || s.id), s.title, s.state, s.says, s.changes, s.handed, s.ci, s.recovery,
                 (SELECT sp2.branch FROM session_projects sp2
                  WHERE sp2.session_id = s.id AND COALESCE(sp2.origin, sp2.path) = ?1
                  ORDER BY sp2.position LIMIT 1)
@@ -179,22 +179,23 @@ fn load_siblings(
     let rows = stmt
         .query_map(rusqlite::params_from_iter(bind), |r| {
             let id: i64 = r.get(0)?;
-            let state_raw: String = r.get(2)?;
-            let recovery: Option<String> = r.get(7)?;
+            let public_id: String = r.get(1)?;
+            let state_raw: String = r.get(3)?;
+            let recovery: Option<String> = r.get(8)?;
             let retrying = recovery
                 .and_then(|raw| serde_json::from_str::<icebow_proto::Recovery>(&raw).ok())
                 .is_some_and(|rec| !rec.given_up && rec.waits());
             Ok(SiblingRow {
                 id,
-                session_id: SessionId(format!("w{id}")),
-                title: r.get(1)?,
+                session_id: SessionId(public_id),
+                title: r.get(2)?,
                 state: state_named(&state_raw),
                 retrying,
-                says: r.get(3)?,
-                changes: r.get::<_, Option<String>>(4)?.and_then(|s| serde_json::from_str(&s).ok()),
-                handed: r.get::<_, Option<String>>(5)?.and_then(|s| serde_json::from_str(&s).ok()),
-                ci: ci_from(r.get(6)?),
-                branch: r.get(8)?,
+                says: r.get(4)?,
+                changes: r.get::<_, Option<String>>(5)?.and_then(|s| serde_json::from_str(&s).ok()),
+                handed: r.get::<_, Option<String>>(6)?.and_then(|s| serde_json::from_str(&s).ok()),
+                ci: ci_from(r.get(7)?),
+                branch: r.get(9)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -463,7 +464,7 @@ impl Store {
     /// Canonical project metadata for `session`, mapping worktree checkouts back to their origin
     /// project root so plugins and shared intelligence never split or collide on worktree paths.
     pub(crate) fn session_projects_meta(&self, session: &SessionId) -> Result<Vec<ProjectMeta>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
         let mut stmt = self.db.prepare(
             "SELECT COALESCE(sp.origin, sp.path), COALESCE(p.name, sp.name)
              FROM session_projects sp
@@ -507,7 +508,7 @@ impl Store {
         if turn == 0 {
             return Ok(Vec::new());
         }
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
         let session_turns = self.turn(session).unwrap_or(turn);
         let items = load_effective_items(&self.db, id)?;
         let window = turn_item_window(&items, session_turns, turn);
@@ -556,7 +557,7 @@ impl Store {
         if projects.is_empty() {
             return Ok(String::new());
         }
-        let session_id = row(session)?;
+        let Some(session_id) = self.lookup_row(session)? else { return Ok(String::new()) };
         let cutoff_ms = now_ms().saturating_sub(RECENT_WINDOW_MS);
         let multi = projects.len() > 1;
         let mut all_lines = Vec::new();

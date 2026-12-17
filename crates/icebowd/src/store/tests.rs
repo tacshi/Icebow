@@ -17,7 +17,7 @@ fn a_session_brought_in_gets_what_its_app_says_later_until_icebow_takes_it_up() 
     std::fs::create_dir_all(&folder).unwrap();
     let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
     let first = [said("Why does it flake?"), reply("A race.")];
-    store
+    let Event::Session { session: brought_session, .. } = store
         .bring_in(&Brought {
             title: "Flaky test",
             agent: "Claude Code",
@@ -31,8 +31,12 @@ fn a_session_brought_in_gets_what_its_app_says_later_until_icebow_takes_it_up() 
             touched_ms: 20,
             settled: true,
         })
-        .unwrap();
-    let session = SessionId("w1".into());
+        .unwrap()
+    else {
+        panic!("expected session event");
+    };
+    let session = brought_session.id;
+    assert!(session.is_generated());
     let summary = store.summary(&session).unwrap().unwrap();
     assert!(summary.settled && summary.state == SessionState::Done);
     assert_eq!(summary.says, "A race.");
@@ -559,7 +563,7 @@ fn manual_settle_handles_nonstandard_stopped_state_and_reemits_when_already_sett
     else {
         panic!("expected session");
     };
-    let id = row(&session.id).unwrap();
+    let id = store.row(&session.id).unwrap();
 
     // 1. A non-'running'/'waiting' DB state string renders as SessionState::Stopped in summary(),
     // so manual settling must still commit settled = 1 and normalize state to 'stopped'.
@@ -863,7 +867,6 @@ fn continuing_a_legacy_settled_session_without_settled_turns_keeps_it_done() {
 fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_branch() {
     let (folder, mut store) = fresh("wt-branch-switch-made");
     let repo = folder.join("repo");
-    let wt_path = folder.join("worktrees/w1/repo");
     let project = icebow_proto::Project {
         id: icebow_proto::ProjectId("p1".into()),
         name: "repo".into(),
@@ -881,7 +884,7 @@ fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_b
     };
     let wt = Worktree::of(&folder, &session.id.0, "repo", repo.clone());
     store.work_apart(&session.id, 0, &wt).unwrap();
-    let wt_str = wt_path.to_string_lossy().into_owned();
+    let wt_str = wt.at.to_string_lossy().into_owned();
 
     // Switching temporarily onto trunk (`keep_made = None`) preserves `made = true`.
     store.worktree_branches_switched(&[(session.id.clone(), wt_str.clone(), "main".into(), None)]).unwrap();
@@ -978,18 +981,25 @@ fn shared_worktree_links_worker_without_taking_ownership() {
     store.add_project("app", &repo).unwrap();
     let projects = store.projects().unwrap();
     let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
-    store.start("Check", "", &projects, taken(), None).unwrap();
-    let parent = SessionId("w1".into());
-    let tree = Worktree { origin: repo.path.clone(), at: wt_dir.clone(), branch: "w1".into(), made: true };
+    let Event::Session { session: parent_session, .. } = store.start("Check", "", &projects, taken(), None).unwrap()
+    else {
+        panic!("expected session");
+    };
+    let parent = parent_session.id;
+    let tree = Worktree { origin: repo.path.clone(), at: wt_dir.clone(), branch: parent.0.clone(), made: true };
     store.work_apart(&parent, 0, &tree).unwrap();
 
     let resolved = store.worktree_for_checkout(&wt_dir).unwrap().expect("worktree resolved");
     assert_eq!(resolved.origin, repo.path);
-    assert_eq!(resolved.branch, "w1");
+    assert_eq!(resolved.branch, parent.0);
     assert_eq!(store.origin_repositories(&parent).unwrap(), vec![repo.path]);
 
-    store.start_with_shared("Review", "", &projects, taken(), None, &[(0, tree.clone())]).unwrap();
-    let worker = SessionId("w2".into());
+    let Event::Session { session: worker_session, .. } =
+        store.start_with_shared("Review", "", &projects, taken(), None, &[(0, tree.clone())]).unwrap()
+    else {
+        panic!("expected worker session");
+    };
+    let worker = worker_session.id;
     assert_eq!(store.folders(&worker).unwrap(), std::slice::from_ref(&tree.at));
     assert!(!store.worktrees(&worker).unwrap()[0].made);
     assert!(store.worktrees(&parent).unwrap()[0].made);
@@ -1026,8 +1036,12 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
 
     // 1. Session with a primary repo.
-    store.start("Work", "", std::slice::from_ref(&p_primary), taken(), None).unwrap();
-    let s1 = SessionId("w1".into());
+    let Event::Session { session: s1_summary, .. } =
+        store.start("Work", "", std::slice::from_ref(&p_primary), taken(), None).unwrap()
+    else {
+        panic!("expected s1");
+    };
+    let s1 = s1_summary.id;
     assert!(store.has_primary_project(&s1).unwrap());
     let summary = store.summary(&s1).unwrap().unwrap();
     assert_eq!(summary.projects, vec!["primary"]);
@@ -1055,17 +1069,23 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     assert!(store.remove_session_project(&s1, &p_extra.id).unwrap().is_none());
 
     // 2. Worktree-backed secondary repo cannot be removed and appears in locked_project_paths.
-    store.start("Multi", "", &[p_primary.clone(), p_extra.clone()], taken(), None).unwrap();
-    let s2 = SessionId("w2".into());
-    let wt = Worktree { origin: extra_dir.clone(), at: wt_dir.clone(), branch: "w2".into(), made: true };
+    let Event::Session { session: s2_summary, .. } =
+        store.start("Multi", "", &[p_primary.clone(), p_extra.clone()], taken(), None).unwrap()
+    else {
+        panic!("expected s2");
+    };
+    let s2 = s2_summary.id;
+    let wt = Worktree { origin: extra_dir.clone(), at: wt_dir.clone(), branch: s2.0.clone(), made: true };
     store.work_apart(&s2, 1, &wt).unwrap();
     let summary = store.summary(&s2).unwrap().unwrap();
     assert_eq!(summary.locked_project_paths, vec![p_primary.path.clone(), p_extra.path.clone()]);
     assert!(store.remove_session_project(&s2, &p_extra.id).is_err());
 
     // 3. Folderless session ("No project") keeps has_primary_project == false when extra repos are added.
-    store.start("Chat", "", &[], taken(), None).unwrap();
-    let s3 = SessionId("w3".into());
+    let Event::Session { session: s3_summary, .. } = store.start("Chat", "", &[], taken(), None).unwrap() else {
+        panic!("expected s3");
+    };
+    let s3 = s3_summary.id;
     assert!(!store.has_primary_project(&s3).unwrap());
     store.add_session_project(&s3, &p_other.id).unwrap().expect("added to folderless");
     assert!(!store.has_primary_project(&s3).unwrap());
@@ -1074,6 +1094,83 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     assert!(summary.locked_project_paths.is_empty());
     store.remove_session_project(&s3, &p_other.id).unwrap().expect("removed from folderless");
     assert!(store.summary(&s3).unwrap().unwrap().projects.is_empty());
+
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn migrates_legacy_sessions_table_and_allocates_generated_public_ids() {
+    let folder = std::env::temp_dir().join(format!("icebow-store-public-id-mig-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let db_path = folder.join("state.sqlite");
+
+    // Simulate a pre-migration database whose `sessions` table lacks `public_id`.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                state TEXT NOT NULL,
+                says TEXT NOT NULL,
+                updated_ms INTEGER NOT NULL,
+                items INTEGER NOT NULL DEFAULT 0,
+                agent_session TEXT,
+                settled INTEGER NOT NULL DEFAULT 0,
+                next TEXT,
+                request TEXT,
+                turns INTEGER NOT NULL DEFAULT 0,
+                changes TEXT,
+                handed TEXT,
+                attached TEXT,
+                chosen TEXT,
+                held TEXT,
+                agent TEXT,
+                since_ms INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                agent_choice TEXT,
+                hops INTEGER NOT NULL DEFAULT 0,
+                created_ms INTEGER NOT NULL DEFAULT 0,
+                tasks TEXT,
+                ci TEXT,
+                ci_folder TEXT,
+                ci_told INTEGER NOT NULL DEFAULT 0,
+                asked TEXT,
+                forks INTEGER NOT NULL DEFAULT 0,
+                pr_watch TEXT,
+                allowed TEXT,
+                paused TEXT,
+                agents TEXT,
+                asked_by TEXT,
+                settled_turns INTEGER,
+                role_meta TEXT,
+                role_hooks_muted INTEGER,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                context_usage TEXT,
+                draft TEXT,
+                recovery TEXT,
+                stall_warning TEXT
+            );
+            INSERT INTO sessions (id, title, state, says, updated_ms)
+            VALUES (1, 'Legacy one', 'done', 'Done.', 100),
+                   (24, 'Legacy twenty four', 'done', 'Done.', 200);",
+        )
+        .unwrap();
+    }
+
+    let mut store = Store::open(&db_path).unwrap();
+    let legacy_1 = store.summary(&SessionId("w1".into())).unwrap().expect("legacy w1 kept");
+    assert_eq!(legacy_1.id.0, "w1");
+    assert_eq!(legacy_1.title, "Legacy one");
+    let legacy_24 = store.summary(&SessionId("w24".into())).unwrap().expect("legacy w24 kept");
+    assert_eq!(legacy_24.id.0, "w24");
+
+    // New sessions receive generated `w-<6ch>` IDs while legacy rows remain reachable.
+    let created = begun(&mut store, "Fresh session");
+    assert!(created.id.is_generated(), "got {}", created.id.0);
+    assert_eq!(store.summary(&created.id).unwrap().unwrap().title, "Fresh session");
+    assert_eq!(store.summary(&SessionId("w-000000".into())).unwrap(), None);
 
     std::fs::remove_dir_all(folder).unwrap();
 }

@@ -406,8 +406,9 @@ fn a_queued_attachment_error_is_shown_beside_the_retry_action() -> Result<(), St
     say(&mut app, "Draft the notes")?;
     app.wait_for(STOP)?;
     let file = bench.home.join("notes.txt");
+    let s1 = bench.session_id(1);
     let followup = icebow_proto::Saying {
-        session: Some(icebow_proto::SessionId("w1".into())),
+        session: Some(s1),
         text: "Read the notes".into(),
         files: vec![file.to_string_lossy().into_owned()],
         ..Default::default()

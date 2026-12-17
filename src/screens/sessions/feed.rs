@@ -247,8 +247,11 @@ impl Mentions for Known {
 
     fn named(&self, id: &str, on: Option<&str>) -> Option<Named> {
         let (host, session, elsewhere) = self.resolve(id, on)?;
-        let resolved_on =
-            (on.is_none() && elsewhere && (!host.elsewhere() || host.host_name().is_some())).then(|| host.called());
+        let resolved_on = (on.is_none()
+            && elsewhere
+            && icebow_proto::is_legacy_session_id(id)
+            && (!host.elsewhere() || host.host_name().is_some()))
+        .then(|| host.called());
         Some(Named {
             title: session.title.clone().into(),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),

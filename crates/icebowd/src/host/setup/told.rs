@@ -79,8 +79,8 @@ const PIECES: [Piece; 10] = [
     working(
         "others",
         "Other sessions",
-        "Reference other sessions by id (e.g., `w7`, or `w7 on The studio PC`) to link them. Files from other \
-         sessions and remote jobs arrive in:",
+        "Reference other sessions by id (e.g., `w-4k9m2x`, or legacy `w7 on The studio PC`) to link them. Files from \
+         other sessions and remote jobs arrive in:",
         Goes::Tools,
         Tail::Received,
     ),

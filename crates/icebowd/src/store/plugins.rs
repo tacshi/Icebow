@@ -3,7 +3,7 @@ use icebow_proto::{Event, MAX_PLUGIN_LINKS_PER_SESSION, PluginLink, SessionId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, Timed, add, changed, now_ms, row};
+use super::{Store, Timed, add, changed, now_ms};
 
 fn clamp_i64(val: u64) -> i64 {
     i64::try_from(val).unwrap_or(i64::MAX)
@@ -56,7 +56,7 @@ impl Store {
 
     /// Reads the recorded Git before/after turn snapshots for `(session, turn)` from `turns`.
     pub(crate) fn turn_checkpoints(&self, session: &SessionId, turn: u64) -> Result<Vec<TurnCheckpoint>> {
-        let id = row(session)?;
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
         let mut stmt = self.db.prepare(
             "SELECT name, path, before, after, files, branch, head
              FROM turns
@@ -83,7 +83,7 @@ impl Store {
     /// [`MAX_PLUGIN_LINKS_PER_SESSION`] links, evicting oldest entries if full) and returns
     /// the updated `Event::Session`.
     pub(crate) fn upsert_plugin_link(&mut self, session: &SessionId, link: &PluginLink) -> Result<Event> {
-        let sid = row(session)?;
+        let sid = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = now_ms();
         tx.execute(
@@ -141,7 +141,7 @@ impl Store {
         session: &SessionId,
         card: &icebow_proto::Item,
     ) -> Result<(Timed, Event)> {
-        let sid = row(session)?;
+        let sid = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let out = add(&tx, sid, card)?;
         tx.commit()?;

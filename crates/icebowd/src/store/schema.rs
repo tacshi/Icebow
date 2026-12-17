@@ -2,6 +2,7 @@ pub(super) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY,
+    public_id TEXT,
     title TEXT NOT NULL,
     state TEXT NOT NULL,
     says TEXT NOT NULL,

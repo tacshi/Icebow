@@ -515,9 +515,12 @@ fn command_palette_surfaces_repos_switches_scopes_with_tab_and_runs_cmd_1_to_4()
 
     // Create 5 sessions so All mode has more than the 4-session empty-state preview cap.
     for n in 1..=5 {
-        say(&mut app, &format!("Task {n}"))?;
-        app.wait_until(&format!("session w{n} started"), Duration::from_secs(10), move |s| {
-            s.selected(&format!("id:session-w{n}")).unwrap_or(false)
+        let title = format!("Task {n}");
+        say(&mut app, &title)?;
+        let sid = bench.session_id_by_title(&title);
+        let row = format!("id:session-{}", sid.0);
+        app.wait_until(&format!("session {n} started"), Duration::from_secs(10), move |s| {
+            s.selected(&row).unwrap_or(false)
         })?;
         app.wait_for(&format!("text:/^Task {n}$/"))?;
         if n < 5 {

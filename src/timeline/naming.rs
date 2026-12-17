@@ -28,11 +28,13 @@ pub const PREFIX: &str = "prefix";
 pub const BEFORE: &str = "before";
 pub const AFTER: &str = "after";
 
-/// How words name a session: `w4`, and `w7 on The studio PC` for one on computer The studio PC,
-/// one of `computers`. An id joined to the name around it (`icebow/w4`, `w4/src`, `w3.org`) is not
-/// a name of a session; the pattern matches it with what joins it, to be read as words.
+/// How words name a session: `w-4k9m2x` or legacy `w4`, and `w7 on The studio PC` for one on
+/// computer The studio PC, one of `computers`. An id joined to the name around it (`icebow/w4`,
+/// `w4/src`, `w3.org`, `w-4k9m2x/src`) is not a name of a session; the pattern matches it with what
+/// joins it, to be read as words.
 pub fn pattern(computers: &[SharedString]) -> String {
-    let id = format!(r"(?P<{BEFORE}>[/\\])?\bw(?P<{ID}>[1-9][0-9]*)\b(?P<{AFTER}>[/\\]|\.\w)?");
+    let id =
+        format!(r"(?P<{BEFORE}>[/\\])?\b(?P<{ID}>w(?:-[0-9a-hjkmnp-tv-z]{{6}}|[1-9][0-9]*))\b(?P<{AFTER}>[/\\]|\.\w)?");
     let mut ordered: Vec<&str> = computers.iter().map(SharedString::as_str).filter(|name| !name.is_empty()).collect();
     if ordered.is_empty() {
         return id;
@@ -80,16 +82,26 @@ fn escaped(name: &str) -> String {
     out
 }
 
-/// Whether `words` may name a session: a `w` that starts a word, a digit after it.
+/// Whether `words` may name a session: a `w` starting a word, followed by a digit (`w4`) or
+/// `-<crockford>` (`w-4k9m2x`).
 pub fn may_name(words: &str) -> bool {
-    let mut before = None;
-    let mut letters = words.chars().peekable();
-    while let Some(letter) = letters.next() {
-        let starts = !before.is_some_and(|before: char| before.is_alphanumeric() || before == '_');
-        if letter == 'w' && starts && letters.peek().is_some_and(char::is_ascii_digit) {
-            return true;
+    let bytes = words.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b'w' {
+            continue;
         }
-        before = Some(letter);
+        let starts = i == 0 || {
+            let prev = words[..i].chars().next_back().unwrap_or(' ');
+            !(prev.is_alphanumeric() || prev == '_')
+        };
+        if !starts {
+            continue;
+        }
+        match bytes.get(i + 1) {
+            Some(next) if next.is_ascii_digit() => return true,
+            Some(b'-') if bytes.get(i + 2).is_some_and(|c| icebow_proto::is_session_id_char(*c)) => return true,
+            _ => {}
+        }
     }
     false
 }
@@ -121,7 +133,7 @@ pub fn names_in(words: &str, computers: &[SharedString]) -> Vec<NameOf> {
             let id = found.name(ID).filter(|_| !joined)?;
             Some(NameOf {
                 at: found.get(0)?.range(),
-                id: format!("w{}", id.as_str()),
+                id: id.as_str().to_owned(),
                 on: found.name(ON).map(|on| on.as_str().to_owned()),
             })
         })
@@ -348,7 +360,7 @@ pub fn prose_names_in(words: &str, computers: &[SharedString]) -> Vec<NameOf> {
             let Some(whole) = found.get(0) else { continue };
             found_all.push(NameOf {
                 at: (range.start + whole.start())..(range.start + whole.end()),
-                id: format!("w{}", id.as_str()),
+                id: id.as_str().to_owned(),
                 on: found.name(ON).map(|on| on.as_str().to_owned()),
             });
         }
@@ -552,15 +564,16 @@ mod tests {
 
     #[test]
     fn sessions_are_named_by_id_and_by_computer_but_not_inside_other_names() {
-        let words = "w4 and w7 on The studio PC, not icebow/w4, worktrees/w4/src or w3.org.";
+        let words = "w4, w-4k9m2x, and w7 on The studio PC, not icebow/w4, worktrees/w-4k9m2x/src or w3.org.";
         assert_eq!(
             named(words, &["The studio PC"]),
             [
                 ("w4".to_owned(), "w4".to_owned(), None),
+                ("w-4k9m2x".to_owned(), "w-4k9m2x".to_owned(), None),
                 ("w7 on The studio PC".to_owned(), "w7".to_owned(), Some("The studio PC".to_owned())),
             ]
         );
-        assert_eq!(named("new4 and sw3", &[]), []);
+        assert_eq!(named("new4 and sw3 and row-4k9m2x and w-4k9m2i", &[]), []);
     }
 
     #[test]
@@ -584,7 +597,10 @@ mod tests {
     fn words_that_may_name_a_session_have_a_w_and_a_digit_starting_a_word() {
         assert!(may_name("w4 is done"));
         assert!(may_name("ask (w12)"));
+        assert!(may_name("check w-4k9m2x now"));
+        assert!(may_name("(w-4k9m2x)"));
         assert!(!may_name("new4 and sw3"));
+        assert!(!may_name("row-4k9m2x"));
         assert!(!may_name("no session here"));
     }
 

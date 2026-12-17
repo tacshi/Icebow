@@ -88,7 +88,7 @@ fn is_reserved_or_session_handle(handle: &str) -> bool {
     if matches!(handle, "all" | "here" | "main" | "auto" | "custom") {
         return true;
     }
-    handle.strip_prefix('w').is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    crate::id::valid_session_id(handle)
 }
 
 /// Validates a `@handle` token: 1–32 lowercase ASCII chars starting with a letter, avoiding
@@ -259,6 +259,9 @@ mod tests {
         assert_eq!(provider_handle("gemini-acp", "Gemini CLI"), "gemini");
         assert_eq!(provider_handle("opencode", "OpenCode"), "opencode");
         assert_eq!(provider_handle("w12", "Work Profile"), "work-profile");
+        assert_eq!(provider_handle("w-4k9m2x", "Work Profile"), "work-profile");
+        assert!(!valid_sidecar_handle("w12"));
+        assert!(!valid_sidecar_handle("w-4k9m2x"));
         assert_eq!(provider_handle("main", "My Custom"), "my-custom");
         assert!(valid_sidecar_handle(&provider_handle("123", "456")));
     }

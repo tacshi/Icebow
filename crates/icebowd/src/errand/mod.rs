@@ -67,6 +67,7 @@ enum Place {
 struct Aim {
     place: Place,
     auto_computer: bool,
+    auto_locate_session: bool,
     capability: Option<String>,
     computer: String,
     to: Option<SessionId>,
@@ -702,6 +703,48 @@ async fn run(
         entry.here.store(matches!(aim.place, Place::Here), Ordering::Release);
         entry.now.send_modify(|errand| errand.computer = aim.computer.clone());
         host.step(&entry.session, &format!("Selected {} ({})", route.name, route.reason));
+    } else if aim.auto_locate_session
+        && let Some(target_session) = aim.to.clone()
+    {
+        entry.stands(ErrandState::Reaching, format!("Locating session {}.", target_session.0));
+        let computers = match survey::survey(&host, None).await {
+            Ok(all) => all,
+            Err(why) => return failed(why),
+        };
+        let matches: Vec<_> =
+            computers.iter().filter(|comp| comp.sessions.iter().any(|s| s.id == target_session)).collect();
+        match matches.as_slice() {
+            [found] => {
+                let own = host.name();
+                let resolved_place = if found.here {
+                    Place::Here
+                } else {
+                    match place(own.as_deref(), host.computers(), &found.name) {
+                        Ok(p) => p,
+                        Err(why) => return failed(why),
+                    }
+                };
+                aim.place = resolved_place;
+                aim.computer = found.name.clone();
+                entry.here.store(matches!(aim.place, Place::Here), Ordering::Release);
+                entry.now.send_modify(|errand| errand.computer = aim.computer.clone());
+            }
+            [] => {
+                return failed(anyhow::anyhow!(
+                    "There is no session {} on this computer or any reachable paired computer. list_computers lists \
+                     the sessions of each computer.",
+                    target_session.0
+                ));
+            }
+            many => {
+                let names: Vec<&str> = many.iter().map(|c| c.name.as_str()).collect();
+                return failed(anyhow::anyhow!(
+                    "Session {} exists on multiple computers ({}). Pass `computer` to pick one.",
+                    target_session.0,
+                    names.join(", ")
+                ));
+            }
+        }
     }
     entry.stands(ErrandState::Reaching, format!("Reaching {}.", aim.computer));
     let (heard, mut updates) = mpsc::unbounded_channel();
@@ -893,8 +936,16 @@ impl Errands {
             bail!("Cannot use computer \"auto\" or capability routing when messaging an existing session.");
         }
         let own = host.name();
+        let auto_locate_session = asked.to.as_ref().is_some_and(|target| {
+            computer_trimmed.is_empty()
+                && *target != *session
+                && !host.computers().is_empty()
+                && host.summary(target).ok().flatten().is_none()
+        });
         let (place, computer) = if auto_computer {
             (Place::Here, AGENT_AUTO.to_owned())
+        } else if auto_locate_session {
+            (Place::Here, String::new())
         } else {
             let p = place(own.as_deref(), host.computers(), &asked.computer)?;
             if matches!(p, Place::Here) && asked.to.as_ref() == Some(session) {
@@ -923,7 +974,7 @@ impl Errands {
             answer: None,
             files: Vec::new(),
         };
-        let here = !auto_computer && matches!(place, Place::Here);
+        let here = !auto_computer && !auto_locate_session && matches!(place, Place::Here);
         let entry =
             Arc::new(Entry { session: session.clone(), here: AtomicBool::new(here), now: watch::channel(first).0 });
         {
@@ -934,6 +985,7 @@ impl Errands {
         let aim = Aim {
             place,
             auto_computer,
+            auto_locate_session,
             capability,
             computer,
             to: asked.to,
@@ -1148,6 +1200,7 @@ mod tests {
         Aim {
             place,
             auto_computer: false,
+            auto_locate_session: false,
             capability: None,
             computer,
             to: to.map(|to| SessionId(to.to_owned())),

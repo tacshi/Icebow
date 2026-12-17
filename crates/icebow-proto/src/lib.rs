@@ -35,7 +35,10 @@ pub use git::{
     GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull,
     PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
-pub use id::{DeviceId, HostId, ProjectId, Seq, SessionId};
+pub use id::{
+    DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_generated_session_id,
+    is_legacy_session_id, is_session_id_char, parse_legacy_session_id, valid_session_id,
+};
 pub use plugin::{
     BuiltInPlugin, MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction,
     PluginCardTone, PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink,
