@@ -548,39 +548,41 @@ pub fn pictures(
         }
         desktop_picture_page(page, framed, src_is_svg, shown, room, on_back)
     };
-    let strip = scroll()
-        .horizontal()
-        .paging(true)
-        .scrollable(move || over || (!zoomed.get() && !dismissing.get()))
-        .scrollbar(ScrollbarSetting::Hidden)
-        .flex_1()
-        .element_ref(&pager)
-        .test_id("pictures")
-        .label("Pictures")
-        .on_layout(move |bounds: &Bounds<Points>| {
-            let (w, h) = (bounds.size.width.0, bounds.size.height.0);
-            room.set((w, h));
-            if (w - last_width.with(|lw| *lw)).abs() > 0.5 {
-                last_width.replace(w);
-                let x = Points(at.get_untracked() as f32 * w);
-                pager.scroll_to(Point::new(x, Points(0.0)), false);
-            }
-        })
-        .on_scroll(move |moved: &ScrollEvent| {
-            let width = room.get_untracked().0;
-            if width > 0.0 {
-                let shown = (moved.offset.x.0 / width).round().max(0.0) as usize;
-                if shown != at.get_untracked() {
-                    at.set(shown);
-                    zoomed.set(false);
+    let strip = move || {
+        scroll()
+            .horizontal()
+            .paging(true)
+            .scrollable(move || over || (!zoomed.get() && !dismissing.get()))
+            .scrollbar(ScrollbarSetting::Hidden)
+            .flex_1()
+            .element_ref(&pager)
+            .test_id("pictures")
+            .label("Pictures")
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let (w, h) = (bounds.size.width.0, bounds.size.height.0);
+                room.set((w, h));
+                if (w - last_width.with(|lw| *lw)).abs() > 0.5 {
+                    last_width.replace(w);
+                    let x = Points(at.get_untracked() as f32 * w);
+                    pager.scroll_to(Point::new(x, Points(0.0)), false);
                 }
-            }
-        })
-        .child(view().flex_row().h_full().child(each(
-            move || all().into_iter().enumerate().collect::<Vec<_>>(),
-            |(index, _): &(usize, Shot)| *index,
-            page,
-        )));
+            })
+            .on_scroll(move |moved: &ScrollEvent| {
+                let width = room.get_untracked().0;
+                if width > 0.0 {
+                    let shown = (moved.offset.x.0 / width).round().max(0.0) as usize;
+                    if shown != at.get_untracked() {
+                        at.set(shown);
+                        zoomed.set(false);
+                    }
+                }
+            })
+            .child(view().flex_row().h_full().child(each(
+                move || all().into_iter().enumerate().collect::<Vec<_>>(),
+                |(index, _): &(usize, Shot)| *index,
+                page,
+            )))
+    };
     let options = || KeyOptions { when: nsh_core::keymap::When::Always, ..KeyOptions::default() };
     let copied = signal(false);
     let copy_gen = stored(0_u64);
@@ -608,12 +610,12 @@ pub fn pictures(
     if over {
         on_key_with("mod+c", options(), move |_| copy_current());
     }
-    let quote_current = on_quote.map(|on_quote| {
-        move || {
+    let quote_current: Option<std::rc::Rc<dyn Fn()>> = on_quote.map(|on_quote| {
+        std::rc::Rc::new(move || {
             if let Some(shot) = untracked(all).get(at.get_untracked()).cloned() {
                 on_quote(shot);
             }
-        }
+        }) as std::rc::Rc<dyn Fn()>
     });
     let quote_label = || SharedString::from("Quote picture");
     let copy_glyph = move || if copied.get() { Icon::Check } else { Icon::Copy };
@@ -625,13 +627,15 @@ pub fn pictures(
     if !over {
         let chevrons = picture_chevrons(over, chrome, at, count, go);
         let close = scrim_icon_button(|| Icon::Close, || "Close".into()).test_id("close-picture").on_press(on_back);
-        let quote = quote_current
-            .map(|quote| scrim_icon_button(|| Icon::Quote, quote_label).test_id("quote-picture").on_press(quote));
+        let quote = quote_current.as_ref().map(|quote| {
+            let quote = std::rc::Rc::clone(quote);
+            scrim_icon_button(|| Icon::Quote, quote_label).test_id("quote-picture").on_press(move || quote())
+        });
         let copy = (!cfg!(target_os = "android"))
             .then(|| scrim_icon_button(copy_glyph, copy_label).test_id("copy-picture").on_press(copy_current));
         let save = scrim_icon_button(save_glyph, save_label).test_id("save-picture").on_press(save_current);
         let bar = mobile_picture_bar(chrome, name, count, of, close, quote, copy, save);
-        return mobile_pictures_dialog(strip, chevrons, bar, room, chrome, zoomed, dismissing, tap_gen, on_back);
+        return mobile_pictures_dialog(strip(), chevrons, bar, room, chrome, zoomed, dismissing, tap_gen, on_back);
     }
     crate::keybindings::focus_scope(
         crate::keybindings::NavZone::Session,
@@ -661,14 +665,14 @@ pub fn pictures(
                     save_current();
                     true
                 });
-            let quote = quote_current.map(|quote| {
-                let quote = std::rc::Rc::new(quote);
-                let quote_nav = std::rc::Rc::clone(&quote);
+            let quote = quote_current.as_ref().map(|quote| {
+                let quote_press = std::rc::Rc::clone(quote);
+                let quote_nav = std::rc::Rc::clone(quote);
                 icon_button(Icon::Quote, "Quote picture")
                     .bg(|| theme().card)
                     .shadow_lg()
                     .test_id("quote-picture")
-                    .on_press(move || quote())
+                    .on_press(move || quote_press())
                     .nav_focus_in_trap(0, 10, false, move || {
                         quote_nav();
                         true
@@ -693,7 +697,7 @@ pub fn pictures(
                 .child(copy)
                 .child(save)
                 .child(close);
-            desktop_pictures_dialog(strip, chevrons, name, count, of, corner, on_back)
+            desktop_pictures_dialog(strip(), chevrons, name, count, of, corner, on_back)
         },
     )
 }

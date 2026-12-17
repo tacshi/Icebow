@@ -593,6 +593,8 @@ mod tests {
         #[component]
         fn RouteBarHarness() -> impl IntoElement {
             let effort: Signal<Option<String>> = signal(None);
+            let access = signal(SidecarAccess::ReadOnly);
+            let context_mode = signal(SidecarContextMode::Auto);
             let models = move || {
                 let mut list = vec![SidecarOptionChoice {
                     key: "".into(),
@@ -645,12 +647,12 @@ mod tests {
                         model_label,
                         models,
                         efforts,
-                        access: || SidecarAccess::ReadOnly,
-                        context_mode: || SidecarContextMode::Auto,
+                        access: move || access.get(),
+                        context_mode: move || context_mode.get(),
                         on_pick_model: |_: Option<&str>| {},
                         on_pick_effort: move |val: Option<&str>| effort.set(val.map(str::to_owned)),
-                        on_pick_access: |_: SidecarAccess| {},
-                        on_pick_context: |_: SidecarContextMode| {},
+                        on_pick_access: move |val: SidecarAccess| access.set(val),
+                        on_pick_context: move |val: SidecarContextMode| context_mode.set(val),
                     }
                     .build(),
                 )
@@ -675,5 +677,26 @@ mod tests {
 
         app.press("id:sidecar-model-picker >> label:Low").unwrap();
         app.wait_for("id:sidecar-model-chip >> text:/low/").unwrap();
+        app.wait_for_gone("id:sidecar-model-picker", std::time::Duration::from_secs(2)).unwrap();
+
+        // Reopening after a selection must show the popover again.
+        app.press("id:sidecar-model-chip").unwrap();
+        app.wait_for("id:sidecar-model-picker").unwrap();
+        app.press("id:sidecar-model-picker >> label:High").unwrap();
+        app.wait_for("id:sidecar-model-chip >> text:/high/").unwrap();
+        app.wait_for_gone("id:sidecar-model-picker", std::time::Duration::from_secs(2)).unwrap();
+
+        // Access/context popover must also reopen after a selection.
+        app.press("id:sidecar-access-chip").unwrap();
+        app.wait_for("id:sidecar-access-picker").unwrap();
+        app.press("id:sidecar-access-picker >> label:Workspace").unwrap();
+        app.wait_for("id:sidecar-access-chip >> text:/Workspace/").unwrap();
+        app.wait_for_gone("id:sidecar-access-picker", std::time::Duration::from_secs(2)).unwrap();
+
+        app.press("id:sidecar-access-chip").unwrap();
+        app.wait_for("id:sidecar-access-picker").unwrap();
+        app.press("id:sidecar-access-picker >> label:Diff + Goal").unwrap();
+        app.wait_for("id:sidecar-access-chip >> text:/Workspace \u{00b7} Diff/").unwrap();
+        app.wait_for_gone("id:sidecar-access-picker", std::time::Duration::from_secs(2)).unwrap();
     }
 }

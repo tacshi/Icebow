@@ -835,7 +835,6 @@ fn pull_detail_view(
     });
 
     let zone = if mode.is_stage() { NavZone::Stage } else { NavZone::Session };
-    let comment_composer = comment_box(host, project, GitHubKind::PullRequest, number);
     let conversation_state = computed(move || {
         pull.with(|p| {
             p.as_ref().map(|d| {
@@ -949,6 +948,7 @@ fn pull_detail_view(
                     .child(resolved_section)
                     .into_element()
             });
+            let comment_composer = comment_box(host, proj_stored.get(), GitHubKind::PullRequest, number);
             detail_column(mode, view().gap_4().child(content).child(comment_composer))
         },
     );

@@ -728,40 +728,12 @@ where
                     .into_element();
             }
 
-            let (heading, at_root, search_bar, toolbar, list_body, footer) = content();
-            let header = view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .px_4()
-                .py_3()
-                .border_b_1()
-                .border_color(|| theme().border)
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .items_center()
-                        .gap_2()
-                        .child(when(
-                            move || !at_root(),
-                            move || small_icon_button(Icon::Back, || "Back".into()).on_press(go_up),
-                        ))
-                        .child(when(at_root, || {
-                            view().text_color(|| theme().muted_foreground).child(icon(Icon::Computer, 16.0))
-                        }))
-                        .child(label(heading, Type::Step).font_weight(STRONG).number_of_lines(1).flex_1()),
-                )
-                .child(small_icon_button(Icon::Close, || "Close".into()).on_press(close));
-
             let card = focus_scope(
                 NavZone::Session,
                 move || open.get(),
                 true,
                 Some(Rc::new(move || {
-                    if !at_root() {
+                    if listing().and_then(|l| l.at).is_some() {
                         go_up();
                     } else {
                         close();
@@ -769,6 +741,34 @@ where
                     true
                 })),
                 move || {
+                    let (heading, at_root, search_bar, toolbar, list_body, footer) = content();
+                    let header = view()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_4()
+                        .py_3()
+                        .border_b_1()
+                        .border_color(|| theme().border)
+                        .child(
+                            view()
+                                .flex_row()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .items_center()
+                                .gap_2()
+                                .child(when(
+                                    move || !at_root(),
+                                    move || small_icon_button(Icon::Back, || "Back".into()).on_press(go_up),
+                                ))
+                                .child(when(at_root, || {
+                                    view().text_color(|| theme().muted_foreground).child(icon(Icon::Computer, 16.0))
+                                }))
+                                .child(label(heading, Type::Step).font_weight(STRONG).number_of_lines(1).flex_1()),
+                        )
+                        .child(small_icon_button(Icon::Close, || "Close".into()).on_press(close));
+
                     view()
                         .w(|| px(tokens::floating(DIALOG_WIDTH)))
                         .h(|| px(560.0))

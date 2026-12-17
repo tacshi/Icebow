@@ -54,32 +54,6 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
             if !is_desktop() {
                 return touch_sheet(host, open, empty).into_element();
             }
-            let middle =
-                dynamic(move || (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open, false))));
-            let tools = move || {
-                (!empty.get()).then(|| {
-                    small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
-                        .on_press(move || open.refresh(host))
-                        .nav_focus_in_trap(0, 800, false, move || {
-                            open.refresh(host);
-                            true
-                        })
-                })
-            };
-            let tools = dynamic(tools);
-            let body =
-                dynamic(move || {
-                    if empty.get() {
-                        return untracked(no_repositories).into_element();
-                    }
-                    untracked(|| {
-                        for_form(move || {
-                            if panes() { side_by_side(host, open).into_element() } else { one_at_a_time(host, open) }
-                        })
-                        .into_element()
-                    })
-                });
-            let of = SharedString::default();
             focus_scope(
                 NavZone::Session,
                 move || open.is_open(),
@@ -89,10 +63,38 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                     true
                 })),
                 move || {
+                    let middle = dynamic(move || {
+                        (heads_in_bar() && !empty.get()).then(|| untracked(|| heads(host, open, false)))
+                    });
+                    let tools = dynamic(move || {
+                        (!empty.get()).then(|| {
+                            small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
+                                .on_press(move || open.refresh(host))
+                                .nav_focus_in_trap(0, 800, false, move || {
+                                    open.refresh(host);
+                                    true
+                                })
+                        })
+                    });
+                    let body = dynamic(move || {
+                        if empty.get() {
+                            return untracked(no_repositories).into_element();
+                        }
+                        untracked(|| {
+                            for_form(move || {
+                                if panes() {
+                                    side_by_side(host, open).into_element()
+                                } else {
+                                    one_at_a_time(host, open)
+                                }
+                            })
+                            .into_element()
+                        })
+                    });
                     result_frame_with(
                         Icon::PullRequest,
                         "GitHub",
-                        of,
+                        SharedString::default(),
                         Some(middle),
                         move || open.back(host),
                         tools,
