@@ -1110,7 +1110,7 @@ fn keep_awake_setting_persists_and_rejects_invalid_values() {
 }
 
 #[test]
-fn where_sessions_compact_is_a_setting_that_can_be_left_to_the_agent() {
+fn where_sessions_compact_is_left_to_the_agent_until_someone_chooses() {
     let home = home("compact-at");
     let _host = icebowd::start(Config {
         home: home.clone(),
@@ -1126,8 +1126,8 @@ fn where_sessions_compact_is_a_setting_that_can_be_left_to_the_agent() {
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.does(Call::Settings {}));
-    assert_eq!(settings(&updates).compact_at, 200_000);
-    for (value, at) in [("0", 0), ("300000", 300_000), ("200000", 200_000)] {
+    assert_eq!(settings(&updates).compact_at, 0);
+    for (value, at) in [("200000", 200_000), ("300000", 300_000), ("0", 0)] {
         assert!(own.does(set("compact_at", value)));
         settings_where(&updates, |settings| settings.compact_at == at);
     }

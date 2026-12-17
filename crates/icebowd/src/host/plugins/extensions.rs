@@ -361,6 +361,8 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         dock: Vec::new(),
         auth: Vec::new(),
         providers: Vec::new(),
+        skills: None,
+        resolved_skills: Vec::new(),
     }
 }
 
@@ -641,6 +643,11 @@ pub(crate) fn build_plugin_save_request(
     if m.inject.iter().any(|c| c == "sessions.wake") {
         lines.push("\u{26a0} `sessions.wake` can create or message sessions and post timeline cards.".to_owned());
     }
+    if !m.resolved_skills.is_empty() {
+        let names = m.skill_names();
+        lines.push(format!("Bundled skills ({}): {}", names.len(), names.join(", ")));
+        lines.push("\u{26a0} Bundled skills add instructions that main-session agents can discover and read.".to_owned());
+    }
     if !m.schedules.is_empty() {
         let scheds: Vec<&str> = m.schedules.iter().map(|s| s.id.as_str()).collect();
         lines.push(format!("Background schedules: {}", scheds.join(", ")));
@@ -676,6 +683,15 @@ pub(crate) fn build_plugin_save_request(
             m.interceptors.iter().filter(|ic| !prev.interceptors.contains(ic)).map(String::as_str).collect();
         if !added_ic.is_empty() {
             lines.push(format!("\u{26a0} Newly added interceptors: {}", added_ic.join(", ")));
+        }
+        let added_skills: Vec<&str> = m
+            .resolved_skills
+            .iter()
+            .filter(|s| !prev.skills.iter().any(|old| old == &s.name))
+            .map(|s| s.name.as_str())
+            .collect();
+        if !added_skills.is_empty() {
+            lines.push(format!("\u{26a0} Newly added bundled skills: {}", added_skills.join(", ")));
         }
     }
     if staged.has_stored_secrets && !m.permissions.secrets.is_empty() {

@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 pub(super) const PROPOSE_PLUGIN: &str = "propose_plugin";
 pub(super) const PROPOSE_PLUGIN_BUSY: &str = "Asking to install plugin\u{2026}";
+pub(super) const READ_PLUGIN_SKILL: &str = "read_plugin_skill";
+pub(super) const READ_PLUGIN_SKILL_BUSY: &str = "Reading plugin skill\u{2026}";
 pub(super) const PLUGIN_BUSY: &str = "Running plugin tool\u{2026}";
 
 fn plugin_policies() -> &'static RwLock<HashMap<String, (bool, bool)>> {
@@ -75,10 +77,8 @@ pub(super) fn fetch_mcp_tools(home: &Path) -> Vec<Value> {
     let Ok(answer) = icebow_client::ask_once(home, Call::ListPluginTools {}) else {
         return Vec::new();
     };
-    let Ok(specs) = serde_json::from_value::<Vec<PluginToolSpec>>(answer["tools"].clone()) else {
-        return Vec::new();
-    };
-    specs
+    let mut out: Vec<Value> = serde_json::from_value::<Vec<PluginToolSpec>>(answer["tools"].clone())
+        .unwrap_or_default()
         .into_iter()
         .map(|spec| {
             json!({
@@ -87,7 +87,55 @@ pub(super) fn fetch_mcp_tools(home: &Path) -> Vec<Value> {
                 "inputSchema": spec.input_schema,
             })
         })
-        .collect()
+        .collect();
+    if answer["has_skills"].as_bool().unwrap_or(false) {
+        out.push(read_plugin_skill_schema());
+    }
+    out
+}
+
+pub(super) fn read_plugin_skill_schema() -> Value {
+    json!({
+        "name": READ_PLUGIN_SKILL,
+        "description": "Reads a skill's `SKILL.md` (or a referenced relative file inside that skill folder) bundled with an enabled Icebow plugin listed in `<plugin_skills>`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "plugin": {
+                    "type": "string",
+                    "description": "Enabled plugin id (the part before `/` in `<plugin_skills>`)."
+                },
+                "skill": {
+                    "type": "string",
+                    "description": "Skill name (the part after `/` in `<plugin_skills>`)."
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Optional relative file path inside the skill folder (e.g. `references/guide.md`). Omit to read `SKILL.md`."
+                }
+            },
+            "required": ["plugin", "skill"]
+        }
+    })
+}
+
+pub(super) fn invoke_read_plugin_skill(home: &Path, given: &Value) -> Result<(String, Option<Errand>), String> {
+    let plugin = given["plugin"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("{READ_PLUGIN_SKILL} needs `plugin`."))?
+        .to_owned();
+    let skill = given["skill"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("{READ_PLUGIN_SKILL} needs `skill`."))?
+        .to_owned();
+    let path = given["path"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let answer = icebow_client::ask_once(home, Call::ReadPluginSkill { plugin, skill, path })?;
+    let content = answer["content"].as_str().unwrap_or_default().to_owned();
+    Ok((content, None))
 }
 
 pub(super) fn propose_plugin_schema() -> Value {

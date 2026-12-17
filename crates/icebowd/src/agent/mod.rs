@@ -40,7 +40,8 @@ pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, cap_step_output, op
 pub(crate) use tasks::{Listed, live, printed};
 pub use tool::serve_tools;
 pub(crate) use tool::{
-    ANON_CALL_PREFIX, GITHUB_TOOLS, REMOTE_JOB_TOOLS, REX_TOOLS, SIDECAR_ONLY_TOOLS, sync_plugin_tool_policies,
+    ANON_CALL_PREFIX, GITHUB_TOOLS, READ_PLUGIN_SKILL, REMOTE_JOB_TOOLS, REX_TOOLS, SIDECAR_ONLY_TOOLS,
+    sync_plugin_tool_policies,
 };
 
 pub(crate) async fn run(

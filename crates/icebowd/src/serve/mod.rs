@@ -125,6 +125,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
         call,
         Call::Busy { .. }
             | Call::ListPluginTools {}
+            | Call::ReadPluginSkill { .. }
             | Call::PluginToolCall { .. }
             | Call::ProposePlugin { .. }
             | Call::Survey { .. }
@@ -186,7 +187,7 @@ impl Following {
     /// Follows terminal `id` for the connection from `device` (`None`: this computer's own screen):
     /// its output, and what its programs copy for that device.
     fn follow(&mut self, terminals: Arc<Terminals>, id: TerminalId, device: Option<DeviceId>) -> Result<()> {
-        let mut watch = terminals.watch(&id)?;
+        let Ok(mut watch) = terminals.watch(&id) else { return Ok(()) };
         let output = self.output.clone();
         let task = tokio::spawn({
             let id = id.clone();
@@ -1787,6 +1788,7 @@ mod tests {
         for allowed in [
             Call::Busy { session: SessionId("w1".into()), text: Some("Working".into()), call: None },
             Call::ListPluginTools {},
+            Call::ReadPluginSkill { plugin: "linear".into(), skill: "triage".into(), path: None },
             Call::Survey { computer: None },
             Call::Terminals {},
             Call::RexList { host: None },

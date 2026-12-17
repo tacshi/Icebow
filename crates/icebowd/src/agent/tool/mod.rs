@@ -57,6 +57,7 @@ const LIST_SIDECARS: &str = "list_sidecars";
 const READ_SIDECAR: &str = "read_sidecar";
 const READ_MAIN: &str = "read_main";
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
+pub(crate) const READ_PLUGIN_SKILL: &str = plugin_mcp::READ_PLUGIN_SKILL;
 
 pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
 pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
@@ -148,7 +149,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 36] = [
+const BUSY: [(&str, &str); 37] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -185,6 +186,7 @@ const BUSY: [(&str, &str); 36] = [
     (READ_SIDECAR, "Reading sidecar output\u{2026}"),
     (READ_MAIN, "Reading main session\u{2026}"),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
+    (READ_PLUGIN_SKILL, plugin_mcp::READ_PLUGIN_SKILL_BUSY),
 ];
 
 fn busy(tool: &str) -> Option<&'static str> {
@@ -211,6 +213,7 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
             | CANVAS_READ
             | PREVIEW_INSPECT
             | PREVIEW_CONSOLE
+            | READ_PLUGIN_SKILL
             | DRAW
     )
     .then(|| busy(tool))

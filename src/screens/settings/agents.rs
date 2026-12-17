@@ -282,17 +282,17 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
     );
     let compact_choices = move || {
         [
-            ("200000", "200K tokens", "Uses the least. Long tasks are summarized sooner."),
-            ("300000", "300K tokens", "Keeps more detail of long tasks."),
-            ("500000", "500K tokens", "Keeps much more, and uses much more."),
-            ("0", "Agent\u{2019}s default", "Icebow sets no limit."),
+            ("0", "Agent\u{2019}s default", "Each agent decides. Icebow sets no limit."),
+            ("500000", "500K tokens", "Limits only very long sessions."),
+            ("300000", "300K tokens", "Can use less quota. Summarizes more often."),
+            ("200000", "200K tokens", "Summarizes most often. Long tasks may lose detail and pause more."),
         ]
         .map(|(key, name, about)| Pick { key: key.into(), name: name.into(), about: about.into() })
         .to_vec()
     };
     let compaction = setting(
         "Compact sessions at",
-        "Long Claude Code and Antigravity sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
+        "Long Claude Code, Codex, and Antigravity sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
         pick(
             PickStyle::Standard,
             || "Compact sessions at".into(),

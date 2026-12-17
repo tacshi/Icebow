@@ -14,6 +14,7 @@ mod mcp_bridge;
 mod outbox;
 mod sandbox;
 mod scope;
+mod skills;
 mod sources;
 mod subprocess;
 #[cfg(test)]
@@ -63,6 +64,7 @@ use self::{
     mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
     outbox::Outbox,
     scope::{BreakerToken, EffectScope, PluginStorage},
+    skills::{format_skill_index, read_plugin_skill_file},
     sources::{expand_spell_template, extract_source_refs, parse_leading_spell},
     subprocess::{
         CALL_TIMEOUT, DeclaredToolPolicy, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess, RpcCallError,
@@ -216,6 +218,7 @@ impl PluginSlot {
             hooks: scope.hook_names(),
             interceptors: scope.interceptor_names(),
             commands: if self.enabled { self.manifest.declared_command_specs() } else { Vec::new() },
+            skills: if self.enabled { self.manifest.skill_names() } else { Vec::new() },
             sources: if self.enabled { self.manifest.declared_source_specs() } else { Vec::new() },
             config_schema: self.manifest.config.clone(),
             config_values: self.storage.resolved_config(&self.manifest.config),
@@ -877,6 +880,47 @@ impl PluginManager {
             .filter(|slot| slot.enabled)
             .flat_map(|slot| slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tools())
             .collect()
+    }
+
+    pub(crate) fn has_skills(&self) -> bool {
+        self.slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|slot| slot.enabled && !slot.manifest.resolved_skills.is_empty())
+    }
+
+    pub(crate) fn skill_index_prompt(&self) -> Option<String> {
+        let guard = self.slots.read().unwrap_or_else(|p| p.into_inner());
+        let mut entries: Vec<(&str, &skills::ResolvedSkill)> = guard
+            .values()
+            .filter(|slot| slot.enabled)
+            .flat_map(|slot| slot.manifest.resolved_skills.iter().map(move |skill| (slot.manifest.id.as_str(), skill)))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+        format_skill_index(&entries)
+    }
+
+    pub(crate) fn read_skill(&self, plugin: &str, skill: &str, path: Option<&str>) -> Result<String> {
+        let plugin_id = plugin.trim();
+        let skill_name = skill.trim();
+        let slot = self
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(plugin_id)
+            .cloned()
+            .with_context(|| format!("Unknown plugin `{plugin_id}`."))?;
+        if !slot.enabled {
+            bail!("Plugin `{plugin_id}` is disabled.");
+        }
+        let resolved = slot
+            .manifest
+            .resolved_skills
+            .iter()
+            .find(|s| s.name == skill_name)
+            .with_context(|| format!("Plugin `{plugin_id}` has no skill `{skill_name}`."))?;
+        read_plugin_skill_file(&slot.manifest.id, &slot.dir, resolved, path)
     }
 
     pub(crate) fn tool_policy_detail(&self, mcp_name: &str) -> Option<PluginToolSpec> {

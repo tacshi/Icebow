@@ -24,9 +24,9 @@ use crate::{
     desk::Desk,
     host::{Host, off_thread},
     ui::{
-        Corner, Icon, Ink, NavFocusable, Size, Type, Variant, button, check_option, corner, dialog_frame, glyph_tile,
-        group_of, icon, icon_text_button, ink, label, mono, note, row_button, rule, rule_inset, setting,
-        settings_input, spaced, tile_row, toggle,
+        Corner, Icon, Ink, NavFocusable, ProviderLogo, Size, Type, Variant, button, check_option, corner, dialog_frame,
+        glyph_tile, group_of, icon, icon_text_button, ink, label, mono, note, provider_tile, row_button, rule,
+        rule_inset, setting, settings_input, spaced, tile_row, toggle,
     },
 };
 
@@ -37,53 +37,70 @@ const GITHUB_CLI_URL: &str = "https://cli.github.com";
 #[derive(Debug, Clone, Copy)]
 struct CodeService {
     kind: ForgeKind,
+    /// Picker row test-id slug (`connections-connect-{slug}`); distinct per row even when two
+    /// rows share a [`ForgeKind`] (self-hosted GitLab, Gitea, and Forgejo).
+    slug: &'static str,
     name: &'static str,
     subtitle: &'static str,
-    icon: Icon,
+    logo: ProviderLogo,
     self_hosted: bool,
 }
 
 const CODE_SERVICES: &[CodeService] = &[
     CodeService {
         kind: ForgeKind::GitHub,
+        slug: "github",
         name: "GitHub",
         subtitle: "Pull requests, issues, and checks",
-        icon: Icon::PullRequest,
+        logo: ProviderLogo::GitHub,
         self_hosted: false,
     },
     CodeService {
         kind: ForgeKind::GitLab,
+        slug: "gitlab",
         name: "GitLab",
         subtitle: "Merge requests, issues, and pipelines",
-        icon: Icon::Merged,
+        logo: ProviderLogo::GitLab,
         self_hosted: false,
     },
     CodeService {
         kind: ForgeKind::Codeberg,
+        slug: "codeberg",
         name: "Codeberg",
         subtitle: "Pull requests and issues",
-        icon: Icon::Branch,
+        logo: ProviderLogo::Codeberg,
         self_hosted: false,
     },
     CodeService {
         kind: ForgeKind::Bitbucket,
+        slug: "bitbucket",
         name: "Bitbucket",
         subtitle: "Pull requests and repositories",
-        icon: Icon::Fork,
+        logo: ProviderLogo::Bitbucket,
         self_hosted: false,
     },
     CodeService {
         kind: ForgeKind::GitLab,
+        slug: "gitlab-server",
         name: "GitLab on your own server",
         subtitle: "Connects with its address and a key",
-        icon: Icon::Merged,
+        logo: ProviderLogo::GitLab,
         self_hosted: true,
     },
     CodeService {
         kind: ForgeKind::Gitea,
-        name: "Gitea or Forgejo",
+        slug: "gitea-server",
+        name: "Gitea",
         subtitle: "Your own Git server",
-        icon: Icon::Code,
+        logo: ProviderLogo::Gitea,
+        self_hosted: true,
+    },
+    CodeService {
+        kind: ForgeKind::Gitea,
+        slug: "forgejo-server",
+        name: "Forgejo",
+        subtitle: "Your own Git server",
+        logo: ProviderLogo::Forgejo,
         self_hosted: true,
     },
 ];
@@ -93,7 +110,7 @@ struct AppService {
     id: &'static str,
     name: &'static str,
     subtitle: &'static str,
-    icon: Icon,
+    logo: ProviderLogo,
     /// Developer page where someone registers a sign-in app when Icebow has none built in.
     console: &'static str,
 }
@@ -103,56 +120,56 @@ const APP_SERVICES: &[AppService] = &[
         id: "google",
         name: "Google",
         subtitle: "Calendar and Gmail",
-        icon: Icon::Calendar,
+        logo: ProviderLogo::Google,
         console: "https://console.cloud.google.com/apis/credentials",
     },
     AppService {
         id: "microsoft",
         name: "Microsoft",
         subtitle: "Outlook mail and calendar",
-        icon: Icon::Mail,
+        logo: ProviderLogo::Microsoft,
         console: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
     },
     AppService {
         id: "linear",
         name: "Linear",
         subtitle: "Issues, cycles, and projects",
-        icon: Icon::Board,
+        logo: ProviderLogo::Linear,
         console: "https://linear.app/settings/api/applications/new",
     },
     AppService {
         id: "slack",
         name: "Slack",
         subtitle: "Channels and messages",
-        icon: Icon::Chat,
+        logo: ProviderLogo::Slack,
         console: "https://api.slack.com/apps",
     },
     AppService {
         id: "notion",
         name: "Notion",
         subtitle: "Pages and databases",
-        icon: Icon::File,
+        logo: ProviderLogo::Notion,
         console: "https://www.notion.so/profile/integrations",
     },
     AppService {
         id: "atlassian",
         name: "Atlassian",
         subtitle: "Jira and Confluence",
-        icon: Icon::Ticket,
+        logo: ProviderLogo::Atlassian,
         console: "https://developer.atlassian.com/console/myapps/",
     },
     AppService {
         id: "figma",
         name: "Figma",
         subtitle: "Designs and comments",
-        icon: Icon::Canvas,
+        logo: ProviderLogo::Figma,
         console: "https://www.figma.com/developers/apps",
     },
     AppService {
         id: "discord",
         name: "Discord",
         subtitle: "Servers and channels",
-        icon: Icon::People,
+        logo: ProviderLogo::Discord,
         console: "https://discord.com/developers/applications",
     },
 ];
@@ -299,11 +316,15 @@ fn provider_display_name(provider: &str) -> String {
     }
 }
 
-fn provider_icon(provider: &str) -> Icon {
+fn provider_logo(provider: &str) -> Option<ProviderLogo> {
     if let Some(kind) = forge_for_provider(provider) {
-        return forge_icon(kind);
+        return forge_logo(kind);
     }
-    app_service(provider).map_or(Icon::Globe, |s| s.icon)
+    app_service(provider).map(|s| s.logo)
+}
+
+fn logo_tile(logo: Option<ProviderLogo>, fallback: Icon) -> View {
+    logo.map_or_else(|| glyph_tile(fallback), provider_tile)
 }
 
 pub(super) fn default_host_for_forge(kind: ForgeKind) -> &'static str {
@@ -327,13 +348,15 @@ pub(super) fn forge_label(kind: ForgeKind) -> &'static str {
     }
 }
 
-fn forge_icon(kind: ForgeKind) -> Icon {
+fn forge_logo(kind: ForgeKind) -> Option<ProviderLogo> {
     match kind {
-        ForgeKind::GitHub => Icon::PullRequest,
-        ForgeKind::GitLab => Icon::Merged,
-        ForgeKind::Bitbucket => Icon::Fork,
-        ForgeKind::Codeberg => Icon::Branch,
-        ForgeKind::Gitea | ForgeKind::Unknown => Icon::Code,
+        ForgeKind::GitHub => Some(ProviderLogo::GitHub),
+        ForgeKind::GitLab => Some(ProviderLogo::GitLab),
+        ForgeKind::Bitbucket => Some(ProviderLogo::Bitbucket),
+        ForgeKind::Codeberg => Some(ProviderLogo::Codeberg),
+        // `ForgeKind::Gitea` covers both Gitea and Forgejo servers, so a connected row
+        // cannot honestly wear either provider's logo; it falls back to a generic glyph.
+        ForgeKind::Gitea | ForgeKind::Unknown => None,
     }
 }
 
@@ -497,6 +520,17 @@ fn primary_host(desk: Desk) -> Option<Host> {
         .or_else(|| desk.hosts().into_iter().find(|h| h.has_host() && h.connected()))
         .or_else(|| desk.own().filter(|h| h.has_host()))
         .or_else(|| desk.hosts().into_iter().find(|h| h.has_host()))
+}
+
+fn primary_connected_host(desk: Desk) -> Option<Host> {
+    primary_host(desk).filter(|h| h.connected())
+}
+
+/// Refreshes the GitHub/GitLab CLI sign-in probe for the primary connected host Connections reads from.
+pub(super) fn refresh_primary_forge_clis(desk: Desk) {
+    if let Some(host) = primary_connected_host(desk) {
+        host.refresh_forge_clis();
+    }
 }
 
 fn merged_forges(desk: Desk) -> Vec<MergedForge> {
@@ -713,7 +747,7 @@ fn status_badge(tone: BadgeTone, text: &'static str) -> View {
 /// A whole-row button: tile, name, one line of detail, an optional exception badge, and a chevron.
 /// `in_dialog` puts it in the dialog's focus trap; otherwise it joins the page's focus scope.
 fn nav_row(
-    glyph: Icon,
+    lead: View,
     title: impl Into<SharedString>,
     subtitle: impl Into<SharedString>,
     badge: Option<(BadgeTone, &'static str)>,
@@ -732,7 +766,7 @@ fn nav_row(
     }
     end = end.child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)));
     let subtitle: SharedString = subtitle.into();
-    let row = tile_row(glyph_tile(glyph), title.into(), note(subtitle).number_of_lines(1), end)
+    let row = tile_row(lead, title.into(), note(subtitle).number_of_lines(1), end)
         .accessibility_label(move || Some(spoken.clone()))
         .test_id(&test_id)
         .on_press(move || on_press());
@@ -769,8 +803,6 @@ struct ConnectionsState {
     /// watch, whose button is replaced by the code view) runs under this instead.
     owner: Owner,
     modal: Signal<Option<Modal>>,
-    cli_statuses: Signal<Vec<ForgeCliStatus>>,
-    probe_nonce: Signal<u64>,
     busy: Signal<bool>,
     discover_busy: Signal<bool>,
     error: Signal<Option<String>>,
@@ -805,8 +837,6 @@ impl ConnectionsState {
             desk,
             owner: Owner::current(),
             modal: signal(None),
-            cli_statuses: signal(Vec::new()),
-            probe_nonce: signal(0),
             busy: signal(false),
             discover_busy: signal(false),
             error: signal(None),
@@ -884,13 +914,17 @@ impl ConnectionsState {
         self.clear_form();
     }
 
+    fn cli_statuses(self) -> Option<Vec<ForgeCliStatus>> {
+        primary_connected_host(self.desk).and_then(|h| h.forge_clis())
+    }
+
     fn cli_for(self, kind: ForgeKind, host: &str) -> Option<ForgeCliStatus> {
-        self.cli_statuses
-            .with(|list| list.iter().find(|c| c.kind == kind && c.host.eq_ignore_ascii_case(host)).cloned())
+        self.cli_statuses()
+            .and_then(|list| list.into_iter().find(|c| c.kind == kind && c.host.eq_ignore_ascii_case(host)))
     }
 
     fn probe_clis_now(self) {
-        self.probe_nonce.set(self.probe_nonce.get_untracked().wrapping_add(1));
+        refresh_primary_forge_clis(self.desk);
     }
 
     fn save_forge(self, kind: ForgeKind, raw_host: String, raw_key: String, close_on_success: bool) {
@@ -1200,7 +1234,7 @@ impl ConnectionsState {
                 match outcome {
                     Some(Ok(list)) => {
                         let _ = self.confirming_disconnect.try_set(false);
-                        let _ = self.cli_statuses.try_set(list);
+                        host.set_forge_clis(list);
                     }
                     Some(Err(why)) => {
                         let _ = self.error.try_set(Some(why));
@@ -1256,7 +1290,7 @@ impl ConnectionsState {
                             if self.gh_code.try_get().flatten().is_none() {
                                 return;
                             }
-                            let signed_in = self.cli_statuses.try_get().is_some_and(|list| {
+                            let signed_in = host.forge_clis_untracked().is_some_and(|list| {
                                 list.iter().any(|c| c.kind == ForgeKind::GitHub && c.authenticated)
                             });
                             if signed_in {
@@ -1264,9 +1298,7 @@ impl ConnectionsState {
                                 set_github_enabled_all(self.desk, true);
                                 return;
                             }
-                            if let Some(n) = self.probe_nonce.try_get() {
-                                let _ = self.probe_nonce.try_set(n.wrapping_add(1));
-                            }
+                            host.refresh_forge_clis();
                         }
                         let _ = self.gh_code.try_set(None);
                     }
@@ -1286,30 +1318,9 @@ pub(super) fn page(desk: Desk, _open: Open) -> impl IntoElement {
     sync::look_all_settings(desk);
     let st = ConnectionsState::new(desk);
 
-    // Probe locally installed `gh` / `glab` CLIs whenever the primary connected host or nonce changes.
-    effect(move || {
-        let _ = st.probe_nonce.get();
-        let connected_hosts: Vec<Host> = desk.hosts().into_iter().filter(|h| h.has_host() && h.connected()).collect();
-        untracked(|| {
-            let Some(host) = primary_host(desk).filter(|h| h.connected()).or_else(|| connected_hosts.first().copied())
-            else {
-                st.cli_statuses.set(Vec::new());
-                return;
-            };
-            let asker = host.asker();
-            spawn(async move {
-                let outcome = off_thread(move || {
-                    let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(6))?;
-                    let val = raw.get("clis").cloned().unwrap_or(raw);
-                    serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
-                })
-                .await;
-                if let Some(Ok(list)) = outcome {
-                    let _ = st.cli_statuses.try_set(list);
-                }
-            });
-        });
-    });
+    // Refresh `gh` / `glab` CLI sign-in status when the page opens or its host connects. The
+    // host's cached answer keeps the list populated while the probe runs.
+    effect(move || refresh_primary_forge_clis(desk));
 
     // Clear loopback pending banner as soon as the newly connected account arrives.
     effect(move || {
@@ -1496,7 +1507,15 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
     let desk = st.desk;
     let forges = merged_forges(desk);
     let accounts = merged_accounts(desk);
-    let gh_cli = st.cli_for(ForgeKind::GitHub, "github.com").filter(|c| c.authenticated);
+    let primary = primary_connected_host(desk);
+    let cli_statuses = primary.and_then(|h| h.forge_clis());
+    let cli_loading = primary.is_some() && cli_statuses.is_none();
+    let gh_cli = cli_statuses
+        .and_then(|list| {
+            list.into_iter()
+                .find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))
+        })
+        .filter(|c| c.authenticated);
     let mut rows = view().test_id("connections-connected-list");
     let mut count = 0u16;
 
@@ -1504,7 +1523,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
         let paused = !github_enabled(desk);
         let who = if cli.account.is_empty() { "Signed in".to_owned() } else { format!("@{}", cli.account) };
         let row = nav_row(
-            Icon::PullRequest,
+            provider_tile(ProviderLogo::GitHub),
             "GitHub",
             who,
             paused.then_some((BadgeTone::Muted, "Off")),
@@ -1525,7 +1544,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
         let kind = f.kind;
         let host = f.host.clone();
         let row = nav_row(
-            forge_icon(kind),
+            logo_tile(forge_logo(kind), Icon::Code),
             title,
             sub,
             badge,
@@ -1548,7 +1567,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
         let badge = needs_sign_in(&acc).then_some((BadgeTone::Attention, "Reconnect"));
         let id = acc.id.clone();
         let row = nav_row(
-            provider_icon(&acc.provider),
+            logo_tile(provider_logo(&acc.provider), Icon::Globe),
             title.clone(),
             sub,
             badge,
@@ -1563,7 +1582,12 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
 
     let empty = count == 0;
     if empty {
-        rows = rows.child(view().py_2().child(note("Nothing yet. Add GitHub, GitLab, Google, Slack, and more.")));
+        let message = if cli_loading {
+            "Checking connections\u{2026}"
+        } else {
+            "Nothing yet. Add GitHub, GitLab, Google, Slack, and more."
+        };
+        rows = rows.child(view().py_2().child(note(message)));
     }
     rows = rows.child(rule_inset()).child(add_row(st, 300));
     group_of("Connected", rows).into_element()
@@ -1584,7 +1608,7 @@ fn suggested_group(st: ConnectionsState) -> AnyElement {
         format!("GitLab CLI is signed in as @{}", cli.account)
     };
     let row = nav_row(
-        Icon::Merged,
+        provider_tile(ProviderLogo::GitLab),
         "GitLab",
         sub,
         None,
@@ -1634,9 +1658,9 @@ fn picker_list(st: ConnectionsState) -> AnyElement {
         };
         let kind = svc.kind;
         let self_hosted = svc.self_hosted;
-        let tid = format!("connections-connect-{}{}", kind.as_str(), if self_hosted { "-server" } else { "" });
+        let tid = format!("connections-connect-{}", svc.slug);
         code = code.child(nav_row(
-            svc.icon,
+            provider_tile(svc.logo),
             svc.name,
             sub,
             None,
@@ -1675,7 +1699,7 @@ fn picker_list(st: ConnectionsState) -> AnyElement {
         };
         let id = svc.id;
         let row = nav_row(
-            svc.icon,
+            provider_tile(svc.logo),
             svc.name,
             sub,
             None,
@@ -1705,7 +1729,7 @@ fn picker_list(st: ConnectionsState) -> AnyElement {
         col = col.child(note("No matching services. You can still connect it below.").px_1());
     }
     let other = nav_row(
-        Icon::Globe,
+        glyph_tile(Icon::Globe),
         "Another service",
         "Anything with browser sign-in, like your company login",
         None,
@@ -2669,7 +2693,11 @@ mod tests {
     fn code_host_accounts_show_as_their_code_host() {
         assert_eq!(provider_display_name("gitlab"), "GitLab");
         assert_eq!(provider_display_name("codeberg"), "Codeberg");
-        assert!(matches!(provider_icon("bitbucket"), Icon::Fork));
+        assert_eq!(provider_logo("bitbucket"), Some(ProviderLogo::Bitbucket));
+        assert_eq!(forge_logo(ForgeKind::GitHub), Some(ProviderLogo::GitHub));
+        assert_eq!(forge_logo(ForgeKind::Gitea), None);
+        assert_eq!(forge_logo(ForgeKind::Unknown), None);
+        assert_eq!(provider_logo("not-a-service"), None);
         assert_eq!(forge_oauth(ForgeKind::GitLab).map(|(p, _)| p), Some("gitlab"));
         assert!(forge_oauth(ForgeKind::Gitea).is_none());
         assert!(console_url("google").is_some_and(|u| u.starts_with("https://")));

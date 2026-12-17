@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
     LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
-    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
+    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
     REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND,
     WATCH_PR, call_id,
     format::{
@@ -383,6 +383,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),
+        READ_PLUGIN_SKILL => plugin_mcp::invoke_read_plugin_skill(home, given),
         LINK_GITHUB => {
             let kind = match text("kind")?.as_str() {
                 "pull_request" => GitHubKind::PullRequest,

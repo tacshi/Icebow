@@ -158,6 +158,10 @@ fn built_in_capability_pills(p: &BuiltInPlugin) -> Vec<AnyElement> {
         let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
         pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(0x8B5CF6)).into_element());
     }
+    if !p.skills.is_empty() {
+        let unit = if p.skills.len() == 1 { "skill" } else { "skills" };
+        pills.push(capability_badge(format!("{} {unit}", p.skills.len()), Some(0x0D9488)).into_element());
+    }
     if !p.schedules.is_empty() {
         let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
         pills.push(capability_badge(format!("{} {unit}", p.schedules.len()), None).into_element());
@@ -585,6 +589,10 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 if !p.tools.is_empty() {
                     let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
                     pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(0x8B5CF6)).into_element());
+                }
+                if !p.skills.is_empty() {
+                    let unit = if p.skills.len() == 1 { "skill" } else { "skills" };
+                    pills.push(capability_badge(format!("{} {unit}", p.skills.len()), Some(0x0D9488)).into_element());
                 }
                 if !p.schedules.is_empty() {
                     let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
