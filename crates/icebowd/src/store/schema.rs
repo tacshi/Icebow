@@ -168,6 +168,9 @@ CREATE TABLE IF NOT EXISTS canvases (
     state TEXT NOT NULL DEFAULT '{}',
     focus TEXT NOT NULL DEFAULT 'auto',
     updated_ms INTEGER NOT NULL,
+    display TEXT NOT NULL DEFAULT 'stage',
+    height INTEGER,
+    mcp_app TEXT,
     PRIMARY KEY (scope, producer, id)
 );
 CREATE TABLE IF NOT EXISTS canvas_events (

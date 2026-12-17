@@ -11,7 +11,9 @@ use std::{
     time::Duration,
 };
 
-use icebow_proto::{PluginToolSpec, encode_plugin_tool_name, valid_plugin_tool_name};
+use icebow_proto::{
+    Bytes, CanvasCsp, PluginToolSpec, encode_plugin_tool_name, sanitize_canvas_csp, valid_plugin_tool_name,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncWriteExt, BufReader},
@@ -28,8 +30,24 @@ use super::{
 };
 use crate::machine::terminals::job::Tree;
 
-const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+const MCP_APPS_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
+const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
 const MCP_INIT_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone)]
+pub(super) struct McpToolUi {
+    pub(super) resource_uri: String,
+    pub(super) wire_name: String,
+    pub(super) title: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct McpAppResource {
+    pub(super) html: String,
+    pub(super) csp: Option<CanvasCsp>,
+    pub(super) prefers_border: bool,
+}
 
 type PendingMap = Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, RpcCallError>>>>;
 
@@ -60,6 +78,12 @@ pub(super) struct McpBridgeProcess {
     pending: Arc<PendingMap>,
     /// Maps normalized Icebow tool slug (`getissue`) back to the exact wire MCP tool name (`getIssue`).
     orig_tool_names: Mutex<HashMap<String, String>>,
+    /// Maps wire name or normalized slug -> exact wire MCP tool name for tools callable by MCP App UIs.
+    app_tool_names: Mutex<HashMap<String, String>>,
+    /// Maps normalized tool slug -> declared MCP App UI metadata (`_meta.ui.resourceUri`).
+    tool_ui: Mutex<HashMap<String, McpToolUi>>,
+    /// Server display name reported in `initialize.serverInfo.name`.
+    server_name: Mutex<Option<String>>,
 }
 
 impl McpBridgeProcess {
@@ -145,6 +169,9 @@ impl McpBridgeProcess {
             stdin_tx: stdin_tx.clone(),
             pending: pending.clone(),
             orig_tool_names: Mutex::new(HashMap::new()),
+            app_tool_names: Mutex::new(HashMap::new()),
+            tool_ui: Mutex::new(HashMap::new()),
+            server_name: Mutex::new(None),
         });
 
         let read_proc = Arc::downgrade(&proc);
@@ -211,12 +238,27 @@ impl McpBridgeProcess {
 
         let init_params = json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
+            "capabilities": {
+                "extensions": {
+                    MCP_APPS_EXTENSION_ID: {
+                        "mimeTypes": [MCP_APP_MIME_TYPE]
+                    }
+                }
+            },
             "clientInfo": { "name": "icebowd", "version": env!("CARGO_PKG_VERSION") },
         });
-        if let Err(why) = proc.request("initialize", init_params, MCP_INIT_TIMEOUT).await {
-            proc.terminate();
-            return Err(RpcCallError::Transport(format!("MCP plugin `{}` failed initialize: {why}", proc.plugin_id)));
+        let init_res = match proc.request("initialize", init_params, MCP_INIT_TIMEOUT).await {
+            Ok(res) => res,
+            Err(why) => {
+                proc.terminate();
+                return Err(RpcCallError::Transport(format!(
+                    "MCP plugin `{}` failed initialize: {why}",
+                    proc.plugin_id
+                )));
+            }
+        };
+        if let Some(name) = init_res["serverInfo"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            *proc.server_name.lock().unwrap_or_else(|p| p.into_inner()) = Some(name.to_owned());
         }
         let initialized = json!({
             "jsonrpc": "2.0",
@@ -239,10 +281,33 @@ impl McpBridgeProcess {
         };
         let mut fresh_specs = Vec::new();
         let mut name_map = HashMap::new();
+        let mut app_map = HashMap::new();
+        let mut ui_map = HashMap::new();
         for item in arr {
             let Some(raw_name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
             let normalized = normalize_mcp_tool_slug(raw_name);
+            let (visible_to_model, visible_to_app) = parse_tool_visibility(item);
+            if visible_to_app {
+                app_map.insert(raw_name.to_owned(), raw_name.to_owned());
+                if !normalized.is_empty() {
+                    app_map.insert(normalized.clone(), raw_name.to_owned());
+                }
+            }
             if !valid_plugin_tool_name(&normalized) {
+                continue;
+            }
+            if let Some(resource_uri) = extract_meta_resource_uri(item) {
+                let title = item["title"]
+                    .as_str()
+                    .or_else(|| item["annotations"]["title"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw_name)
+                    .to_owned();
+                ui_map.insert(normalized.clone(), McpToolUi { resource_uri, wire_name: raw_name.to_owned(), title });
+            }
+            name_map.insert(normalized.clone(), raw_name.to_owned());
+            if !visible_to_model {
                 continue;
             }
             let Some(mcp_name) = encode_plugin_tool_name(&ctx.plugin_id, &normalized) else {
@@ -254,7 +319,6 @@ impl McpBridgeProcess {
             // Policy flags come strictly from `icebow-plugin.json`, never from server-provided `readOnlyHint`.
             let (auto_allow, read_only) =
                 ctx.declared_tool_policies.get(&normalized).copied().unwrap_or((false, false));
-            name_map.insert(normalized.clone(), raw_name.to_owned());
             fresh_specs.push(PluginToolSpec {
                 plugin: ctx.plugin_id.clone(),
                 name: normalized,
@@ -266,9 +330,54 @@ impl McpBridgeProcess {
             });
         }
         *self.orig_tool_names.lock().unwrap_or_else(|p| p.into_inner()) = name_map;
+        *self.app_tool_names.lock().unwrap_or_else(|p| p.into_inner()) = app_map;
+        *self.tool_ui.lock().unwrap_or_else(|p| p.into_inner()) = ui_map;
         ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).replace_dynamic_tools(fresh_specs);
         ctx.bridge.on_tools_changed();
         Ok(())
+    }
+
+    pub(super) fn server_name(&self) -> Option<String> {
+        self.server_name.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(super) fn tool_ui(&self, slug: &str) -> Option<McpToolUi> {
+        self.tool_ui.lock().unwrap_or_else(|p| p.into_inner()).get(slug).cloned()
+    }
+
+    pub(super) fn wire_tool_name(&self, slug: &str) -> String {
+        self.orig_tool_names
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(slug)
+            .cloned()
+            .unwrap_or_else(|| slug.to_owned())
+    }
+
+    pub(super) fn resolve_app_tool(&self, name: &str) -> Option<String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let guard = self.app_tool_names.lock().unwrap_or_else(|p| p.into_inner());
+        guard.get(trimmed).cloned().or_else(|| guard.get(&normalize_mcp_tool_slug(trimmed)).cloned())
+    }
+
+    pub(super) async fn call_tool_raw(
+        &self,
+        wire_name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        self.request("tools/call", json!({ "name": wire_name, "arguments": arguments }), timeout).await
+    }
+
+    pub(super) async fn read_resource_raw(
+        &self,
+        uri: &str,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        self.request("resources/read", json!({ "uri": uri }), timeout).await
     }
 
     pub(super) fn is_alive(&self) -> bool {
@@ -397,4 +506,173 @@ fn extract_mcp_content_text(res: &Value) -> String {
         }
     }
     parts.join("\n")
+}
+
+fn parse_tool_visibility(item: &Value) -> (bool, bool) {
+    let Some(arr) = item["_meta"]["ui"]["visibility"].as_array() else {
+        return (true, true);
+    };
+    let model = arr.iter().any(|v| v.as_str() == Some("model"));
+    let app = arr.iter().any(|v| v.as_str() == Some("app"));
+    (model, app)
+}
+
+pub(super) fn extract_meta_resource_uri(value: &Value) -> Option<String> {
+    value["_meta"]["ui"]["resourceUri"]
+        .as_str()
+        .or_else(|| value["_meta"]["ui/resourceUri"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 512)
+        .map(str::to_owned)
+}
+
+fn is_mcp_app_mime(mime: Option<&str>, uri: &str) -> bool {
+    let Some(raw) = mime.map(str::trim).filter(|s| !s.is_empty()) else {
+        return uri.starts_with("ui://");
+    };
+    let lower = raw.to_ascii_lowercase();
+    if lower == MCP_APP_MIME_TYPE {
+        return true;
+    }
+    let media_type = lower.split(';').next().map(str::trim).unwrap_or("");
+    if media_type != "text/html" {
+        return false;
+    }
+    lower.contains("profile=mcp-app") || uri.starts_with("ui://")
+}
+
+fn parse_csp_meta(meta_ui: &Value) -> Option<CanvasCsp> {
+    let csp = meta_ui.get("csp")?.as_object()?;
+    let read_list = |key: &str| -> Vec<String> {
+        csp.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default()
+    };
+    let raw = CanvasCsp {
+        connect_domains: read_list("connectDomains"),
+        resource_domains: read_list("resourceDomains"),
+        frame_domains: read_list("frameDomains"),
+        base_uri_domains: read_list("baseUriDomains"),
+    };
+    sanitize_canvas_csp(&raw)
+}
+
+pub(super) fn parse_mcp_app_resource(uri: &str, value: &Value) -> Option<McpAppResource> {
+    let entry = value["contents"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter().find(|item| is_mcp_app_mime(item["mimeType"].as_str(), item["uri"].as_str().unwrap_or(uri)))
+        })
+        .or_else(|| if value["text"].is_string() || value["blob"].is_string() { Some(value) } else { None })?;
+    let entry_uri = entry["uri"].as_str().unwrap_or(uri);
+    if !is_mcp_app_mime(entry["mimeType"].as_str(), entry_uri) {
+        return None;
+    }
+    let html = if let Some(text) = entry["text"].as_str() {
+        text.to_owned()
+    } else if let Some(blob) = entry["blob"].as_str() {
+        let decoded = Bytes::from_base64(blob.trim())?;
+        String::from_utf8(decoded.0).ok()?
+    } else {
+        return None;
+    };
+    if html.trim().is_empty() {
+        return None;
+    }
+    let meta_ui = entry
+        .get("_meta")
+        .and_then(|m| m.get("ui"))
+        .or_else(|| value.get("_meta").and_then(|m| m.get("ui")))
+        .unwrap_or(&Value::Null);
+    let csp = parse_csp_meta(meta_ui);
+    let prefers_border = meta_ui["prefersBorder"].as_bool().unwrap_or(true);
+    Some(McpAppResource { html, csp, prefers_border })
+}
+
+pub(super) fn extract_embedded_ui_resource(call_result: &Value) -> Option<(String, McpAppResource)> {
+    let arr = call_result["content"].as_array()?;
+    for item in arr {
+        if item["type"].as_str() != Some("resource") {
+            continue;
+        }
+        let res = &item["resource"];
+        let uri = res["uri"].as_str().map(str::trim).unwrap_or_default();
+        if !uri.starts_with("ui://") && !is_mcp_app_mime(res["mimeType"].as_str(), uri) {
+            continue;
+        }
+        if let Some(parsed) = parse_mcp_app_resource(uri, res) {
+            return Some((uri.to_owned(), parsed));
+        }
+    }
+    None
+}
+
+fn is_safe_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 {
+        return false;
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+    rest.is_some_and(|r| !r.is_empty() && !r.starts_with('/'))
+}
+
+pub(super) fn extract_view_url(call_result: &Value) -> Option<String> {
+    let check_obj = |obj: &Value| -> Option<String> {
+        for key in ["view_url", "viewUrl", "open_url", "openUrl"] {
+            if let Some(u) = obj[key].as_str().map(str::trim)
+                && is_safe_http_url(u)
+            {
+                return Some(u.to_owned());
+            }
+        }
+        None
+    };
+    if let Some(u) = check_obj(&call_result["structuredContent"]) {
+        return Some(u);
+    }
+    if let Some(u) = check_obj(&call_result["_meta"]) {
+        return Some(u);
+    }
+    if let Some(arr) = call_result["content"].as_array() {
+        for item in arr {
+            if let Some(text) = item["text"].as_str()
+                && text.trim_start().starts_with('{')
+                && let Ok(parsed) = serde_json::from_str::<Value>(text)
+                && let Some(u) = check_obj(&parsed)
+            {
+                return Some(u);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn extract_mcp_app_title(call_result: &Value, arguments: &Value, fallback: &str) -> String {
+    let direct = call_result["structuredContent"]["title"]
+        .as_str()
+        .or_else(|| call_result["_meta"]["ui"]["title"].as_str())
+        .or_else(|| arguments["title"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let from_text_json = || {
+        call_result["content"].as_array().and_then(|arr| {
+            arr.iter().find_map(|item| {
+                let text = item["text"].as_str()?;
+                if !text.trim_start().starts_with('{') {
+                    return None;
+                }
+                let parsed = serde_json::from_str::<Value>(text).ok()?;
+                parsed["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+            })
+        })
+    };
+    let chosen = direct.or_else(from_text_json).unwrap_or_else(|| fallback.trim().to_owned());
+    let chosen = if chosen.is_empty() { "App".to_owned() } else { chosen };
+    chosen.chars().take(120).collect()
 }

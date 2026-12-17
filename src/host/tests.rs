@@ -585,6 +585,9 @@ fn test_canvas(scope: CanvasScope, producer: &str, id: &str, focus: CanvasFocus,
         state: serde_json::json!({}),
         updated_at: rev,
         focus,
+        display: icebow_proto::CanvasDisplay::Stage,
+        height: None,
+        mcp_app: None,
     }
 }
 

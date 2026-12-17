@@ -1597,6 +1597,9 @@ mod tests {
             state: serde_json::Value::Null,
             updated_at: 0,
             focus: icebow_proto::CanvasFocus::Passive,
+            display: icebow_proto::CanvasDisplay::Stage,
+            height: None,
+            mcp_app: None,
         };
         let session_canvas = Canvas {
             id: "pricing".into(),
@@ -1608,6 +1611,9 @@ mod tests {
             state: serde_json::Value::Null,
             updated_at: 0,
             focus: icebow_proto::CanvasFocus::Auto,
+            display: icebow_proto::CanvasDisplay::Stage,
+            height: None,
+            mcp_app: None,
         };
 
         let items = canvas_rows(&[host_canvas, session_canvas]);

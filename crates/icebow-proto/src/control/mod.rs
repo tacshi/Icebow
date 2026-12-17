@@ -15,7 +15,7 @@ use crate::{
     session::{Asker, Event},
     settings::{Chosen, HostSettings, RexAddMode, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide},
     stage::{
-        canvas::{Canvas, CanvasFocus, CanvasPatch, CanvasScope},
+        canvas::{Canvas, CanvasDisplay, CanvasFocus, CanvasPatch, CanvasScope},
         preview::PreviewCommand,
     },
     terminal::{Cells, Ran, Shell, TerminalId},
@@ -527,6 +527,10 @@ pub enum Call {
         state: Value,
         #[serde(default)]
         focus: CanvasFocus,
+        #[serde(default)]
+        display: CanvasDisplay,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
     },
     #[serde(rename = "canvas.update")]
     CanvasUpdate {

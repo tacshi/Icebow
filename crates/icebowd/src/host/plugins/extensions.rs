@@ -13,8 +13,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::{
-    AgentOffer, AgentQuota, CanvasFocus, CanvasScope, Choice, ChoiceKind, FileChangeKind, Opener, PluginProposal,
-    PluginSummary, PluginTier, Request, RequestDetail, SessionId, valid_plugin_id,
+    AgentOffer, AgentQuota, CanvasDisplay, CanvasFocus, CanvasScope, Choice, ChoiceKind, FileChangeKind, Opener,
+    PluginProposal, PluginSummary, PluginTier, Request, RequestDetail, SessionId, valid_plugin_id,
 };
 use serde_json::{Value, json};
 
@@ -832,6 +832,9 @@ impl PluginManager {
                         html: &html,
                         state: &merged_state,
                         focus: CanvasFocus::Auto,
+                        display: CanvasDisplay::Stage,
+                        height: None,
+                        mcp_app: None,
                     })?;
                 }
                 Err(_) => {
@@ -851,6 +854,9 @@ impl PluginManager {
                         html: &seed.html,
                         state: &merged_state,
                         focus: CanvasFocus::Auto,
+                        display: CanvasDisplay::Stage,
+                        height: None,
+                        mcp_app: None,
                     })?;
                 }
             }

@@ -687,9 +687,9 @@ impl Host {
                 results.patched(&session, turn, all_turns, project, file).await
             }
             Call::Draw { session, title, svg } => sessions.draw(&session, &title, &svg),
-            Call::CanvasOpen { session, producer, id, title, html, state, focus } => {
+            Call::CanvasOpen { session, producer, id, title, html, state, focus, display, height } => {
                 self.reject_if_read_only_role(&session, "canvas_open")?;
-                sessions.canvas_open(&session, &producer, &id, &title, &html, state, focus)
+                sessions.canvas_open(&session, &producer, &id, &title, &html, state, focus, display, height)
             }
             Call::CanvasUpdate { session, producer, id, title, html, patches, state } => {
                 self.reject_if_read_only_role(&session, "canvas_update")?;

@@ -64,10 +64,10 @@ pub(crate) use motion::{
     swipe_spring, words_rise,
 };
 pub(crate) use session::{
-    Act, Answers, ErrandSelection, Face, Glanced, NestedSessionRow, Origin, RoleCardStatus, RoleCards, RowSwipes,
-    SessionFold, SessionFoldTone, SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card, errand_request_body,
-    glance, glanced, nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound, questions_form,
-    request_card, stall_warning_strip, steps_aside, stopped_strip, unfolded, waiting_list,
+    Act, Answers, ErrandSelection, Face, Glanced, InlineCanvasRenderer, NestedSessionRow, Origin, RoleCardStatus,
+    RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card,
+    errand_request_body, glance, glanced, nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound,
+    questions_form, request_card, stall_warning_strip, steps_aside, stopped_strip, unfolded, waiting_list,
 };
 pub(crate) use session::{
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},

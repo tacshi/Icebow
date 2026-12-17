@@ -11,8 +11,8 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 
 1. **`"tier": "declarative"` (Zero Process):**
    Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), static Right Stage Canvases (`"canvases"`), scheduled Markdown session prompts (`"schedules"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
-2. **`"tier": "mcp"` (Stdio MCP Bridge):**
-   Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) into Icebow's `EffectScope`, OS sandbox, Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host.
+2. **`"tier": "mcp"` (Stdio MCP Bridge + MCP Apps):**
+   Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) into Icebow's `EffectScope`, OS sandbox, Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host. Supports **MCP Apps (`io.modelcontextprotocol/ui`)**: Icebow advertises `text/html;profile=mcp-app`, fetches `ui://` HTML resources from tools declaring `_meta.ui.resourceUri` (or embedded `ui://` resources), enforces validated `_meta.ui.csp` allowlists, renders them as interactive inline cards with an "Open in side panel" action, and proxies app-initiated `tools/call` and `resources/read` requests.
 3. **`"tier": "subprocess"` (`icebow-plugin/1` JSON-RPC 2.0 over stdio):**
    Full host plugin capable of bidirectional Stage RPCs (`window.icebow.call`), `@prefix:` live autocomplete and context injection (`"sources"`), synchronous pre-hooks (`"interceptors"`), durable SQLite `Seq` post-hooks (`"hooks"`), durable cron/interval triggers (`"schedules"` + `triggers.schedule`), timeline cards (`sessions.post_card`), Results Tray links (`sessions.link_item`), loop-guarded session wakes (`sessions.create` / `sessions.send`), and live `AgentQuota` feeds (`providers.report_quota`).
 
@@ -96,16 +96,16 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - Always available: `config.get`
 - `"storage"`: `storage.get`, `storage.set`, `storage.delete`, `storage.list`
 - `"secrets"`: `secrets.get` (`{ key }` must be in `permissions.secrets`)
-- `"canvas"`: `canvas.open`, `canvas.update`, `canvas.read`, `canvas.close`
+- `"canvas"`: `canvas.open` (accepts `display: "inline" | "stage"` and optional `height` for session-scoped canvases), `canvas.update`, `canvas.read`, `canvas.close`
 - `"tools"`: `tools.register`
 - `"sessions.read"`: `sessions.list`, `sessions.get`
 - `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression)
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
 
-## Right Stage Canvases (`OFFLINE_CSP`)
+## Inline & Right Stage Canvases (`OFFLINE_CSP` + MCP Apps)
 
-Stage Canvases run under strict `connect-src 'none'`. Write self-contained HTML/CSS/JS using Icebow's theme variables (`var(--icebow-bg)`, `var(--icebow-fg)`, `var(--icebow-card)`, `var(--icebow-muted)`, `var(--icebow-muted-fg)`, `var(--icebow-accent)`, `var(--icebow-accent-fg)`, `var(--icebow-border)`), read `window.icebow.state` / `window.icebow.onState(fn)`, and call your backend via `await window.icebow.call(method, params)`.
+Agent and plugin Canvases run under strict `connect-src 'none'` (while MCP App `ui://` resources may declare validated `https:` / loopback `http:` origins in `_meta.ui.csp`). Session-scoped Canvases can render inline in the chat timeline (`display: "inline"`, with an "Open in side panel" handoff into Right Stage) or directly in Right Stage (`display: "stage"`). Write self-contained HTML/CSS/JS using Icebow's theme variables (`var(--icebow-bg)`, `var(--icebow-fg)`, `var(--icebow-card)`, `var(--icebow-muted)`, `var(--icebow-muted-fg)`, `var(--icebow-accent)`, `var(--icebow-accent-fg)`, `var(--icebow-border)`), read `window.icebow.state` / `window.icebow.onState(fn)`, and call your backend via `await window.icebow.call(method, params)`. MCP Apps additionally receive the standard `io.modelcontextprotocol/ui` JSON-RPC `postMessage` bridge (`ui/initialize`, `ui/notifications/tool-input`, `ui/notifications/tool-result`, `ui/notifications/size-changed`, `ui/notifications/host-context-changed`, `ui/open-link`, `ui/message`, `ui/update-model-context`, `ui/request-display-mode`, `tools/call`, and `resources/read`).
 
 ## Installing via Creator Mode (`propose_plugin`)
 

@@ -95,10 +95,10 @@ const PIECES: [Piece; 10] = [
         "tools",
         "Icebow\u{2019}s tools",
         "The `icebow` MCP server extends this session across devices, sessions, and Icebow\u{2019}s UI (check its tools \
-         as needed). For UI panes, use `canvas_*` and `preview_*`; `http://localhost:<port>` links also open \
-         previews. Use `claim` / `release_claim` strictly around exclusive host resources (the screen, simulators, \
-         shared build folders, or shared pushes)\u{2014}claim right before use and release immediately after, never \
-         while building or preparing.",
+         as needed). For interactive inline cards and Right Stage UI, use `canvas_*` (and `preview_*` or \
+         `http://localhost:<port>` links for live dev previews). Use `claim` / `release_claim` strictly around \
+         exclusive host resources (the screen, simulators, shared build folders, or shared pushes)\u{2014}claim right \
+         before use and release immediately after, never while building or preparing.",
         Goes::Tools,
     ),
     theirs(

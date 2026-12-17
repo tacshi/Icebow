@@ -199,13 +199,14 @@ pub(super) fn tools() -> Value {
         },
         {
             "name": CANVAS_OPEN,
-            "description": "Opens or replaces an offline interactive HTML canvas in Right Stage (use `draw` for \
-                            static SVG). CSP blocks external requests/CDNs—inline all HTML/CSS/JS. Style with Icebow \
-                            CSS vars (`--icebow-bg`, `--icebow-fg`, `--icebow-card`, `--icebow-muted`, `--icebow-muted-fg`, \
-                            `--icebow-accent`, `--icebow-accent-fg`, `--icebow-border`) and keep layouts responsive for \
-                            both desktop panes and narrow mobile screens (avoid fixed-width overflow). Bridge: \
-                            `window.icebow.state`, `onState(fn)`, `setState(patch)` (persists silently), \
-                            `emit(\"send\", msg)` (replies in chat).",
+            "description": "Opens or replaces an offline interactive HTML canvas—rendered inline as an interactive \
+                            card in the chat timeline by default (with an 'Open in side panel' action), or docked in \
+                            Right Stage when `display` is `stage` (use `draw` for static SVG). CSP blocks external \
+                            requests/CDNs—inline all HTML/CSS/JS. Style with Icebow CSS vars (`--icebow-bg`, \
+                            `--icebow-fg`, `--icebow-card`, `--icebow-muted`, `--icebow-muted-fg`, `--icebow-accent`, \
+                            `--icebow-accent-fg`, `--icebow-border`) and keep layouts responsive for both inline cards \
+                            and narrow mobile screens (avoid fixed-width overflow). Bridge: `window.icebow.state`, \
+                            `onState(fn)`, `setState(patch)` (persists silently), `emit(\"send\", msg)` (replies in chat).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -213,13 +214,22 @@ pub(super) fn tools() -> Value {
                         "type": "string",
                         "description": "Lowercase slug (a-z, 0-9, -, _), e.g. `pricing-calc`."
                     },
-                    "title": { "type": "string", "description": "Title shown in Stage." },
+                    "title": { "type": "string", "description": "Title shown in the inline card header and Stage." },
                     "html": { "type": "string", "description": "Self-contained offline HTML document." },
                     "state": { "description": "Initial JSON for `window.icebow.state`." },
+                    "display": {
+                        "type": "string",
+                        "enum": ["inline", "stage"],
+                        "description": "Show inline in the conversation (`inline`, default) or docked in Right Stage (`stage`)."
+                    },
+                    "height": {
+                        "type": "integer",
+                        "description": "Optional initial inline card height in px (160..=720); inline cards also auto-fit content."
+                    },
                     "focus": {
                         "type": "string",
                         "enum": ["auto", "passive"],
-                        "description": "Auto-open Stage (`auto`, default) or stay `passive`."
+                        "description": "Whether to auto-open Right Stage (`auto`, default for `stage`) or stay `passive` (default for `inline`)."
                     }
                 },
                 "required": ["id", "title", "html"]

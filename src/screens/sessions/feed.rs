@@ -882,6 +882,11 @@ fn opened_feed_live(
     let quoting = Quoting::new();
     provide_context(quoting);
     provide_context(Unfolded::dynamic(move || host.unfolded(&id())));
+    provide_context(crate::ui::InlineCanvasRenderer {
+        render: Rc::new(move |shown, fallback| {
+            crate::screens::canvas::render_timeline_canvas_card(desk, host, id, field, shown, fallback)
+        }),
+    });
     provide_context(RoleCards {
         status: Rc::new(move |child: &SessionId| {
             let summary = host.session(child)?;

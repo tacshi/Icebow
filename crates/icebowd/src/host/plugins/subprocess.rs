@@ -11,9 +11,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    AgentQuota, Canvas, CanvasFocus, CanvasPatch, CanvasScope, Item, MAX_CANVAS_HTML, MAX_CANVAS_STATE,
-    MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone, PluginConfigField, PluginLink,
-    PluginToolSpec, SessionId, SessionSummary, valid_canvas_slug,
+    AgentQuota, Canvas, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasPatch, CanvasScope, Item, MAX_CANVAS_HTML,
+    MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction, PluginCardTone,
+    PluginConfigField, PluginLink, PluginToolSpec, SessionId, SessionSummary, clamp_canvas_height, valid_canvas_slug,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -168,6 +168,9 @@ pub(crate) struct CanvasUpsert<'a> {
     pub(crate) html: &'a str,
     pub(crate) state: &'a Value,
     pub(crate) focus: CanvasFocus,
+    pub(crate) display: CanvasDisplay,
+    pub(crate) height: Option<u32>,
+    pub(crate) mcp_app: Option<&'a CanvasMcpApp>,
 }
 
 pub(crate) struct CanvasMutation<'a> {
@@ -618,11 +621,16 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 bail!("Canvas state exceeds {} KB.", MAX_CANVAS_STATE / 1024);
             }
             let title = params["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
+            let scope = parse_scope(params);
+            let display = match params["display"].as_str() {
+                Some("inline") if matches!(scope, CanvasScope::Session { .. }) => CanvasDisplay::Inline,
+                _ => CanvasDisplay::Stage,
+            };
+            let height = params["height"].as_u64().map(|h| clamp_canvas_height(h.min(u32::MAX as u64) as u32));
             let focus = match params["focus"].as_str() {
                 Some("auto") => CanvasFocus::Auto,
                 _ => CanvasFocus::Passive,
             };
-            let scope = parse_scope(params);
             let canvas = ctx.bridge.canvas_open(CanvasUpsert {
                 scope: &scope,
                 producer: &ctx.plugin_id,
@@ -631,6 +639,9 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 html,
                 state: &state,
                 focus,
+                display,
+                height,
+                mcp_app: None,
             })?;
             ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).track_canvas(scope, canvas.id.clone());
             Ok(json!({ "id": canvas.id, "rev": canvas.rev, "title": canvas.title }))
