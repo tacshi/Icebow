@@ -1,7 +1,9 @@
 //! Interactive timeline step rows: expandable command/tool output drawers and clickable file
 //! chips with optional line-range labels (`#L560-630`).
 
+mod command;
 mod icon;
+pub(super) use command::command_summary;
 
 use std::time::Duration;
 
@@ -310,6 +312,13 @@ fn format_command_prompt(detail: &StepDetail) -> Option<String> {
         (None, Some(cwd)) => format!("{cwd} $ {cmd}"),
         (None, None) => format!("$ {cmd}"),
     })
+}
+
+pub(super) fn step_status(text: &str, detail: Option<&StepDetail>) -> StepStatus {
+    if detail.is_some_and(|d| d.exit_code.is_some_and(|code| code != 0)) || is_blocked_guardian(text) {
+        return StepStatus::Failed;
+    }
+    detail.map_or(StepStatus::Done, |d| d.status)
 }
 
 fn failure_badge(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
@@ -727,21 +736,20 @@ pub(super) fn step_row(
     });
     let has_file = move || file_parts.with(Option::is_some);
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
-    let status = move || {
-        let text = words();
-        match detail().map(|d| d.status) {
-            Some(status) if status != StepStatus::Done => status,
-            _ if is_blocked_guardian(&text) => StepStatus::Failed,
-            Some(status) => status,
-            None => StepStatus::Done,
-        }
-    };
+    let status = move || step_status(&words(), detail().as_ref());
+    let summary = computed(move || if is_moment { None } else { command_summary(&words(), detail().as_ref()) });
     let kind = move || {
+        if let Some((kind, _)) = summary.get() {
+            return kind;
+        }
         let text = words();
         let det = detail();
         classify_step(&text, det.as_ref(), is_moment)
     };
     let base = move || {
+        if let Some((_, label)) = summary.get() {
+            return label;
+        }
         let whole = words();
         let (head, added, removed) = split_step_changes(&whole);
         if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
@@ -836,7 +844,7 @@ pub(super) fn step_row(
                 .gap_1p5()
                 .pr_1p5()
                 .min_h(px(row_h))
-                .self_start()
+                .w_full()
                 .max_w(relative(1.0))
                 .rounded(|| tokens::corner(Corner::Small))
                 .transition_all()
@@ -857,7 +865,7 @@ pub(super) fn step_row(
                     label(base, Type::Step)
                         .number_of_lines(if is_moment { 2_u32 } else { 1_u32 })
                         .line_height(px(STEP_LINE))
-                        .flex_shrink(1.0)
+                        .flex_1()
                         .min_w(px(0.0))
                         .style_with(move |s| {
                             if expanded() {
