@@ -52,7 +52,6 @@ const PICTURE: u64 = 4 * 1024 * 1024;
 const STEER: &str = "_session/steering";
 const REWIND: &str = "_session/rewind";
 const AGAIN: Duration = Duration::from_millis(500);
-const STOP_TASK: &str = "_session/async_task/stop";
 const MAX_READ_ONLY_CONTINUATIONS: u8 = 2;
 
 fn refused(reason: &str) -> String {
@@ -1010,8 +1009,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.chosen = self.last_chosen.clone().into();
         self.deferred_chosen.clear();
-        if !self.tasks.listed().is_empty() {
-            self.tasks = Tasks::default();
+        if !std::mem::take(&mut self.tasks).listed().is_empty() {
             (self.did)(self.last, Did::Tasks(Vec::new()));
         }
     }
@@ -1444,13 +1442,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let main = self.session.as_ref().map(|session| session.id.as_str());
         match session_id {
             Some(id) if main.is_some_and(|main| main != id) => {
-                if matches!(self.tasks.hear_child_session(id, update, now_ms()), Noticed::Listed) {
-                    (self.did)(self.last, Did::Tasks(self.tasks.listed()));
-                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing
-                    {
-                        speaking.tasks_changed(*turn, self.tasks.waiting_label(), &self.did);
-                    }
-                }
+                let listed = self.tasks.hear_child_session(id, update, now_ms());
+                self.noticed(listed, false);
                 return Ok(());
             }
             _ => {}
@@ -1460,55 +1453,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if let Some(shown) = self.ran.hear(update) {
             (self.did)(self.last, Did::Ran(shown));
         }
-        match self.tasks.hear(update, now_ms()) {
-            Noticed::Listed => {
-                (self.did)(self.last, Did::Tasks(self.tasks.listed()));
-                if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
-                    speaking.tasks_changed(*turn, self.tasks.waiting_label(), &self.did);
-                }
-            }
-            Noticed::Woke(why) if can_wake => {
-                self.start.words.clear();
-                let speaking = Speaking::with_subagents(
-                    self.start.words.clone(),
-                    self.tasks.waiting_label(),
-                    std::mem::take(&mut self.running_subagents),
-                );
-                self.doing = Doing::OnItsOwn { turn: self.last, speaking };
-                (self.did)(self.last, Did::Woke(why));
-            }
-            Noticed::Rested => {
-                if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                    if let Some(watch) = self.agy_transcript.as_mut() {
-                        for event in watch.poll() {
-                            speaking.apply_transcript_event(turn, event, &self.did);
-                        }
-                    }
-                    if !self.tasks.has_live_subagent() {
-                        speaking.finish_non_swarm_subagents(turn, &self.did);
-                    }
-                    let (message, plan) = speaking.end();
-                    self.running_subagents = speaking.take_running_subagents();
-                    self.subagent_poll_at = None;
-                    if let Some(exec_err) = icebow_proto::session_error::parse_executor_error(&message) {
-                        let why = self.executor_runtime_error_message(&exec_err);
-                        (self.did)(turn, Did::Saying(String::new()));
-                        if exec_err.is_quota_exhausted() {
-                            (self.did)(turn, Did::Out { out: super::out::spent(&message), said: why });
-                        } else {
-                            (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
-                        }
-                    } else {
-                        (self.did)(turn, Did::Finished(message));
-                        if let Some(plan) = plan {
-                            (self.did)(turn, ended_on(plan, &self.options, turn));
-                        }
-                        self.doing = Doing::Idle;
-                    }
-                }
-            }
-            Noticed::Woke(_) | Noticed::Nothing => {}
+        let listed = self.tasks.hear(update, now_ms());
+        self.noticed(listed, can_wake);
+        let turned = self.tasks.turned(update);
+        if turned == Noticed::Rested && matches!(self.doing, Doing::OnItsOwn { .. }) {
+            state_update_result(update)
+                .map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
         }
+        self.noticed(turned, can_wake);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         if kind == "state_update" {
             let state = update["state"].as_str().unwrap_or_default();
@@ -1615,6 +1567,61 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         }
         Ok(())
+    }
+
+    /// Follows what the agent does beside the turns it was asked for: the tasks it lists, and the
+    /// turns it starts by itself, such as when one of them ends.
+    fn noticed(&mut self, noticed: Noticed, can_wake: bool) {
+        match noticed {
+            Noticed::Listed => {
+                (self.did)(self.last, Did::Tasks(self.tasks.listed()));
+                if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                    speaking.tasks_changed(*turn, self.tasks.waiting_label(), &self.did);
+                }
+            }
+            Noticed::Woke(why) if can_wake => {
+                self.start.words.clear();
+                let speaking = Speaking::with_subagents(
+                    self.start.words.clone(),
+                    self.tasks.waiting_label(),
+                    std::mem::take(&mut self.running_subagents),
+                );
+                self.doing = Doing::OnItsOwn { turn: self.last, speaking };
+                (self.did)(self.last, Did::Woke(why));
+            }
+            // A message may have turned it into a turn someone asked for, which ends by its own answer.
+            Noticed::Rested if matches!(self.doing, Doing::OnItsOwn { .. }) => {
+                if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
+                    if let Some(watch) = self.agy_transcript.as_mut() {
+                        for event in watch.poll() {
+                            speaking.apply_transcript_event(turn, event, &self.did);
+                        }
+                    }
+                    if !self.tasks.has_live_subagent() {
+                        speaking.finish_non_swarm_subagents(turn, &self.did);
+                    }
+                    let (message, plan) = speaking.end();
+                    self.running_subagents = speaking.take_running_subagents();
+                    self.subagent_poll_at = None;
+                    if let Some(exec_err) = icebow_proto::session_error::parse_executor_error(&message) {
+                        let why = self.executor_runtime_error_message(&exec_err);
+                        (self.did)(turn, Did::Saying(String::new()));
+                        if exec_err.is_quota_exhausted() {
+                            (self.did)(turn, Did::Out { out: super::out::spent(&message), said: why });
+                        } else {
+                            (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
+                        }
+                    } else {
+                        (self.did)(turn, Did::Finished(message));
+                        if let Some(plan) = plan {
+                            (self.did)(turn, ended_on(plan, &self.options, turn));
+                        }
+                        self.doing = Doing::Idle;
+                    }
+                }
+            }
+            Noticed::Woke(_) | Noticed::Rested | Noticed::Nothing => {}
+        }
     }
 
     /// The agent's options, as it now says they are: done planning, what was allowed while it
@@ -1970,8 +1977,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Ask::StopTask(task) => {
                 let Some(session) = self.session.as_mut() else { return Ok(()) };
-                let params = json!({ "sessionId": session.id, "asyncTaskId": task });
-                session.wire.request(STOP_TASK, params).await.map(drop)
+                let (method, params) = self.tasks.stop(&session.id, &task);
+                session.wire.request(method, params).await.map(drop)
             }
         }
     }
@@ -1985,7 +1992,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let session = self.session.as_mut().context("a turn runs in an open agent")?;
         let is_v2 = session.wire.dialect.is_v2();
         let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
-        self.doing = Doing::Prompted { turn, wait: PromptWait::start(asked, is_v2), speaking };
+        self.doing = Doing::Prompted { turn, wait: PromptWait::steer(asked, is_v2), speaking };
         Ok(())
     }
 
@@ -2001,7 +2008,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let working = self.working();
         let Some(session) = self.session.as_mut() else { return Ok(()) };
         for task in self.tasks.stoppable() {
-            session.wire.request(STOP_TASK, json!({ "sessionId": session.id, "asyncTaskId": task })).await?;
+            let (method, params) = self.tasks.stop(&session.id, &task);
+            session.wire.request(method, params).await?;
         }
         for pending in std::mem::take(&mut self.pending) {
             let called_off = pending.called_off();
@@ -2588,8 +2596,42 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(runner.doing, Doing::Idle));
-        let events = emitted.lock().unwrap();
-        assert!(events.iter().any(|d| matches!(d, Did::Finished(t) if t == "Done via v2.")), "{events:?}");
+        {
+            let mut events = emitted.lock().unwrap();
+            assert!(events.iter().any(|d| matches!(d, Did::Finished(t) if t == "Done via v2.")), "{events:?}");
+            events.clear();
+        }
+
+        // A build left running is listed while nothing else goes on, and when it ends the agent takes a
+        // turn nobody asked for, which is shown like any other.
+        for update in [
+            json!({ "sessionUpdate": "terminal_update", "terminalId": "t1", "command": "cargo build" }),
+            json!({ "sessionUpdate": "state_update", "state": "idle",
+                "background": [{ "type": "terminal", "terminalId": "t1" }] }),
+        ] {
+            runner.updated(None, &update).await.unwrap();
+        }
+        assert!(matches!(runner.doing, Doing::Idle));
+        assert!(runner.tasks.busy());
+        for update in [
+            json!({ "sessionUpdate": "state_update", "state": "idle", "background": [] }),
+            json!({ "sessionUpdate": "state_update", "state": "running", "background": [] }),
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": "msg_2",
+                "content": { "type": "text", "text": "The build passed." } }),
+        ] {
+            runner.updated(None, &update).await.unwrap();
+        }
+        assert!(matches!(runner.doing, Doing::OnItsOwn { .. }));
+        runner
+            .updated(None, &json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }))
+            .await
+            .unwrap();
+        assert!(matches!(runner.doing, Doing::Idle) && !runner.tasks.busy());
+        {
+            let events = emitted.lock().unwrap();
+            assert!(events.iter().any(|d| matches!(d, Did::Woke(why) if why == "Finished: cargo build")), "{events:?}");
+            assert!(events.iter().any(|d| matches!(d, Did::Finished(t) if t == "The build passed.")), "{events:?}");
+        }
 
         // `state_update` with `stopReason: "error"` converts to `Refused` error cleanly.
         let err = state_update_result(&json!({

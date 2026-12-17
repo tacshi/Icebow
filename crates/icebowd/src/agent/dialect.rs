@@ -46,6 +46,13 @@ pub(crate) struct Dialect {
     pub(super) confirm_model_on_open: bool,
 }
 
+fn is_claude_command(command: &[String]) -> bool {
+    let Some(first) = command.first() else { return false };
+    let joined = command.join(" ").to_ascii_lowercase();
+    let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
+    bin.contains("claude") || joined.contains("claude-agent-acp") || joined.contains("claude-acp")
+}
+
 fn is_codex_command(command: &[String]) -> bool {
     let Some(first) = command.first() else { return false };
     let joined = command.join(" ").to_ascii_lowercase();
@@ -56,26 +63,35 @@ fn is_codex_command(command: &[String]) -> bool {
 const CLAUDE_COMPACT_WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
 const CLAUDE_COMPACT_PCT: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
 
-/// Whether the person chose where Claude Code compacts: in an environment, or in its own settings,
-/// as `/autocompact` does. The window in the environment would go before that choice.
-fn claude_compacts_as_chosen(env: &BTreeMap<String, String>) -> bool {
-    if [CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT]
-        .iter()
-        .any(|key| env.contains_key(*key) || std::env::var_os(key).is_some())
-    {
-        return true;
-    }
-    let folder = env
-        .get("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
-        .or_else(|| crate::projects::home_dir().map(|home| home.join(".claude")));
-    folder.and_then(|folder| std::fs::read_to_string(folder.join("settings.json")).ok()).is_some_and(|settings| {
-        ["autoCompactWindow", CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT].iter().any(|key| settings.contains(key))
-    })
-}
-
 const AGY_COMPACT_AT: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
+const CODEX_COMPACT_AT: &str = "model_auto_compact_token_limit";
+
+/// Whether the person chose where this agent compacts: in an environment, or in the agent's own
+/// settings. A limit Icebow hands the agent would go before that choice.
+fn compacts_as_chosen(command: &[String], env: &BTreeMap<String, String>) -> bool {
+    let in_env = |keys: &[&str]| keys.iter().any(|key| env.contains_key(*key) || std::env::var_os(key).is_some());
+    let saved = |folder_key: &str, folder: &str, file: &str, keys: &[&str]| {
+        env.get(folder_key)
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os(folder_key).map(PathBuf::from))
+            .or_else(|| crate::projects::home_dir().map(|home| home.join(folder)))
+            .and_then(|folder| std::fs::read_to_string(folder.join(file)).ok())
+            .is_some_and(|settings| keys.iter().any(|key| settings.contains(key)))
+    };
+    if is_antigravity_command(command) {
+        in_env(&[AGY_COMPACT_AT])
+    } else if is_claude_command(command) {
+        in_env(&[CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT])
+            || saved(
+                "CLAUDE_CONFIG_DIR",
+                ".claude",
+                "settings.json",
+                &["autoCompactWindow", CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT],
+            )
+    } else {
+        is_codex_command(command) && saved("CODEX_HOME", ".codex", "config.toml", &[CODEX_COMPACT_AT])
+    }
+}
 
 fn is_antigravity_command(command: &[String]) -> bool {
     command
@@ -158,7 +174,7 @@ impl Dialect {
         let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
 
         let mut env = Vec::new();
-        if bin.contains("claude") || joined.contains("claude-agent-acp") || joined.contains("claude-acp") {
+        if is_claude_command(command) {
             env.push(("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1"));
         }
         if is_codex_command(command) {
@@ -199,8 +215,9 @@ impl Dialect {
     }
 
     /// Injects provider-specific automatic compaction thresholds into `env`: those a profile asks
-    /// for, else, for Antigravity and Claude Code, the host's own `compact_at` (in tokens, `None` to
-    /// leave it to the agent) when the person did not choose one for the agent itself. Never overrides explicit user env keys or clobbers existing `CODEX_CONFIG` entries.
+    /// for, else the host's own `compact_at` (in tokens) when the person did not choose one for the
+    /// agent itself. With neither, every agent compacts where it does by itself. Never overrides
+    /// explicit user env keys or clobbers existing `CODEX_CONFIG` entries.
     pub(crate) fn apply_compaction_env(
         command: &[String],
         pct: Option<u8>,
@@ -209,33 +226,22 @@ impl Dialect {
         env: &mut BTreeMap<String, String>,
     ) {
         let pct = pct.map(|p| p.clamp(10, 99));
-        let window = window.filter(|w| *w > 0);
+        let window = window
+            .filter(|w| *w > 0)
+            .or_else(|| compact_at.filter(|_| pct.is_none() && !compacts_as_chosen(command, env)));
+        if pct.is_none() && window.is_none() {
+            return;
+        }
         if is_antigravity_command(command) {
             let limit = match (window, pct) {
                 (Some(w), p) => (u128::from(w) * u128::from(p.unwrap_or(100)) / 100).to_string(),
                 (None, Some(p)) => format!("{p}%"),
-                // One set for the whole computer reaches the agent by itself.
-                (None, None) if std::env::var_os(AGY_COMPACT_AT).is_some() => return,
-                (None, None) => {
-                    let Some(at) = compact_at else { return };
-                    at.to_string()
-                }
+                (None, None) => return,
             };
             env.entry(AGY_COMPACT_AT.to_owned()).or_insert(limit);
             return;
         }
-        let Some(first) = command.first() else { return };
-        let joined = command.join(" ").to_ascii_lowercase();
-        let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
-
-        if bin.contains("claude") || joined.contains("claude-agent-acp") || joined.contains("claude-acp") {
-            if let Some(at) = compact_at
-                && pct.is_none()
-                && window.is_none()
-                && !claude_compacts_as_chosen(env)
-            {
-                env.insert(CLAUDE_COMPACT_WINDOW.to_owned(), at.to_string());
-            }
+        if is_claude_command(command) {
             if let Some(p) = pct {
                 env.entry(CLAUDE_COMPACT_PCT.to_owned()).or_insert_with(|| p.to_string());
             }
@@ -244,7 +250,7 @@ impl Dialect {
             }
             return;
         }
-        if is_codex_command(command) && (pct.is_some() || window.is_some()) {
+        if is_codex_command(command) {
             let mut config = env
                 .get("CODEX_CONFIG")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -256,10 +262,10 @@ impl Dialect {
                     (Some(w), Some(p)) => {
                         let limit = (w as u128 * p as u128 / 100) as u64;
                         obj.entry("model_context_window").or_insert_with(|| json!(w));
-                        obj.entry("model_auto_compact_token_limit").or_insert_with(|| json!(limit));
+                        obj.entry(CODEX_COMPACT_AT).or_insert_with(|| json!(limit));
                     }
                     (Some(w), None) => {
-                        obj.entry("model_auto_compact_token_limit").or_insert_with(|| json!(w));
+                        obj.entry(CODEX_COMPACT_AT).or_insert_with(|| json!(w));
                     }
                     (None, Some(_)) => {}
                     (None, None) => {}
@@ -363,10 +369,19 @@ mod tests {
         };
         assert_eq!(window_with(r#"{ "model": "opus" }"#).as_deref(), Some("200000"));
         assert_eq!(window_with(r#"{ "autoCompactWindow": 500000 }"#), None);
+
+        // So does Codex.
+        let codex_with = |config: &str| {
+            std::fs::write(folder.join("config.toml"), config).unwrap();
+            let mut env = BTreeMap::from([("CODEX_HOME".to_owned(), folder.to_string_lossy().into_owned())]);
+            Dialect::apply_compaction_env(&["codex-acp".into()], None, None, Some(200_000), &mut env);
+            env.remove("CODEX_CONFIG").map(|raw| serde_json::from_str::<Value>(&raw).unwrap())
+        };
+        let limited = codex_with("model = \"gpt\"").unwrap();
+        assert_eq!(limited["model_auto_compact_token_limit"], 200_000);
+        assert_eq!(limited["tools"]["update_plan"]["enabled"], true);
+        assert_eq!(codex_with("model_auto_compact_token_limit = 150000"), None);
         let _ = std::fs::remove_dir_all(&folder);
-        let mut plain_codex = BTreeMap::new();
-        Dialect::apply_compaction_env(&["codex-acp".into()], None, None, Some(200_000), &mut plain_codex);
-        assert!(plain_codex.is_empty());
 
         // Codex merges into CODEX_CONFIG while keeping `tools.update_plan.enabled`.
         let mut codex_env = BTreeMap::new();
@@ -393,9 +408,10 @@ mod tests {
         Dialect::apply_compaction_env(&["agy".into(), "acp".into()], None, None, Some(200_000), &mut own);
         assert_eq!(own[AGY_COMPACT_AT], "600K", "the person's own threshold stands");
         let mut left = BTreeMap::new();
-        Dialect::apply_compaction_env(&["agy".into(), "acp".into()], None, None, None, &mut left);
-        Dialect::apply_compaction_env(&["claude-agent-acp".into()], None, None, None, &mut left);
-        assert!(left.is_empty(), "it is left to the agent when the host says so");
+        for agent in ["agy", "claude-agent-acp", "codex-acp", "opencode"] {
+            Dialect::apply_compaction_env(&[agent.into()], None, None, None, &mut left);
+            assert!(left.is_empty(), "{agent} compacts by itself when nobody set a limit");
+        }
         assert_eq!(agy(Some(70), Some(1_000_000)).as_deref(), Some("700000"));
         assert_eq!(agy(None, Some(200_000)).as_deref(), Some("200000"));
         assert_eq!(agy(Some(20), None).as_deref(), Some("20%"));

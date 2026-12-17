@@ -55,9 +55,6 @@ const ALLOW_TUNNELS: &str = "allow_tunnels";
 const AUTO_FAILOVER: &str = "auto_failover";
 const FAILOVER_ORDER: &str = "failover_order";
 const COMPACT_AT: &str = "compact_at";
-/// Where sessions compact unless the person says otherwise. The agents' own limits let a session
-/// grow to several hundred thousand tokens, all read again with every call.
-const COMPACT_AT_DEFAULT: u64 = 200_000;
 const PINNED_DOCK: &str = "pinned_dock";
 const BRING_IN_NEW: &str = "bring_in_new";
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
@@ -1173,10 +1170,10 @@ impl Setup {
         self.setting(AUTO_FAILOVER).is_some_and(|v| v == "true" || v == "1" || v == "on")
     }
 
-    /// The context at which sessions compact, or `None` to leave it to their agents.
+    /// The context at which the person has sessions compact, or `None` to leave it to their agents,
+    /// as it is until they choose.
     pub(super) fn compact_at(&self) -> Option<u64> {
-        let at = self.setting(COMPACT_AT).and_then(|at| at.parse().ok()).unwrap_or(COMPACT_AT_DEFAULT);
-        (at > 0).then_some(at)
+        self.setting(COMPACT_AT).and_then(|at| at.parse().ok()).filter(|at| *at > 0)
     }
 
     pub(super) fn failover_order(&self) -> Vec<String> {
@@ -1657,8 +1654,8 @@ impl Setup {
         }
         if key == COMPACT_AT {
             match value.parse::<u64>() {
-                Ok(COMPACT_AT_DEFAULT) => self.unset_setting(COMPACT_AT)?,
-                Ok(at @ (0 | 100_000..=1_000_000)) => self.set_setting(COMPACT_AT, &at.to_string())?,
+                Ok(0) => self.unset_setting(COMPACT_AT)?,
+                Ok(at @ 100_000..=1_000_000) => self.set_setting(COMPACT_AT, &at.to_string())?,
                 _ => bail!("Compaction must be 100000 to 1000000 tokens, or 0 to leave it to the agent, not {value}."),
             }
             self.tell(Change::Settings);
