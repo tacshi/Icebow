@@ -156,6 +156,14 @@ struct CardRegistration {
 }
 
 type ActionHandler = Rc<dyn Fn() -> bool>;
+type ActionGate = Rc<dyn Fn() -> bool>;
+
+#[derive(Clone)]
+struct RegisteredHandler {
+    id: u64,
+    active: Option<ActionGate>,
+    run: ActionHandler,
+}
 type PadCaptureCallback = Rc<dyn Fn(PadChord)>;
 type PluginCaptureCallback = Rc<dyn Fn(Binding)>;
 type FeedScroll = Rc<dyn Fn(f32)>;
@@ -189,7 +197,8 @@ pub(crate) struct Keybindings {
     /// True while the remote screen viewer surface has keyboard capture, suspending Icebow's global
     /// shortcut bindings so chords like Cmd/Ctrl+K/N/T/F/P/Escape reach the remote computer.
     remote_screen_capturing: Signal<bool>,
-    handlers: Stored<HashMap<ActionId, Vec<(u64, ActionHandler)>>>,
+    handlers: Stored<HashMap<ActionId, Vec<RegisteredHandler>>>,
+    handlers_version: Signal<u64>,
     cards: Stored<Vec<CardRegistration>>,
     cards_version: Signal<u64>,
     selected_card: Signal<Option<u64>>,
@@ -245,6 +254,7 @@ impl Keybindings {
             is_recording: signal(false),
             remote_screen_capturing: signal(false),
             handlers: stored(HashMap::new()),
+            handlers_version: signal(0),
             cards: stored(Vec::new()),
             cards_version: signal(0),
             selected_card: signal(None),
@@ -1032,21 +1042,69 @@ impl Keybindings {
     // --- Scoped action & card registration -------------------------------------------------
 
     pub(crate) fn register_action(self, action: ActionId, handler: impl Fn() -> bool + 'static) {
+        self.register_action_entry(action, None, handler);
+    }
+
+    /// Registers an action handler gated by a reactive `active` predicate. For actions marked
+    /// [`ActionId::conditional_capture`], NSH's keyboard binding is only mounted while at least
+    /// one registered handler's predicate evaluates to `true`, letting chords like `Cmd+W` fall
+    /// through to the focused OS window otherwise.
+    pub(crate) fn register_action_when(
+        self,
+        action: ActionId,
+        active: impl Fn() -> bool + 'static,
+        handler: impl Fn() -> bool + 'static,
+    ) {
+        self.register_action_entry(action, Some(Rc::new(active)), handler);
+    }
+
+    fn register_action_entry(self, action: ActionId, active: Option<ActionGate>, handler: impl Fn() -> bool + 'static) {
         let id = next_id();
-        let cb: ActionHandler = Rc::new(handler);
+        let entry = RegisteredHandler { id, active, run: Rc::new(handler) };
         self.handlers.with(|map| {
-            map.entry(action).or_default().push((id, cb));
+            map.entry(action).or_default().push(entry);
         });
+        if let Some(next) = untracked(|| self.handlers_version.try_get()).map(|v| v.wrapping_add(1)) {
+            let _ = self.handlers_version.try_set(next);
+        }
         cleanup(move || {
             let _ = self.handlers.try_with(|map| {
                 if let Some(list) = map.get_mut(&action) {
-                    list.retain(|(entry_id, _)| *entry_id != id);
+                    list.retain(|entry| entry.id != id);
                     if list.is_empty() {
                         map.remove(&action);
                     }
                 }
             });
+            if let Some(next) = untracked(|| self.handlers_version.try_get()).map(|v| v.wrapping_add(1)) {
+                let _ = self.handlers_version.try_set(next);
+            }
         });
+    }
+
+    fn any_conditional_handler_active(self, actions: &[ActionId]) -> bool {
+        let _ = self.handlers_version.get();
+        if self.is_recording.get() || self.quick_bind.with(Option::is_some) || self.overlay_blocks_cards.get() {
+            return false;
+        }
+        let predicates: Vec<Option<ActionGate>> = self
+            .handlers
+            .try_with(|map| {
+                actions
+                    .iter()
+                    .flat_map(|action| map.get(action).into_iter().flatten())
+                    .map(|entry| entry.active.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut active = false;
+        for pred in predicates {
+            // Evaluate every predicate so reactive dependencies stay tracked across focus changes.
+            if pred.map_or(true, |check| check()) {
+                active = true;
+            }
+        }
+        active
     }
 
     pub(crate) fn register_card(self, priority: CardPriority, handlers: CardHandlers) -> u64 {
@@ -1136,12 +1194,21 @@ impl Keybindings {
             return self.dispatch_card_action(action);
         }
 
-        let candidates: Vec<ActionHandler> = self
+        if action.conditional_capture() && self.overlay_blocks_cards.get_untracked() {
+            return false;
+        }
+
+        let candidates: Vec<RegisteredHandler> = self
             .handlers
-            .with(|map| map.get(&action).map(|list| list.iter().rev().map(|(_, h)| h.clone()).collect()))
+            .with(|map| map.get(&action).map(|list| list.iter().rev().cloned().collect()))
             .unwrap_or_default();
-        for handler in candidates {
-            if handler() {
+        for entry in candidates {
+            if let Some(check) = &entry.active
+                && !untracked(|| check())
+            {
+                continue;
+            }
+            if (entry.run)() {
                 return true;
             }
         }
@@ -1338,10 +1405,26 @@ impl Keybindings {
                     let over_focused = in_text_ok.into();
                     let pass_through = is_escape;
                     let options = KeyOptions { when, repeat, pass_through, over_focused, ..KeyOptions::default() };
-                    let stroke_text = raw.clone();
-                    on_key_with(&raw, options, move |_| {
-                        self.dispatch_keystroke(&stroke_text);
-                    });
+                    let conditional = actions.iter().all(|a| a.conditional_capture());
+                    if conditional {
+                        let stroke_text = raw.clone();
+                        let raw_key = raw;
+                        let gated_actions = actions;
+                        effect(move || {
+                            if !self.any_conditional_handler_active(&gated_actions) {
+                                return;
+                            }
+                            let stroke_text = stroke_text.clone();
+                            on_key_with(&raw_key, options, move |_| {
+                                self.dispatch_keystroke(&stroke_text);
+                            });
+                        });
+                    } else {
+                        let stroke_text = raw.clone();
+                        on_key_with(&raw, options, move |_| {
+                            self.dispatch_keystroke(&stroke_text);
+                        });
+                    }
                 }
             });
             view().into_element()
@@ -1585,10 +1668,12 @@ mod tests {
     #[test]
     fn ios_hardware_keyboard_dispatches_cmd_t_and_cmd_d() -> Result<(), String> {
         static NEW_TAB_HITS: AtomicUsize = AtomicUsize::new(0);
+        static CLOSE_HITS: AtomicUsize = AtomicUsize::new(0);
         static SPLIT_RIGHT_HITS: AtomicUsize = AtomicUsize::new(0);
         static SPLIT_DOWN_HITS: AtomicUsize = AtomicUsize::new(0);
         static DESKTOP_ONLY_HITS: AtomicUsize = AtomicUsize::new(0);
         NEW_TAB_HITS.store(0, Ordering::SeqCst);
+        CLOSE_HITS.store(0, Ordering::SeqCst);
         SPLIT_RIGHT_HITS.store(0, Ordering::SeqCst);
         SPLIT_DOWN_HITS.store(0, Ordering::SeqCst);
         DESKTOP_ONLY_HITS.store(0, Ordering::SeqCst);
@@ -1601,6 +1686,14 @@ mod tests {
                 NEW_TAB_HITS.fetch_add(1, Ordering::SeqCst);
                 true
             });
+            kb.register_action_when(
+                ActionId::CloseFocused,
+                || true,
+                || {
+                    CLOSE_HITS.fetch_add(1, Ordering::SeqCst);
+                    true
+                },
+            );
             kb.register_action(ActionId::StageSplitTerminal, || {
                 SPLIT_RIGHT_HITS.fetch_add(1, Ordering::SeqCst);
                 true
@@ -1622,17 +1715,131 @@ mod tests {
         let mut app = Headless::start(config).map_err(|e| e.to_string())?;
         app.wait_for("id:ipad-term-input")?;
 
-        // Focus the input (simulating focused terminal hidden input on iPad) and send Cmd+T / Cmd+D.
+        // Focus the input (simulating focused terminal hidden input on iPad) and send Cmd+T/W/D.
         app.type_text("id:ipad-term-input", "ls")?;
         app.press_key("cmd+t")?;
+        app.press_key("cmd+w")?;
         app.press_key("cmd+d")?;
         app.press_key("cmd+shift+d")?;
         app.press_key("cmd+k")?;
 
         assert_eq!(NEW_TAB_HITS.load(Ordering::SeqCst), 1, "Cmd+T should open a new tab on iPad");
+        assert_eq!(CLOSE_HITS.load(Ordering::SeqCst), 1, "Cmd+W should close the focused pane on iPad");
         assert_eq!(SPLIT_RIGHT_HITS.load(Ordering::SeqCst), 1, "Cmd+D should split right on iPad");
         assert_eq!(SPLIT_DOWN_HITS.load(Ordering::SeqCst), 1, "Cmd+Shift+D should split down on iPad");
         assert_eq!(DESKTOP_ONLY_HITS.load(Ordering::SeqCst), 0, "desktop-only shortcuts stay unbound on iPad");
+        Ok(())
+    }
+
+    #[test]
+    fn cmd_w_only_captures_while_conditional_handler_is_active_and_falls_through_otherwise() -> Result<(), String> {
+        static PANE_CLOSES: AtomicUsize = AtomicUsize::new(0);
+        static WINDOW_FALLTHROUGH: AtomicUsize = AtomicUsize::new(0);
+        PANE_CLOSES.store(0, Ordering::SeqCst);
+        WINDOW_FALLTHROUGH.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn CmdWHarness() -> impl IntoElement {
+            let kb = Keybindings::in_memory(KeybindingsConfig::default());
+            provide_context(kb);
+
+            let pane_focused = signal(false);
+            let overlay_open = signal(false);
+            let remote_screen = signal(false);
+
+            effect(move || kb.set_overlay_blocks_cards(overlay_open.get()));
+            effect(move || kb.set_remote_screen_capturing(remote_screen.get()));
+
+            // Outer fallback listener simulates the focused OS window receiving Cmd+W whenever
+            // Keybindings leaves Cmd+W unbound.
+            on_key_with(
+                "mod+w",
+                KeyOptions { when: When::Always, over_focused: true.into(), ..KeyOptions::default() },
+                move |_| {
+                    WINDOW_FALLTHROUGH.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+
+            kb.register_action_when(
+                ActionId::CloseFocused,
+                move || pane_focused.get(),
+                move || {
+                    if pane_focused.get_untracked() {
+                        PANE_CLOSES.fetch_add(1, Ordering::SeqCst);
+                        true
+                    } else {
+                        false
+                    }
+                },
+            );
+
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(kb.keyboard_host())
+                    .child(
+                        nsh_base::button()
+                            .test_id("focus-pane")
+                            .on_press(move || pane_focused.set(true))
+                            .child(text("Focus")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("blur-pane")
+                            .on_press(move || pane_focused.set(false))
+                            .child(text("Blur")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("toggle-overlay")
+                            .on_press(move || overlay_open.update(|v| *v = !*v))
+                            .child(text("Overlay")),
+                    )
+                    .child(
+                        nsh_base::button()
+                            .test_id("toggle-remote")
+                            .on_press(move || remote_screen.update(|v| *v = !*v))
+                            .child(text("Remote")),
+                    )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<CmdWHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(640.0), Points(480.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:focus-pane")?;
+
+        // 1. Unfocused: Cmd+W must fall through to the focused OS window.
+        app.press_key("cmd+w")?;
+        assert_eq!(PANE_CLOSES.load(Ordering::SeqCst), 0);
+        assert_eq!(WINDOW_FALLTHROUGH.load(Ordering::SeqCst), 1);
+
+        // 2. Pane focused: Cmd+W is captured by the focused pane, never closing the window.
+        app.press("id:focus-pane")?;
+        app.press_key("cmd+w")?;
+        assert_eq!(PANE_CLOSES.load(Ordering::SeqCst), 1);
+        assert_eq!(WINDOW_FALLTHROUGH.load(Ordering::SeqCst), 1);
+
+        // 3. Modal overlay open over focused pane: Cmd+W is not hijacked by the background pane.
+        app.press("id:toggle-overlay")?;
+        app.press_key("cmd+w")?;
+        assert_eq!(PANE_CLOSES.load(Ordering::SeqCst), 1);
+        assert_eq!(WINDOW_FALLTHROUGH.load(Ordering::SeqCst), 2);
+        app.press("id:toggle-overlay")?;
+
+        // 4. Remote screen capturing: Cmd+W stays on the local window rather than closing a pane.
+        app.press("id:toggle-remote")?;
+        app.press_key("cmd+w")?;
+        assert_eq!(PANE_CLOSES.load(Ordering::SeqCst), 1);
+        assert_eq!(WINDOW_FALLTHROUGH.load(Ordering::SeqCst), 3);
+        app.press("id:toggle-remote")?;
+
+        // 5. Blurring the pane releases Cmd+W back to the focused window.
+        app.press("id:blur-pane")?;
+        app.press_key("cmd+w")?;
+        assert_eq!(PANE_CLOSES.load(Ordering::SeqCst), 1);
+        assert_eq!(WINDOW_FALLTHROUGH.load(Ordering::SeqCst), 4);
         Ok(())
     }
 }

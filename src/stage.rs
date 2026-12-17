@@ -628,6 +628,8 @@ pub(crate) struct Stage {
     split_ratio: Signal<f32>,
     resizing: Signal<usize>,
     parked_side: Signal<bool>,
+    focused: Signal<bool>,
+    focused_surface: Signal<Option<SurfaceId>>,
     focus_tick: Signal<u64>,
     registry: Stored<Vec<(SurfaceSpec, Rc<dyn Surface>)>>,
     registry_version: Signal<u64>,
@@ -654,6 +656,8 @@ impl Stage {
             split_ratio: signal(split_ratio),
             resizing: signal(0),
             parked_side: signal(false),
+            focused: signal(false),
+            focused_surface: signal(None),
             focus_tick: signal(0),
             registry: stored(Vec::new()),
             registry_version: signal(0),
@@ -778,6 +782,53 @@ impl Stage {
         self.focus_tick.get()
     }
 
+    pub(crate) fn is_focused(&self) -> bool {
+        self.focused.get()
+    }
+
+    pub(crate) fn set_focused(&self, focused: bool) {
+        if self.focused.get_untracked() != focused {
+            self.focused.set(focused);
+        }
+        if !focused && self.focused_surface.with_untracked(Option::is_some) {
+            self.focused_surface.set(None);
+        }
+    }
+
+    pub(crate) fn focused_surface(&self) -> Option<SurfaceId> {
+        self.focused_surface.get()
+    }
+
+    pub(crate) fn set_focused_surface(&self, id: Option<SurfaceId>) {
+        if self.focused_surface.get_untracked() != id {
+            self.focused_surface.set(id);
+        }
+    }
+
+    pub(crate) fn clear_focused_surface(&self, id: &SurfaceId) {
+        if self.focused_surface.with_untracked(|cur| cur.as_ref() == Some(id)) {
+            self.focused_surface.set(None);
+        }
+    }
+
+    /// Returns the Right Stage surface that should handle a focus-scoped close shortcut
+    /// (`Cmd+W`), or `None` when Stage is closed, covered by Glance, or unfocused while docked
+    /// (allowing `Cmd+W` to fall through to the focused OS window).
+    pub(crate) fn close_target(&self) -> Option<SurfaceId> {
+        if !self.is_open() || self.glancing.get() {
+            return None;
+        }
+        if !self.is_focused() && !self.is_full() {
+            return None;
+        }
+        if let Some(focused) = self.focused_surface()
+            && self.is_surface_visible(&focused)
+        {
+            return Some(focused);
+        }
+        self.primary()
+    }
+
     pub(crate) fn bump_focus(&self) {
         self.focus_tick.update(|t| *t += 1);
     }
@@ -808,11 +859,19 @@ impl Stage {
     }
 
     pub(crate) fn close_surface(&self, id: &SurfaceId) {
+        let was_focused = self.focused.get_untracked();
         self.state.update(|s| s.close_surface(id));
+        self.clear_focused_surface(id);
+        if !self.state.with_untracked(StageState::is_open) {
+            self.set_focused(false);
+        } else if was_focused {
+            self.bump_focus();
+        }
     }
 
     pub(crate) fn close(&self) {
         self.state.update(StageState::close);
+        self.set_focused(false);
     }
 
     /// Reopens the most recently used available surface (or Terminal / first available surface)

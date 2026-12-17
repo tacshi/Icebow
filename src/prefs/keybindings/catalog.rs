@@ -185,13 +185,14 @@ pub(crate) enum ActionId {
     StagePrevSurface,
     StageToggleSplit,
     StageClose,
+    CloseFocused,
     TerminalNewTab,
     TerminalNextTab,
     TerminalPrevTab,
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 59] = [
+    pub(crate) const ALL: [Self; 60] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -252,6 +253,7 @@ impl ActionId {
         Self::StagePrevSurface,
         Self::StageToggleSplit,
         Self::StageClose,
+        Self::CloseFocused,
         Self::TerminalNewTab,
         Self::TerminalNextTab,
         Self::TerminalPrevTab,
@@ -334,6 +336,7 @@ impl ActionId {
             Self::StagePrevSurface => "stage.prev_surface",
             Self::StageToggleSplit => "stage.toggle_split",
             Self::StageClose => "stage.close",
+            Self::CloseFocused => "stage.close_focused",
             Self::TerminalNewTab => "terminal.new_tab",
             Self::TerminalNextTab => "terminal.next_tab",
             Self::TerminalPrevTab => "terminal.prev_tab",
@@ -403,6 +406,7 @@ impl ActionId {
             Self::StagePrevSurface => "Previous Stage tab",
             Self::StageToggleSplit => "Toggle Stage split",
             Self::StageClose => "Close Right Stage",
+            Self::CloseFocused => "Close focused pane or tab",
             Self::TerminalNewTab => "New Terminal tab",
             Self::TerminalNextTab => "Next Terminal tab",
             Self::TerminalPrevTab => "Previous Terminal tab",
@@ -467,6 +471,9 @@ impl ActionId {
             Self::StagePrevSurface => "Cycle to the previous open Right Stage tab.",
             Self::StageToggleSplit => "Split or unsplit Right Stage vertically.",
             Self::StageClose => "Close Right Stage.",
+            Self::CloseFocused => {
+                "Close the focused terminal pane, Rex pane, or Right Stage tab; otherwise closes the focused window."
+            }
             Self::TerminalNewTab => "Open a new terminal tab or Rex window.",
             Self::TerminalNextTab => "Switch to the next terminal or Rex tab.",
             Self::TerminalPrevTab => "Switch to the previous terminal or Rex tab.",
@@ -534,6 +541,7 @@ impl ActionId {
             | Self::StagePrevSurface
             | Self::StageToggleSplit
             | Self::StageClose
+            | Self::CloseFocused
             | Self::TerminalNewTab
             | Self::TerminalNextTab
             | Self::TerminalPrevTab => ActionGroup::Stage,
@@ -559,6 +567,7 @@ impl ActionId {
                 Self::StageSplitTerminal
                 | Self::StageSplitTerminalDown
                 | Self::StageZoomTerminal
+                | Self::CloseFocused
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab => ActionScope::Terminal,
@@ -611,6 +620,7 @@ impl ActionId {
                 | Self::StageNextSurface
                 | Self::StagePrevSurface
                 | Self::StageToggleSplit
+                | Self::CloseFocused
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab
@@ -622,12 +632,13 @@ impl ActionId {
     }
 
     /// Actions bound on non-desktop hardware keyboards (e.g. iPad Magic Keyboard / Bluetooth
-    /// keyboard) so `Cmd+T`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, and
-    /// `Cmd+J` work seamlessly without intercepting desktop-only shortcuts.
+    /// keyboard) so `Cmd+T`, `Cmd+W`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`,
+    /// `Ctrl+PageUp/Down`, and `Cmd+J` work seamlessly without intercepting desktop-only shortcuts.
     pub(crate) fn is_touch_hardware_shortcut(self) -> bool {
         matches!(
             self,
-            Self::TerminalNewTab
+            Self::CloseFocused
+                | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab
                 | Self::StageSplitTerminal
@@ -635,6 +646,13 @@ impl ActionId {
                 | Self::StageZoomTerminal
                 | Self::StageToggleTerminal
         )
+    }
+
+    /// Whether this action's keyboard binding should only be mounted while an active handler can
+    /// handle it, allowing chords like `Cmd+W` to fall through to the focused OS window when no
+    /// inner closable pane or Stage tab has focus.
+    pub(crate) fn conditional_capture(self) -> bool {
+        matches!(self, Self::CloseFocused)
     }
 
     /// Default desktop keyboard bindings for `self` on `os`.
@@ -762,6 +780,13 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
             }
         }
         ActionId::StageClose => Vec::new(),
+        ActionId::CloseFocused => {
+            if apple {
+                vec![k("mod+w")]
+            } else {
+                Vec::new()
+            }
+        }
         ActionId::TerminalNewTab => {
             if apple {
                 vec![k("mod+t")]

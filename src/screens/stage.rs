@@ -389,11 +389,23 @@ pub(crate) fn controller(desk: Desk) {
         }
     });
 
+    let kb = desk.keybindings();
+    kb.register_action_when(
+        ActionId::CloseFocused,
+        move || stage.close_target().is_some(),
+        move || {
+            let Some(target) = untracked(|| stage.close_target()) else {
+                return false;
+            };
+            stage.close_surface(&target);
+            true
+        },
+    );
+
     if !is_desktop() {
         return;
     }
 
-    let kb = desk.keybindings();
     kb.register_action(ActionId::StageNextSurface, move || {
         if untracked(|| stage.is_open()) {
             stage.cycle(1, panes());
@@ -440,12 +452,17 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
     let inside = signal(false);
     whole.on_focus_in(move || {
         inside.set(true);
+        stage.set_focused(true);
         field.let_go();
     });
     whole.on_focus_out(move || {
         if untracked(|| stage.is_open()) {
             inside.set(false);
+            stage.set_focused(false);
         }
+    });
+    cleanup(move || {
+        stage.set_focused(false);
     });
     effect(move || {
         if stage.is_open() {
@@ -464,12 +481,15 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
             if !keep_line_focus {
                 untracked(|| field.let_go());
             }
-        } else if inside.get_untracked() {
-            inside.set(false);
-            if is_desktop() {
-                field.focus();
-            } else {
-                dismiss_keyboard();
+        } else {
+            stage.set_focused(false);
+            if inside.get_untracked() {
+                inside.set(false);
+                if is_desktop() {
+                    field.focus();
+                } else {
+                    dismiss_keyboard();
+                }
             }
         }
     });
@@ -765,8 +785,30 @@ fn surface_pane(
     let owns_chrome = computed(move || surface_owns.owns_chrome(presentation.get()));
     let owns_phone_sheet = !panes_active && surface.owns_chrome(Presentation::Sheet);
     let id_test = id.clone();
+    let pane_ref = element_ref();
+    {
+        let id_in = id.clone();
+        let id_out = id.clone();
+        let id_hide = id.clone();
+        let id_clean = id.clone();
+        pane_ref.on_focus_in(move || {
+            stage.set_focused_surface(Some(id_in.clone()));
+        });
+        pane_ref.on_focus_out(move || {
+            stage.clear_focused_surface(&id_out);
+        });
+        effect(move || {
+            if !active.get() {
+                untracked(|| stage.clear_focused_surface(&id_hide));
+            }
+        });
+        cleanup(move || {
+            stage.clear_focused_surface(&id_clean);
+        });
+    }
 
     let pane_view = view()
+        .element_ref(&pane_ref)
         .absolute()
         .left(px(0.0))
         .right(px(0.0))
@@ -1931,6 +1973,76 @@ mod tests {
 
         let mut app = Headless::start(EngineConfig::new(Root::of::<StageSignalBench>())).unwrap();
         app.wait_for("id:stage-signal-ok").unwrap();
+        outcome.lock().unwrap().clone().unwrap().unwrap();
+    }
+
+    #[test]
+    fn stage_close_target_follows_focus_split_full_and_glance_state() {
+        use std::sync::{Arc, Mutex};
+
+        type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
+        let outcome: Outcome = Arc::new(Mutex::new(None));
+        static SLOT: Mutex<Option<Outcome>> = Mutex::new(None);
+        *SLOT.lock().unwrap() = Some(Arc::clone(&outcome));
+
+        #[component]
+        fn StageCloseTargetBench() -> impl IntoElement {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let dir = std::env::temp_dir().join(format!("icebow-stage-close-target-{}", std::process::id()));
+                let glancing = signal(false);
+                let stage = Stage::new(Prefs::start(dir.clone()), glancing);
+
+                // Closed stage never captures Cmd+W.
+                assert_eq!(stage.close_target(), None);
+
+                // Open docked GitHub + Terminal split: unfocused docked Stage yields Cmd+W to the window.
+                stage.open(SurfaceId::github());
+                stage.toggle_split_below(SurfaceId::terminal());
+                assert_eq!(stage.close_target(), None, "unfocused docked Stage must not capture Cmd+W");
+
+                // Focusing the bottom Terminal split targets Terminal specifically.
+                stage.set_focused(true);
+                stage.set_focused_surface(Some(SurfaceId::terminal()));
+                assert_eq!(stage.close_target(), Some(SurfaceId::terminal()));
+
+                // Focusing the top GitHub surface targets GitHub specifically.
+                stage.set_focused_surface(Some(SurfaceId::github()));
+                assert_eq!(stage.close_target(), Some(SurfaceId::github()));
+
+                // Clearing focused surface while Stage chrome stays focused falls back to primary.
+                stage.clear_focused_surface(&SurfaceId::github());
+                assert_eq!(stage.close_target(), Some(SurfaceId::github()));
+
+                // Full-screen Stage fills the window, so it captures Cmd+W even without inner widget focus.
+                stage.set_focused(false);
+                stage.toggle_full();
+                assert_eq!(stage.close_target(), Some(SurfaceId::github()));
+
+                // Glance covers the Stage, so Cmd+W is never captured while glancing.
+                glancing.set(true);
+                assert_eq!(stage.close_target(), None);
+                glancing.set(false);
+                assert_eq!(stage.close_target(), Some(SurfaceId::github()));
+
+                // Closing surfaces cleans up focus state when Stage becomes empty.
+                stage.close_surface(&SurfaceId::github());
+                assert_eq!(stage.close_target(), Some(SurfaceId::terminal()));
+                stage.close_surface(&SurfaceId::terminal());
+                assert!(!stage.is_open());
+                assert!(!stage.is_focused());
+                assert_eq!(stage.close_target(), None);
+
+                let _ = std::fs::remove_dir_all(&dir);
+            }))
+            .map_err(|_| "Stage close_target test panicked".to_owned());
+            if let Some(slot) = SLOT.lock().unwrap().take() {
+                *slot.lock().unwrap() = Some(res);
+            }
+            text("close-target-ok").test_id("stage-close-target-ok")
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<StageCloseTargetBench>())).unwrap();
+        app.wait_for("id:stage-close-target-ok").unwrap();
         outcome.lock().unwrap().clone().unwrap().unwrap();
     }
 }

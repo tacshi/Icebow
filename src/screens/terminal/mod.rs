@@ -124,6 +124,17 @@ pub(crate) fn toggle_keys(
                 false
             }
         });
+        kb.register_action_when(
+            ActionId::CloseFocused,
+            move || stage.close_target().as_ref() == Some(&SurfaceId::terminal()),
+            move || {
+                if untracked(|| stage.close_target().as_ref() == Some(&SurfaceId::terminal())) {
+                    shells().close_focused_pane()
+                } else {
+                    false
+                }
+            },
+        );
     }
 }
 

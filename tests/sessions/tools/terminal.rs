@@ -796,3 +796,40 @@ fn on_a_phone_the_terminal_uses_the_floating_tab_dock_minimap_and_horizontal_swi
     phone.wait_for_within("text:/^docktabone$/", GONE * 5)?;
     Ok(())
 }
+
+#[test]
+fn on_a_mac_cmd_w_closes_focused_terminal_panes_and_yields_when_line_is_focused() -> Result<(), String> {
+    let bench = Bench::new("cmd-w-terminal");
+    let _host = bench.host(5);
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+
+    let shells = "label:/^Terminal($| \u{00b7} )/";
+    app.press("id:terminal-button")?;
+    app.wait_until("first shell", GONE * 10, |screen| screen.count("text:/Starting/").unwrap_or(1) == 0)?;
+    assert_eq!(app.screen().count(shells)?, 2, "button + first shell");
+
+    // Split right with Cmd+D so two terminal panes are open.
+    app.press_key("cmd+d")?;
+    app.wait_until("split shell", GONE * 10, |screen| {
+        screen.count(shells).unwrap_or(0) == 3 && screen.count("text:/Starting/").unwrap_or(1) == 0
+    })?;
+
+    // Moving focus back to the Line composer releases Cmd+W from Terminal.
+    app.type_text(LINE, "hi")?;
+    app.wait_for("text:/^hi$/")?;
+    app.press_key("cmd+w")?;
+    assert_eq!(app.screen().count(shells)?, 3, "Cmd+W while Line is focused must not close unfocused Terminal panes");
+
+    // Refocusing a terminal pane captures Cmd+W and closes only that split pane.
+    app.press("id:terminal-pane-header-2")?;
+    app.press_key("cmd+w")?;
+    app.wait_until("split pane to close", GONE * 10, |screen| screen.count(shells).unwrap_or(0) == 2)?;
+
+    // Pressing Cmd+W again closes the last remaining shell, hides Terminal, and returns focus to the Line.
+    app.press_key("cmd+w")?;
+    app.wait_until("terminal surface to close", GONE * 10, |screen| screen.count(shells).unwrap_or(0) == 1)?;
+    app.press_keys(&["o", "k"])?;
+    app.wait_for("text:/^hiok$/")?;
+    Ok(())
+}

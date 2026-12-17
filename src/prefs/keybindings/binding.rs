@@ -689,5 +689,13 @@ mod tests {
         bare_shift.code = "ShiftLeft".into();
         bare_shift.modifiers.shift = true;
         assert_eq!(key_event_to_binding(&bare_shift, Os::Windows).unwrap(), None);
+
+        // Cmd+W is allowed (not OS-reserved) so focused panes/tabs can capture it while
+        // letting unfocused windows fall through to the OS.
+        let mut cmd_w = KeyEvent::default();
+        cmd_w.key = "w".into();
+        cmd_w.code = "KeyW".into();
+        cmd_w.modifiers.cmd = true;
+        assert_eq!(key_event_to_binding(&cmd_w, Os::MacOs).unwrap(), Some(Binding::key("mod+w")));
     }
 }
