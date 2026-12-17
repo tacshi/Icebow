@@ -844,30 +844,35 @@ impl Setup {
     }
 
     fn rex_line_of(hosts: &[icebow_proto::RexHostStatus]) -> String {
-        let connected: Vec<String> = hosts
+        let enabled: Vec<String> = hosts
             .iter()
-            .filter(|h| h.enabled && h.state == icebow_proto::RexHostState::Connected)
-            .map(|h| {
-                let sessions = match h.session_count {
-                    0 => "no sessions".to_owned(),
-                    1 => "1 session".to_owned(),
-                    n => format!("{n} sessions"),
-                };
-                if h.blocked_count > 0 {
-                    format!("{} ({sessions}, {} blocked)", h.label, h.blocked_count)
-                } else {
-                    format!("{} ({sessions})", h.label)
+            .filter(|h| h.enabled)
+            .map(|h| match h.state {
+                icebow_proto::RexHostState::Connected => {
+                    let sessions = match h.session_count {
+                        0 => "no sessions".to_owned(),
+                        1 => "1 session".to_owned(),
+                        n => format!("{n} sessions"),
+                    };
+                    if h.blocked_count > 0 {
+                        format!("{} ({sessions}, {} blocked)", h.label, h.blocked_count)
+                    } else {
+                        format!("{} ({sessions})", h.label)
+                    }
                 }
+                icebow_proto::RexHostState::Connecting => format!("{} (connecting)", h.label),
+                icebow_proto::RexHostState::Disconnected => format!("{} (disconnected)", h.label),
+                icebow_proto::RexHostState::Error => format!("{} (error)", h.label),
             })
             .collect();
-        if connected.is_empty() {
+        if enabled.is_empty() {
             return String::new();
         }
         format!(
             "{}. Call `list_rex`, `start_rex`, `message_rex`, or `read_rex` to inspect or collaborate with Rex panes \
              (`message_rex`/`start_rex` wake this session automatically on completion; pass `include_reply_hint: true` \
              when messaging a coding agent inside Rex).",
-            connected.join(", ")
+            enabled.join(", ")
         )
     }
 
