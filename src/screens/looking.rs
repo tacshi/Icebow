@@ -2120,22 +2120,6 @@ fn full_screen(
     };
     // Start full screen with the desktop dock tucked away unless locked so the remote screen fills edge to edge.
     let full_controls = signal(false);
-    let picture = screen_picture(
-        move || looking().source(),
-        move || looking().frame_geometry(),
-        remote_controls.zoom,
-        move || remote_controls.mode.get(),
-        remote_controls.cursor,
-        remote_controls.drag_locked,
-        move |action| {
-            if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
-                input_focused.set(false);
-            }
-            handle_screen_action(host, looking, remote_controls, action, password_field);
-        },
-        move || looking().size().is_some() && !looking().locked() && !input_focused.get(),
-    )
-    .bg(|| nsh_base::theme().background.opacity(0.0));
     focus_scope(
         NavZone::Session,
         || true,
@@ -2145,6 +2129,22 @@ fn full_screen(
             true
         })),
         move || {
+            let picture = screen_picture(
+                move || looking().source(),
+                move || looking().frame_geometry(),
+                remote_controls.zoom,
+                move || remote_controls.mode.get(),
+                remote_controls.cursor,
+                remote_controls.drag_locked,
+                move |action| {
+                    if matches!(action, ScreenAction::Focus | ScreenAction::Click { .. }) {
+                        input_focused.set(false);
+                    }
+                    handle_screen_action(host, looking, remote_controls, action, password_field);
+                },
+                move || looking().size().is_some() && !looking().locked() && !input_focused.get(),
+            )
+            .bg(|| nsh_base::theme().background.opacity(0.0));
             let under = view()
                 .absolute()
                 .left_0()

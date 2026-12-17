@@ -911,22 +911,6 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             comment_text.set(String::new());
             host.say("Added comment to reply.");
         };
-        let field = input()
-            .multiline(true)
-            .value(move || comment_text.get())
-            .on_change(move |text: &str| comment_text.set(text.to_owned()))
-            .placeholder("Comment on these lines")
-            .placeholder_color(|| color(theme().muted_foreground))
-            .caret_color(|| color(theme().ring))
-            .label("Comment on selected diff lines")
-            .max_h(px(120.0))
-            .px_2p5()
-            .py_1p5()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().background)
-            .text_size(px(13.0));
         crate::keybindings::focus_scope(
             NavZone::Stage,
             || true,
@@ -937,6 +921,22 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 true
             })),
             move || {
+                let field = input()
+                    .multiline(true)
+                    .value(move || comment_text.get())
+                    .on_change(move |text: &str| comment_text.set(text.to_owned()))
+                    .placeholder("Comment on these lines")
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .label("Comment on selected diff lines")
+                    .max_h(px(120.0))
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().background)
+                    .text_size(px(13.0));
                 let actions = view()
                     .flex_row()
                     .items_center()

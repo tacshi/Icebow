@@ -1497,14 +1497,16 @@ pub(crate) fn current_keybindings() -> Option<Keybindings> {
 
 /// Wraps `build` in an isolated child owner with a [`FocusScope`] context registered on the
 /// current [`SpatialNav`].
+///
+/// `build` must be repeatable (`Fn`) because lazy overlay hosts such as `Popover` clone and
+/// remount their child element on every opening.
 pub(crate) fn focus_scope<E: IntoElement + 'static>(
     zone: NavZone,
     enabled: impl Fn() -> bool + 'static,
     trap: bool,
     on_dismiss: Option<Rc<dyn Fn() -> bool>>,
-    build: impl FnOnce() -> E + 'static,
+    build: impl Fn() -> E + 'static,
 ) -> AnyElement {
-    let build = std::cell::Cell::new(Some(build));
     let enabled: Rc<dyn Fn() -> bool> = Rc::new(enabled);
     dynamic(move || {
         let parent = super::spatial::current_focus_scope();
@@ -1530,8 +1532,7 @@ pub(crate) fn focus_scope<E: IntoElement + 'static>(
         if should_register && let Some(kb) = current_keybindings() {
             kb.nav().register_focus_scope(scope);
         }
-        let build = build.take().expect("focus_scope runs once");
-        untracked(move || build().into_element())
+        untracked(|| build().into_element())
     })
     .into_element()
 }

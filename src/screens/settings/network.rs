@@ -1420,7 +1420,8 @@ fn rex_server_menu(
                 .child(icon(Icon::Plug, 14.0))
                 .child(label(toggle_caption, Type::Step));
 
-            let copy_cli_item = cli_command.map(|cmd| {
+            let copy_cli_item = cli_command.as_ref().map(|cmd| {
+                let cmd = cmd.clone();
                 let cmd_nav = cmd.clone();
                 pressable()
                     .w_full()
@@ -1446,7 +1447,8 @@ fn rex_server_menu(
                     .child(label("Copy agent CLI command", Type::Step))
             });
 
-            let copy_mcp_item = mcp_config.map(|cfg| {
+            let copy_mcp_item = mcp_config.as_ref().map(|cfg| {
+                let cfg = cfg.clone();
                 let cfg_nav = cfg.clone();
                 pressable()
                     .w_full()

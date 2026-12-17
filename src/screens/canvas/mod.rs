@@ -327,7 +327,10 @@ fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                     true
                 })),
                 move || {
+                    let publish_action = Rc::clone(&publish_action);
+                    let save_html_press = Rc::clone(&save_html_action);
                     let save_html_nav = Rc::clone(&save_html_action);
+                    let open_drop_press = Rc::clone(&open_drop_action);
                     let open_drop_nav = Rc::clone(&open_drop_action);
                     view()
                         .w_full()
@@ -579,7 +582,7 @@ fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 Icon::Download,
                                                 "Export standalone HTML",
                                             )
-                                            .on_press(move || save_html_action(false))
+                                            .on_press(move || save_html_press(false))
                                             .nav_focus_in_trap(2, 10, false, move || {
                                                 save_html_nav(false);
                                                 true
@@ -592,7 +595,7 @@ fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 Icon::External,
                                                 "Export & open Cloudflare Drop",
                                             )
-                                            .on_press(move || open_drop_action(true))
+                                            .on_press(move || open_drop_press(true))
                                             .nav_focus_in_trap(2, 20, false, move || {
                                                 open_drop_nav(true);
                                                 true

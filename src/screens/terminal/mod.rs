@@ -537,7 +537,7 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
                                     .py_1p5()
                                     .text_color(|| theme().muted_foreground),
                             )
-                            .child(each(agents, |agent: &Shell| agent.id.clone(), row))
+                            .child(each(agents, |agent: &Shell| agent.id.clone(), row.clone()))
                     },
                 )
             }
@@ -675,7 +675,7 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
                             .bg(|| theme().card)
                             .shadow_lg()
                             .child(label("Computer", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
-                            .child(each(computers, |host: &Host| host.key(), row))
+                            .child(each(computers, |host: &Host| host.key(), row.clone()))
                     },
                 )
             }
@@ -1172,7 +1172,7 @@ impl Surface for TerminalSurface {
                             move || active_host.get() == host,
                             false,
                             None,
-                            move || body(desk, host, ctx.stage, host.shells(), tab_drag, start, on_quote),
+                            move || body(desk, host, ctx.stage, host.shells(), tab_drag, start, on_quote.clone()),
                         ))
                 },
             ))

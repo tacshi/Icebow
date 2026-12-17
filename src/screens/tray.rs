@@ -625,16 +625,6 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     let count = summary.get().0;
                     SharedString::from(if count == 1 { "1 item".to_owned() } else { format!("{count} items") })
                 };
-                let header = view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .px_3p5()
-                    .py_2p5()
-                    .border_b(px(1.0))
-                    .border_color(|| theme().border)
-                    .child(label(NAME, Type::Step).font_weight(STRONG))
-                    .child(label(count_text, Type::Micro).text_color(|| theme().muted_foreground));
                 focus_scope(
                     NavZone::Session,
                     move || open.get(),
@@ -644,6 +634,16 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                         true
                     })),
                     move || {
+                        let header = view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .px_3p5()
+                            .py_2p5()
+                            .border_b(px(1.0))
+                            .border_color(|| theme().border)
+                            .child(label(NAME, Type::Step).font_weight(STRONG))
+                            .child(label(count_text, Type::Micro).text_color(|| theme().muted_foreground));
                         view()
                             .w(px(WIDE))
                             .overflow_hidden()
