@@ -1,5 +1,6 @@
 mod agents;
 mod archived;
+mod connections;
 mod general;
 mod network;
 mod own_relay;
@@ -45,6 +46,7 @@ const AGENT: &str = "agent";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const PROJECTS: &str = "projects";
+pub(crate) const CONNECTIONS: &str = "connections";
 const PLUGINS: &str = "plugins";
 const SESSIONS: &str = "sessions";
 pub(crate) const PAIRED: &str = "paired";
@@ -125,6 +127,13 @@ fn parts(desk: Desk) -> Vec<Part> {
         workspace,
         "folders add remove repositories github pull requests issues",
     ));
+    parts.push(part(
+        CONNECTIONS,
+        "Connections",
+        Icon::Plug,
+        workspace,
+        "connections forges gitlab codeberg gitea forgejo bitbucket pat token keychain oauth google calendar gmail linear slack accounts",
+    ));
     if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.supports_plugins)) {
         parts.push(part(
             PLUGINS,
@@ -195,6 +204,7 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
+        (CONNECTIONS, _) => connections::page(desk, open).into_element(),
         (PLUGINS, _) => plugins::page(desk, open).into_element(),
         (SESSIONS, _) => sessions_page(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),

@@ -85,6 +85,15 @@ fn styled_input(placeholder: impl IntoReactive<String>, field_label: SharedStrin
     }
 }
 
+/// Reusable Settings text/secret input styled with Icebow's `ui` layer tokens and mobile hit-slop.
+pub fn settings_input(placeholder: impl IntoReactive<String>, field_label: &'static str, masked: bool) -> Input {
+    let mut field = styled_input(placeholder, SharedString::from(field_label)).min_w(px(160.0));
+    if masked {
+        field = field.masked(true).auto_fill(AutoFill::Password);
+    }
+    field
+}
+
 pub fn kept_field(
     name: impl Into<SharedString>,
     kept: impl Fn() -> SharedString + Copy + 'static,

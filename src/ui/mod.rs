@@ -79,7 +79,7 @@ pub(crate) use settings::{
     HostStatus, Part,
     choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways},
     fields::{
-        SecretDrawerCopy, TextDrawerCopy, kept_field, kept_words, quiet_kept_field, secret_edit_drawer,
+        SecretDrawerCopy, TextDrawerCopy, kept_field, kept_words, quiet_kept_field, secret_edit_drawer, settings_input,
         text_edit_drawer,
     },
     grouped_page,
