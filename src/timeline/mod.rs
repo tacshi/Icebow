@@ -417,6 +417,19 @@ impl Visual {
 pub(crate) enum StepKey {
     Id(SharedString),
     At(usize, usize),
+    /// Separate expansion key for the bottom live "Waiting on …" row when its underlying
+    /// running step is already rendered in `lines()`.
+    WaitingId(SharedString),
+    WaitingAt(usize, usize),
+}
+
+impl StepKey {
+    pub(crate) fn for_waiting(self) -> Self {
+        match self {
+            Self::Id(id) | Self::WaitingId(id) => Self::WaitingId(id),
+            Self::At(work, entry) | Self::WaitingAt(work, entry) => Self::WaitingAt(work, entry),
+        }
+    }
 }
 
 /// The stretches of a conversation's work the person opened to their steps or folded, by their
@@ -551,7 +564,13 @@ impl Work {
         if self.stands != Stands::Live {
             return None;
         }
-        self.busy.clone().or_else(|| self.going()).or_else(|| self.going_todos())
+        if let Some(busy) = self.busy.as_deref() {
+            if self.waiting_step().is_some() && !busy.trim_start().starts_with("Waiting ") {
+                return Some(format!("Waiting on {}", busy.trim()).into());
+            }
+            return Some(busy.to_owned().into());
+        }
+        self.going().or_else(|| self.going_todos())
     }
 
     pub(crate) fn doing_is_todo(&self) -> bool {
@@ -574,9 +593,31 @@ impl Work {
         }
     }
 
-    pub(crate) fn doing_detail(&self) -> Option<(usize, StepDetail)> {
-        if self.stands != Stands::Live || self.busy.is_some() {
+    fn waiting_step(&self) -> Option<(usize, &StepDetail)> {
+        if self.stands != Stands::Live {
             return None;
+        }
+        let busy = self.busy.as_deref()?.trim();
+        if busy.is_empty() {
+            return None;
+        }
+        self.entries.iter().enumerate().rev().find_map(|(at, entry)| {
+            let Entry::Step { text, detail: Some(detail), .. } = entry else {
+                return None;
+            };
+            if detail.status != icebow_proto::StepStatus::Running {
+                return None;
+            }
+            matches_waiting_busy(busy, text, detail).then_some((at, detail))
+        })
+    }
+
+    pub(crate) fn doing_detail(&self) -> Option<(usize, StepDetail)> {
+        if self.stands != Stands::Live {
+            return None;
+        }
+        if self.busy.is_some() {
+            return self.waiting_step().map(|(at, detail)| (at, detail.clone()));
         }
         let at = self.entries.len().checked_sub(1)?;
         match self.entries.get(at)? {
@@ -607,6 +648,49 @@ impl Work {
         };
         behind.iter().enumerate().filter(|(_, entry)| kept(entry)).map(|(at, entry)| (at, entry.clone())).collect()
     }
+}
+
+fn matches_waiting_busy(busy: &str, text: &str, detail: &StepDetail) -> bool {
+    let step_text = text.trim();
+    if !step_text.is_empty() && busy == step_text {
+        return true;
+    }
+    let Some(rest) = busy.strip_prefix("Waiting for ") else {
+        return false;
+    };
+    if rest.contains(", held by ") {
+        return false;
+    }
+    let is_command_step =
+        detail.command.is_some() || detail.kind == Some(StepKind::Command) || step_text.starts_with("Run ");
+    if !is_command_step {
+        return false;
+    }
+    let step_target = step_text.strip_prefix("Run ").unwrap_or(step_text).trim();
+    if let Some(target) = rest.strip_suffix(" to finish").map(str::trim).filter(|t| !t.is_empty()) {
+        if !step_target.is_empty() && (step_target == target || step_target.starts_with(target)) {
+            return true;
+        }
+        if let Some(cmd) = detail.command.as_deref() {
+            let cmd_line: String = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !cmd_line.is_empty() && (cmd_line == target || cmd_line.starts_with(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if let Some(prefix) = rest.strip_suffix('\u{2026}').map(str::trim).filter(|p| !p.is_empty()) {
+        if !step_target.is_empty() && step_target.starts_with(prefix) {
+            return true;
+        }
+        if let Some(cmd) = detail.command.as_deref() {
+            let cmd_line: String = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !cmd_line.is_empty() && cmd_line.starts_with(prefix) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// What Glance's tile of a session shows of its work, read from the end of its steps.
@@ -1984,5 +2068,103 @@ mod tests {
         let Block::Work(cut_work) = &stopped[1] else { panic!("stopped work") };
         assert!(!cut_work.subagents_live);
         assert!(!cut_work.default_open());
+    }
+
+    #[test]
+    fn busy_matching_running_step_says_waiting_on_and_exposes_detail() {
+        let running_cmd = Step {
+            detail: Some(StepDetail {
+                id: "call_339".into(),
+                kind: Some(StepKind::Command),
+                status: icebow_proto::StepStatus::Running,
+                command: Some("cargo test --lib ui::settings::tests".into()),
+                ..StepDetail::default()
+            }),
+            ..step(By::Agent, "Run settings UI headless tests", 2_000)
+        };
+        let done_cmd = Step {
+            detail: Some(StepDetail {
+                id: "call_338".into(),
+                kind: Some(StepKind::Command),
+                status: icebow_proto::StepStatus::Done,
+                command: Some("cargo check --target aarch64-apple-ios --lib".into()),
+                ..StepDetail::default()
+            }),
+            ..step(By::Agent, "Check iOS library build", 1_500)
+        };
+        let steps = [
+            done_cmd,
+            running_cmd,
+            step(By::AgentSaid, "Thanks for the heads-up, waiting for the targeted test run now.", 2_500),
+        ];
+
+        // Exact match on a running step shown above mid-turn prose: prefix "Waiting on" and expose detail.
+        let waiting = build(
+            &steps,
+            Now {
+                live: true,
+                since_ms: 1_000,
+                begun_ms: 1_000,
+                busy: Some("Run settings UI headless tests".into()),
+                ..Now::default()
+            },
+            first(),
+        );
+        let Block::Work(work) = &waiting[1] else { panic!("live work") };
+        assert_eq!(work.doing().as_deref(), Some("Waiting on Run settings UI headless tests"));
+        let (idx, detail) = work.doing_detail().expect("running step detail attached to waiting row");
+        assert_eq!(idx, 1);
+        assert_eq!(detail.id, "call_339");
+        assert_eq!(work.shown(true).len(), 3, "already-shown step and mid-turn note remain in shown()");
+
+        // "Waiting for <cmd> to finish" and truncated forms match without double-prefixing.
+        let waiting_for = build(
+            &steps,
+            Now {
+                live: true,
+                since_ms: 1_000,
+                begun_ms: 1_000,
+                busy: Some("Waiting for cargo test --lib ui::settings::tests to finish".into()),
+                ..Now::default()
+            },
+            first(),
+        );
+        let Block::Work(work) = &waiting_for[1] else { panic!("live work") };
+        assert_eq!(work.doing().as_deref(), Some("Waiting for cargo test --lib ui::settings::tests to finish"));
+        assert_eq!(work.doing_detail().map(|(_, d)| d.id), Some("call_339".into()));
+
+        let truncated = build(
+            &steps,
+            Now {
+                live: true,
+                since_ms: 1_000,
+                begun_ms: 1_000,
+                busy: Some("Waiting for cargo test --lib ui::set\u{2026}".into()),
+                ..Now::default()
+            },
+            first(),
+        );
+        let Block::Work(work) = &truncated[1] else { panic!("live work") };
+        assert_eq!(work.doing().as_deref(), Some("Waiting for cargo test --lib ui::set\u{2026}"));
+        assert_eq!(work.doing_detail().map(|(_, d)| d.id), Some("call_339".into()));
+
+        // Completed steps, generic busy labels, parallel summaries, and resource locks do not match.
+        for non_matching in [
+            "Check iOS library build",
+            "Writing\u{2026}",
+            "Working\u{2026}",
+            "Thinking\u{2026}",
+            "2 running \u{00b7} Run settings UI headless tests",
+            "Waiting for the screen, held by \u{201c}Build\u{201d}",
+        ] {
+            let blocks = build(
+                &steps,
+                Now { live: true, since_ms: 1_000, begun_ms: 1_000, busy: Some(non_matching.into()), ..Now::default() },
+                first(),
+            );
+            let Block::Work(work) = &blocks[1] else { panic!("live work") };
+            assert_eq!(work.doing().as_deref(), Some(non_matching), "must not prefix {non_matching:?}");
+            assert_eq!(work.doing_detail(), None, "must not attach detail for {non_matching:?}");
+        }
     }
 }
