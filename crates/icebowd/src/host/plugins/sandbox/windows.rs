@@ -56,11 +56,10 @@ use windows_sys::Win32::{
             SE_FILE_OBJECT, SetNamedSecurityInfoW,
         },
         CreateRestrictedToken, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, FreeSid, GetLengthSid,
-        GetSecurityDescriptorDacl, GetSecurityDescriptorSacl, GetTokenInformation, LABEL_SECURITY_INFORMATION,
-        LUA_TOKEN, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES,
-        SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-        TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenGroups, TokenIntegrityLevel, TokenUser,
-        UNPROTECTED_DACL_SECURITY_INFORMATION,
+        GetSecurityDescriptorDacl, GetTokenInformation, LUA_TOKEN, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+        TOKEN_ADJUST_GROUPS, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        TOKEN_USER, TokenGroups, TokenIntegrityLevel, TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
@@ -87,7 +86,10 @@ use windows_sys::Win32::{
 };
 
 use super::{FsMode, SANDBOX_ENV, SandboxPaths, SpawnConfig, SpawnedChild};
-use crate::machine::terminals::job::Tree;
+use crate::machine::{
+    acl::{apply_sddl_security, strip_verbatim_prefix},
+    terminals::job::Tree,
+};
 
 const SDDL_REVISION_1: u32 = 1;
 const SE_GROUP_ENABLED: u32 = 0x0000_0004;
@@ -104,7 +106,7 @@ const SDDL_MEDIUM_NO_WRITE_DIR: &str = "S:(ML;OICI;NW;;;ME)";
 const SDDL_LOW_WRITABLE_DIR: &str = "S:(ML;OICI;NW;;;LW)";
 const SDDL_LOW_TRAVERSE_PARENT_DIR: &str = "S:(ML;;NW;;;LW)";
 
-const PRIVATE_ICEBOW_SUBDIRS: &[&str] = &["hosts", "tsnet", "plugins\\secrets"];
+const PRIVATE_ICEBOW_SUBDIRS: &[&str] = &["hosts", "tsnet", "forges", "connections", "plugins\\secrets"];
 const NODE_NO_NET_FILENAME: &str = ".icebow-no-net.cjs";
 
 const NODE_NO_NET_PRELOAD: &str = r#"'use strict';
@@ -301,17 +303,6 @@ fn to_wide_os(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-pub(super) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{unc}"));
-    }
-    if let Some(local) = raw.strip_prefix(r"\\?\") {
-        return PathBuf::from(local);
-    }
-    path.to_path_buf()
-}
-
 fn clean_canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).map(|p| strip_verbatim_prefix(&p)).unwrap_or_else(|_| strip_verbatim_prefix(path))
 }
@@ -461,74 +452,6 @@ fn inspect_current_process_sids() -> Result<HostTokenSids> {
     Ok(HostTokenSids { user_sid, host_session_sids, logon_sids })
 }
 
-fn apply_sddl_security(path: &Path, sddl: &str, apply_protected_dacl: bool) -> Result<()> {
-    let clean = strip_verbatim_prefix(path);
-    let mut wide_path = to_wide_os(clean.as_os_str());
-    let wide_sddl = to_wide_str(sddl);
-    let mut sd: *mut std::ffi::c_void = ptr::null_mut();
-    let ok = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide_sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut sd,
-            ptr::null_mut(),
-        )
-    };
-    if ok == 0 || sd.is_null() {
-        return Err(anyhow!(
-            "ConvertStringSecurityDescriptorToSecurityDescriptorW({sddl}) failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let _sd_guard = LocalSidGuard(sd);
-
-    let mut info_flags: u32 = 0;
-    let mut sacl = ptr::null_mut();
-    let mut sacl_present: i32 = 0;
-    let mut sacl_defaulted: i32 = 0;
-    let got_sacl = unsafe { GetSecurityDescriptorSacl(sd, &mut sacl_present, &mut sacl, &mut sacl_defaulted) };
-    if got_sacl != 0 && sacl_present != 0 && !sacl.is_null() {
-        info_flags |= LABEL_SECURITY_INFORMATION;
-    } else {
-        sacl = ptr::null_mut();
-    }
-
-    let mut dacl = ptr::null_mut();
-    if apply_protected_dacl {
-        let mut dacl_present: i32 = 0;
-        let mut dacl_defaulted: i32 = 0;
-        let got_dacl = unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) };
-        if got_dacl == 0 || dacl_present == 0 || dacl.is_null() {
-            bail!("GetSecurityDescriptorDacl failed for `{sddl}`");
-        }
-        info_flags |= DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-    }
-
-    if info_flags == 0 {
-        bail!("security descriptor `{sddl}` contained neither SACL nor DACL");
-    }
-
-    let rc = unsafe {
-        SetNamedSecurityInfoW(
-            wide_path.as_mut_ptr(),
-            SE_FILE_OBJECT,
-            info_flags,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            dacl,
-            sacl,
-        )
-    };
-    if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND {
-        return Ok(());
-    }
-    Err(anyhow!(
-        "SetNamedSecurityInfoW({sddl}) failed on {}: {}",
-        clean.display(),
-        std::io::Error::from_raw_os_error(rc as i32)
-    ))
-}
-
 fn set_mandatory_label_in_home(icebow_home: &Path, path: &Path, sddl: &str) -> Result<()> {
     ensure_inside_icebow_home(icebow_home, path)?;
     apply_sddl_security(path, sddl, false)
@@ -660,12 +583,6 @@ fn dacl_is_protected(sddl: &str) -> bool {
     sddl.split_once("D:").is_some_and(|(_, dacl)| dacl.chars().take_while(|c| *c != '(').any(|c| c == 'P'))
 }
 
-/// Seals a private directory (such as `<ICEBOW_HOME>/plugins/secrets`) so Low-IL sandboxed
-/// plugins cannot read or write any files inside it.
-pub(super) fn seal_private_dir(dir: &Path) -> Result<()> {
-    apply_sddl_security(dir, SDDL_MEDIUM_NO_READ_WRITE_DIR, false)
-}
-
 fn build_host_full_access_aces(host_sids: &HostTokenSids) -> String {
     let mut aces = String::from("(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
     let mut granted: Vec<&str> = vec!["S-1-5-4", "S-1-5-6", "S-1-5-3", "S-1-5-2"];
@@ -722,7 +639,7 @@ fn isolate_plugin_code_dir(
 }
 
 /// Seals sensitive `<ICEBOW_HOME>` files (`icebowd.local`, `state.sqlite*`, `roles.json`, etc.),
-/// private subdirectories (`hosts`, `tsnet`, `plugins/secrets`), staging dot-directories, and
+/// private subdirectories (`PRIVATE_ICEBOW_SUBDIRS`), staging dot-directories, and
 /// sibling `plugins\<other>` / `plugins\data\<other>` directories.
 fn seal_icebow_home(icebow_home: &Path, host_sids: &HostTokenSids, active_ac_sid: Option<&str>) -> Result<()> {
     if let Ok(entries) = std::fs::read_dir(icebow_home) {
@@ -1611,13 +1528,12 @@ rl.on('line', async (line) => {
         )
         .unwrap();
 
-        let perms =
-            PermissionsSpec {
-                network: NetworkPermission::Blocked,
-                filesystem: "none".into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
+        let perms = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "none".into(),
+            secrets: Vec::new(),
+            auth: Vec::new(),
+        };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,
@@ -1783,13 +1699,12 @@ mod legacy_appcontainer_ace_tests {
             set_protected_dacl_and_sacl_in_home(&icebow_home, dir, &poisoned).unwrap();
         }
 
-        let perms =
-            PermissionsSpec {
-                network: NetworkPermission::Blocked,
-                filesystem: "none".into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
+        let perms = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "none".into(),
+            secrets: Vec::new(),
+            auth: Vec::new(),
+        };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,

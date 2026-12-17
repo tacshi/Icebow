@@ -223,17 +223,6 @@ pub(in crate::host::plugins) struct SpawnedChild {
     pub(in crate::host::plugins) sandboxed: bool,
 }
 
-pub(in crate::host::plugins) fn private_dir_sealer() -> Option<fn(&Path) -> Result<()>> {
-    #[cfg(windows)]
-    {
-        Some(windows::seal_private_dir)
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
-
 pub(in crate::host::plugins) fn sandbox_disabled_by_env() -> bool {
     let disabled = std::env::var(SANDBOX_ENV)
         .ok()
@@ -919,13 +908,12 @@ mod tests {
         std::fs::create_dir_all(&xdg).unwrap();
         std::fs::write(xdg.join("bus"), "").unwrap();
 
-        let perms =
-            PermissionsSpec {
-                network: NetworkPermission::Blocked,
-                filesystem: "none".into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
+        let perms = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "none".into(),
+            secrets: Vec::new(),
+            auth: Vec::new(),
+        };
         let paths = SandboxPaths {
             icebow_home: &icebow_home,
             plugin_dir: &plugin_dir,
@@ -941,13 +929,12 @@ mod tests {
         assert!(profile.contains(".ssh"));
         assert!(profile.contains(".netrc"));
 
-        let host_fs_perms =
-            PermissionsSpec {
-                network: NetworkPermission::Blocked,
-                filesystem: "host".into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
+        let host_fs_perms = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "host".into(),
+            secrets: Vec::new(),
+            auth: Vec::new(),
+        };
         let bwrap_args = build_linux_bwrap_args(
             "node",
             &["server.mjs".into()],
@@ -1061,13 +1048,12 @@ mod tests {
         assert!(reopen_wt_idx > mask_ah_idx, "bwrap must re-mount <ICEBOW_HOME>/worktrees AFTER --tmpfs <ICEBOW_HOME>");
 
         // 2. `filesystem: "none"` must mask `$HOME/Code`, `$HOME/Projects`, and configured project roots.
-        let fs_none =
-            PermissionsSpec {
-                network: NetworkPermission::Blocked,
-                filesystem: "none".into(),
-                secrets: Vec::new(),
-                auth: Vec::new(),
-            };
+        let fs_none = PermissionsSpec {
+            network: NetworkPermission::Blocked,
+            filesystem: "none".into(),
+            secrets: Vec::new(),
+            auth: Vec::new(),
+        };
         let sbpl_none = build_macos_sbpl(&fs_none, &paths, Some(&fake_home));
         let canon_home = canonical_or_clean(&fake_home);
         let canon_ext = canonical_or_clean(&external_proj);
@@ -1243,11 +1229,17 @@ mod tests {
         std::fs::create_dir_all(&data_dir).unwrap();
         std::fs::create_dir_all(&sibling_data_dir).unwrap();
         std::fs::create_dir_all(&secrets_dir).unwrap();
+        let forges_dir = icebow_home.join("forges");
+        let connections_dir = icebow_home.join("connections");
+        std::fs::create_dir_all(&forges_dir).unwrap();
+        std::fs::create_dir_all(&connections_dir).unwrap();
         std::fs::create_dir_all(&user_repo).unwrap();
         std::fs::write(icebow_home.join("icebowd.local"), r#"{"port":9999,"secret":"topsecret"}"#).unwrap();
         std::fs::write(icebow_home.join("state.sqlite"), "sqlite-secret").unwrap();
         std::fs::write(sibling_data_dir.join("storage.json"), r#"{"token":"sibling-secret"}"#).unwrap();
         std::fs::write(secrets_dir.join("linear.vault.json"), r#"{"LINEAR_API_KEY":"dpapi:deadbeef"}"#).unwrap();
+        std::fs::write(forges_dir.join("connections.json"), r#"[{"kind":"gitlab","host":"git.corp"}]"#).unwrap();
+        std::fs::write(connections_dir.join("state.json"), r#"{"apps":{},"accounts":{}}"#).unwrap();
         std::fs::write(plugin_dir.join("ok.txt"), "readable").unwrap();
 
         let probe_script = plugin_dir.join("probe.mjs");
@@ -1269,6 +1261,8 @@ const result = {
   readLocalErr: null,
   readSqliteErr: null,
   readSecretErr: null,
+  readForgesErr: null,
+  readConnectionsErr: null,
   readSiblingDataErr: null,
   writeSiblingDataErr: null,
   writePluginErr: null,
@@ -1301,6 +1295,16 @@ try {
   fs.readFileSync(path.join(icebowHome, 'plugins', 'secrets', 'linear.vault.json'), 'utf8');
 } catch (e) {
   result.readSecretErr = e.code || String(e);
+}
+try {
+  fs.readFileSync(path.join(icebowHome, 'forges', 'connections.json'), 'utf8');
+} catch (e) {
+  result.readForgesErr = e.code || String(e);
+}
+try {
+  fs.readFileSync(path.join(icebowHome, 'connections', 'state.json'), 'utf8');
+} catch (e) {
+  result.readConnectionsErr = e.code || String(e);
 }
 try {
   fs.readFileSync(path.join(icebowHome, 'plugins', 'data', 'other-plugin', 'storage.json'), 'utf8');
@@ -1381,6 +1385,8 @@ process.stdout.write(JSON.stringify(result) + '\n');
         assert!(parsed["readLocalErr"].is_string(), "sandbox must deny reading icebowd.local: {parsed}");
         assert!(parsed["readSqliteErr"].is_string(), "sandbox must deny reading state.sqlite: {parsed}");
         assert!(parsed["readSecretErr"].is_string(), "sandbox must deny reading plugins/secrets: {parsed}");
+        assert!(parsed["readForgesErr"].is_string(), "sandbox must deny reading forges/: {parsed}");
+        assert!(parsed["readConnectionsErr"].is_string(), "sandbox must deny reading connections/: {parsed}");
         assert!(parsed["readSiblingDataErr"].is_string(), "sandbox must deny reading sibling plugin data: {parsed}");
         assert!(parsed["writeSiblingDataErr"].is_string(), "sandbox must deny writing sibling plugin data: {parsed}");
         assert!(parsed["writePluginErr"].is_string(), "sandbox must deny modifying plugin_dir: {parsed}");

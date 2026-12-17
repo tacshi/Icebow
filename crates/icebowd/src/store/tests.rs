@@ -6,6 +6,10 @@ fn said(text: &str) -> (u64, Item) {
     (1, Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() })
 }
 
+fn github_repo(repo: &str) -> icebow_proto::ForgeRemote {
+    icebow_proto::ForgeRemote { repo: repo.into(), ..Default::default() }
+}
+
 fn reply(text: &str) -> (u64, Item) {
     (2, Item::Message { text: text.into(), turn: 1 })
 }
@@ -824,7 +828,13 @@ fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
     // When old PR #10 later merges, the badge updates (event emitted), but this reopened session
     // is NOT returned for auto-settling by link or by head commit.
     let (settleable, events) = store
-        .update_github_link_state("ada/storefront", icebow_proto::GitHubKind::PullRequest, 10, "merged", Some("sha10"))
+        .update_github_link_state(
+            &github_repo("ada/storefront"),
+            icebow_proto::GitHubKind::PullRequest,
+            10,
+            "merged",
+            Some("sha10"),
+        )
         .unwrap();
     assert!(settleable.is_empty(), "pre-settle PR merge must not auto-settle reopened session");
     assert_eq!(events.len(), 1, "reopened session still receives updated PR state event");
@@ -836,11 +846,17 @@ fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
     // Linking a brand-new PR #11 on Turn 2 DOES opt the reopened session into watching PR #11.
     store.link_github_item(&session, &pr(11, "open", "sha11")).unwrap();
     assert_eq!(store.unsettled().unwrap(), std::slice::from_ref(&session));
-    assert_eq!(store.open_pull_links(&session), vec![("ada/storefront".to_owned(), 11)]);
+    assert_eq!(store.open_pull_links(&session), vec![(github_repo("ada/storefront"), 11)]);
     assert!(!store.unsettled_pull_links_merged(&session));
 
     let (settleable, _) = store
-        .update_github_link_state("ada/storefront", icebow_proto::GitHubKind::PullRequest, 11, "merged", Some("sha11"))
+        .update_github_link_state(
+            &github_repo("ada/storefront"),
+            icebow_proto::GitHubKind::PullRequest,
+            11,
+            "merged",
+            Some("sha11"),
+        )
         .unwrap();
     assert_eq!(settleable, std::slice::from_ref(&session), "post-settle PR merge settles the session");
     assert!(store.unsettled_pull_links_merged(&session));
@@ -947,15 +963,27 @@ fn multi_pr_session_waits_for_all_open_prs_before_auto_settling() {
 
     // Merging PR #388 updates its state, but does not auto-settle while PR #391 is still open.
     let (settleable, events) = store
-        .update_github_link_state("ada/icebow", icebow_proto::GitHubKind::PullRequest, 388, "merged", Some("sha388"))
+        .update_github_link_state(
+            &github_repo("ada/icebow"),
+            icebow_proto::GitHubKind::PullRequest,
+            388,
+            "merged",
+            Some("sha388"),
+        )
         .unwrap();
     assert!(settleable.is_empty(), "session must not settle while PR #391 is still open");
     assert_eq!(events.len(), 1);
-    assert_eq!(store.open_pull_links(&session), vec![("ada/icebow".to_owned(), 391)]);
+    assert_eq!(store.open_pull_links(&session), vec![(github_repo("ada/icebow"), 391)]);
 
     // Once PR #391 also merges, the session becomes settleable.
     let (settleable, events) = store
-        .update_github_link_state("ada/icebow", icebow_proto::GitHubKind::PullRequest, 391, "merged", Some("sha391"))
+        .update_github_link_state(
+            &github_repo("ada/icebow"),
+            icebow_proto::GitHubKind::PullRequest,
+            391,
+            "merged",
+            Some("sha391"),
+        )
         .unwrap();
     assert_eq!(settleable, std::slice::from_ref(&session));
     assert_eq!(events.len(), 1);
@@ -977,6 +1005,7 @@ fn completion_review_file_totals_keep_the_original_turn_until_changed() {
     file.bytes = 3;
     store.handed(&id, &[file]).unwrap();
     assert_eq!(store.summary(&id).unwrap().unwrap().handed.unwrap().changed_turn, Some(2));
+    drop(store);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -996,7 +1025,8 @@ fn shared_worktree_links_worker_without_taking_ownership() {
     );
     let wt_dir = folder.join("worktree");
     std::fs::create_dir_all(&wt_dir).unwrap();
-    let repo = Folder { path: repo_dir.clone(), repository: true, branch: None, slug: None, forge: None, forge_host: None };
+    let repo =
+        Folder { path: repo_dir.clone(), repository: true, branch: None, slug: None, forge: None, forge_host: None };
     store.add_project("app", &repo).unwrap();
     let projects = store.projects().unwrap();
     let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
@@ -1022,6 +1052,7 @@ fn shared_worktree_links_worker_without_taking_ownership() {
     assert_eq!(store.folders(&worker).unwrap(), std::slice::from_ref(&tree.at));
     assert!(!store.worktrees(&worker).unwrap()[0].made);
     assert!(store.worktrees(&parent).unwrap()[0].made);
+    drop(store);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -1042,19 +1073,40 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     store
         .add_project(
             "primary",
-            &Folder { path: primary_dir.clone(), repository: true, branch: None, slug: None, forge: None, forge_host: None },
+            &Folder {
+                path: primary_dir.clone(),
+                repository: true,
+                branch: None,
+                slug: None,
+                forge: None,
+                forge_host: None,
+            },
         )
         .unwrap();
     store
         .add_project(
             "extra",
-            &Folder { path: extra_dir.clone(), repository: true, branch: None, slug: None, forge: None, forge_host: None },
+            &Folder {
+                path: extra_dir.clone(),
+                repository: true,
+                branch: None,
+                slug: None,
+                forge: None,
+                forge_host: None,
+            },
         )
         .unwrap();
     store
         .add_project(
             "other",
-            &Folder { path: other_dir.clone(), repository: false, branch: None, slug: None, forge: None, forge_host: None },
+            &Folder {
+                path: other_dir.clone(),
+                repository: false,
+                branch: None,
+                slug: None,
+                forge: None,
+                forge_host: None,
+            },
         )
         .unwrap();
     let all = store.projects().unwrap();
@@ -1123,6 +1175,7 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     store.remove_session_project(&s3, &p_other.id).unwrap().expect("removed from folderless");
     assert!(store.summary(&s3).unwrap().unwrap().projects.is_empty());
 
+    drop(store);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -1282,11 +1335,8 @@ fn schema_v1_migration_upgrades_legacy_links_and_reviews_and_scopes_unlink() {
         url: "https://github.com/ada/other/pull/42".into(),
         ..codeberg_link.clone()
     };
-    let other_gh = icebow_proto::GitHubLink {
-        forge: icebow_proto::ForgeKind::GitHub,
-        forge_host: String::new(),
-        ..other_gh
-    };
+    let other_gh =
+        icebow_proto::GitHubLink { forge: icebow_proto::ForgeKind::GitHub, forge_host: String::new(), ..other_gh };
     store.link_github_item(&session, &codeberg_link).unwrap();
     store.link_github_item(&session, &other_gh).unwrap();
     assert_eq!(store.summary(&session).unwrap().unwrap().links.len(), 3);

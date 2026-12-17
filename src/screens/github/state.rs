@@ -1,8 +1,8 @@
 //! GitHub browser navigation state, link-to-project resolution, cache lookups, and detail fetching.
 
 use icebow_proto::{
-    Call, CiState, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer, Project, ProjectId, PullDetail,
-    SessionId, SessionSummary,
+    Call, CiState, ForgeKind, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer, Project, ProjectId,
+    PullDetail, SessionId, SessionSummary,
 };
 use nsh_core::prelude::*;
 
@@ -259,6 +259,12 @@ pub(super) fn project_repo_slug(host: Host, project: &ProjectId) -> String {
         .and_then(|(p, _)| p.github_repo)
         .unwrap_or_default()
         .to_lowercase()
+}
+
+/// Whether the repository of `project` is on GitHub, as all are that a host too old to tell has.
+pub(super) fn is_on_github(host: Host, project: &ProjectId) -> bool {
+    let found = untracked(|| host.projects()).into_iter().find(|(p, _)| &p.id == project);
+    found.is_some_and(|(p, _)| p.forge.is_none_or(|forge| forge == ForgeKind::GitHub))
 }
 
 fn detail_matches(d: &GitHubDetail, repo: &str, kind: GitHubKind, number: u64) -> bool {

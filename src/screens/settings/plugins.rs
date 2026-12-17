@@ -12,7 +12,6 @@ use nsh_base::{input, theme};
 use nsh_core::{color::rgb, file_dialog::OpenDialog, prelude::*};
 use serde_json::Value;
 
-use super::super::sessions::dock;
 use super::workspace::{Open, called, per_computer};
 use crate::{
     desk::Desk,
@@ -28,6 +27,20 @@ use crate::{
 
 const ADD_MCP: &str = "mcp";
 const ADD_FOLDER: &str = "folder";
+
+/// Computes the next `pinned_dock` list after toggling `key`, returning `None` when `key` is not
+/// pinned and `MAX_PINNED_DOCK_ITEMS` are already pinned.
+fn toggle_pin_key(current: &[String], key: &str) -> Option<Vec<String>> {
+    if current.iter().any(|existing| existing == key) {
+        return Some(current.iter().filter(|existing| existing.as_str() != key).cloned().collect());
+    }
+    if current.len() >= MAX_PINNED_DOCK_ITEMS {
+        return None;
+    }
+    let mut next = current.to_vec();
+    next.push(key.to_owned());
+    Some(next)
+}
 
 const STARTERS: &[(&str, &str)] = &[
     (
@@ -850,8 +863,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                             let key_c = dock_key.clone();
                             let key_d = dock_key.clone();
                             let is_pinned = move || {
-                                host.settings()
-                                    .is_some_and(|s| s.pinned_dock.iter().any(|existing| existing == &key_a))
+                                host.settings().is_some_and(|s| s.pinned_dock.iter().any(|existing| existing == &key_a))
                             };
                             let at_limit = move || {
                                 host.settings().is_some_and(|s| {
@@ -861,7 +873,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                             };
                             let toggle_pin = move |key: &str| {
                                 let cur = host.settings().map(|s| s.pinned_dock).unwrap_or_default();
-                                if let Some(next) = dock::toggle_pin_key(&cur, key) {
+                                if let Some(next) = toggle_pin_key(&cur, key) {
                                     host.set("pinned_dock", &next.join(","));
                                 }
                             };
@@ -1455,5 +1467,18 @@ mod tests {
         let calls = removed_log.lock().unwrap().clone();
         assert_eq!(calls, vec!["ops-pulse".to_owned()], "Remove must fire RemovePlugin before owner disposal");
         Ok(())
+    }
+
+    #[test]
+    fn toggle_pin_key_enforces_three_item_cap_and_unpins_cleanly() {
+        let empty: Vec<String> = Vec::new();
+        let one = toggle_pin_key(&empty, "a:1").unwrap();
+        assert_eq!(one, vec!["a:1"]);
+        let two = toggle_pin_key(&one, "b:2").unwrap();
+        let three = toggle_pin_key(&two, "c:3").unwrap();
+        assert_eq!(three, vec!["a:1", "b:2", "c:3"]);
+        assert!(toggle_pin_key(&three, "d:4").is_none(), "4th pin must be refused");
+        let unpinned = toggle_pin_key(&three, "b:2").unwrap();
+        assert_eq!(unpinned, vec!["a:1", "c:3"]);
     }
 }

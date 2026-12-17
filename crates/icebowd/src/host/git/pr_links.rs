@@ -5,11 +5,16 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use icebow_proto::{GitHubKind, GitHubLink};
+use icebow_proto::{ForgeRemote, GitHubKind, GitHubLink};
 
-use crate::{files, store::Store};
+use crate::{
+    files,
+    files::forge::{ForgeRegistry, PullRef, same_remote},
+    store::Store,
+};
 
-pub(in crate::host) type ProjectRepoHint = (PathBuf, Option<String>, bool);
+/// A project's folder, the repository it was last seen to be a checkout of, and whether it is one.
+pub(super) type ProjectRepoHint = (PathBuf, Option<ForgeRemote>, bool);
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
@@ -37,8 +42,8 @@ fn expand_home_path(raw: &str) -> Option<PathBuf> {
 pub(in crate::host) struct TurnPrTracker {
     started_ms: u64,
     step_cwds: Vec<PathBuf>,
-    dispatched_created: Vec<(String, u64)>,
-    mentioned_prs: Vec<(String, u64)>,
+    dispatched_created: Vec<PullRef>,
+    mentioned_prs: Vec<PullRef>,
 }
 
 impl TurnPrTracker {
@@ -65,26 +70,15 @@ impl TurnPrTracker {
         Some(path)
     }
 
-    pub(in crate::host) fn note_mentioned(&mut self, urls: Vec<(String, u64)>) {
-        for (repo, num) in urls {
-            if !self.mentioned_prs.iter().any(|(r, n)| *n == num && r.eq_ignore_ascii_case(&repo)) {
-                self.mentioned_prs.push((repo, num));
-            }
-        }
+    pub(in crate::host) fn note_mentioned(&mut self, pulls: Vec<PullRef>) {
+        take_new(&mut self.mentioned_prs, pulls);
     }
 
-    pub(in crate::host) fn take_new_created(&mut self, urls: Vec<(String, u64)>) -> Vec<(String, u64)> {
-        let mut fresh = Vec::new();
-        for (repo, num) in urls {
-            if !self.dispatched_created.iter().any(|(r, n)| *n == num && r.eq_ignore_ascii_case(&repo)) {
-                self.dispatched_created.push((repo.clone(), num));
-                fresh.push((repo, num));
-            }
-        }
-        fresh
+    pub(in crate::host) fn take_new_created(&mut self, pulls: Vec<PullRef>) -> Vec<PullRef> {
+        take_new(&mut self.dispatched_created, pulls)
     }
 
-    pub(in crate::host) fn take_turn_end(&mut self) -> (Vec<(String, u64)>, Vec<PathBuf>, u64) {
+    pub(in crate::host) fn take_turn_end(&mut self) -> (Vec<PullRef>, Vec<PathBuf>, u64) {
         let mentioned = std::mem::take(&mut self.mentioned_prs);
         let cwds = std::mem::take(&mut self.step_cwds);
         let started_ms = self.started_ms;
@@ -93,20 +87,36 @@ impl TurnPrTracker {
     }
 }
 
-pub(super) fn same_repo(a: &str, b: &str) -> bool {
-    a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(b)
+/// Adds to `known` the `pulls` it lacks, and gives those back.
+fn take_new(known: &mut Vec<PullRef>, pulls: Vec<PullRef>) -> Vec<PullRef> {
+    let fresh: Vec<PullRef> = pulls.into_iter().filter(|pull| !known.iter().any(|k| k.same_as(pull))).collect();
+    known.extend(fresh.iter().cloned());
+    fresh
 }
 
-pub(super) fn link_matches_pr(link: &GitHubLink, repo: &str, number: u64) -> bool {
-    if link.kind != GitHubKind::PullRequest || link.number != number {
-        return false;
+/// The repository `link` is to: told by its URL, or by what was kept with it once its host is no
+/// longer known.
+pub(in crate::host) fn remote_of(registry: &ForgeRegistry, link: &GitHubLink) -> ForgeRemote {
+    let told = registry.parse_item_url_remote(&link.url).map(|(remote, _, _)| remote);
+    let mut remote =
+        told.unwrap_or_else(|| ForgeRemote { kind: link.forge, host: link.forge_host.clone(), repo: String::new() });
+    if !link.repo.trim().is_empty() {
+        link.repo.trim().clone_into(&mut remote.repo);
     }
-    let known = if !link.repo.is_empty() {
-        link.repo.clone()
-    } else {
-        files::parse_github_item_url(&link.url).map(|(r, _, _)| r).unwrap_or_default()
-    };
-    same_repo(&known, repo)
+    remote
+}
+
+/// Says in `link` which repository it is to. GitHub is one host, which links leave out.
+pub(in crate::host) fn place_link(link: &mut GitHubLink, remote: &ForgeRemote) {
+    link.forge = remote.kind;
+    link.forge_host = if remote.kind.is_github() { String::new() } else { remote.host.clone() };
+    link.repo.clone_from(&remote.repo);
+}
+
+pub(super) fn link_matches_pr(registry: &ForgeRegistry, link: &GitHubLink, pull: &PullRef) -> bool {
+    link.kind == GitHubKind::PullRequest
+        && link.number == pull.number
+        && same_remote(&remote_of(registry, link), &pull.remote)
 }
 
 pub(super) fn link_from_meta(meta: &files::PrLinkMeta) -> GitHubLink {
@@ -158,61 +168,63 @@ pub(super) fn project_repo_hints(store: &Store) -> Vec<ProjectRepoHint> {
         .projects()
         .unwrap_or_default()
         .into_iter()
-        .map(|p| (PathBuf::from(p.path), p.github_repo, p.repository))
+        .map(|p| {
+            let remote = p.forge_repo.map(|repo| ForgeRemote {
+                kind: p.forge.unwrap_or_default(),
+                host: p.forge_host.unwrap_or_default(),
+                repo,
+            });
+            (PathBuf::from(p.path), remote, p.repository)
+        })
         .collect()
 }
 
+/// A checkout of `remote` on this host: one of the session's folders (or nested in them), where a
+/// step ran, or a project. Any of the session's repositories will do when `remote` names none.
 pub(super) fn resolve_repo_folder(
+    registry: &ForgeRegistry,
     session_folders: &[PathBuf],
     extra_cwds: &[PathBuf],
     project_hints: &[ProjectRepoHint],
-    repo: &str,
-    url: &str,
+    remote: &ForgeRemote,
 ) -> Option<PathBuf> {
-    let wanted = if !repo.trim().is_empty() {
-        Some(repo.trim().to_owned())
-    } else {
-        files::parse_github_item_url(url).map(|(slug, _, _)| slug)
-    };
-    if let Some(found) = files::find_repository_for(session_folders, repo, url) {
+    let own = files::repositories_in(session_folders);
+    if remote.repo.is_empty() {
+        return own.into_iter().next();
+    }
+    let is_of = |folder: &PathBuf| registry.detect_remote(folder).is_some_and(|found| same_remote(&found, remote));
+    if let Some(found) = own.into_iter().find(is_of) {
         return Some(found);
     }
-    let slug = wanted.as_deref()?;
-    for cwd in extra_cwds {
-        if let Some(root) = files::git_root(cwd)
-            && files::repo_slug(&root).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(slug))
-        {
-            return Some(root);
-        }
+    if let Some(found) = extra_cwds.iter().filter_map(|cwd| files::git_root(cwd)).find(is_of) {
+        return Some(found);
     }
-    for (path, github_repo, is_repo) in project_hints {
-        if *is_repo && github_repo.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(slug)) {
-            return Some(path.clone());
-        }
+    let repositories = || project_hints.iter().filter(|(_, _, is_repo)| *is_repo);
+    if let Some((path, _, _)) =
+        repositories().find(|(_, seen, _)| seen.as_ref().is_some_and(|seen| same_remote(seen, remote)))
+    {
+        return Some(path.clone());
     }
-    for (path, _, is_repo) in project_hints {
-        if *is_repo && files::repo_slug(path).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(slug)) {
-            return Some(path.clone());
-        }
+    if let Some(found) = repositories().map(|(path, _, _)| path).find(|path| is_of(path)) {
+        return Some(found.clone());
     }
     let non_git_roots: Vec<PathBuf> = project_hints
         .iter()
         .filter(|(path, _, is_repo)| !*is_repo && !session_folders.contains(path))
         .map(|(path, _, _)| path.clone())
         .collect();
-    if !non_git_roots.is_empty() {
-        for nested in files::repositories_in(&non_git_roots) {
-            if files::repo_slug(&nested).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(slug)) {
-                return Some(nested);
-            }
-        }
+    if non_git_roots.is_empty() {
+        return None;
     }
-    None
+    files::repositories_in(&non_git_roots).into_iter().find(is_of)
 }
 
 #[cfg(test)]
 mod tests {
+    use icebow_proto::ForgeKind;
+
     use super::*;
+    use crate::files::forge::ForgeConnections;
 
     #[test]
     fn should_link_mentioned_pr_links_turn_created_and_branch_matched_prs_without_false_positives() {
@@ -348,14 +360,23 @@ mod tests {
         std::fs::create_dir_all(&portkey_sub).unwrap();
 
         let session_folders = vec![ws.clone()];
-        let project_hints = vec![(other.clone(), Some("tacshi/OtherProj".to_owned()), true)];
+        let github =
+            |repo: &str| ForgeRemote { kind: ForgeKind::GitHub, host: "github.com".into(), repo: repo.to_owned() };
+        let project_hints = vec![(other.clone(), Some(github("tacshi/OtherProj")), true)];
+        let registry = ForgeRegistry::new(ForgeConnections::open(&root.join("home")).unwrap());
+        let find = |cwds: &[PathBuf], remote: &ForgeRemote| {
+            resolve_repo_folder(&registry, &session_folders, cwds, &project_hints, remote)
+        };
 
-        assert_eq!(resolve_repo_folder(&session_folders, &[], &project_hints, "tacshi/115Lab", ""), Some(lab.clone()));
-        let found_portkey = resolve_repo_folder(&session_folders, &[portkey_sub], &project_hints, "tacshi/Portkey", "")
-            .expect("portkey resolved via step cwd");
+        assert_eq!(find(&[], &github("tacshi/115Lab")), Some(lab.clone()));
+        let found_portkey = find(&[portkey_sub], &github("tacshi/Portkey")).expect("portkey resolved via step cwd");
         assert_eq!(std::fs::canonicalize(&found_portkey).unwrap(), std::fs::canonicalize(&portkey).unwrap());
-        assert_eq!(resolve_repo_folder(&session_folders, &[], &project_hints, "tacshi/OtherProj", ""), Some(other));
-        assert_eq!(resolve_repo_folder(&session_folders, &[], &project_hints, "tacshi/Unknown", ""), None);
+        assert_eq!(find(&[], &github("tacshi/OtherProj")), Some(other));
+        assert_eq!(find(&[], &github("tacshi/Unknown")), None);
+        // A repository of the same name on another forge is another repository.
+        let mirror =
+            ForgeRemote { kind: ForgeKind::Codeberg, host: "codeberg.org".into(), repo: "tacshi/115Lab".into() };
+        assert_eq!(find(&[], &mirror), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -18,7 +18,7 @@ use icebow_proto::{ForgeConnectionSummary, ForgeKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::host::plugins::SecretVault;
+use crate::machine::vault::SecretVault;
 
 const CONNECTIONS_FILE: &str = "connections.json";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -82,12 +82,8 @@ impl ForgeConnections {
     pub(crate) fn open(home: &Path) -> Result<Arc<Self>> {
         let dir = home.join("forges");
         std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
-        let vault = SecretVault::open_with_sealer(&dir, None)?;
-        let path = dir.join(CONNECTIONS_FILE);
-        let hosts: Vec<StoredForgeHost> = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
+        let vault = SecretVault::open(&dir)?;
+        let hosts: Vec<StoredForgeHost> = crate::machine::read_json_or_set_aside(&dir.join(CONNECTIONS_FILE));
         Ok(Arc::new(Self { dir, vault, hosts: Mutex::new(hosts) }))
     }
 
@@ -100,20 +96,20 @@ impl ForgeConnections {
         raw_host: &str,
         token: Option<&str>,
     ) -> Result<Vec<ForgeConnectionSummary>> {
-        if kind == ForgeKind::Unknown {
-            bail!("Unsupported forge kind.");
-        }
         let host = normalize_host(raw_host)?;
-        let ns = vault_namespace(kind);
+        ensure_kind_serves(kind, &host)?;
         let key = host_secret_key(&host);
         if let Some(tok) = token {
             let cleaned = tok.trim();
-            self.vault.set(&ns, &key, (!cleaned.is_empty()).then_some(cleaned))?;
+            self.vault.set(&vault_namespace(kind), &key, (!cleaned.is_empty()).then_some(cleaned))?;
         }
         {
             let mut guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(existing) = guard.iter_mut().find(|h| h.host == host) {
-                existing.kind = kind;
+                let before = std::mem::replace(&mut existing.kind, kind);
+                if before != kind {
+                    let _ = self.vault.set(&vault_namespace(before), &key, None);
+                }
             } else {
                 guard.push(StoredForgeHost { kind, host });
                 guard.sort_by(|a, b| a.kind.as_str().cmp(b.kind.as_str()).then(a.host.cmp(&b.host)));
@@ -139,21 +135,23 @@ impl ForgeConnections {
 
     /// Lists all configured forge hosts with write-only `configured` status (never exposing tokens).
     pub(crate) fn list(&self) -> Vec<ForgeConnectionSummary> {
-        let guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        guard
-            .iter()
-            .map(|entry| {
-                let configured = self.has_token(entry.kind, &entry.host);
-                ForgeConnectionSummary { kind: entry.kind, host: entry.host.clone(), configured }
+        // Looking for a token locks the hosts as well.
+        let hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        hosts
+            .into_iter()
+            .map(|StoredForgeHost { kind, host }| ForgeConnectionSummary {
+                kind,
+                configured: self.has_token(kind, &host),
+                host,
             })
             .collect()
     }
 
     /// Returns whether a token is stored (or available via environment fallback) for `(kind, host)`.
     pub(crate) fn has_token(&self, kind: ForgeKind, host: &str) -> bool {
-        let ns = vault_namespace(kind);
-        let key = host_secret_key(&host.to_ascii_lowercase());
-        self.vault.is_configured(&ns, &key) || env_token_for(kind).is_some()
+        let host = host.trim().to_ascii_lowercase();
+        self.vault.is_configured(&vault_namespace(kind), &host_secret_key(&host))
+            || self.env_token(kind, &host).is_some()
     }
 
     /// Reads the PAT for `(kind, host)` from the OS Keychain, falling back to environment variables.
@@ -166,7 +164,21 @@ impl ForgeConnections {
         {
             return Some(tok);
         }
-        env_token_for(kind)
+        self.env_token(kind, &host)
+    }
+
+    /// A token from the environment names no host, so it is only sent to the one it must be for: the
+    /// forge's own, or the single Gitea host there is.
+    fn env_token(&self, kind: ForgeKind, host: &str) -> Option<String> {
+        let meant = match public_host(kind) {
+            Some(public) => host == public,
+            None => {
+                let guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
+                let mut of_kind = guard.iter().filter(|h| h.kind == kind);
+                of_kind.next().is_some_and(|only| only.host == host) && of_kind.next().is_none()
+            }
+        };
+        meant.then(|| env_token_for(kind)).flatten()
     }
 
     /// Returns the registered `ForgeKind` for a custom/self-hosted domain, if configured.
@@ -185,6 +197,36 @@ impl ForgeConnections {
         std::fs::write(&tmp, format!("{text}\n"))?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
     }
+}
+
+/// The host everyone's repositories of `kind` are on; none for Gitea, which people run themselves.
+fn public_host(kind: ForgeKind) -> Option<&'static str> {
+    match kind {
+        ForgeKind::GitHub => Some("github.com"),
+        ForgeKind::GitLab => Some("gitlab.com"),
+        ForgeKind::Codeberg => Some("codeberg.org"),
+        ForgeKind::Bitbucket => Some("bitbucket.org"),
+        ForgeKind::Gitea | ForgeKind::Unknown => None,
+    }
+}
+
+/// Refuses a host that `kind` does not serve, which would be sent a token meant for another.
+fn ensure_kind_serves(kind: ForgeKind, host: &str) -> Result<()> {
+    if matches!(kind, ForgeKind::GitHub | ForgeKind::Unknown) {
+        bail!("Icebow signs in to {} without a token here.", kind.display_name());
+    }
+    let known = [ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Codeberg, ForgeKind::Bitbucket];
+    if let Some(of) = known.into_iter().find(|known| public_host(*known) == Some(host))
+        && of != kind
+    {
+        bail!("{host} is {}, not {}.", of.display_name(), kind.display_name());
+    }
+    if let (ForgeKind::Codeberg | ForgeKind::Bitbucket, Some(only)) = (kind, public_host(kind))
+        && host != only
+    {
+        bail!("{} is only at {only}. Add a server of your own as Gitea or GitLab.", kind.display_name());
+    }
+    Ok(())
 }
 
 fn env_token_for(kind: ForgeKind) -> Option<String> {
@@ -237,6 +279,21 @@ mod tests {
         assert!(after.is_empty());
         assert_eq!(reloaded.kind_for_host("git.corp.internal"), None);
         assert_eq!(reloaded.token_for(ForgeKind::GitLab, "git.corp.internal"), None);
+
+        // A host is served by one kind: changing it forgets the token kept for the other.
+        reloaded.set(ForgeKind::GitLab, "git.corp.internal", Some("glpat-secret-123")).unwrap();
+        reloaded.set(ForgeKind::Gitea, "git.corp.internal", None).unwrap();
+        assert_eq!(reloaded.list().len(), 1);
+        assert_eq!(reloaded.token_for(ForgeKind::GitLab, "git.corp.internal"), None);
+        assert!(reloaded.set(ForgeKind::GitHub, "github.com", Some("t")).is_err());
+        assert!(reloaded.set(ForgeKind::Gitea, "gitlab.com", Some("t")).is_err());
+        assert!(reloaded.set(ForgeKind::Bitbucket, "git.corp.internal", Some("t")).is_err());
+
+        // A registry that cannot be read is kept aside, not overwritten by the next save.
+        std::fs::write(home.join("forges/connections.json"), "{ not json").unwrap();
+        assert!(ForgeConnections::open(&home).unwrap().list().is_empty());
+        let aside = std::fs::read_to_string(home.join("forges/connections.json.unreadable")).unwrap();
+        assert_eq!(aside, "{ not json");
 
         assert!(normalize_host("https://bad host/path").is_err());
         assert!(normalize_host("../etc").is_err());

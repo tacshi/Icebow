@@ -29,10 +29,6 @@ impl ForgeProvider for GitHubProvider {
         github::parse_github_item_url(url)
     }
 
-    fn extract_pull_urls(&self, text: &str) -> Vec<(String, u64)> {
-        github::extract_github_pull_urls(text)
-    }
-
     fn check_quota<'a>(&'a self, home: &'a Path, folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>> {
         Box::pin(github::check_quota(home, folder))
     }
@@ -67,7 +63,11 @@ impl ForgeProvider for GitHubProvider {
         Box::pin(github::list_issues(folder, state, query))
     }
 
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
+    fn pull<'a>(
+        &'a self,
+        folder: &'a Path,
+        number: u64,
+    ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         Box::pin(github::pull(folder, number))
     }
 

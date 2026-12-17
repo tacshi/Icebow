@@ -8,7 +8,7 @@ use icebow_proto::{Base, Branches, Branching, ProjectId, SessionId, SessionState
 
 use super::Sessions;
 use crate::{
-    files::{self, Worktree},
+    files::{self, Worktree, forge::ForgeProvider},
     host::shared::Change,
 };
 
@@ -77,7 +77,7 @@ impl Sessions {
     pub(in crate::host) async fn branches(&self, project: &ProjectId) -> Result<Branches> {
         let known = self.store().projects()?.into_iter().find(|known| known.id == *project);
         let folder = PathBuf::from(known.context("That project is no longer on this host.")?.path);
-        files::branches(project.clone(), &folder, self.busy_paths(), self.shared.forge().as_ref()).await
+        files::branches(project.clone(), &folder, self.busy_paths(), self.forge.as_ref()).await
     }
 
     pub(super) fn retire_settled(&self, session: &SessionId) -> bool {
@@ -149,7 +149,7 @@ impl Sessions {
                             |folder| {
                                 repo_slugs
                                     .entry(folder.to_path_buf())
-                                    .or_insert_with(|| files::repo_slug(folder))
+                                    .or_insert_with(|| host.forge.repo_slug(folder))
                                     .clone()
                             },
                         )
@@ -257,13 +257,14 @@ impl Sessions {
         let mut made_places: Vec<crate::store::MadePlace> = if raw_places.is_empty() {
             Vec::new()
         } else {
+            let forge = host.forge.clone();
             tokio::task::spawn_blocking(move || {
                 let mut slugs: HashMap<PathBuf, Option<String>> = HashMap::new();
                 raw_places
                     .into_iter()
                     .filter_map(|raw| {
                         raw.resolve(files::is_repository, |folder| {
-                            slugs.entry(folder.to_path_buf()).or_insert_with(|| files::repo_slug(folder)).clone()
+                            slugs.entry(folder.to_path_buf()).or_insert_with(|| forge.repo_slug(folder)).clone()
                         })
                     })
                     .collect()
@@ -285,7 +286,7 @@ impl Sessions {
         if left.is_empty() && made_places.is_empty() && !links_merged {
             return;
         }
-        let forge = host.shared.forge();
+        let forge = &host.forge;
         let ask_github = if ask_github {
             let sample = left
                 .first()
@@ -299,7 +300,7 @@ impl Sessions {
         } else {
             false
         };
-        let active_forge = ask_github.then_some(forge.as_ref());
+        let active_forge: Option<&dyn ForgeProvider> = ask_github.then_some(forge.as_ref());
         let mut merged_shas: Vec<String> = Vec::new();
         for p in &made_places {
             for (_, sha) in &p.merged_prs {

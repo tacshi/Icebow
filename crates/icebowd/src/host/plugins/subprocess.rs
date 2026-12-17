@@ -25,13 +25,13 @@ use tokio::{
 };
 
 use super::{
+    connections::HostConnections,
     manifest::PermissionsSpec,
     sandbox::{self, SandboxPaths, SpawnConfig},
     scope::{EffectScope, PluginStorage},
-    secrets::SecretVault,
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
-use crate::{host::connections::HostConnections, machine::terminals::job::Tree};
+use crate::machine::{terminals::job::Tree, vault::SecretVault};
 
 pub(super) const PROTOCOL_VERSION: &str = "icebow-plugin/1";
 const INIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,6 +40,9 @@ pub(super) const HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const MAX_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAX_STDERR_LINE_BYTES: usize = 16 * 1024;
 const HOST_REQ_QUEUE_CAP: usize = 64;
+/// The most characters of one field shown on an approval card.
+pub(crate) const MAX_APPROVAL_TEXT: usize = 4_000;
+const MAX_APPROVAL_FIELDS: usize = 12;
 
 #[derive(Debug, Clone)]
 pub(super) enum RpcCallError {
@@ -183,6 +186,20 @@ pub(crate) struct PluginApprovalPrompt {
     pub(crate) confirm_label: String,
     pub(crate) cancel_label: String,
     pub(crate) wait_secs: u64,
+}
+
+impl PluginApprovalPrompt {
+    /// `text` as a card shows it, which says how much of a long one is not shown: nobody should
+    /// approve what they were not told of.
+    pub(crate) fn shown(text: &str, most: usize) -> String {
+        match text.char_indices().nth(most) {
+            Some((end, _)) => {
+                let more = text[end..].chars().count();
+                format!("{}\u{2026}\n\u{26a0} {more} more characters not shown.", &text[..end])
+            }
+            None => text.to_owned(),
+        }
+    }
 }
 
 pub(crate) type BridgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -673,16 +690,14 @@ async fn dispatch_auth_get_token(ctx: &HostContext, params: &Value) -> Result<Va
     let spec = resolve_authorized_auth_spec(ctx, params)?;
     let account_id = params["account_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let requested_scopes: Vec<String> = match params.get("scopes").and_then(Value::as_array) {
-        Some(arr) => arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect(),
+        Some(arr) => {
+            arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
+        }
         None => spec.scopes.clone(),
     };
     for scope in &requested_scopes {
         if !spec.scopes.is_empty() && !spec.scopes.iter().any(|allowed| allowed == scope) {
-            bail!(
-                "Scope `{scope}` is not declared in `auth` (`{}`) for plugin `{}`.",
-                spec.id,
-                ctx.plugin_id
-            );
+            bail!("Scope `{scope}` is not declared in `auth` (`{}`) for plugin `{}`.", spec.id, ctx.plugin_id);
         }
     }
     let issued = ctx.connections.get_access_token(&spec.provider, account_id, &requested_scopes).await?;
@@ -702,7 +717,7 @@ async fn dispatch_request_approval(ctx: &HostContext, params: &Value) -> Result<
     if session_raw.is_empty() || title.is_empty() {
         bail!("`sessions.request_approval` requires non-empty `session` and `title`.");
     }
-    let summary = params["summary"].as_str().unwrap_or_default().trim().chars().take(1_200).collect::<String>();
+    let summary = PluginApprovalPrompt::shown(params["summary"].as_str().unwrap_or_default().trim(), 1_200);
     let confirm_label = params["confirm_label"]
         .as_str()
         .map(str::trim)
@@ -722,26 +737,27 @@ async fn dispatch_request_approval(ctx: &HostContext, params: &Value) -> Result<
     let wait_secs = params["wait_secs"].as_u64().unwrap_or(120).clamp(1, 300);
     let mut details = Vec::new();
     if let Some(fields) = params.get("fields").and_then(Value::as_array) {
-        for field in fields.iter().take(12) {
+        for field in fields.iter().take(MAX_APPROVAL_FIELDS) {
             let label = field["label"].as_str().unwrap_or_default().trim();
-            let text = field["value"]
-                .as_str()
-                .or_else(|| field["text"].as_str())
-                .unwrap_or_default()
-                .trim();
+            let text = field["value"].as_str().or_else(|| field["text"].as_str()).unwrap_or_default().trim();
             if !label.is_empty() && !text.is_empty() {
                 details.push(RequestDetail {
                     label: label.chars().take(80).collect(),
-                    text: text.chars().take(4_000).collect(),
+                    text: PluginApprovalPrompt::shown(text, MAX_APPROVAL_TEXT),
                 });
             }
+        }
+        if let Some(more) = fields.len().checked_sub(MAX_APPROVAL_FIELDS).filter(|more| *more > 0) {
+            details
+                .push(RequestDetail { label: "Not shown".to_owned(), text: format!("\u{26a0} {more} more fields.") });
         }
     }
     let approved = ctx
         .bridge
         .request_approval(PluginApprovalPrompt {
             session: SessionId(session_raw.to_owned()),
-            title: title.chars().take(160).collect(),
+            // The card looks like Icebow's own, so it says who is asking.
+            title: format!("Plugin `{}`: {}", ctx.plugin_id, title.chars().take(160).collect::<String>()),
             summary,
             details,
             confirm_label,
@@ -879,11 +895,8 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             let dot = params["dot"].as_bool().unwrap_or(false);
             let tone: PluginDockBadgeTone =
                 params.get("tone").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-            let badge = if clear || (count.is_none() && !dot) {
-                None
-            } else {
-                Some(PluginDockBadge { count, dot, tone })
-            };
+            let badge =
+                if clear || (count.is_none() && !dot) { None } else { Some(PluginDockBadge { count, dot, tone }) };
             ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).set_dock_badge(id, badge.clone());
             ctx.bridge.on_settings_changed();
             Ok(json!({ "ok": true, "id": id, "badge": badge }))

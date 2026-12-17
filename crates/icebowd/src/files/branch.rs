@@ -10,10 +10,10 @@ use icebow_proto::{BranchLeft, Branches, KnownBranch, ProjectId};
 
 use super::{
     git,
-    github::{BranchPr, MergedBranch},
+    github::{BranchPr, MergedBranch, same_commit},
     out, word,
 };
-use crate::forge::ForgeProvider;
+use crate::files::forge::ForgeProvider;
 
 const SHORT_COMMIT: usize = 7;
 
@@ -80,8 +80,8 @@ impl RepoRefs {
             return false;
         }
         let not_trunk = |name: &String| self.trunk.as_deref() != Some(name.as_str());
-        self.heads.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
-            || self.remotes.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
+        self.heads.iter().any(|(name, sha)| not_trunk(name) && same_commit(sha, head_sha))
+            || self.remotes.iter().any(|(name, sha)| not_trunk(name) && same_commit(sha, head_sha))
     }
 
     /// Non-trunk local branch names currently pointing at `head_sha`.
@@ -92,7 +92,7 @@ impl RepoRefs {
         }
         self.heads
             .iter()
-            .filter(|(name, sha)| self.trunk.as_deref() != Some(name.as_str()) && sha.as_str() == head_sha)
+            .filter(|(name, sha)| self.trunk.as_deref() != Some(name.as_str()) && same_commit(sha, head_sha))
             .map(|(name, _)| name.clone())
             .collect()
     }

@@ -2,71 +2,11 @@
 //! `tea pr create`, and mutating REST API POSTs) used to link newly created pull/merge requests
 //! to the active session immediately.
 
-use super::github::extract_github_pull_urls;
-
 /// Whether `command` contains a forge PR/MR-creating invocation (`gh pr create`, `glab mr create`,
 /// `tea pr|pulls create`, or an API POST to GitHub `repos/<owner>/<repo>/pulls` / GitLab
 /// `projects/<id>/merge_requests`).
 pub(crate) fn is_pr_create_command(command: &str) -> bool {
     split_shell_segments(command).into_iter().any(|words| segment_creates_pr(&words))
-}
-
-/// Extracts pull/merge request `(repo, number)` pairs created by a shell command step.
-/// Returns empty when `command` is not a PR/MR-creating command.
-pub(crate) fn extract_created_pull_urls(command: &str, output: &str) -> Vec<(String, u64)> {
-    if !is_pr_create_command(command) {
-        return Vec::new();
-    }
-    let mut found = extract_github_pull_urls(output);
-    for (repo, number) in extract_non_github_pull_urls(output) {
-        if !found.iter().any(|(r, n)| *n == number && r.eq_ignore_ascii_case(&repo)) {
-            found.push((repo, number));
-        }
-    }
-    found
-}
-
-/// Extracts `(repo, number)` pairs from GitLab (`/-/merge_requests/<n>`), Gitea/Forgejo/Codeberg
-/// (`/pulls/<n>`), and Bitbucket (`/pull-requests/<n>`) URLs in command output.
-pub(crate) fn extract_non_github_pull_urls(text: &str) -> Vec<(String, u64)> {
-    let mut found: Vec<(String, u64)> = Vec::new();
-    for token in text.split_whitespace() {
-        let trimmed = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.' | ';' | ':'));
-        let Some(rest) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")) else {
-            continue;
-        };
-        let rest = rest.split(['?', '#']).next().unwrap_or("");
-        let Some((host, path)) = rest.split_once('/') else { continue };
-        if host.is_empty() || host.eq_ignore_ascii_case("github.com") {
-            continue;
-        }
-        let parsed = if let Some((repo, tail)) = path.split_once("/-/merge_requests/") {
-            parse_pull_tail(repo, tail)
-        } else if let Some((repo, tail)) = path.split_once("/pull-requests/") {
-            parse_pull_tail(repo, tail)
-        } else if let Some((repo, tail)) = path.split_once("/pulls/") {
-            parse_pull_tail(repo, tail)
-        } else {
-            None
-        };
-        if let Some((repo, number)) = parsed
-            && !found.iter().any(|(r, n)| *n == number && r.eq_ignore_ascii_case(&repo))
-        {
-            found.push((repo, number));
-        }
-    }
-    found
-}
-
-fn parse_pull_tail(repo: &str, tail: &str) -> Option<(String, u64)> {
-    let repo = repo.trim_matches('/');
-    let segs: Vec<&str> = repo.split('/').collect();
-    if segs.len() < 2 || segs.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
-        return None;
-    }
-    let num_str = tail.split('/').next()?;
-    let number: u64 = num_str.parse().ok()?;
-    (number > 0).then(|| (repo.to_owned(), number))
 }
 
 fn split_shell_segments(command: &str) -> Vec<Vec<String>> {
@@ -281,17 +221,7 @@ mod tests {
         assert!(!is_pr_create_command("gh api repos/tacshi/Portkey/pulls/4/comments -f body='hi'"));
         assert!(!is_pr_create_command("gh api -X GET repos/tacshi/Portkey/pulls"));
 
-        let urls = extract_created_pull_urls(
-            "cd ../Portkey && gh pr create --title 'Sign' --body 'Done'",
-            "Creating pull request for feat/jdesire-v2-signing into main in tacshi/Portkey\n\nhttps://github.com/tacshi/Portkey/pull/4\n",
-        );
-        assert_eq!(urls, vec![("tacshi/Portkey".into(), 4)]);
-        assert!(
-            extract_created_pull_urls("gh pr view 4", "https://github.com/tacshi/Portkey/pull/4").is_empty(),
-            "read-only gh pr view must not be treated as PR creation"
-        );
-
-        // GitLab (`glab`) and Gitea/Codeberg (`tea`) PR/MR creation + multi-forge URL extraction.
+        // GitLab (`glab`) and Gitea/Codeberg (`tea`) PR/MR creation.
         assert!(is_pr_create_command("glab mr create --fill --yes"));
         assert!(is_pr_create_command("glab -R org/sub/repo mr new --title 'Fix'"));
         assert!(is_pr_create_command("glab api projects/42/merge_requests -X POST -f title=Fix"));
@@ -300,20 +230,5 @@ mod tests {
         assert!(is_pr_create_command("tea pr create --title 'Fix'"));
         assert!(is_pr_create_command("tea -l codeberg pulls create --title 'Fix'"));
         assert!(!is_pr_create_command("tea pr list"));
-
-        assert_eq!(
-            extract_created_pull_urls(
-                "glab mr create --fill",
-                "Creating merge request...\nhttps://gitlab.com/org/sub/repo/-/merge_requests/19\n"
-            ),
-            vec![("org/sub/repo".into(), 19)]
-        );
-        assert_eq!(
-            extract_created_pull_urls(
-                "tea pr create --title 'Fix'",
-                "Created PR https://codeberg.org/ada/icebow/pulls/7\n"
-            ),
-            vec![("ada/icebow".into(), 7)]
-        );
     }
 }

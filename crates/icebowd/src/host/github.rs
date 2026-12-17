@@ -13,17 +13,23 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Choice, ChoiceKind, ForgeKind, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList, MergeMethod,
-    ProjectId, Request, ReviewVerdict, SessionId,
+    Choice, ChoiceKind, ForgeKind, ForgeRemote, GitHubApproval, GitHubDetail, GitHubKind, GitHubLink, GitHubList,
+    MergeMethod, ProjectId, Request, ReviewVerdict, SessionId,
 };
 use rusqlite::params;
 
 use super::{
-    git::ci_watch::CiWatch,
+    git::{
+        ci_watch::CiWatch,
+        pr_links::{place_link, remote_of},
+    },
     sessions::Sessions,
     shared::{Change, Shared},
 };
-use crate::{files, forge::ForgeCtx};
+use crate::{
+    files,
+    files::forge::{ForgeCtx, ForgeProvider, ForgeRegistry, same_remote},
+};
 
 static APPROVALS: AtomicU64 = AtomicU64::new(1);
 const DEFAULT_APPROVAL_WAIT: u64 = 50;
@@ -31,11 +37,12 @@ const MAX_APPROVAL_WAIT: u64 = 600;
 
 pub(super) struct GitHub {
     shared: Arc<Shared>,
+    forge: Arc<ForgeRegistry>,
 }
 
 impl GitHub {
-    pub(super) fn new(shared: Arc<Shared>) -> Arc<Self> {
-        Arc::new(Self { shared })
+    pub(super) fn new(shared: Arc<Shared>, forge: Arc<ForgeRegistry>) -> Arc<Self> {
+        Arc::new(Self { shared, forge })
     }
 
     pub(super) fn project_folder(&self, project: &ProjectId) -> Result<PathBuf> {
@@ -62,9 +69,8 @@ impl GitHub {
         if repo.is_empty() {
             return repos.into_iter().next().context("This session has no git repository.");
         }
-        if let Some(found) = repos
-            .into_iter()
-            .find(|f| self.shared.forge().repo_slug(f).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo)))
+        if let Some(found) =
+            repos.into_iter().find(|f| self.forge.repo_slug(f).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo)))
         {
             return Ok(found);
         }
@@ -73,8 +79,7 @@ impl GitHub {
             p.repository
                 && (p.github_repo.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo))
                     || self
-                        .shared
-                        .forge()
+                        .forge
                         .repo_slug(Path::new(&p.path))
                         .as_deref()
                         .is_some_and(|s| s.eq_ignore_ascii_case(repo)))
@@ -110,13 +115,14 @@ impl GitHub {
         };
         let quota_home = self.shared.home().to_path_buf();
         let quota_folder = PathBuf::from(&first.path);
-        let quota_forge = self.shared.forge().clone();
+        let quota_forge = self.forge.clone();
         let quota_task = tokio::spawn(async move { quota_forge.check_quota(&quota_home, &quota_folder).await });
         let mut asked = tokio::task::JoinSet::new();
         for (at, p) in wanted.iter().enumerate() {
-            let (shared, id, folder) = (self.shared.clone(), p.id.clone(), PathBuf::from(&p.path));
+            let (shared, forge, id, folder) =
+                (self.shared.clone(), self.forge.clone(), p.id.clone(), PathBuf::from(&p.path));
             let (state, query) = (state.to_owned(), query.to_owned());
-            asked.spawn(async move { (at, list_in(&shared, &id, &folder, kind, &state, &query).await) });
+            asked.spawn(async move { (at, list_in(&shared, &forge, &id, &folder, kind, &state, &query).await) });
         }
         let mut list = GitHubList::default();
         let mut failed = Vec::new();
@@ -165,12 +171,12 @@ impl GitHub {
     /// Fetches full in-app details for one PR or issue in `project`.
     pub(super) async fn detail(&self, project: &ProjectId, kind: GitHubKind, number: u64) -> Result<GitHubDetail> {
         let folder = self.project_folder(project)?;
-        let forge = self.shared.forge();
-        let repo = forge.repo_slug(&folder).unwrap_or_default();
+        let forge = &self.forge;
+        let remote = self.forge.detect_remote(&folder).unwrap_or_default();
         match kind {
             GitHubKind::Issue => {
                 let mut detail = forge.issue_detail(&folder, number).await?;
-                let linked = self.shared.store().linked_sessions_map(&repo, GitHubKind::Issue)?;
+                let linked = self.shared.store().linked_sessions_map(&remote, GitHubKind::Issue)?;
                 if let Some(sessions) = linked.get(&number) {
                     detail.summary.linked_sessions = sessions.clone();
                 }
@@ -183,9 +189,8 @@ impl GitHub {
                     let left = tokio::task::spawn_blocking(move || files::left_of(&folder, &merged));
                     detail.branch = left.await.unwrap_or_default();
                 }
-        let (forge_kind, forge_host) = forge_scope(&self.shared, &folder);
-        let linked = self.shared.store().linked_sessions_map(&repo, GitHubKind::PullRequest)?;
-        let reviewed = reviewed_shas(&self.shared, forge_kind, &forge_host, &repo)?;
+                let linked = self.shared.store().linked_sessions_map(&remote, GitHubKind::PullRequest)?;
+                let reviewed = reviewed_shas(&self.shared, &remote)?;
                 if let Some(sessions) = linked.get(&number) {
                     detail.summary.linked_sessions = sessions.clone();
                 }
@@ -197,29 +202,22 @@ impl GitHub {
 
     /// Links a PR/MR or issue to `session`, hydrating title/url/repo/forge from the forge when omitted.
     pub(super) async fn link(&self, session: &SessionId, mut link: GitHubLink) -> Result<GitHubLink> {
-        let registry = self.shared.forge_registry();
-        let forge = self.shared.forge();
-        if let Some((parsed_remote, _, _)) = registry.parse_item_url_remote(&link.url) {
-            if link.repo.is_empty() {
-                link.repo = parsed_remote.repo;
-            }
-            link.forge = parsed_remote.kind;
-            if link.forge != ForgeKind::GitHub && link.forge_host.is_empty() {
-                link.forge_host = parsed_remote.host;
-            }
+        let registry = &self.forge;
+        let forge = &self.forge;
+        let told = registry.parse_item_url_remote(&link.url).is_some();
+        if told {
+            let remote = remote_of(registry, &link);
+            place_link(&mut link, &remote);
         }
         if link.repo.is_empty() || link.title.is_empty() || link.url.is_empty() {
-            if let Ok(folder) = self.session_folder_for(session, &link.repo) {
+            // A repository of the same name on another forge is not the one the URL told.
+            let folder = self.session_folder_for(session, &link.repo).ok().filter(|folder| {
+                let here = registry.detect_remote(folder);
+                !told || here.is_some_and(|here| same_remote(&here, &remote_of(registry, &link)))
+            });
+            if let Some(folder) = folder {
                 if let Some(detected) = registry.detect_remote(&folder) {
-                    if link.repo.is_empty() {
-                        link.repo = detected.repo;
-                    }
-                    link.forge = detected.kind;
-                    if link.forge != ForgeKind::GitHub && link.forge_host.is_empty() {
-                        link.forge_host = detected.host;
-                    }
-                } else if link.repo.is_empty() {
-                    link.repo = forge.repo_slug(&folder).unwrap_or_default();
+                    place_link(&mut link, &detected);
                 }
                 match link.kind {
                     GitHubKind::Issue => {
@@ -255,7 +253,8 @@ impl GitHub {
                 }
             } else if link.kind == GitHubKind::PullRequest
                 && !link.repo.is_empty()
-                && let Some(meta) = forge.pull_link_meta(ForgeCtx::new(self.shared.home(), &link.repo), link.number).await
+                && let remote = remote_of(registry, &link)
+                && let Some(meta) = forge.pull_link_meta(ForgeCtx::at(self.shared.home(), &remote), link.number).await
             {
                 if link.title.is_empty() {
                     link.title = meta.title;
@@ -304,11 +303,11 @@ impl GitHub {
         expected_head_sha: &str,
         method: MergeMethod,
     ) -> Result<Vec<SessionId>> {
-        let forge = self.shared.forge();
+        let forge = &self.forge;
         let merged_sha = forge.merge_pr(folder, number, expected_head_sha, method).await?;
-        let repo = forge.repo_slug(folder).unwrap_or_default();
+        let remote = self.forge.detect_remote(folder).unwrap_or_default();
         let (mut sessions, events) = self.shared.store().update_github_link_state(
-            &repo,
+            &remote,
             GitHubKind::PullRequest,
             number,
             "merged",
@@ -329,7 +328,7 @@ impl GitHub {
     /// Deletes the branch merged PR `number` of `project` left, on GitHub and here.
     pub(super) async fn delete_branch(&self, project: &ProjectId, number: u64) -> Result<()> {
         let folder = self.project_folder(project)?;
-        let forge = self.shared.forge();
+        let forge = &self.forge;
         let merged = forge.merged_branch(&folder, number).await?;
         let merged = merged.with_context(|| {
             format!("PR #{number} is not merged from a branch of its own, so no branch is deleted.")
@@ -339,7 +338,7 @@ impl GitHub {
 
     /// Opens a pull request that reverts merged PR `number` of `project`, and says which it is.
     pub(super) async fn revert(&self, project: &ProjectId, number: u64) -> Result<u64> {
-        self.shared.forge().revert_pr(&self.project_folder(project)?, number).await
+        self.forge.revert_pr(&self.project_folder(project)?, number).await
     }
 
     /// Posts a conversation comment on a pull request or issue and returns its refreshed detail.
@@ -351,7 +350,7 @@ impl GitHub {
         body: &str,
     ) -> Result<GitHubDetail> {
         let folder = self.project_folder(project)?;
-        self.shared.forge().post_comment(&folder, kind, number, body).await?;
+        self.forge.post_comment(&folder, kind, number, body).await?;
         self.detail(project, kind, number)
             .await
             .with_context(|| format!("Comment posted on #{number}, but GitHub did not say how it is now."))
@@ -367,7 +366,7 @@ impl GitHub {
         tail_lines: Option<u32>,
     ) -> Result<String> {
         let folder = self.project_folder(project)?;
-        self.shared.forge().check_logs(&folder, commit, check, url, tail_lines).await
+        self.forge.check_logs(&folder, commit, check, url, tail_lines).await
     }
 
     /// Lists changed files and unified diffs for PR `number` in `project`.
@@ -378,7 +377,7 @@ impl GitHub {
         head: &str,
     ) -> Result<(String, Vec<icebow_proto::PullFile>)> {
         let folder = self.project_folder(project)?;
-        self.shared.forge().pull_files(&folder, number, head).await
+        self.forge.pull_files(&folder, number, head).await
     }
 
     /// PR `number` of `project` as GitHub has it once what was `done` to it is done.
@@ -397,12 +396,10 @@ impl GitHub {
         expected_head_sha: Option<&str>,
         session: Option<&SessionId>,
     ) -> Result<String> {
-        let forge = self.shared.forge();
+        let forge = &self.forge;
         let sha = forge.submit_review(folder, number, verdict, body, expected_head_sha).await?;
-        let repo = forge.repo_slug(folder).unwrap_or_default();
-        if !repo.is_empty() {
-            let (forge_kind, forge_host) = forge_scope(&self.shared, folder);
-            let _ = record_pr_review(&self.shared, forge_kind, &forge_host, &repo, number, &sha, session);
+        if let Some(remote) = self.forge.detect_remote(folder) {
+            let _ = record_pr_review(&self.shared, &remote, number, &sha, session);
         }
         Ok(sha)
     }
@@ -433,12 +430,12 @@ impl GitHub {
                         s.links.into_iter().find(|l| l.kind == GitHubKind::PullRequest).map(|l| l.number)
                     });
                 match pr_num {
-                    Some(n) => self.shared.forge().pr_head_sha(&folder, n).await?,
+                    Some(n) => self.forge.pr_head_sha(&folder, n).await?,
                     None => bail!("No pushed commit or linked pull request found for this session."),
                 }
             }
         };
-        self.shared.forge().ci_logs(&folder, &commit, check, tail_lines).await
+        self.forge.ci_logs(&folder, &commit, check, tail_lines).await
     }
 
     /// Surfaces a native Icebow confirmation card for an outward/irreversible GitHub action
@@ -453,7 +450,7 @@ impl GitHub {
         wait: u64,
     ) -> Result<String> {
         let folder = self.session_folder(session)?;
-        let repo = self.shared.forge().repo_slug(&folder);
+        let repo = self.forge.repo_slug(&folder);
         let pr_ref = |number: u64| match &repo {
             Some(slug) => format!("PR #{number} ({slug})"),
             None => format!("PR #{number}"),
@@ -559,19 +556,19 @@ impl GitHub {
 /// The pull requests or issues of one project, in `folder`, stamped with it.
 async fn list_in(
     shared: &Shared,
+    forge: &ForgeRegistry,
     project: &ProjectId,
     folder: &Path,
     kind: GitHubKind,
     state: &str,
     query: &str,
 ) -> Result<GitHubList> {
-    let forge = shared.forge();
-    let repo = forge.repo_slug(folder).unwrap_or_default();
+    let remote = forge.detect_remote(folder).unwrap_or_default();
     let mut list = GitHubList::default();
     match kind {
         GitHubKind::Issue => {
             list.issues = forge.list_issues(folder, state, query).await?;
-            let linked = shared.store().linked_sessions_map(&repo, GitHubKind::Issue)?;
+            let linked = shared.store().linked_sessions_map(&remote, GitHubKind::Issue)?;
             for issue in &mut list.issues {
                 issue.linked_sessions = linked.get(&issue.number).cloned().unwrap_or_default();
                 issue.project = Some(project.clone());
@@ -579,9 +576,8 @@ async fn list_in(
         }
         _ => {
             list.pulls = forge.list_pulls(folder, state, query).await?;
-            let (forge_kind, forge_host) = forge_scope(shared, folder);
-            let linked = shared.store().linked_sessions_map(&repo, GitHubKind::PullRequest)?;
-            let reviewed = reviewed_shas(shared, forge_kind, &forge_host, &repo)?;
+            let linked = shared.store().linked_sessions_map(&remote, GitHubKind::PullRequest)?;
+            let reviewed = reviewed_shas(shared, &remote)?;
             for pull in &mut list.pulls {
                 pull.linked_sessions = linked.get(&pull.number).cloned().unwrap_or_default();
                 pull.reviewed_head_sha = reviewed.get(&pull.number).cloned();
@@ -596,20 +592,16 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
 }
 
-fn forge_scope(shared: &Shared, folder: &Path) -> (ForgeKind, String) {
-    match shared.forge_registry().detect_remote(folder) {
-        Some(remote) if remote.kind != ForgeKind::GitHub => (remote.kind, remote.host),
-        _ => (ForgeKind::GitHub, String::new()),
-    }
+/// The host reviews of `remote` are kept under: none for GitHub, which is one host.
+fn review_host(remote: &ForgeRemote) -> &str {
+    if remote.kind.is_github() { "" } else { &remote.host }
 }
 
 /// Records the PR/MR head SHA reviewed through this host in `pr_reviews` so the list shows
 /// whether the current head has already been reviewed.
 fn record_pr_review(
     shared: &Shared,
-    forge: ForgeKind,
-    forge_host: &str,
-    repo: &str,
+    remote: &ForgeRemote,
     number: u64,
     head_sha: &str,
     session: Option<&SessionId>,
@@ -625,16 +617,17 @@ fn record_pr_review(
                head_sha = excluded.head_sha,
                session_id = excluded.session_id,
                reviewed_ms = excluded.reviewed_ms",
-            params![forge.as_str(), forge_host, repo, number as i64, head_sha, sid, now_ms()],
+            params![remote.kind.as_str(), review_host(remote), remote.repo, number as i64, head_sha, sid, now_ms()],
         )?;
         Ok(())
     })
 }
 
-fn reviewed_shas(shared: &Shared, forge: ForgeKind, forge_host: &str, repo: &str) -> Result<HashMap<u64, String>> {
+fn reviewed_shas(shared: &Shared, remote: &ForgeRemote) -> Result<HashMap<u64, String>> {
     shared.store().read(|db| {
-        let mut stmt = db.prepare("SELECT number, head_sha FROM pr_reviews WHERE forge = ?1 AND forge_host = ?2 AND repo = ?3")?;
-        let rows = stmt.query_map(params![forge.as_str(), forge_host, repo], |r| {
+        let mut stmt =
+            db.prepare("SELECT number, head_sha FROM pr_reviews WHERE forge = ?1 AND forge_host = ?2 AND repo = ?3")?;
+        let rows = stmt.query_map(params![remote.kind.as_str(), review_host(remote), remote.repo], |r| {
             Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -652,24 +645,30 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let shared = Shared::open(&home).unwrap();
 
-        assert!(reviewed_shas(&shared, ForgeKind::GitHub, "", "studio/repo").unwrap().is_empty());
+        let at = |kind, host: &str, repo: &str| ForgeRemote { kind, host: host.into(), repo: repo.into() };
+        assert!(reviewed_shas(&shared, &at(ForgeKind::GitHub, "", "studio/repo")).unwrap().is_empty());
 
-        record_pr_review(&shared, ForgeKind::GitHub, "", "studio/repo", 12, "sha1", Some(&SessionId("w7".into()))).unwrap();
-        record_pr_review(&shared, ForgeKind::GitHub, "", "studio/repo", 15, "sha2", None).unwrap();
-        record_pr_review(&shared, ForgeKind::GitHub, "", "other/repo", 12, "other", None).unwrap();
-        record_pr_review(&shared, ForgeKind::GitHub, "", "studio/repo", 12, "sha3", Some(&SessionId("w8".into()))).unwrap();
-        record_pr_review(&shared, ForgeKind::GitLab, "gitlab.com", "studio/repo", 12, "gl-sha", None).unwrap();
+        record_pr_review(&shared, &at(ForgeKind::GitHub, "", "studio/repo"), 12, "sha1", Some(&SessionId("w7".into())))
+            .unwrap();
+        record_pr_review(&shared, &at(ForgeKind::GitHub, "", "studio/repo"), 15, "sha2", None).unwrap();
+        record_pr_review(&shared, &at(ForgeKind::GitHub, "", "other/repo"), 12, "other", None).unwrap();
+        record_pr_review(&shared, &at(ForgeKind::GitHub, "", "studio/repo"), 12, "sha3", Some(&SessionId("w8".into())))
+            .unwrap();
+        record_pr_review(&shared, &at(ForgeKind::GitLab, "gitlab.com", "studio/repo"), 12, "gl-sha", None).unwrap();
 
-        let shas = reviewed_shas(&shared, ForgeKind::GitHub, "", "studio/repo").unwrap();
+        let shas = reviewed_shas(&shared, &at(ForgeKind::GitHub, "", "studio/repo")).unwrap();
         assert_eq!(shas.len(), 2);
         assert_eq!(shas.get(&12).map(String::as_str), Some("sha3"));
         assert_eq!(shas.get(&15).map(String::as_str), Some("sha2"));
         assert_eq!(
-            reviewed_shas(&shared, ForgeKind::GitHub, "", "other/repo").unwrap().get(&12).map(String::as_str),
+            reviewed_shas(&shared, &at(ForgeKind::GitHub, "", "other/repo")).unwrap().get(&12).map(String::as_str),
             Some("other")
         );
         assert_eq!(
-            reviewed_shas(&shared, ForgeKind::GitLab, "gitlab.com", "studio/repo").unwrap().get(&12).map(String::as_str),
+            reviewed_shas(&shared, &at(ForgeKind::GitLab, "gitlab.com", "studio/repo"))
+                .unwrap()
+                .get(&12)
+                .map(String::as_str),
             Some("gl-sha")
         );
 

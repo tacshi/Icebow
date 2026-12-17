@@ -136,8 +136,8 @@ impl EffectScope {
         had
     }
 
-    pub(super) fn dock_badges(&self) -> &BTreeMap<String, PluginDockBadge> {
-        &self.dock_badges
+    pub(super) fn dock_badge(&self, id: &str) -> Option<PluginDockBadge> {
+        self.dock_badges.get(id).cloned()
     }
 
     pub(super) fn listens_to(&self, hook: &str) -> bool {

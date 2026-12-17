@@ -6,11 +6,7 @@ mod network;
 mod own_relay;
 mod paired;
 mod plugins;
-#[cfg(test)]
-mod remote_nav_tests;
 mod shortcuts;
-#[cfg(test)]
-mod shortcuts_tests;
 mod sync;
 mod welcome;
 mod workspace;

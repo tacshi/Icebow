@@ -10,7 +10,7 @@ use super::{
     },
     git, hooks, out, word,
 };
-use crate::forge::ForgeProvider;
+use crate::files::forge::ForgeProvider;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Worktree {

@@ -8,7 +8,7 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::{ActionId, NavHandlers, NavMode, NavPriority, NavZone},
-    screens::{github, panels::rex, sessions::dock, settings},
+    screens::{github, panels::rex, settings},
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
@@ -723,9 +723,7 @@ fn build_entries_with_dock(
                 .into_iter()
                 .filter(|command| matches_query(trimmed, &[&command.title, &command.subtitle]))
                 .collect();
-        commands.extend(
-            dock_items.iter().filter(|item| dock_matches_query(trimmed, item)).map(dock_entry),
-        );
+        commands.extend(dock_items.iter().filter(|item| dock_matches_query(trimmed, item)).map(dock_entry));
         if !trimmed.is_empty() {
             commands.sort_by_key(|command| !matches_query(trimmed, &[&command.title]));
         }
@@ -872,7 +870,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
         }
         EntryKind::PluginDock { host_idx, plugin, canvas } => {
             let host = hosts.get(*host_idx).copied().unwrap_or_else(|| desk.current());
-            dock::open_dock_item(desk, host, plugin, canvas);
+            desk.open_dock_item(&host, plugin, canvas);
         }
         EntryKind::CreateSession(prompt) => {
             batch(|| {

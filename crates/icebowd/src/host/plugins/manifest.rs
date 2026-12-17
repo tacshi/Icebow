@@ -15,13 +15,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::connections::describe_scope_warnings;
 use super::{
     intercept::is_valid_manifest_env_key,
-    secrets::{SecretVault, valid_secret_key},
     sources::{valid_plugin_command_name, valid_source_prefix},
     triggers::{ScheduleSpec, min_interval_secs},
 };
-use crate::host::connections::describe_scope_warnings;
+use crate::machine::vault::{SecretVault, valid_secret_key};
 
 pub(super) const MANIFEST_FILE: &str = "icebow-plugin.json";
 const STATE_FILE: &str = "state.json";
@@ -616,13 +616,10 @@ impl PluginManifest {
                     }
                 }
                 McpTransport::StreamableHttp => {
-                    let url = self
-                        .runtime
-                        .url
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .with_context(|| format!("Streamable HTTP MCP plugin `{}` requires `runtime.url`.", self.id))?;
+                    let url =
+                        self.runtime.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).with_context(|| {
+                            format!("Streamable HTTP MCP plugin `{}` requires `runtime.url`.", self.id)
+                        })?;
                     let lower = url.to_ascii_lowercase();
                     if !lower.starts_with("https://")
                         && !lower.starts_with("http://127.0.0.1:")
@@ -700,10 +697,7 @@ impl PluginManifest {
         }
         for perm_auth in &self.permissions.auth {
             if !seen_auth.contains(perm_auth.as_str()) {
-                bail!(
-                    "Plugin `{}` lists `{perm_auth}` in `permissions.auth` without declaring it in `auth`.",
-                    self.id
-                );
+                bail!("Plugin `{}` lists `{perm_auth}` in `permissions.auth` without declaring it in `auth`.", self.id);
             }
         }
         if let Some(rt_auth) = self.runtime.auth.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -863,12 +857,7 @@ impl PluginManifest {
                 bail!("Plugin `{}` declares duplicate `dock` item `{}`.", self.id, item.id);
             }
             if !seen_canvases.contains(&item.canvas) {
-                bail!(
-                    "Plugin `{}` `dock` item `{}` references undeclared canvas `{}`.",
-                    self.id,
-                    item.id,
-                    item.canvas
-                );
+                bail!("Plugin `{}` `dock` item `{}` references undeclared canvas `{}`.", self.id, item.id, item.canvas);
             }
         }
         let mut seen_providers = BTreeSet::new();
@@ -990,7 +979,10 @@ impl PluginManifest {
             .collect()
     }
 
-    pub(super) fn declared_dock_items(&self, badges: &BTreeMap<String, PluginDockBadge>) -> Vec<PluginDockItem> {
+    pub(super) fn declared_dock_items(
+        &self,
+        badge_of: impl Fn(&str) -> Option<PluginDockBadge>,
+    ) -> Vec<PluginDockItem> {
         self.dock
             .iter()
             .map(|item| PluginDockItem {
@@ -999,7 +991,7 @@ impl PluginManifest {
                 label: item.label.trim().to_owned(),
                 icon: item.icon,
                 canvas: item.canvas.clone(),
-                badge: badges.get(&item.id).filter(|b| !b.is_empty()).cloned(),
+                badge: badge_of(&item.id),
             })
             .collect()
     }
@@ -1012,13 +1004,7 @@ impl PluginManifest {
                 let scopes: Vec<String> =
                     a.scopes.iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
                 let scope_warnings = describe_scope_warnings(&provider, &scopes);
-                PluginAuthSpec {
-                    id: a.id.clone(),
-                    provider,
-                    label: a.label.trim().to_owned(),
-                    scopes,
-                    scope_warnings,
-                }
+                PluginAuthSpec { id: a.id.clone(), provider, label: a.label.trim().to_owned(), scopes, scope_warnings }
             })
             .collect()
     }

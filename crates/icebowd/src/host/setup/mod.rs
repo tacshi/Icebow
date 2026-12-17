@@ -25,10 +25,12 @@ pub(super) use told::Has;
 
 use super::{
     devices::Pairing,
+    plugins::HostConnections,
     shared::{Change, NAME, Screen, Settings, Shared},
 };
 use crate::{
     agent::{self, Account, AgentPrefs, Agents, Login, TerminalLogin, routing},
+    files::forge::ForgeConnections,
     machine::{
         sleep::WakeLock,
         terminals::{self, Terminals},
@@ -115,6 +117,8 @@ enum Probe {
 
 pub(super) struct Setup {
     shared: Arc<Shared>,
+    forges: Arc<ForgeConnections>,
+    connections: Arc<HostConnections>,
     pairing: Arc<Pairing>,
     given: Option<Vec<String>>,
     agents: Arc<Agents>,
@@ -137,6 +141,8 @@ pub(super) struct Setup {
 impl Setup {
     pub(super) fn new(
         shared: Arc<Shared>,
+        forges: Arc<ForgeConnections>,
+        connections: Arc<HostConnections>,
         pairing: Arc<Pairing>,
         given: Option<Vec<String>>,
         agents: Arc<Agents>,
@@ -146,6 +152,8 @@ impl Setup {
         let fast_machine = crate::machine::info::detect_fast();
         let setup = Arc::new(Self {
             shared,
+            forges,
+            connections,
             pairing,
             given,
             agents,
@@ -1078,9 +1086,9 @@ impl Setup {
             bring_in_new: self.bring_in_new(),
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             github_disabled: !self.github(),
-            forge_connections: self.shared.forge_connections().list(),
-            connections: self.shared.oauth_connections().list_accounts(),
-            oauth_apps: self.shared.oauth_connections().list_apps(),
+            forge_connections: self.forges.list(),
+            connections: self.connections.list_accounts(),
+            oauth_apps: self.connections.list_apps(),
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
             prefer_managed_agents: !self.prefer_global_agents(),

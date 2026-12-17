@@ -6,6 +6,7 @@
 
 pub(crate) mod auth;
 mod bitbucket;
+mod common;
 mod forgejo;
 mod github;
 mod gitlab;
@@ -15,7 +16,8 @@ use std::{future::Future, path::Path, pin::Pin};
 
 use anyhow::Result;
 use icebow_proto::{
-    GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail, PullFile, PullSummary, ReviewVerdict,
+    ForgeKind, ForgeRemote, GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail, PullFile,
+    PullSummary, ReviewVerdict,
 };
 
 pub(crate) use self::{auth::ForgeConnections, github::GitHubProvider, registry::ForgeRegistry};
@@ -29,18 +31,67 @@ pub(crate) type ForgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>
 /// Invocation context for forge operations that may run from an arbitrary working directory.
 ///
 /// `folder` may be a local git checkout OR `icebow_home` / an unrelated directory (for example,
-/// PR Watch and `pull_link_meta` querying by explicit `repo`). When `repo` is empty, providers
-/// derive the repository slug from `folder`'s git remote.
+/// PR Watch and `pull_link_meta` querying by explicit `repo`). What `host` or `repo` leaves empty,
+/// providers take from `folder`'s git remote.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ForgeCtx<'a> {
     pub folder: &'a Path,
     pub repo: &'a str,
+    pub host: &'a str,
 }
 
 impl<'a> ForgeCtx<'a> {
+    #[cfg(test)]
     pub(crate) fn new(folder: &'a Path, repo: &'a str) -> Self {
-        Self { folder, repo }
+        Self { folder, repo, host: "" }
     }
+
+    /// Asks for the repository at `remote`, run in `folder` whatever that has checked out.
+    pub(crate) fn at(folder: &'a Path, remote: &'a ForgeRemote) -> Self {
+        let host = if remote.kind.is_github() { "github.com" } else { remote.host.as_str() };
+        Self { folder, repo: &remote.repo, host }
+    }
+
+    /// The repository meant, with `detected` the one `folder` is a checkout of and `kind_at` the kind
+    /// of forge at a host, if it is the provider's.
+    fn target(
+        self,
+        detected: Option<ForgeRemote>,
+        kind_at: impl FnOnce(&str) -> Option<ForgeKind>,
+    ) -> Option<ForgeRemote> {
+        let repo = self.repo.trim();
+        if !self.host.is_empty() && !repo.is_empty() {
+            let kind = kind_at(self.host)?;
+            return Some(ForgeRemote { kind, host: self.host.to_owned(), repo: repo.to_owned() });
+        }
+        let mut remote = detected.filter(|found| self.host.is_empty() || found.host == self.host)?;
+        if !repo.is_empty() {
+            repo.clone_into(&mut remote.repo);
+        }
+        Some(remote)
+    }
+}
+
+/// A pull or merge request, and where it was said to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PullRef {
+    pub remote: ForgeRemote,
+    pub number: u64,
+    pub url: String,
+}
+
+impl PullRef {
+    pub(crate) fn same_as(&self, other: &PullRef) -> bool {
+        self.number == other.number && same_remote(&self.remote, &other.remote)
+    }
+}
+
+/// Whether both name one repository. A repository with no name yet is any one on the same forge, and
+/// GitHub, which is only ever github.com, may leave its host out.
+pub(crate) fn same_remote(a: &ForgeRemote, b: &ForgeRemote) -> bool {
+    a.kind == b.kind
+        && (a.kind.is_github() || a.host.is_empty() || b.host.is_empty() || a.host.eq_ignore_ascii_case(&b.host))
+        && (a.repo.is_empty() || b.repo.is_empty() || a.repo.eq_ignore_ascii_case(&b.repo))
 }
 
 /// Code-hosting provider interface consumed by Icebow's browse UI, PR Watch, Landings, and tidy loop.
@@ -50,7 +101,6 @@ pub(crate) trait ForgeProvider: Send + Sync {
     fn parse_repo_slug(&self, url: &str) -> Option<String>;
     fn repo_slug(&self, folder: &Path) -> Option<String>;
     fn parse_item_url(&self, url: &str) -> Option<(String, GitHubKind, u64)>;
-    fn extract_pull_urls(&self, text: &str) -> Vec<(String, u64)>;
 
     // --- Quota & branch / landing queries ---
     fn check_quota<'a>(&'a self, home: &'a Path, folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>>;
@@ -71,7 +121,8 @@ pub(crate) trait ForgeProvider: Send + Sync {
         state: &'a str,
         query: &'a str,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>>;
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>>;
+    fn pull<'a>(&'a self, folder: &'a Path, number: u64)
+    -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>>;
     fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>>;
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>>;
     fn pull_files<'a>(
@@ -146,10 +197,6 @@ mod tests {
         assert_eq!(
             forge.parse_item_url("https://github.com/ada/icebow/pull/42"),
             Some(("ada/icebow".to_owned(), GitHubKind::PullRequest, 42))
-        );
-        assert_eq!(
-            forge.extract_pull_urls("Opened https://github.com/ada/icebow/pull/7."),
-            vec![("ada/icebow".to_owned(), 7)]
         );
     }
 }

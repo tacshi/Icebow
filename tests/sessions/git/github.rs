@@ -184,7 +184,7 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
     assert!(watched, "the host never watched #12");
 
     // Even with auto_wake disabled, conflicts wake the agent directly without showing an offer card.
-    app.wait_for_within("text:/PR #12 now has merge conflicts with main/", Duration::from_secs(20))?;
+    app.wait_for_within("text:/PR #12 has merge conflicts with main/", Duration::from_secs(20))?;
     assert_eq!(app.screen().count("text:/^Resolve conflicts$/")?, 0, "no conflict question card should appear");
     let _ = std::fs::remove_file(&conflicting);
     Ok(())

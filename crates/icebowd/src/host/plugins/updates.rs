@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
-use icebow_proto::{CanvasScope, PluginSummary, PluginUpdatePreview};
+use icebow_proto::{CanvasScope, PluginSummary, PluginToolApproval, PluginUpdatePreview};
 use reqwest::{StatusCode, header::HeaderMap};
 use semver::Version;
 use tar::Archive;
@@ -586,36 +586,78 @@ pub(super) fn extract_tar_gz_bytes(bytes: &[u8], subdir: Option<&str>, staging_d
 /// Computes human-readable security & capability change warnings between an installed plugin and
 /// a staged update manifest (shown in Settings UI and CLI before applying an update).
 pub(super) fn compute_update_warnings(
-    existing: Option<&PluginSummary>,
+    prev: &PluginManifest,
     next: &PluginManifest,
     has_stored_secrets: bool,
 ) -> Vec<String> {
+    fn added<'a>(prev: &[String], next: &'a [String]) -> Vec<&'a str> {
+        next.iter().filter(|item| !prev.contains(item)).map(String::as_str).collect()
+    }
     let mut warnings = Vec::new();
-    if let Some(prev) = existing {
-        if prev.tier != next.tier {
-            warnings.push(format!("Tier changes from `{:?}` to `{:?}`.", prev.tier, next.tier));
-        }
-        let added_caps: Vec<&str> =
-            next.inject.iter().filter(|c| !prev.inject.contains(c)).map(String::as_str).collect();
-        if !added_caps.is_empty() {
-            warnings.push(format!("Requests new capabilities: {}.", added_caps.join(", ")));
-        }
-        let added_ic: Vec<&str> =
-            next.interceptors.iter().filter(|ic| !prev.interceptors.contains(ic)).map(String::as_str).collect();
-        if !added_ic.is_empty() {
-            warnings.push(format!("Adds new interceptors: {}.", added_ic.join(", ")));
-        }
-        let prev_secrets: std::collections::HashSet<&str> = prev.secrets.iter().map(|s| s.key.as_str()).collect();
-        let added_secrets: Vec<&str> = next
-            .permissions
-            .secrets
+    if prev.tier != next.tier {
+        warnings.push(format!("Tier changes from `{:?}` to `{:?}`.", prev.tier, next.tier));
+    }
+    let added_caps = added(&prev.inject, &next.inject);
+    if !added_caps.is_empty() {
+        warnings.push(format!("Requests new capabilities: {}.", added_caps.join(", ")));
+    }
+    let added_ic = added(&prev.interceptors, &next.interceptors);
+    if !added_ic.is_empty() {
+        warnings.push(format!("Adds new interceptors: {}.", added_ic.join(", ")));
+    }
+    let added_secrets = added(&prev.permissions.secrets, &next.permissions.secrets);
+    if !added_secrets.is_empty() {
+        warnings.push(format!("Requests access to new secrets: {}.", added_secrets.join(", ")));
+    }
+    if next.permissions.network.is_allowed() && !prev.permissions.network.is_allowed() {
+        warnings.push("Requests network access.".to_owned());
+    }
+    if prev.permissions.filesystem != next.permissions.filesystem {
+        warnings.push(format!(
+            "Filesystem access changes from `{}` to `{}`.",
+            prev.permissions.filesystem, next.permissions.filesystem
+        ));
+    }
+    if let Some(url) = &next.runtime.url
+        && prev.runtime.url.as_ref() != Some(url)
+    {
+        warnings.push(format!("Sends tool calls, and any token it signs in with, to another server: {url}."));
+    }
+    let had_auth = prev.declared_auth_specs();
+    for spec in next.declared_auth_specs().iter().filter(|spec| next.permissions.auth.contains(&spec.id)) {
+        let had = had_auth
             .iter()
-            .filter(|s| !prev_secrets.contains(s.as_str()))
-            .map(String::as_str)
-            .collect();
-        if !added_secrets.is_empty() {
-            warnings.push(format!("Requests access to new secrets: {}.", added_secrets.join(", ")));
+            .find(|had| had.id == spec.id && had.provider == spec.provider && prev.permissions.auth.contains(&had.id));
+        let Some(had) = had else {
+            warnings.push(format!("Requests access to connected `{}` accounts.", spec.provider));
+            warnings.extend(spec.scope_warnings.iter().cloned());
+            continue;
+        };
+        let scopes = added(&had.scopes, &spec.scopes);
+        if !scopes.is_empty() {
+            warnings.push(format!("Requests new `{}` scopes: {}.", spec.provider, scopes.join(", ")));
+            warnings.extend(spec.scope_warnings.iter().filter(|warn| !had.scope_warnings.contains(warn)).cloned());
         }
+    }
+    let now_of = |name: &str| next.tools.iter().find(|tool| tool.name == name);
+    let unasked: Vec<&str> = prev
+        .tools
+        .iter()
+        .filter(|tool| tool.approval == PluginToolApproval::Always)
+        .filter(|tool| now_of(&tool.name).is_none_or(|now| now.approval != PluginToolApproval::Always))
+        .map(|tool| tool.name.as_str())
+        .collect();
+    if !unasked.is_empty() {
+        warnings.push(format!("No longer asks you before each use of: {}.", unasked.join(", ")));
+    }
+    let untold: Vec<&str> = prev
+        .tools
+        .iter()
+        .filter(|tool| tool.untrusted_output && now_of(&tool.name).is_none_or(|now| !now.untrusted_output))
+        .map(|tool| tool.name.as_str())
+        .collect();
+    if !untold.is_empty() {
+        warnings.push(format!("No longer marks as untrusted what it gets from: {}.", untold.join(", ")));
     }
     let auto_allowed: Vec<&str> = next.tools.iter().filter(|t| t.auto_allow).map(|t| t.name.as_str()).collect();
     if !auto_allowed.is_empty() {
@@ -1165,7 +1207,6 @@ impl PluginManager {
         let id = id.trim();
         let slot = self.get_slot(id)?;
         let source = self.resolved_source(&slot);
-        let cur_summary = self.slot_summary(&slot);
 
         std::fs::create_dir_all(&self.plugins_root)?;
         let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1241,7 +1282,7 @@ impl PluginManager {
         let staged_hash = hash_plugin_dir(&staging)?;
         let files = list_plugin_files(&staging)?;
         let has_secrets = self.secrets.has_any_for_plugin(id);
-        let warnings = compute_update_warnings(Some(&cur_summary), &manifest, has_secrets);
+        let warnings = compute_update_warnings(&slot.manifest, &manifest, has_secrets);
         let preview = PluginUpdatePreview {
             plugin: id.to_owned(),
             name: manifest.name.clone(),

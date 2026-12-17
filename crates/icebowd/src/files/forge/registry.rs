@@ -13,8 +13,8 @@ use icebow_proto::{
 };
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, auth::ForgeConnections, bitbucket::BitbucketProvider,
-    forgejo::ForgejoProvider, gitlab::GitLabProvider,
+    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, PullRef, auth::ForgeConnections,
+    bitbucket::BitbucketProvider, common::urls_in, forgejo::ForgejoProvider, gitlab::GitLabProvider,
 };
 use crate::files::{
     self, BranchPr, PrLinkMeta,
@@ -22,7 +22,6 @@ use crate::files::{
 };
 
 pub(crate) struct ForgeRegistry {
-    connections: Arc<ForgeConnections>,
     github: GitHubProvider,
     gitlab: GitLabProvider,
     forgejo: ForgejoProvider,
@@ -33,12 +32,14 @@ impl ForgeRegistry {
     pub(crate) fn new(connections: Arc<ForgeConnections>) -> Arc<Self> {
         let gitlab = GitLabProvider::new(connections.clone());
         let forgejo = ForgejoProvider::new(connections.clone());
-        let bitbucket = BitbucketProvider::new(connections.clone());
-        Arc::new(Self { connections, github: GitHubProvider, gitlab, forgejo, bitbucket })
+        let bitbucket = BitbucketProvider::new(connections);
+        Arc::new(Self { github: GitHubProvider, gitlab, forgejo, bitbucket })
     }
 
-    pub(crate) fn connections(&self) -> &Arc<ForgeConnections> {
-        &self.connections
+    /// The forges as `home` has them set up.
+    #[cfg(test)]
+    pub(crate) fn open(home: &Path) -> Arc<Self> {
+        Self::new(ForgeConnections::open(home).unwrap())
     }
 
     /// Detects the [`ForgeRemote`] of `folder`'s `origin` remote across all supported forges.
@@ -93,24 +94,30 @@ impl ForgeRegistry {
         }
     }
 
-    fn provider_for_ctx(&self, ctx: ForgeCtx<'_>) -> &dyn ForgeProvider {
-        if self.gitlab.detect_remote(ctx.folder).is_some() {
-            return &self.gitlab;
+    /// The provider of the forge at `ctx.host`, or of `ctx.folder`'s when none is named; none for a
+    /// host no forge is known at, which must not be mistaken for GitHub.
+    fn provider_for_ctx(&self, ctx: ForgeCtx<'_>) -> Option<&dyn ForgeProvider> {
+        Some(match ctx.host {
+            "" => self.provider_for_folder(ctx.folder),
+            "github.com" => &self.github,
+            host if self.gitlab.is_gitlab_host(host) => &self.gitlab,
+            host if self.forgejo.kind_for_host(host).is_some() => &self.forgejo,
+            host if self.bitbucket.is_bitbucket_host(host) => &self.bitbucket,
+            _ => return None,
+        })
+    }
+
+    /// The pull and merge requests whose URLs are in `text`, each once.
+    pub(crate) fn pulls_in(&self, text: &str) -> Vec<PullRef> {
+        let mut found: Vec<PullRef> = Vec::new();
+        for url in urls_in(text) {
+            let Some((remote, GitHubKind::PullRequest, number)) = self.parse_item_url_remote(url) else { continue };
+            let pull = PullRef { remote, number, url: url.to_owned() };
+            if !found.iter().any(|known| known.same_as(&pull)) {
+                found.push(pull);
+            }
         }
-        if self.forgejo.detect_remote(ctx.folder).is_some() {
-            return &self.forgejo;
-        }
-        if self.bitbucket.detect_remote(ctx.folder).is_some() {
-            return &self.bitbucket;
-        }
-        if self.github.repo_slug(ctx.folder).is_some() {
-            return &self.github;
-        }
-        // Nested group slugs (`org/sub/repo`) are GitLab-specific.
-        if ctx.repo.matches('/').count() >= 2 {
-            return &self.gitlab;
-        }
-        &self.github
+        found
     }
 }
 
@@ -125,22 +132,6 @@ impl ForgeProvider for ForgeRegistry {
 
     fn parse_item_url(&self, url: &str) -> Option<(String, GitHubKind, u64)> {
         self.parse_item_url_remote(url).map(|(r, kind, num)| (r.repo, kind, num))
-    }
-
-    fn extract_pull_urls(&self, text: &str) -> Vec<(String, u64)> {
-        let mut found = self.github.extract_pull_urls(text);
-        for extra in [
-            self.gitlab.extract_pull_urls(text),
-            self.forgejo.extract_pull_urls(text),
-            self.bitbucket.extract_pull_urls(text),
-        ] {
-            for (repo, num) in extra {
-                if !found.iter().any(|(r, n)| *n == num && r.eq_ignore_ascii_case(&repo)) {
-                    found.push((repo, num));
-                }
-            }
-        }
-        found
     }
 
     fn check_quota<'a>(&'a self, home: &'a Path, folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>> {
@@ -177,7 +168,11 @@ impl ForgeProvider for ForgeRegistry {
         self.provider_for_folder(folder).list_issues(folder, state, query)
     }
 
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
+    fn pull<'a>(
+        &'a self,
+        folder: &'a Path,
+        number: u64,
+    ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         self.provider_for_folder(folder).pull(folder, number)
     }
 
@@ -186,7 +181,10 @@ impl ForgeProvider for ForgeRegistry {
     }
 
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>> {
-        self.provider_for_ctx(ctx).pull_link_meta(ctx, number)
+        match self.provider_for_ctx(ctx) {
+            Some(provider) => provider.pull_link_meta(ctx, number),
+            None => Box::pin(async { None }),
+        }
     }
 
     fn pull_files<'a>(
@@ -199,7 +197,10 @@ impl ForgeProvider for ForgeRegistry {
     }
 
     fn pr_watch_snapshot<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrSnapshot>> {
-        self.provider_for_ctx(ctx).pr_watch_snapshot(ctx, number)
+        match self.provider_for_ctx(ctx) {
+            Some(provider) => provider.pr_watch_snapshot(ctx, number),
+            None => Box::pin(async { None }),
+        }
     }
 
     fn pr_head_sha<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<String>> {
@@ -306,11 +307,7 @@ mod tests {
         );
         assert_eq!(
             reg.parse_remote_url("git@gitea.acme.internal:infra/ops.git"),
-            Some(ForgeRemote {
-                kind: ForgeKind::Gitea,
-                host: "gitea.acme.internal".into(),
-                repo: "infra/ops".into(),
-            })
+            Some(ForgeRemote { kind: ForgeKind::Gitea, host: "gitea.acme.internal".into(), repo: "infra/ops".into() })
         );
         assert_eq!(
             reg.parse_remote_url("git@bitbucket.org:acme/web.git"),
@@ -327,11 +324,7 @@ mod tests {
         assert_eq!(
             reg.parse_item_url_remote("https://gitea.acme.internal/infra/ops/issues/5"),
             Some((
-                ForgeRemote {
-                    kind: ForgeKind::Gitea,
-                    host: "gitea.acme.internal".into(),
-                    repo: "infra/ops".into(),
-                },
+                ForgeRemote { kind: ForgeKind::Gitea, host: "gitea.acme.internal".into(), repo: "infra/ops".into() },
                 GitHubKind::Issue,
                 5,
             ))
@@ -344,20 +337,22 @@ mod tests {
                 19,
             ))
         );
+        let pulls = reg.pulls_in(
+            "See **https://github.com/ada/icebow/pull/4**, [#4](https://github.com/ADA/icebow/pull/4), \
+             https://git.acme.internal/eng/platform/api/-/merge_requests/9, \
+             https://codeberg.org/ada/icebow/pulls/4, \
+             https://gitea.acme.internal/infra/ops/pulls/3, https://unknown.example/a/b/pulls/3, \
+             https://github.com/ada/icebow/issues/5 and https://bitbucket.org/acme/web/pull-requests/19.",
+        );
+        let told: Vec<_> = pulls.iter().map(|p| (p.remote.host.as_str(), p.remote.repo.as_str(), p.number)).collect();
         assert_eq!(
-            reg.extract_pull_urls(
-                "See https://github.com/ada/icebow/pull/4, \
-                 https://git.acme.internal/eng/platform/api/-/merge_requests/9, \
-                 https://codeberg.org/ada/icebow/pulls/12, \
-                 https://gitea.acme.internal/infra/ops/pulls/3, and \
-                 https://bitbucket.org/acme/web/pull-requests/19"
-            ),
+            told,
             vec![
-                ("ada/icebow".into(), 4),
-                ("eng/platform/api".into(), 9),
-                ("ada/icebow".into(), 12),
-                ("infra/ops".into(), 3),
-                ("acme/web".into(), 19),
+                ("github.com", "ada/icebow", 4),
+                ("git.acme.internal", "eng/platform/api", 9),
+                ("codeberg.org", "ada/icebow", 4),
+                ("gitea.acme.internal", "infra/ops", 3),
+                ("bitbucket.org", "acme/web", 19),
             ]
         );
 

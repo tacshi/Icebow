@@ -1,3 +1,6 @@
+mod remote_nav;
+mod shortcuts;
+
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentOffer, AgentSource, EmbeddedTailscaleState, EmbeddedTailscaleStatus, HostSettings,
     Permissions, ProxyMode, ProxySettings, RexHostState, RexHostStatus, TailscalePeer, TailscaleStatus,

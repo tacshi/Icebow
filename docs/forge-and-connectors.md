@@ -75,7 +75,7 @@ UI helpers on `ForgeKind`:
 - `pr_term()` → `"MR"` for `GitLab`, `"PR"` otherwise.
 - `display_name()` → `"GitHub"`, `"GitLab"`, `"Bitbucket"`, `"Gitea"`, `"Codeberg"`.
 
-### 2.2 `ForgeProvider` Trait (`crates/icebowd/src/forge/mod.rs`)
+### 2.2 `ForgeProvider` Trait (`crates/icebowd/src/files/forge/mod.rs`)
 
 Icebow does not depend on `async-trait`; `ForgeProvider` uses `ForgeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>` so `Arc<dyn ForgeProvider>` stays object-safe with zero new dependencies.
 
@@ -103,7 +103,6 @@ pub(crate) trait ForgeProvider: Send + Sync {
     fn parse_repo_slug(&self, url: &str) -> Option<String>;
     fn repo_slug(&self, folder: &Path) -> Option<String>;
     fn parse_item_url(&self, url: &str) -> Option<(String, GitHubKind, u64)>;
-    fn extract_pull_urls(&self, text: &str) -> Vec<(String, u64)>;
 
     // --- Quota & branch / landing queries ---
     fn check_quota<'a>(&'a self, home: &'a Path, folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>>;
@@ -202,7 +201,7 @@ Two distinct threat boundaries must both be respected:
      - If a plugin receives an OAuth token directly (`auth.get_token`), the install & OAuth consent UI **must truthfully state the scope's full capability** (e.g., *"Can create drafts and send email as you"*).
      - When strict send-gating is required against untrusted third-party plugins, restrict the plugin to read-only scopes (`gmail.readonly`) or execute the approved outbound action inside the host rather than handing a send-capable token to the subprocess.
 
-### 3.3 Host Connections Vault & OAuth (`crates/icebowd/src/host/connections/`)
+### 3.3 Host Connections Vault & OAuth (`crates/icebowd/src/host/plugins/connections.rs`)
 
 Connections are owned by the **host** (`google:work@acme.com`, `gitlab:git.acme.io`), not siloed per plugin ID, so one Google account serves Gmail + Calendar + Drive and self-hosted forges share the same `Settings → Connections` Keychain UI.
 

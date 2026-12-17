@@ -19,7 +19,10 @@ use serde_json::{Value, json};
 use super::{
     ForgeCtx, ForgeFuture, ForgeProvider,
     auth::ForgeConnections,
-    gitlab::{encode_path_segment, parse_iso_ms, parse_iso_ms_opt, split_git_remote},
+    common::{
+        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, merged_branch, parse_iso_ms, split_git_remote,
+        split_unified_diff,
+    },
 };
 use crate::{
     files::{
@@ -78,10 +81,8 @@ impl ForgejoProvider {
 
     /// Parses a Codeberg/Gitea PR (`/pulls/<n>`) or issue (`/issues/<n>`) URL.
     pub(crate) fn parse_item_url_remote(&self, url: &str) -> Option<(ForgeRemote, GitHubKind, u64)> {
-        let trimmed = url.trim().trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.' | ';' | ':')
-        });
-        let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))?;
+        let url = url.trim();
+        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
         let rest = rest.split(['?', '#']).next()?;
         let (host_raw, path) = rest.split_once('/')?;
         let host = host_raw.to_ascii_lowercase();
@@ -102,22 +103,12 @@ impl ForgejoProvider {
         Some((ForgeRemote { kind, host, repo: format!("{}/{}", segs[0], segs[1]) }, item_kind, number))
     }
 
-    fn resolve_target(&self, folder: &Path, explicit_repo: &str) -> Result<ForgeRemote> {
-        if let Some(detected) = self.detect_remote(folder) {
-            if explicit_repo.trim().is_empty() {
-                return Ok(detected);
-            }
-            return Ok(ForgeRemote {
-                kind: detected.kind,
-                host: detected.host,
-                repo: explicit_repo.trim().to_owned(),
-            });
-        }
-        let repo = explicit_repo.trim();
-        if repo.is_empty() {
-            bail!("This repository does not have a Codeberg or Gitea origin remote.");
-        }
-        Ok(ForgeRemote { kind: ForgeKind::Codeberg, host: "codeberg.org".to_owned(), repo: repo.to_owned() })
+    fn remote_of(&self, folder: &Path) -> Result<ForgeRemote> {
+        self.detect_remote(folder).context("This repository does not have a Codeberg or Gitea origin remote.")
+    }
+
+    fn target(&self, ctx: ForgeCtx<'_>) -> Option<ForgeRemote> {
+        ctx.target(self.detect_remote(ctx.folder), |host| self.kind_for_host(host))
     }
 
     fn api_base(&self, kind: ForgeKind, host: &str) -> String {
@@ -137,22 +128,13 @@ impl ForgejoProvider {
     }
 
     fn require_token(&self, remote: &ForgeRemote) -> Result<String> {
-        self.connections
-            .token_for(remote.kind, &remote.host)
-            .or_else(|| {
-                if remote.kind == ForgeKind::Codeberg {
-                    self.connections.token_for(ForgeKind::Gitea, &remote.host)
-                } else {
-                    None
-                }
-            })
-            .with_context(|| {
-                format!(
-                    "{} token is not configured for {}. Add a Personal Access Token in Settings \u{2192} Connections.",
-                    remote.kind.display_name(),
-                    remote.host
-                )
-            })
+        self.connections.token_for(remote.kind, &remote.host).with_context(|| {
+            format!(
+                "{} token is not configured for {}. Add a Personal Access Token in Settings \u{2192} Connections.",
+                remote.kind.display_name(),
+                remote.host
+            )
+        })
     }
 
     async fn api_json(
@@ -163,32 +145,54 @@ impl ForgejoProvider {
         body: Option<Value>,
         timeout: Duration,
     ) -> Result<Value> {
+        let text = self.api_text(remote, method, path_and_query, body, timeout).await?;
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_str(&text).with_context(|| format!("{} returned unexpected JSON.", remote.kind.display_name()))
+    }
+
+    async fn api_text(
+        &self,
+        remote: &ForgeRemote,
+        method: reqwest::Method,
+        path_and_query: &str,
+        body: Option<Value>,
+        timeout: Duration,
+    ) -> Result<String> {
         let token = self.require_token(remote)?;
         let url = format!("{}{path_and_query}", self.api_base(remote.kind, &remote.host));
         let client = http::client(timeout)?;
-        let mut req = client
-            .request(method, &url)
-            .header("Authorization", format!("token {token}"))
-            .header("Accept", "application/json");
+        let mut req = client.request(method, &url).header("Authorization", format!("token {token}"));
         if let Some(payload) = body {
             req = req.json(&payload);
         }
-        let resp = req
-            .send()
-            .await
-            .with_context(|| format!("Could not reach {} ({}).", remote.kind.display_name(), remote.host))?;
+        let unreached = || format!("Could not reach {} ({}).", remote.kind.display_name(), remote.host);
+        let resp = req.send().await.with_context(unreached)?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = resp.text().await.with_context(unreached)?;
         if !status.is_success() {
             let msg = extract_gitea_error(&text)
                 .unwrap_or_else(|| format!("{} HTTP {}", remote.kind.display_name(), status.as_u16()));
             bail!("{msg}");
         }
-        if text.trim().is_empty() {
-            return Ok(Value::Null);
+        Ok(text)
+    }
+
+    /// Every item of a paginated list.
+    async fn all_pages(&self, remote: &ForgeRemote, path: &str) -> Result<Vec<Value>> {
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let path = format!("{path}?limit=50&page={page}");
+            let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
+            all.extend_from_slice(items);
+            // A server may give fewer a page than asked for, though hardly fewer than its default.
+            if items.len() < 30 {
+                break;
+            }
         }
-        serde_json::from_str(&text)
-            .with_context(|| format!("{} returned unexpected JSON.", remote.kind.display_name()))
+        Ok(all)
     }
 
     async fn fetch_pr_raw(&self, remote: &ForgeRemote, number: u64) -> Result<Value> {
@@ -197,54 +201,37 @@ impl ForgejoProvider {
             .await
     }
 
-    async fn fetch_commit_checks(&self, remote: &ForgeRemote, sha: &str) -> Vec<CheckItem> {
+    async fn fetch_commit_checks(&self, remote: &ForgeRemote, sha: &str) -> Result<Vec<CheckItem>> {
         if sha.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let Ok((owner, name)) = split_owner_repo(&remote.repo) else { return Vec::new() };
-        let Ok(v) = self
-            .api_json(
-                remote,
-                reqwest::Method::GET,
-                &format!("/repos/{owner}/{name}/commits/{sha}/status"),
-                None,
-                API_TIMEOUT,
-            )
-            .await
-        else {
-            return Vec::new();
-        };
-        parse_commit_statuses(&v)
+        let (owner, name) = split_owner_repo(&remote.repo)?;
+        let path = format!("/repos/{owner}/{name}/commits/{sha}/status?limit=50");
+        let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+        Ok(parse_commit_statuses(&told))
     }
 
-    async fn fetch_reviews(&self, remote: &ForgeRemote, number: u64) -> Vec<Value> {
-        let Ok((owner, name)) = split_owner_repo(&remote.repo) else { return Vec::new() };
-        self.api_json(
-            remote,
-            reqwest::Method::GET,
-            &format!("/repos/{owner}/{name}/pulls/{number}/reviews"),
-            None,
-            API_TIMEOUT,
-        )
-        .await
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
+    /// The reviews of a pull request, and what each says about a line of it, which Gitea keeps apart.
+    async fn fetch_reviews(&self, remote: &ForgeRemote, number: u64) -> Result<(Vec<Value>, Vec<Value>)> {
+        let (owner, name) = split_owner_repo(&remote.repo)?;
+        let path = format!("/repos/{owner}/{name}/pulls/{number}/reviews");
+        let reviews = self.all_pages(remote, &path).await?;
+        let mut inline = Vec::new();
+        for review in reviews.iter().filter(|r| r["comments_count"].as_u64().unwrap_or(0) > 0) {
+            let Some(id) = review["id"].as_u64() else { continue };
+            let told = self
+                .api_json(remote, reqwest::Method::GET, &format!("{path}/{id}/comments"), None, API_TIMEOUT)
+                .await?;
+            inline.extend(told.as_array().cloned().unwrap_or_default());
+        }
+        Ok((reviews, inline))
     }
 
-    async fn fetch_comments(&self, remote: &ForgeRemote, number: u64) -> Vec<Value> {
-        let Ok((owner, name)) = split_owner_repo(&remote.repo) else { return Vec::new() };
-        self.api_json(
-            remote,
-            reqwest::Method::GET,
-            &format!("/repos/{owner}/{name}/issues/{number}/comments"),
-            None,
-            API_TIMEOUT,
-        )
-        .await
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
+    async fn fetch_comments(&self, remote: &ForgeRemote, number: u64) -> Result<Vec<Value>> {
+        let (owner, name) = split_owner_repo(&remote.repo)?;
+        let path = format!("/repos/{owner}/{name}/issues/{number}/comments");
+        let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+        Ok(told.as_array().cloned().unwrap_or_default())
     }
 
     async fn fetch_viewer_login(&self, remote: &ForgeRemote) -> String {
@@ -255,18 +242,21 @@ impl ForgejoProvider {
             .unwrap_or_default()
     }
 
-    async fn branch_status(&self, remote: &ForgeRemote, branch: &str) -> Result<Option<bool>> {
+    async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
         let token = self.require_token(remote)?;
         let (owner, name) = split_owner_repo(&remote.repo)?;
         let b = encode_path_segment(branch);
         let url = format!("{}/repos/{owner}/{name}/branches/{b}", self.api_base(remote.kind, &remote.host));
-        let client = http::client(API_TIMEOUT)?;
-        let resp = client.get(&url).header("Authorization", format!("token {token}")).send().await?;
-        if resp.status() == StatusCode::NOT_FOUND || !resp.status().is_success() {
-            return Ok(None);
+        let req = http::client(API_TIMEOUT)?.get(&url).header("Authorization", format!("token {token}"));
+        let resp = req.send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(BranchTip::Gone);
         }
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        Ok(Some(body["protected"].as_bool().unwrap_or(false)))
+        let body: Value = resp.error_for_status()?.json().await?;
+        Ok(BranchTip::At {
+            sha: body["commit"]["id"].as_str().unwrap_or_default().to_owned(),
+            protected: body["protected"].as_bool().unwrap_or(true),
+        })
     }
 
     async fn author_trust(
@@ -315,15 +305,9 @@ impl ForgejoProvider {
         }
         let head = pr["head"]["sha"].as_str().unwrap_or_default().to_owned();
         let fork = pr_is_fork(pr);
-        let (there, deletable_there) = if fork {
-            (false, None)
-        } else {
-            match self.branch_status(remote, &name).await.ok().flatten() {
-                Some(protected) => (true, (!protected).then(|| name.clone())),
-                None => (false, None),
-            }
-        };
-        Some(MergedBranch { name, head, fork, there, deletable_there })
+        let tip =
+            if fork { BranchTip::Gone } else { self.branch_tip(remote, &name).await.unwrap_or(BranchTip::Unknown) };
+        Some(merged_branch(name, head, fork, tip))
     }
 }
 
@@ -338,18 +322,6 @@ impl ForgeProvider for ForgejoProvider {
 
     fn parse_item_url(&self, url: &str) -> Option<(String, GitHubKind, u64)> {
         self.parse_item_url_remote(url).map(|(r, kind, num)| (r.repo, kind, num))
-    }
-
-    fn extract_pull_urls(&self, text: &str) -> Vec<(String, u64)> {
-        let mut found: Vec<(String, u64)> = Vec::new();
-        for token in text.split_whitespace() {
-            if let Some((remote, GitHubKind::PullRequest, num)) = self.parse_item_url_remote(token)
-                && !found.iter().any(|(r, n)| *n == num && r.eq_ignore_ascii_case(&remote.repo))
-            {
-                found.push((remote.repo, num));
-            }
-        }
-        found
     }
 
     fn check_quota<'a>(&'a self, _home: &'a Path, _folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>> {
@@ -391,10 +363,9 @@ impl ForgeProvider for ForgejoProvider {
             else {
                 return false;
             };
-            let Some(pr) = list
-                .as_array()
-                .and_then(|arr| arr.iter().find(|p| p["head"]["ref"].as_str() == Some(branch) && p["merged"].as_bool().unwrap_or(false)))
-            else {
+            let Some(pr) = list.as_array().and_then(|arr| {
+                arr.iter().find(|p| p["head"]["ref"].as_str() == Some(branch) && p["merged"].as_bool().unwrap_or(false))
+            }) else {
                 return false;
             };
             let Some(merged) = self.merged_branch_from_pr(&remote, pr).await else { return false };
@@ -437,7 +408,7 @@ impl ForgeProvider for ForgejoProvider {
         query: &'a str,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let gitea_state = match state {
                 "all" => "all",
@@ -479,7 +450,7 @@ impl ForgeProvider for ForgejoProvider {
         query: &'a str,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let gitea_state = match state {
                 "all" => "all",
@@ -499,44 +470,50 @@ impl ForgeProvider for ForgejoProvider {
         })
     }
 
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
+    fn pull<'a>(
+        &'a self,
+        folder: &'a Path,
+        number: u64,
+    ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
-            let mut summary = parse_pull_summary(&pr, &remote).context("Forgejo/Gitea returned an invalid pull request.")?;
+            let mut summary =
+                parse_pull_summary(&pr, &remote).context("Forgejo/Gitea returned an invalid pull request.")?;
             let (checks, reviews, raw_comments, merged) = tokio::join!(
                 self.fetch_commit_checks(&remote, &summary.head_sha),
                 self.fetch_reviews(&remote, number),
                 self.fetch_comments(&remote, number),
                 self.merged_branch_from_pr(&remote, &pr),
             );
+            let (checks, raw_comments) = (checks.unwrap_or_default(), raw_comments.unwrap_or_default());
+            let (reviews, inline) = reviews.unwrap_or_default();
             summary.review_decision = parse_review_decision(&reviews);
             if !checks.is_empty() {
                 summary.checks = rollup_checks(&checks);
             }
             let comments: Vec<GitHubComment> = raw_comments.iter().filter_map(parse_comment).collect();
-            let threads: Vec<ReviewThread> = reviews
-                .iter()
-                .filter_map(|r| {
-                    let body = r["body"].as_str().unwrap_or_default().trim();
-                    if body.is_empty() {
-                        return None;
-                    }
-                    let id = r["id"].as_u64().map(|n| format!("rev-{n}"))?;
-                    let author = r["user"]["login"].as_str().unwrap_or_default().to_owned();
-                    let updated_ms = parse_iso_ms(r["submitted_at"].as_str());
-                    Some(ReviewThread {
-                        id: id.clone(),
-                        path: String::new(),
-                        line: None,
-                        author: author.clone(),
-                        body: body.to_owned(),
-                        resolved: r["dismissed"].as_bool().unwrap_or(false),
-                        updated_ms,
-                        comments: vec![GitHubComment { id, author, body: body.to_owned(), updated_ms }],
-                    })
+            let mut threads = inline_threads(&inline);
+            let said = reviews.iter().filter_map(|r| {
+                let body = r["body"].as_str().unwrap_or_default().trim();
+                if body.is_empty() {
+                    return None;
+                }
+                let id = r["id"].as_u64().map(|n| format!("rev-{n}"))?;
+                let author = r["user"]["login"].as_str().unwrap_or_default().to_owned();
+                let updated_ms = parse_iso_ms(r["submitted_at"].as_str());
+                Some(ReviewThread {
+                    id: id.clone(),
+                    path: String::new(),
+                    line: None,
+                    author: author.clone(),
+                    body: body.to_owned(),
+                    resolved: r["dismissed"].as_bool().unwrap_or(false),
+                    updated_ms,
+                    comments: vec![GitHubComment { id, author, body: body.to_owned(), updated_ms }],
                 })
-                .collect();
+            });
+            threads.extend(said);
             summary.comment_count = comments.len() as u32 + threads.iter().filter(|t| !t.resolved).count() as u32;
             let detail = PullDetail {
                 summary,
@@ -557,13 +534,19 @@ impl ForgeProvider for ForgejoProvider {
 
     fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let issue = self
-                .api_json(&remote, reqwest::Method::GET, &format!("/repos/{owner}/{name}/issues/{number}"), None, API_TIMEOUT)
+                .api_json(
+                    &remote,
+                    reqwest::Method::GET,
+                    &format!("/repos/{owner}/{name}/issues/{number}"),
+                    None,
+                    API_TIMEOUT,
+                )
                 .await?;
             let summary = parse_issue_summary(&issue, &remote).context("Forgejo/Gitea returned an invalid issue.")?;
-            let raw_comments = self.fetch_comments(&remote, number).await;
+            let raw_comments = self.fetch_comments(&remote, number).await.unwrap_or_default();
             let comments = raw_comments.iter().filter_map(parse_comment).collect();
             Ok(IssueDetail { summary, body: issue["body"].as_str().unwrap_or_default().to_owned(), comments })
         })
@@ -571,7 +554,7 @@ impl ForgeProvider for ForgejoProvider {
 
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>> {
         Box::pin(async move {
-            let remote = self.resolve_target(ctx.folder, ctx.repo).ok()?;
+            let remote = self.target(ctx)?;
             let pr = self.fetch_pr_raw(&remote, number).await.ok()?;
             let viewer = self.fetch_viewer_login(&remote).await;
             let author = pr["user"]["login"].as_str().unwrap_or_default();
@@ -585,7 +568,7 @@ impl ForgeProvider for ForgejoProvider {
                 head_sha: pr["head"]["sha"].as_str().unwrap_or_default().to_owned(),
                 head_ref: pr["head"]["ref"].as_str().unwrap_or_default().to_owned(),
                 draft: pr_is_draft(&pr),
-                created_ms: pr["created_at"].as_str().and_then(parse_iso_ms_opt),
+                created_ms: pr["created_at"].as_str().and_then(crate::time::parse_rfc3339_ms),
                 authored_by_viewer,
             })
         })
@@ -598,46 +581,23 @@ impl ForgeProvider for ForgejoProvider {
         expected_head: &'a str,
     ) -> ForgeFuture<'a, Result<(String, Vec<PullFile>)>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let live = pr["head"]["sha"].as_str().unwrap_or_default().to_owned();
-            if !expected_head.is_empty() && !live.is_empty() && live != expected_head {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("PR #{number} moved to {short}. Refresh to inspect the latest diff.");
+            if !expected_head.is_empty() {
+                ensure_head(&format!("PR #{number}"), &live, expected_head)?;
             }
             let (owner, name) = split_owner_repo(&remote.repo)?;
-            let list = self
-                .api_json(
-                    &remote,
-                    reqwest::Method::GET,
-                    &format!("/repos/{owner}/{name}/pulls/{number}/files"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
-            let files: Vec<PullFile> = list
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|f| {
-                            Some(PullFile {
-                                path: f["filename"].as_str()?.to_owned(),
-                                status: f["status"].as_str().unwrap_or("modified").to_owned(),
-                                additions: f["additions"].as_u64().unwrap_or(0) as u32,
-                                deletions: f["deletions"].as_u64().unwrap_or(0) as u32,
-                                patch: f["patch"].as_str().unwrap_or_default().to_owned(),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok((live, files))
+            // `/files` lists the files without their patches, so they come from the diff itself.
+            let path = format!("/repos/{owner}/{name}/pulls/{number}.diff");
+            let diff = self.api_text(&remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            Ok((live, split_unified_diff(&diff)))
         })
     }
 
     fn pr_watch_snapshot<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrSnapshot>> {
         Box::pin(async move {
-            let remote = self.resolve_target(ctx.folder, ctx.repo).ok()?;
+            let remote = self.target(ctx)?;
             let pr = self.fetch_pr_raw(&remote, number).await.ok()?;
             let head_sha = pr["head"]["sha"].as_str().unwrap_or_default().to_owned();
             let (checks, reviews, raw_comments, viewer) = tokio::join!(
@@ -646,9 +606,13 @@ impl ForgeProvider for ForgejoProvider {
                 self.fetch_comments(&remote, number),
                 self.fetch_viewer_login(&remote),
             );
+            // What could not be read is not taken for nothing: that would look like green checks, and
+            // later bring every old comment back as a new one.
+            let (checks, (reviews, inline), raw_comments) = (checks.ok()?, reviews.ok()?, raw_comments.ok()?);
             let mut trust_cache: HashMap<String, AuthorTrust> = HashMap::new();
             let mut remarks = Vec::new();
-            for comment in &raw_comments {
+            let unresolved = inline.iter().filter(|c| !c["resolver"].is_object());
+            for comment in raw_comments.iter().chain(unresolved) {
                 let Some(id) = comment["id"].as_u64().map(|n| n.to_string()) else { continue };
                 let author = comment["user"]["login"].as_str().unwrap_or_default().to_owned();
                 let trust = self.author_trust(&remote, &author, &mut trust_cache).await;
@@ -657,8 +621,8 @@ impl ForgeProvider for ForgejoProvider {
                     author,
                     trust,
                     body: comment["body"].as_str().unwrap_or_default().to_owned(),
-                    path: None,
-                    line: None,
+                    path: comment["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned),
+                    line: inline_line(comment),
                     updated_ms: parse_iso_ms(comment["updated_at"].as_str()),
                 });
             }
@@ -705,7 +669,7 @@ impl ForgeProvider for ForgejoProvider {
 
     fn pr_head_sha<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let sha = pr["head"]["sha"].as_str().unwrap_or_default().to_owned();
             if sha.is_empty() {
@@ -717,7 +681,7 @@ impl ForgeProvider for ForgejoProvider {
 
     fn merged_branch<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<Option<MergedBranch>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             Ok(self.merged_branch_from_pr(&remote, &pr).await)
         })
@@ -752,22 +716,18 @@ impl ForgeProvider for ForgejoProvider {
         method: MergeMethod,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let live = self.pr_head_sha(folder, number).await?;
-            if !expected_head_sha.is_empty() && live != expected_head_sha {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("PR #{number} moved to {short} since you viewed it. Refresh before merging.");
-            }
+            ensure_head(&format!("PR #{number}"), &live, expected_head_sha)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let do_method = match method {
                 MergeMethod::Squash => "squash",
                 MergeMethod::Merge => "merge",
                 MergeMethod::Rebase => "rebase",
             };
-            let sha_guard = if expected_head_sha.is_empty() { live.as_str() } else { expected_head_sha };
             let payload = json!({
                 "Do": do_method,
-                "head_commit_id": sha_guard,
+                "head_commit_id": live,
                 "delete_branch_after_merge": false,
             });
             self.api_json(
@@ -791,13 +751,11 @@ impl ForgeProvider for ForgejoProvider {
         expected_head_sha: Option<&'a str>,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let live = self.pr_head_sha(folder, number).await?;
-            if let Some(expected) = expected_head_sha.filter(|s| !s.is_empty())
-                && live != expected
-            {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("PR #{number} moved to {short} since you reviewed it. Refresh first.");
+            let expected = expected_head_sha.unwrap_or_default();
+            if verdict != ReviewVerdict::Comment || !expected.is_empty() {
+                ensure_head(&format!("PR #{number}"), &live, expected)?;
             }
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let event = match verdict {
@@ -828,7 +786,7 @@ impl ForgeProvider for ForgejoProvider {
             if body.trim().is_empty() {
                 bail!("Comment body cannot be empty.");
             }
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             self.api_json(
                 &remote,
@@ -844,7 +802,7 @@ impl ForgeProvider for ForgejoProvider {
 
     fn delete_ref<'a>(&'a self, folder: &'a Path, id: &'a str) -> ForgeFuture<'a, Result<()>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let branch = encode_path_segment(id);
             self.api_json(
@@ -915,6 +873,7 @@ fn parse_commit_statuses(v: &Value) -> Vec<CheckItem> {
                 "success" => ("completed", "success"),
                 "failure" | "error" => ("completed", "failure"),
                 "warning" => ("completed", "neutral"),
+                "skipped" => ("completed", "skipped"),
                 _ => ("in_progress", ""),
             };
             Some(CheckItem {
@@ -932,7 +891,8 @@ fn parse_commit_statuses(v: &Value) -> Vec<CheckItem> {
 fn parse_review_decision(reviews: &[Value]) -> ReviewDecision {
     let mut latest_by_user: HashMap<&str, &str> = HashMap::new();
     for rev in reviews {
-        if rev["dismissed"].as_bool().unwrap_or(false) {
+        // An approval is official only from someone whose approval counts for the branch.
+        if rev["dismissed"].as_bool().unwrap_or(false) || rev["official"].as_bool() == Some(false) {
             continue;
         }
         let Some(user) = rev["user"]["login"].as_str() else { continue };
@@ -948,6 +908,41 @@ fn parse_review_decision(reviews: &[Value]) -> ReviewDecision {
     } else {
         ReviewDecision::None
     }
+}
+
+/// The line of the new file an inline comment is on, or of the old one when it is on a removed line.
+fn inline_line(comment: &Value) -> Option<u32> {
+    let line = |key: &str| comment[key].as_u64().filter(|n| *n > 0);
+    line("position").or_else(|| line("original_position")).map(|n| n as u32)
+}
+
+/// Inline comments on the same line make one thread: Gitea files each reply as a review of its own.
+fn inline_threads(inline: &[Value]) -> Vec<ReviewThread> {
+    let mut threads: Vec<ReviewThread> = Vec::new();
+    for raw in inline {
+        let Some(comment) = parse_comment(raw) else { continue };
+        let (path, line) = (raw["path"].as_str().unwrap_or_default(), inline_line(raw));
+        let resolved = raw["resolver"].is_object();
+        if let Some(thread) = threads.iter_mut().find(|t| t.path == path && t.line == line) {
+            thread.author.clone_from(&comment.author);
+            thread.body.clone_from(&comment.body);
+            thread.updated_ms = comment.updated_ms;
+            thread.resolved |= resolved;
+            thread.comments.push(comment);
+            continue;
+        }
+        threads.push(ReviewThread {
+            id: comment.id.clone(),
+            path: path.to_owned(),
+            line,
+            author: comment.author.clone(),
+            body: comment.body.clone(),
+            resolved,
+            updated_ms: comment.updated_ms,
+            comments: vec![comment],
+        });
+    }
+    threads
 }
 
 fn parse_branch_pr(matched: Option<&Value>) -> BranchPr {
@@ -1170,15 +1165,31 @@ mod tests {
             ("GET".into(), "/api/v1/repos/ada/icebow/pulls/7".into(), 200, pr_json.clone()),
             (
                 "GET".into(),
-                "/api/v1/repos/ada/icebow/commits/cafe1234/status".into(),
+                "/api/v1/repos/ada/icebow/commits/cafe1234/status?limit=50".into(),
                 200,
                 json!({ "statuses": [{ "context": "woodpecker", "status": "success", "target_url": "https://ci.codeberg.org/1" }] }).to_string(),
             ),
             (
                 "GET".into(),
-                "/api/v1/repos/ada/icebow/pulls/7/reviews".into(),
+                "/api/v1/repos/ada/icebow/pulls/7/reviews/10/comments".into(),
                 200,
-                json!([{ "id": 10, "state": "APPROVED", "body": "LGTM", "dismissed": false, "submitted_at": "2026-04-12T10:21:00Z", "user": { "login": "collab" } }]).to_string(),
+                json!([
+                    { "id": 301, "body": "Rename this", "path": "src/lib.rs", "position": 12, "updated_at": "2026-04-12T12:21:00+02:00", "user": { "login": "collab" }, "resolver": null },
+                    { "id": 302, "body": "Done already", "path": "src/old.rs", "position": 3, "updated_at": "2026-04-12T10:21:00Z", "user": { "login": "collab" }, "resolver": { "login": "ada" } }
+                ])
+                .to_string(),
+            ),
+            (
+                "GET".into(),
+                "/api/v1/repos/ada/icebow/pulls/7.diff".into(),
+                200,
+                "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n".into(),
+            ),
+            (
+                "GET".into(),
+                "/api/v1/repos/ada/icebow/pulls/7/reviews?limit=50&page=1".into(),
+                200,
+                json!([{ "id": 10, "comments_count": 2, "state": "APPROVED", "body": "LGTM", "dismissed": false, "submitted_at": "2026-04-12T10:21:00Z", "user": { "login": "collab" } }]).to_string(),
             ),
             (
                 "GET".into(),
@@ -1220,10 +1231,21 @@ mod tests {
         assert_eq!(detail.summary.checks, CheckRollup::Passed);
         assert!(detail.capabilities.expected_head_sha_merge);
         assert!(!detail.capabilities.check_logs);
+        let inline = detail.threads.iter().find(|t| t.path == "src/lib.rs").unwrap();
+        assert_eq!((inline.line, inline.resolved), (Some(12), false));
+
+        let (_, files) = fj.pull_files(&repo_dir, 7, "cafe1234").await.unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].patch.ends_with("@@ -1 +1 @@\n-a\n+b"));
 
         let snap = fj.pr_watch_snapshot(ForgeCtx::new(&repo_dir, "ada/icebow"), 7).await.unwrap();
         assert!(snap.remarks.iter().find(|r| r.author == "collab").unwrap().trusted_for_auto_wake());
         assert!(!snap.remarks.iter().find(|r| r.author == "outsider").unwrap().trusted_for_auto_wake());
+
+        let inline = snap.remarks.iter().find(|r| r.id == "301").unwrap();
+        assert_eq!((inline.path.as_deref(), inline.line), (Some("src/lib.rs"), Some(12)));
+        assert_eq!(inline.updated_ms, parse_iso_ms(Some("2026-04-12T10:21:00Z")));
+        assert!(!snap.remarks.iter().any(|r| r.id == "302"), "resolved comments are not news");
 
         // Stale SHA refused; matching SHA passes native `head_commit_id`.
         assert!(fj.merge_pr(&repo_dir, 7, "stale", MergeMethod::Squash).await.is_err());
@@ -1234,7 +1256,8 @@ mod tests {
         assert!(merge_body.contains("\"head_commit_id\":\"cafe1234\""), "{merge_body}");
         assert!(merge_body.contains("\"Do\":\"squash\""), "{merge_body}");
 
-        let rev_sha = fj.submit_review(&repo_dir, 7, ReviewVerdict::Approve, "Ship it", Some("cafe1234")).await.unwrap();
+        let rev_sha =
+            fj.submit_review(&repo_dir, 7, ReviewVerdict::Approve, "Ship it", Some("cafe1234")).await.unwrap();
         assert_eq!(rev_sha, "cafe1234");
 
         let _ = std::fs::remove_dir_all(&home);

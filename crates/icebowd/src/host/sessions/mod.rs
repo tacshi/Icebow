@@ -49,7 +49,10 @@ use super::{
 use crate::{
     agent::{self, Ask, Did, Start},
     attached::{self, Pointed},
-    files::{self, ci},
+    files::{
+        self, ci,
+        forge::{ForgeProvider, ForgeRegistry},
+    },
     machine::{
         program::Program,
         terminals::{Terminals, run},
@@ -208,6 +211,7 @@ struct PendingRewind {
 
 pub(super) struct Sessions {
     shared: Arc<Shared>,
+    forge: Arc<ForgeRegistry>,
     setup: Arc<Setup>,
     results: Arc<Results>,
     ci: Arc<CiWatch>,
@@ -236,6 +240,7 @@ impl Sessions {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn open(
         shared: Arc<Shared>,
+        forge: Arc<ForgeRegistry>,
         setup: Arc<Setup>,
         results: Arc<Results>,
         ci: Arc<CiWatch>,
@@ -248,9 +253,10 @@ impl Sessions {
         let interrupted = shared.store().interrupt(recover::INTERRUPTED)?;
         let sessions = Arc::new(Self {
             asking: Asking::new(shared.clone()),
-            landings: Landings::new(shared.clone()),
+            landings: Landings::new(shared.clone(), forge.clone()),
             stage: Stage::new(shared.clone()),
             shared,
+            forge,
             setup,
             results,
             ci,
@@ -382,7 +388,7 @@ impl Sessions {
     pub(super) fn add_project(&self, path: &str) -> Result<()> {
         let mut folder = projects::look_project(path)?;
         if folder.repository
-            && let Some(remote) = self.shared.forge_registry().detect_remote(&folder.path)
+            && let Some(remote) = self.forge.detect_remote(&folder.path)
         {
             folder.slug = Some(remote.repo);
             folder.forge = Some(remote.kind);
@@ -646,22 +652,7 @@ impl Sessions {
                         self.tell(Change::Shell(ev));
                     }
                     if link.kind == icebow_proto::GitHubKind::PullRequest {
-                        // Drop the Store guard before calling `attach_pr_for_session`, which acquires `store()`.
-                        let folder = self
-                            .store()
-                            .folders(&session)
-                            .ok()
-                            .and_then(|folders| files::find_repository_for(&folders, &link.repo, &link.url));
-                        if let Some(folder) = folder {
-                            self.ci.attach_pr_for_session(
-                                &session,
-                                link.number,
-                                &link.url,
-                                link.head_sha.as_deref().unwrap_or_default(),
-                                &folder,
-                                None,
-                            );
-                        }
+                        self.ci.watch_linked(&session, link);
                     }
                 }
                 if let Some(note) = &route_note {
@@ -1086,7 +1077,7 @@ impl Sessions {
         let (outbox, inbox) = (self.results.outbox(session)?, self.results.inbox(session)?);
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
-        let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
+        let github = self.setup.github() && folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
         let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
         let project_brief = if role_meta.is_none() {
             self.store().project_intelligence(session).unwrap_or_default()
@@ -1238,7 +1229,7 @@ impl Sessions {
             return None;
         }
         let git = folders.iter().any(|folder| files::is_repository(folder));
-        let github = self.setup.github() && folders.iter().any(|folder| files::repo_slug(folder).is_some());
+        let github = self.setup.github() && folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
         let project_brief = if summary.as_ref().is_some_and(|s| s.role.is_some()) {
             String::new()
         } else {
@@ -1495,7 +1486,7 @@ impl Sessions {
                         let finished = matches!(did, Did::Finished(_));
                         match &did {
                             Did::Finished(text) | Did::Said(text) => {
-                                pr_tracker.note_mentioned(files::extract_github_pull_urls(text));
+                                pr_tracker.note_mentioned(self.forge.pulls_in(text));
                             }
                             Did::Step { detail: Some(detail), .. } => {
                                 let cwd = detail.cwd.as_deref().and_then(|c| pr_tracker.note_cwd(c));
@@ -1503,21 +1494,20 @@ impl Sessions {
                                     && detail.exit_code.is_none_or(|code| code == 0)
                                     && let Some(output) = detail.output.as_deref()
                                 {
-                                    if let Some(command) = detail.command.as_deref() {
-                                        let created_all = files::extract_created_pull_urls(command, output);
-                                        let strict_age = created_all.len() > 1;
-                                        for (repo, number) in pr_tracker.take_new_created(created_all) {
+                                    let pulls = self.forge.pulls_in(output);
+                                    if detail.command.as_deref().is_some_and(files::is_pr_create_command) {
+                                        let strict_age = pulls.len() > 1;
+                                        for pull in pr_tracker.take_new_created(pulls.clone()) {
                                             self.ci.link_created_pr(
                                                 session,
-                                                repo,
-                                                number,
+                                                pull,
                                                 cwd.clone(),
                                                 pr_tracker.started_ms(),
                                                 strict_age,
                                             );
                                         }
                                     }
-                                    pr_tracker.note_mentioned(files::extract_github_pull_urls(output));
+                                    pr_tracker.note_mentioned(pulls);
                                 }
                             }
                             _ => {}

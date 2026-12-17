@@ -12,7 +12,15 @@ fn choice_for_falls_back_to_host_choice_without_deadlocking() {
     let pairing = Pairing::new(shared.clone());
     let agents = Agents::open(&home, Vec::new());
     let terminals = Arc::new(Terminals::default());
-    let setup = Setup::new(shared, pairing, None, agents, terminals);
+    let setup = Setup::new(
+        shared,
+        ForgeConnections::open(&home).unwrap(),
+        HostConnections::open(&home).unwrap(),
+        pairing,
+        None,
+        agents,
+        terminals,
+    );
 
     let (done, heard) = mpsc::channel();
     std::thread::spawn(move || {
@@ -34,7 +42,15 @@ fn github_setting_defaults_on_and_toggles_from_any_screen() {
     let pairing = Pairing::new(shared.clone());
     let agents = Agents::open(&home, Vec::new());
     let terminals = Arc::new(Terminals::default());
-    let setup = Setup::new(shared, pairing, None, agents, terminals);
+    let setup = Setup::new(
+        shared,
+        ForgeConnections::open(&home).unwrap(),
+        HostConnections::open(&home).unwrap(),
+        pairing,
+        None,
+        agents,
+        terminals,
+    );
 
     assert!(setup.github());
     assert!(!setup.settings().github_disabled);
@@ -61,7 +77,15 @@ fn guardian_setting_defaults_on_and_requires_own_screen() {
     let pairing = Pairing::new(shared.clone());
     let agents = Agents::open(&home, Vec::new());
     let terminals = Arc::new(Terminals::default());
-    let setup = Setup::new(shared, pairing, None, agents, terminals);
+    let setup = Setup::new(
+        shared,
+        ForgeConnections::open(&home).unwrap(),
+        HostConnections::open(&home).unwrap(),
+        pairing,
+        None,
+        agents,
+        terminals,
+    );
 
     assert!(setup.guardian());
     assert!(setup.settings().guardian);
@@ -93,7 +117,15 @@ fn allow_tunnels_broadcasts_settings_change() {
     let pairing = Pairing::new(shared.clone());
     let agents = Agents::open(&home, Vec::new());
     let terminals = Arc::new(Terminals::default());
-    let setup = Setup::new(shared, pairing, None, agents, terminals);
+    let setup = Setup::new(
+        shared,
+        ForgeConnections::open(&home).unwrap(),
+        HostConnections::open(&home).unwrap(),
+        pairing,
+        None,
+        agents,
+        terminals,
+    );
 
     assert!(!setup.allow_tunnels());
     setup.set(ALLOW_TUNNELS, "true", Screen::Own).unwrap();
@@ -117,7 +149,15 @@ fn machine_info_and_note_flow_into_settings_and_prompt() {
     let pairing = Pairing::new(shared.clone());
     let agents = Agents::open(&home, Vec::new());
     let terminals = Arc::new(Terminals::default());
-    let setup = Setup::new(shared, pairing, None, agents, terminals);
+    let setup = Setup::new(
+        shared,
+        ForgeConnections::open(&home).unwrap(),
+        HostConnections::open(&home).unwrap(),
+        pairing,
+        None,
+        agents,
+        terminals,
+    );
 
     let initial = setup.settings();
     assert!(!initial.machine.os_version.is_empty());
@@ -157,7 +197,15 @@ fn proxy_settings_persist_validate_broadcast_and_require_own_screen() {
     let pairing = Pairing::new(shared.clone());
     let agents = Agents::open(&home, Vec::new());
     let terminals = Arc::new(Terminals::default());
-    let setup = Setup::new(shared, pairing, None, agents, terminals);
+    let setup = Setup::new(
+        shared,
+        ForgeConnections::open(&home).unwrap(),
+        HostConnections::open(&home).unwrap(),
+        pairing,
+        None,
+        agents,
+        terminals,
+    );
 
     assert_eq!(setup.settings().proxy, ProxySettings::default());
 

@@ -5,12 +5,12 @@ use icebow_client::Link;
 use icebow_proto::{HostSettings, RexHostState, SessionSummary};
 use nsh_core::prelude::*;
 
-use super::dock;
 use super::super::{
     github,
     panels::rex,
     settings::{self, Open},
 };
+use super::dock;
 use crate::{
     desk::Desk,
     host::Host,

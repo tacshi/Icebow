@@ -1,4 +1,5 @@
-//! Write-only plugin secrets vault backed by the host OS Keychain with a `0600` headless fallback.
+//! Write-only secrets vault backed by the host OS Keychain with a `0600` headless fallback: for what
+//! plugins are configured with, the tokens of code forges, and those of connected accounts.
 //!
 //! Secret values never appear in [`icebow_proto::PluginSummary`] or cross `icebow/2` back to UI
 //! clients. Subprocess plugins can read a secret via `secrets.get` only when `"secrets"` is in
@@ -10,7 +11,7 @@
 //! and Keychain/Secret-Service IPC.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -24,7 +25,7 @@ const BACKEND_ENV: &str = "ICEBOW_PLUGIN_SECRETS_BACKEND";
 const INDEX_FILE: &str = "index.json";
 static VAULT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn valid_secret_key(key: &str) -> bool {
+pub(crate) fn valid_secret_key(key: &str) -> bool {
     let bytes = key.trim().as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 96
@@ -52,46 +53,34 @@ fn service_name(plugin_id: &str) -> String {
     format!("dev.icebow.app.plugin.{plugin_id}")
 }
 
-pub(super) type DirSealer = fn(&Path) -> Result<()>;
+/// How many of a plugin's latest short-lived tokens are redacted.
+const MAX_EPHEMERAL_SCRUB: usize = 16;
 
 /// Manages configured secret metadata (`index.json`) and secret values in the OS Keychain
 /// (with a `0600` local vault fallback inside `<ICEBOW_HOME>/plugins/secrets`, masked from all plugins).
 pub(crate) struct SecretVault {
     root: PathBuf,
-    sealer: Option<DirSealer>,
     configured: Mutex<BTreeMap<String, BTreeSet<String>>>,
     /// Ephemeral tokens (such as short-lived OAuth access tokens returned via `auth.get_token`)
     /// tracked in memory solely for stderr / `host.log` redaction.
-    ephemeral_scrub: Mutex<BTreeMap<String, BTreeSet<String>>>,
+    /// Oldest first.
+    ephemeral_scrub: Mutex<BTreeMap<String, VecDeque<String>>>,
 }
 
 impl SecretVault {
-    #[cfg(test)]
-    pub(super) fn open(plugins_root: &Path) -> Result<Self> {
-        Self::open_with_sealer(plugins_root, None)
-    }
-
-    pub(crate) fn open_with_sealer(plugins_root: &Path, sealer: Option<DirSealer>) -> Result<Self> {
-        let root = plugins_root.join("secrets");
-        ensure_private_dir(&root, sealer)?;
-        let index_path = root.join(INDEX_FILE);
-        let configured = std::fs::read_to_string(&index_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
-        Ok(Self {
-            root,
-            sealer,
-            configured: Mutex::new(configured),
-            ephemeral_scrub: Mutex::new(BTreeMap::new()),
-        })
+    /// Opens the vault under `home`, in a directory for this account alone.
+    pub(crate) fn open(home: &Path) -> Result<Self> {
+        let root = home.join("secrets");
+        ensure_private_dir(&root)?;
+        let configured = super::read_json_or_set_aside(&root.join(INDEX_FILE));
+        Ok(Self { root, configured: Mutex::new(configured), ephemeral_scrub: Mutex::new(BTreeMap::new()) })
     }
 
     pub(crate) fn is_configured(&self, plugin_id: &str, key: &str) -> bool {
         self.configured.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id).is_some_and(|keys| keys.contains(key))
     }
 
-    pub(super) fn has_any_for_plugin(&self, plugin_id: &str) -> bool {
+    pub(crate) fn has_any_for_plugin(&self, plugin_id: &str) -> bool {
         self.configured.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id).is_some_and(|keys| !keys.is_empty())
     }
 
@@ -103,16 +92,15 @@ impl SecretVault {
             return;
         }
         let mut guard = self.ephemeral_scrub.lock().unwrap_or_else(|p| p.into_inner());
-        let set = guard.entry(plugin_id.to_owned()).or_default();
-        if set.len() >= 16 {
-            if let Some(oldest) = set.iter().next().cloned() {
-                set.remove(&oldest);
-            }
+        let kept = guard.entry(plugin_id.to_owned()).or_default();
+        kept.retain(|token| token != trimmed);
+        kept.push_back(trimmed.to_owned());
+        if kept.len() > MAX_EPHEMERAL_SCRUB {
+            kept.pop_front();
         }
-        set.insert(trimmed.to_owned());
     }
 
-    pub(super) fn configured_values_for_scrubbing(&self, plugin_id: &str) -> Vec<String> {
+    pub(crate) fn configured_values_for_scrubbing(&self, plugin_id: &str) -> Vec<String> {
         let keys: Vec<String> = self
             .configured
             .lock()
@@ -122,11 +110,8 @@ impl SecretVault {
             .into_iter()
             .flatten()
             .collect();
-        let mut out: Vec<String> = keys
-            .into_iter()
-            .filter_map(|k| self.get(plugin_id, &k).ok().flatten())
-            .filter(|v| v.len() >= 6)
-            .collect();
+        let mut out: Vec<String> =
+            keys.into_iter().filter_map(|k| self.get(plugin_id, &k).ok().flatten()).filter(|v| v.len() >= 6).collect();
         if let Some(ephemeral) = self.ephemeral_scrub.lock().unwrap_or_else(|p| p.into_inner()).get(plugin_id) {
             for val in ephemeral {
                 if !out.contains(val) {
@@ -185,7 +170,7 @@ impl SecretVault {
         self.read_file_secret(plugin_id, key)
     }
 
-    pub(super) fn forget_plugin(&self, plugin_id: &str) {
+    pub(crate) fn forget_plugin(&self, plugin_id: &str) {
         let mut guard = self.configured.lock().unwrap_or_else(|p| p.into_inner());
         let keys: Vec<String> = guard.remove(plugin_id).into_iter().flatten().collect();
         if !use_file_backend_only(&self.root) {
@@ -217,7 +202,7 @@ impl SecretVault {
     }
 
     fn write_file_secret(&self, plugin_id: &str, key: &str, value: Option<&str>) -> Result<()> {
-        ensure_private_dir(&self.root, self.sealer)?;
+        ensure_private_dir(&self.root)?;
         let dst = self.plugin_vault_path(plugin_id);
         let mut map: BTreeMap<String, String> =
             std::fs::read_to_string(&dst).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
@@ -247,7 +232,7 @@ impl SecretVault {
     }
 
     fn save_index(&self, map: &BTreeMap<String, BTreeSet<String>>) -> Result<()> {
-        ensure_private_dir(&self.root, self.sealer)?;
+        ensure_private_dir(&self.root)?;
         let dst = self.root.join(INDEX_FILE);
         let seq = VAULT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = self.root.join(format!("index.json.tmp.{}.{seq}", std::process::id()));
@@ -257,16 +242,15 @@ impl SecretVault {
     }
 }
 
-fn ensure_private_dir(dir: &Path, sealer: Option<DirSealer>) -> Result<()> {
+fn ensure_private_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    if let Some(seal) = sealer {
-        let _ = seal(dir);
-    }
+    #[cfg(windows)]
+    let _ = super::acl::seal_private_dir(dir);
     Ok(())
 }
 

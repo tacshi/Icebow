@@ -22,6 +22,7 @@ use tokio::{
 };
 
 use super::{
+    connections::HostConnections,
     manifest::PermissionsSpec,
     sandbox::{self, SandboxPaths, SpawnConfig},
     subprocess::{
@@ -29,7 +30,7 @@ use super::{
         register_pgid, scrub_secret_values, unregister_pgid,
     },
 };
-use crate::{host::connections::HostConnections, http, machine::terminals::job::Tree};
+use crate::{http, machine::terminals::job::Tree};
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MCP_APPS_EXTENSION_ID: &str = "io.modelcontextprotocol/ui";
@@ -679,11 +680,12 @@ pub(super) fn extract_mcp_app_title(call_result: &Value, arguments: &Value, fall
     let chosen = if chosen.is_empty() { "App".to_owned() } else { chosen };
     chosen.chars().take(120).collect()
 }
+
 /// Remote MCP client speaking Streamable HTTP JSON-RPC 2.0 (`transport: "streamable_http"`).
 ///
 /// Injects and automatically refreshes `Authorization: Bearer <token>` from `HostConnections`
-/// when `runtime.auth` is declared, tracks `Mcp-Session-Id` across calls, and accepts both
-/// `application/json` and `text/event-stream` SSE responses.
+/// when `runtime.auth` is declared, opens another session when the server has ended the one it had,
+/// and accepts both `application/json` and `text/event-stream` SSE responses.
 pub(super) struct StreamableHttpMcpClient {
     plugin_id: String,
     url: String,
@@ -691,8 +693,28 @@ pub(super) struct StreamableHttpMcpClient {
     connections: Arc<HostConnections>,
     alive: AtomicBool,
     next_id: AtomicU64,
-    session_id: Mutex<Option<String>>,
+    session: Mutex<HttpSession>,
     orig_tool_names: Mutex<HashMap<String, String>>,
+}
+
+/// What the server settled when it was initialized, told to it again with each request.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HttpSession {
+    id: Option<String>,
+    protocol: Option<String>,
+}
+
+/// Why a request over HTTP brought no result.
+enum HttpCallError {
+    /// The server no longer knows the session, and did nothing.
+    SessionEnded(HttpSession),
+    Failed(RpcCallError),
+}
+
+impl From<RpcCallError> for HttpCallError {
+    fn from(why: RpcCallError) -> Self {
+        Self::Failed(why)
+    }
 }
 
 impl StreamableHttpMcpClient {
@@ -708,16 +730,10 @@ impl StreamableHttpMcpClient {
             connections: ctx.connections.clone(),
             alive: AtomicBool::new(true),
             next_id: AtomicU64::new(1),
-            session_id: Mutex::new(None),
+            session: Mutex::default(),
             orig_tool_names: Mutex::new(HashMap::new()),
         });
-        let init_params = json!({
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": { "name": "icebowd", "version": env!("CARGO_PKG_VERSION") },
-        });
-        client.request("initialize", init_params, MCP_INIT_TIMEOUT).await?;
-        let _ = client.notify("notifications/initialized", json!({})).await;
+        client.initialize().await?;
         client.refresh_tools(&ctx).await?;
         Ok(client)
     }
@@ -728,7 +744,7 @@ impl StreamableHttpMcpClient {
 
     pub(super) fn terminate(&self) {
         self.alive.store(false, Ordering::SeqCst);
-        *self.session_id.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.set_session(HttpSession::default());
     }
 
     pub(super) async fn refresh_tools(&self, ctx: &HostContext) -> std::result::Result<(), RpcCallError> {
@@ -804,22 +820,30 @@ impl StreamableHttpMcpClient {
         Ok(Some(issued.access_token))
     }
 
-    async fn notify(&self, method: &str, params: Value) -> std::result::Result<(), RpcCallError> {
-        let payload = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        let client = http::client(MCP_INIT_TIMEOUT)
-            .map_err(|e| RpcCallError::Transport(format!("HTTP client error for `{}`: {e:#}", self.plugin_id)))?;
-        let mut req = client
-            .post(&self.url)
-            .header("Accept", "application/json, text/event-stream")
-            .header("Content-Type", "application/json")
-            .json(&payload);
-        if let Some(tok) = self.bearer_header().await? {
-            req = req.bearer_auth(tok);
-        }
-        if let Some(sid) = self.session_id.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-            req = req.header("Mcp-Session-Id", sid);
-        }
-        let _ = req.send().await;
+    fn session(&self) -> HttpSession {
+        self.session.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn set_session(&self, session: HttpSession) {
+        *self.session.lock().unwrap_or_else(|p| p.into_inner()) = session;
+    }
+
+    async fn initialize(&self) -> std::result::Result<(), RpcCallError> {
+        let params = json!({
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": { "name": "icebowd", "version": env!("CARGO_PKG_VERSION") },
+        });
+        let (told, id) = match self.ask("initialize", params, MCP_INIT_TIMEOUT, &HttpSession::default()).await {
+            Ok(told) => told,
+            Err(HttpCallError::Failed(why)) => return Err(why),
+            Err(HttpCallError::SessionEnded(_)) => return Err(self.broken("initialize", "found no such session")),
+        };
+        let protocol = told["protocolVersion"].as_str().unwrap_or(MCP_PROTOCOL_VERSION).to_owned();
+        let session = HttpSession { id, protocol: Some(protocol) };
+        self.set_session(session.clone());
+        let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} });
+        let _ = self.post(&ready, MCP_INIT_TIMEOUT, &session).await;
         Ok(())
     }
 
@@ -830,76 +854,148 @@ impl StreamableHttpMcpClient {
         timeout: Duration,
     ) -> std::result::Result<Value, RpcCallError> {
         if !self.is_alive() {
-            return Err(RpcCallError::Transport(format!("Remote MCP plugin `{}` is disconnected.", self.plugin_id)));
+            return Err(self.broken(method, "is disconnected"));
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
+        let ended = match self.ask(method, params.clone(), timeout, &self.session()).await {
+            Ok((result, _)) => return Ok(result),
+            Err(HttpCallError::Failed(why)) => return Err(why),
+            Err(HttpCallError::SessionEnded(ended)) => ended,
+        };
+        // Another request may have opened a new one meanwhile.
+        if self.session() == ended {
+            self.initialize().await?;
+        }
+        match self.ask(method, params, timeout, &self.session()).await {
+            Ok((result, _)) => Ok(result),
+            Err(HttpCallError::Failed(why)) => Err(why),
+            Err(HttpCallError::SessionEnded(_)) => Err(self.broken(method, "keeps ending its sessions")),
+        }
+    }
+
+    fn broken(&self, method: &str, why: &str) -> RpcCallError {
+        RpcCallError::Transport(format!("Remote MCP plugin `{}` {why} on `{method}`.", self.plugin_id))
+    }
+
+    async fn post(
+        &self,
+        payload: &Value,
+        timeout: Duration,
+        session: &HttpSession,
+    ) -> std::result::Result<reqwest::Response, RpcCallError> {
         let client = http::client(timeout)
             .map_err(|e| RpcCallError::Transport(format!("HTTP client error for `{}`: {e:#}", self.plugin_id)))?;
-        let mut req = client
-            .post(&self.url)
-            .header("Accept", "application/json, text/event-stream")
-            .header("Content-Type", "application/json")
-            .json(&payload);
+        let mut req = client.post(&self.url).header("Accept", "application/json, text/event-stream").json(payload);
         if let Some(tok) = self.bearer_header().await? {
             req = req.bearer_auth(tok);
         }
-        if let Some(sid) = self.session_id.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-            req = req.header("Mcp-Session-Id", sid);
+        if let Some(protocol) = &session.protocol {
+            req = req.header("MCP-Protocol-Version", protocol);
         }
-        let resp = req.send().await.map_err(|e| {
-            RpcCallError::Transport(format!("Remote MCP plugin `{}` request `{method}` failed: {e}", self.plugin_id))
-        })?;
-        if let Some(sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::trim)
-            && !sid.is_empty()
-        {
-            *self.session_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(sid.to_owned());
+        if let Some(id) = &session.id {
+            req = req.header("Mcp-Session-Id", id);
         }
+        let method = payload["method"].as_str().unwrap_or_default();
+        req.send().await.map_err(|e| self.broken(method, &format!("could not be reached ({e})")))
+    }
+
+    /// Makes one request within `session`; gives its result, and the session the server names.
+    async fn ask(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        session: &HttpSession,
+    ) -> std::result::Result<(Value, Option<String>), HttpCallError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let payload = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let resp = self.post(&payload, timeout, session).await?;
         let status = resp.status();
-        let content_type =
-            resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_ascii_lowercase();
-        let body = resp.text().await.map_err(|e| {
-            RpcCallError::Transport(format!("Remote MCP plugin `{}` read failed: {e}", self.plugin_id))
-        })?;
-        if !status.is_success() {
-            return Err(RpcCallError::Transport(format!(
-                "Remote MCP plugin `{}` returned HTTP {status} on `{method}`.",
-                self.plugin_id
-            )));
+        match status.as_u16() {
+            404 if session.id.is_some() => return Err(HttpCallError::SessionEnded(session.clone())),
+            401 | 403 => {
+                let mend = match &self.auth {
+                    Some(auth) => format!("Reconnect `{}` in Settings \u{2192} Connections.", auth.provider),
+                    None => "It wants a sign-in the plugin does not declare.".to_owned(),
+                };
+                let told = format!("Remote MCP plugin `{}` was refused access (HTTP {status}). {mend}", self.plugin_id);
+                return Err(RpcCallError::App(told).into());
+            }
+            _ if !status.is_success() => {
+                return Err(self.broken(method, &format!("returned HTTP {status}")).into());
+            }
+            _ => {}
         }
-        let frame = parse_streamable_http_frame(&body, &content_type, id).map_err(|e| {
-            RpcCallError::Transport(format!("Remote MCP plugin `{}` returned invalid frame on `{method}`: {e}", self.plugin_id))
-        })?;
+        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::trim);
+        let named = header("mcp-session-id").filter(|sid| !sid.is_empty()).map(str::to_owned);
+        let streamed = header("content-type").unwrap_or_default().to_ascii_lowercase().contains("text/event-stream");
+        let frame = read_http_answer(resp, streamed, id)
+            .await
+            .map_err(|why| self.broken(method, &format!("sent no usable answer ({why})")))?;
         if let Some(err) = frame.get("error").filter(|v| !v.is_null()) {
             let msg = err["message"].as_str().map(str::to_owned).unwrap_or_else(|| err.to_string());
-            return Err(RpcCallError::App(msg));
+            return Err(RpcCallError::App(msg).into());
         }
-        Ok(frame.get("result").cloned().unwrap_or(Value::Null))
+        Ok((frame.get("result").cloned().unwrap_or(Value::Null), named))
     }
 }
 
-fn parse_streamable_http_frame(body: &str, content_type: &str, expected_id: u64) -> Result<Value, String> {
-    if content_type.contains("text/event-stream") || body.trim_start().starts_with("event:") || body.trim_start().starts_with("data:") {
-        let mut last_json = None;
-        for line in body.lines() {
-            let Some(rest) = line.strip_prefix("data:") else { continue };
-            let trimmed = rest.trim();
-            if trimmed.is_empty() || trimmed == "[DONE]" {
+/// Reads the answer to request `id`, as soon as it is there: a server may keep a stream open after it.
+async fn read_http_answer(mut resp: reqwest::Response, streamed: bool, id: u64) -> Result<Value, String> {
+    let mut read = 0;
+    let mut body = Vec::new();
+    let mut events = SseEvents::default();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        read += chunk.len();
+        if read > MAX_STDOUT_LINE_BYTES {
+            return Err(format!("more than {MAX_STDOUT_LINE_BYTES} bytes"));
+        }
+        if !streamed {
+            body.extend_from_slice(&chunk);
+        } else if let Some(answer) = events.push(&chunk).iter().find_map(|event| answer_to(event, id)) {
+            return Ok(answer);
+        }
+    }
+    if streamed {
+        // The last event may lack the empty line which ends it.
+        let last = events.push(b"\n\n");
+        return last.iter().find_map(|event| answer_to(event, id)).ok_or_else(|| "the stream ended".to_owned());
+    }
+    answer_to(&String::from_utf8_lossy(&body), id).ok_or_else(|| "it does not answer the request".to_owned())
+}
+
+/// `text` as the response to request `id`. An error may come without an id, when the server could not
+/// read the request; a request of the server's own may have the same one.
+fn answer_to(text: &str, id: u64) -> Option<Value> {
+    let frame: Value = serde_json::from_str(text).ok()?;
+    let refused = frame["id"].is_null() && !frame["error"].is_null();
+    (frame.get("method").is_none() && (frame["id"].as_u64() == Some(id) || refused)).then_some(frame)
+}
+
+/// Splits a `text/event-stream` into the data of its events, however it is cut into chunks.
+#[derive(Default)]
+struct SseEvents {
+    line: Vec<u8>,
+    data: Vec<String>,
+}
+
+impl SseEvents {
+    fn push(&mut self, chunk: &[u8]) -> Vec<String> {
+        let mut ended = Vec::new();
+        for &byte in chunk {
+            if byte != b'\n' {
+                self.line.push(byte);
                 continue;
             }
-            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-                if val["id"].as_u64() == Some(expected_id) {
-                    return Ok(val);
+            let line = String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();
+            let line = line.strip_suffix('\r').unwrap_or(&line);
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    ended.push(std::mem::take(&mut self.data).join("\n"));
                 }
-                last_json = Some(val);
+            } else if let Some(data) = line.strip_prefix("data:") {
+                self.data.push(data.strip_prefix(' ').unwrap_or(data).to_owned());
             }
         }
-        return last_json.ok_or_else(|| "empty SSE response stream".to_owned());
+        ended
     }
-    serde_json::from_str::<Value>(body).map_err(|e| e.to_string())
 }

@@ -70,11 +70,7 @@ pub(super) fn token_placeholder_for_forge(kind: ForgeKind) -> &'static str {
 }
 
 pub(super) fn default_scopes_for_provider(provider: &str) -> &'static str {
-    if provider.eq_ignore_ascii_case("google") {
-        "https://www.googleapis.com/auth/calendar.readonly"
-    } else {
-        ""
-    }
+    if provider.eq_ignore_ascii_case("google") { "https://www.googleapis.com/auth/calendar.readonly" } else { "" }
 }
 
 pub(super) fn connection_status_label(status: ConnectionStatus) -> &'static str {
@@ -150,14 +146,10 @@ fn status_badge(text: impl IntoReactive<SharedString>, tone_ink: Option<Ink>) ->
             Some(Ink::Attention) => ink(Ink::AttentionWash),
             _ => theme().muted.into(),
         })
-        .child(
-            label(text, Type::Micro)
-                .font_weight(STRONG)
-                .text_color(move || match tone_ink {
-                    Some(which) => ink(which),
-                    None => theme().muted_foreground.into(),
-                }),
-        )
+        .child(label(text, Type::Micro).font_weight(STRONG).text_color(move || match tone_ink {
+            Some(which) => ink(which),
+            None => theme().muted_foreground.into(),
+        }))
 }
 
 pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
@@ -165,10 +157,7 @@ pub(super) fn page(desk: Desk, open: Open) -> impl IntoElement {
 }
 
 fn connections_on(host: Host) -> impl IntoElement {
-    view()
-        .gap_2()
-        .child(forge_connections_section(host))
-        .child(oauth_connections_section(host))
+    view().gap_2().child(forge_connections_section(host)).child(oauth_connections_section(host))
 }
 
 fn forge_connections_section(host: Host) -> impl IntoElement {
@@ -237,17 +226,13 @@ fn forge_connections_section(host: Host) -> impl IntoElement {
                     .gap_1p5()
                     .flex_shrink_0()
                     .child(
-                        button(
-                            Variant::Soft,
-                            Size::Xs,
-                            move || {
-                                if editing_key.with(|k| k.as_deref() == Some(key_open.as_str())) {
-                                    SharedString::from("Cancel")
-                                } else {
-                                    SharedString::from("Update token")
-                                }
-                            },
-                        )
+                        button(Variant::Soft, Size::Xs, move || {
+                            if editing_key.with(|k| k.as_deref() == Some(key_open.as_str())) {
+                                SharedString::from("Cancel")
+                            } else {
+                                SharedString::from("Update token")
+                            }
+                        })
                         .on_press(move || {
                             if editing_key.with_untracked(|k| k.as_deref() == Some(key_toggle.as_str())) {
                                 editing_key.set(None);
@@ -283,35 +268,36 @@ fn forge_connections_section(host: Host) -> impl IntoElement {
         let token_editor = when(
             move || editing_key.with(|k| k.as_deref() == Some(key_editor.as_str())),
             move || {
-            let h_save = host_save.clone();
-            let h_save_nav = host_save_nav.clone();
-            view()
-                .pb_2p5()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    settings_input(token_placeholder_for_forge(kind), "Personal Access Token", true)
-                        .value(move || edit_token.get())
-                        .on_change(move |v: &str| edit_token.set(v.to_owned())),
-                )
-                .child(
-                    button(Variant::Primary, Size::Sm, "Save token")
-                        .disabled(move || edit_token.with(|t| t.trim().is_empty()))
-                        .on_press(move || save_updated_token(&h_save))
-                        .nav_focus_ring_in_trap_when(
-                            2,
-                            120,
-                            false,
-                            move || !edit_token.with(|t| t.trim().is_empty()),
-                            move || {
-                                save_updated_token(&h_save_nav);
-                                true
-                            },
-                        ),
-                )
-        });
+                let h_save = host_save.clone();
+                let h_save_nav = host_save_nav.clone();
+                view()
+                    .pb_2p5()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        settings_input(token_placeholder_for_forge(kind), "Personal Access Token", true)
+                            .value(move || edit_token.get())
+                            .on_change(move |v: &str| edit_token.set(v.to_owned())),
+                    )
+                    .child(
+                        button(Variant::Primary, Size::Sm, "Save token")
+                            .disabled(move || edit_token.with(|t| t.trim().is_empty()))
+                            .on_press(move || save_updated_token(&h_save))
+                            .nav_focus_ring_in_trap_when(
+                                2,
+                                120,
+                                false,
+                                move || !edit_token.with(|t| t.trim().is_empty()),
+                                move || {
+                                    save_updated_token(&h_save_nav);
+                                    true
+                                },
+                            ),
+                    )
+            },
+        );
 
         view().child(header).child(token_editor).child(rule())
     };
@@ -422,6 +408,21 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
     let accounts = move || host.settings().map(|s| s.connections).unwrap_or_default();
     let apps = move || host.settings().map(|s| s.oauth_apps).unwrap_or_default();
 
+    // A sign-in the browser finishes by itself shows as an account added, or given other tokens.
+    let accounts_of = move |provider: &str| -> Vec<(String, ConnectionStatus, u64)> {
+        let of_provider = accounts().into_iter().filter(|a| a.provider == provider);
+        of_provider.map(|a| (a.id, a.status, a.expires_at_ms)).collect()
+    };
+    let accounts_before = signal(Vec::new());
+    effect(move || {
+        let waiting = pending_auth.with(|p| p.as_ref().filter(|s| s.loopback).map(|s| s.provider.clone()));
+        let Some(provider) = waiting else { return };
+        let before = accounts_before.get_untracked();
+        if accounts_of(&provider).iter().any(|now| now.1 == ConnectionStatus::Connected && !before.contains(now)) {
+            pending_auth.set(None);
+        }
+    });
+
     let render_account = move |acc: ReadSignal<ConnectionAccountSummary>, _| {
         let id = acc.with_untracked(|a| a.id.clone());
         let id_nav = id.clone();
@@ -486,11 +487,8 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
                         warnings,
                         |w: &String| w.clone(),
                         |w: ReadSignal<String>, _| {
-                            label(
-                                move || SharedString::from(format!("\u{26a0} {}", w.get())),
-                                Type::Micro,
-                            )
-                            .text_color(|| ink(Ink::Attention))
+                            label(move || SharedString::from(format!("\u{26a0} {}", w.get())), Type::Micro)
+                                .text_color(|| ink(Ink::Attention))
                         },
                     ))
                 },
@@ -523,6 +521,7 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
             auth_busy.set(true);
             auth_error.set(None);
             pending_auth.set(None);
+            accounts_before.set(untracked(|| accounts_of(prov)));
             callback_input.set(String::new());
             spawn(async move {
                 let outcome = off_thread(move || {
@@ -577,11 +576,13 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
                             .gap_1p5()
                             .flex_shrink_0()
                             .child(
-                                button(
-                                    Variant::Primary,
-                                    Size::Xs,
-                                    move || if auth_busy.get() { SharedString::from("Opening\u{2026}") } else { SharedString::from("Sign in") },
-                                )
+                                button(Variant::Primary, Size::Xs, move || {
+                                    if auth_busy.get() {
+                                        SharedString::from("Opening\u{2026}")
+                                    } else {
+                                        SharedString::from("Sign in")
+                                    }
+                                })
                                 .disabled(move || auth_busy.get())
                                 .on_press(move || start_sign_in(&prov_sign_in))
                                 .nav_focus_ring_in_trap_when(
@@ -595,30 +596,28 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
                                     },
                                 ),
                             )
-                            .child(
-                                (!host.elsewhere()).then(move || {
-                                    row_button("Remove", true)
-                                        .on_press(move || {
-                                            host.command(Call::ConfigureOAuthApp {
-                                                provider: prov_remove.clone(),
-                                                client_id: String::new(),
-                                                client_secret: None,
-                                                authorize_url: None,
-                                                token_url: None,
-                                            });
-                                        })
-                                        .nav_focus_in_trap(2, 165, false, move || {
-                                            host.command(Call::ConfigureOAuthApp {
-                                                provider: prov_remove_nav.clone(),
-                                                client_id: String::new(),
-                                                client_secret: None,
-                                                authorize_url: None,
-                                                token_url: None,
-                                            });
-                                            true
-                                        })
-                                }),
-                            ),
+                            .child((!host.elsewhere()).then(move || {
+                                row_button("Remove", true)
+                                    .on_press(move || {
+                                        host.command(Call::ConfigureOAuthApp {
+                                            provider: prov_remove.clone(),
+                                            client_id: String::new(),
+                                            client_secret: None,
+                                            authorize_url: None,
+                                            token_url: None,
+                                        });
+                                    })
+                                    .nav_focus_in_trap(2, 165, false, move || {
+                                        host.command(Call::ConfigureOAuthApp {
+                                            provider: prov_remove_nav.clone(),
+                                            client_id: String::new(),
+                                            client_secret: None,
+                                            authorize_url: None,
+                                            token_url: None,
+                                        });
+                                        true
+                                    })
+                            })),
                     ),
             )
             .child(
@@ -667,9 +666,8 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
                 })
             };
             let is_remote_cb = move || pending_auth.with(|p| p.as_ref().is_some_and(|s| !s.loopback));
-            let scope_warns = move || {
-                pending_auth.with(|p| p.as_ref().map(|s| s.scope_warnings.clone()).unwrap_or_default())
-            };
+            let scope_warns =
+                move || pending_auth.with(|p| p.as_ref().map(|s| s.scope_warnings.clone()).unwrap_or_default());
             spaced(
                 view()
                     .p_3()
@@ -686,11 +684,8 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
                                 scope_warns,
                                 |w: &String| w.clone(),
                                 |w: ReadSignal<String>, _| {
-                                    label(
-                                        move || SharedString::from(format!("\u{26a0} {}", w.get())),
-                                        Type::Micro,
-                                    )
-                                    .text_color(|| ink(Ink::Attention))
+                                    label(move || SharedString::from(format!("\u{26a0} {}", w.get())), Type::Micro)
+                                        .text_color(|| ink(Ink::Attention))
                                 },
                             ))
                         },
@@ -710,9 +705,13 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
                                             .on_change(move |v: &str| callback_input.set(v.to_owned())),
                                     )
                                     .child(
-                                        settings_input("Account label (optional, e.g. work@acme.com)", "Account label", false)
-                                            .value(move || callback_label.get())
-                                            .on_change(move |v: &str| callback_label.set(v.to_owned())),
+                                        settings_input(
+                                            "Account label (optional, e.g. work@acme.com)",
+                                            "Account label",
+                                            false,
+                                        )
+                                        .value(move || callback_label.get())
+                                        .on_change(move |v: &str| callback_label.set(v.to_owned())),
                                     ),
                             )
                             .child(
@@ -741,14 +740,16 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
                     .child(when(
                         move || !is_remote_cb(),
                         move || {
-                            view().flex_row().items_center().gap_2().child(
-                                button(Variant::Soft, Size::Xs, "Re-open sign-in URL").on_press(move || {
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(button(Variant::Soft, Size::Xs, "Re-open sign-in URL").on_press(move || {
                                     if let Some(s) = pending_auth.get_untracked() {
                                         let _ = open_url(s.authorize_url);
                                     }
-                                }),
-                            )
-                            .child(row_button("Dismiss", false).on_press(move || pending_auth.set(None)))
+                                }))
+                                .child(row_button("Dismiss", false).on_press(move || pending_auth.set(None)))
                         },
                     )),
             )
@@ -759,11 +760,8 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
         move || auth_error.with(Option::is_some),
         move || {
             spaced(
-                label(
-                    move || SharedString::from(auth_error.get().unwrap_or_default()),
-                    Type::Micro,
-                )
-                .text_color(|| theme().destructive),
+                label(move || SharedString::from(auth_error.get().unwrap_or_default()), Type::Micro)
+                    .text_color(|| theme().destructive),
             )
         },
     );
@@ -929,10 +927,8 @@ fn oauth_connections_section(host: Host) -> impl IntoElement {
         move || !accounts().is_empty(),
         move || each(accounts, |a: &ConnectionAccountSummary| a.id.clone(), render_account),
     );
-    let apps_block = when(
-        move || !apps().is_empty(),
-        move || each(apps, |a: &OAuthAppSummary| a.provider.clone(), render_app),
-    );
+    let apps_block =
+        when(move || !apps().is_empty(), move || each(apps, |a: &OAuthAppSummary| a.provider.clone(), render_app));
 
     group_of(
         "OAuth connections",

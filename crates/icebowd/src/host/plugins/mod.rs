@@ -6,6 +6,7 @@
 //! breaker, executes durable schedules, and drains `Seq` post-hooks from `state.sqlite`.
 
 mod builtin;
+mod connections;
 mod extensions;
 mod intercept;
 mod manifest;
@@ -13,7 +14,6 @@ mod mcp_bridge;
 mod outbox;
 mod sandbox;
 mod scope;
-mod secrets;
 mod sources;
 mod subprocess;
 #[cfg(test)]
@@ -41,8 +41,15 @@ use icebow_proto::{
 };
 use serde_json::{Value, json};
 
-use super::{connections::HostConnections, shared::Shared};
+use super::shared::Shared;
+use crate::machine::vault::SecretVault;
 
+pub(crate) use self::{
+    connections::HostConnections,
+    extensions::{PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
+    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
+    subprocess::{BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt},
+};
 use self::{
     extensions::ProviderQuotaStore,
     intercept::{
@@ -63,12 +70,6 @@ use self::{
     },
     triggers::{Schedules, StoredSchedule, now_unix_ms},
     updates::{copy_plugin_source_to_staging, hash_plugin_dir},
-};
-pub(crate) use self::{
-    extensions::{PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
-    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
-    secrets::SecretVault,
-    subprocess::{BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, PluginApprovalPrompt},
 };
 
 const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -221,7 +222,7 @@ impl PluginSlot {
             secrets,
             schedules: if self.enabled { schedules } else { Vec::new() },
             openers: if self.enabled { self.manifest.declared_opener_specs() } else { Vec::new() },
-            dock: if self.enabled { self.manifest.declared_dock_items(scope.dock_badges()) } else { Vec::new() },
+            dock: if self.enabled { self.manifest.declared_dock_items(|id| scope.dock_badge(id)) } else { Vec::new() },
             auth: self.manifest.declared_auth_specs(),
             providers: if self.enabled {
                 self.manifest.providers.iter().map(|p| p.id.clone()).collect()
@@ -379,7 +380,10 @@ impl PluginSlot {
             return Err(RpcCallError::App(format!("Plugin `{}` is disabled.", self.manifest.id)));
         }
         if self.manifest.tier != PluginTier::Mcp || self.manifest.runtime.transport != McpTransport::StreamableHttp {
-            return Err(RpcCallError::App(format!("Plugin `{}` is not a Streamable HTTP MCP plugin.", self.manifest.id)));
+            return Err(RpcCallError::App(format!(
+                "Plugin `{}` is not a Streamable HTTP MCP plugin.",
+                self.manifest.id
+            )));
         }
         let mut guard = self.backend.lock().await;
         if self.decommissioned.load(Ordering::SeqCst) {
@@ -391,18 +395,8 @@ impl PluginSlot {
             return Ok(client.clone());
         }
         let ctx = self.build_host_context(bridge, triggers);
-        let url = self
-            .manifest
-            .runtime
-            .url
-            .clone()
-            .unwrap_or_default();
-        let auth = self
-            .manifest
-            .runtime
-            .auth
-            .as_deref()
-            .and_then(|id| ctx.declared_auth.get(id).cloned());
+        let url = self.manifest.runtime.url.clone().unwrap_or_default();
+        let auth = self.manifest.runtime.auth.as_deref().and_then(|id| ctx.declared_auth.get(id).cloned());
         let client = StreamableHttpMcpClient::connect(url, auth, ctx).await?;
         *guard = SlotBackend::McpHttp { client: client.clone() };
         Ok(client)
@@ -566,12 +560,16 @@ pub(crate) struct PluginManager {
 }
 
 impl PluginManager {
-    pub(in crate::host) fn open(home: &Path, bridge: Arc<dyn HostBridge>, shared: Arc<Shared>) -> Result<Arc<Self>> {
+    pub(in crate::host) fn open(
+        home: &Path,
+        bridge: Arc<dyn HostBridge>,
+        shared: Arc<Shared>,
+        connections: Arc<HostConnections>,
+    ) -> Result<Arc<Self>> {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
-        let secrets = Arc::new(SecretVault::open_with_sealer(&plugins_root, sandbox::private_dir_sealer())?);
+        let secrets = Arc::new(SecretVault::open(&plugins_root)?);
         let state = PluginsState::load(&plugins_root);
-        let connections = shared.oauth_connections().clone();
         let mgr = Arc::new(Self {
             icebow_home: home.to_path_buf(),
             plugins_root,
@@ -887,8 +885,9 @@ impl PluginManager {
         if !slot.enabled {
             return None;
         }
-        let guard = slot.scope.lock().unwrap_or_else(|p| p.into_inner());
-        guard.tool(tool_name).cloned()
+        let registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool_name).cloned();
+        // A plugin registers its tools once it runs, which the call being judged may make it do.
+        registered.or_else(|| slot.manifest.declared_tool_specs().into_iter().find(|spec| spec.name == tool_name))
     }
 
     #[cfg(test)]
@@ -1526,7 +1525,9 @@ impl PluginManager {
                     let mcp = slot.ensure_mcp_http(&self.bridge, &self.triggers).await?;
                     let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
                     if !is_registered {
-                        return Err(RpcCallError::App(format!("MCP plugin `{id}` does not expose a tool named `{tool}`.")));
+                        return Err(RpcCallError::App(format!(
+                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
+                        )));
                     }
                     let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
                     Ok((None, res))
@@ -1534,7 +1535,9 @@ impl PluginManager {
                     let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
                     let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
                     if !is_registered {
-                        return Err(RpcCallError::App(format!("MCP plugin `{id}` does not expose a tool named `{tool}`.")));
+                        return Err(RpcCallError::App(format!(
+                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
+                        )));
                     }
                     let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
                     Ok((Some(mcp), res))
@@ -2185,7 +2188,7 @@ impl Drop for PluginManager {
                         SlotBackend::None => {}
                         SlotBackend::Subprocess { proc, .. } => proc.terminate(),
                         SlotBackend::Mcp { proc: mcp, .. } => mcp.terminate(),
-                SlotBackend::McpHttp { client } => client.terminate(),
+                        SlotBackend::McpHttp { client } => client.terminate(),
                     }
                 }
             }

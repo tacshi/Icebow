@@ -1015,16 +1015,7 @@ impl SpatialNav {
         enabled: impl Fn() -> bool + 'static,
         on_activate: impl Fn() -> bool + 'static,
     ) -> FocusHandle {
-        self.register_focus_in_scope(
-            zone,
-            None,
-            row,
-            order,
-            preferred,
-            None,
-            Box::new(enabled),
-            Rc::new(on_activate),
-        )
+        self.register_focus_in_scope(zone, None, row, order, preferred, None, Box::new(enabled), Rc::new(on_activate))
     }
 
     /// Registers a focusable control using the nearest enclosing [`FocusScope`] (falling back

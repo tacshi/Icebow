@@ -48,10 +48,7 @@ pub(crate) fn partition_dock(settings: &HostSettings) -> DockPartition {
             pinned.push(item.clone());
         }
     }
-    let overflow = all
-        .into_iter()
-        .filter(|it| !pinned.iter().any(|p| p.key() == it.key()))
-        .collect();
+    let overflow = all.into_iter().filter(|it| !pinned.iter().any(|p| p.key() == it.key())).collect();
     DockPartition { pinned, overflow }
 }
 
@@ -95,31 +92,12 @@ pub(crate) fn aggregate_badge(items: &[PluginDockItem]) -> Option<PluginDockBadg
     })
 }
 
-/// Computes the next `pinned_dock` list after toggling `key`, returning `None` when `key` is not
-/// pinned and `MAX_PINNED_DOCK_ITEMS` are already pinned.
-pub(crate) fn toggle_pin_key(current: &[String], key: &str) -> Option<Vec<String>> {
-    if current.iter().any(|existing| existing == key) {
-        return Some(current.iter().filter(|existing| existing.as_str() != key).cloned().collect());
-    }
-    if current.len() >= MAX_PINNED_DOCK_ITEMS {
-        return None;
-    }
-    let mut next = current.to_vec();
-    next.push(key.to_owned());
-    Some(next)
-}
-
 pub(crate) fn dock_button_label(item: &PluginDockItem) -> SharedString {
     match item.badge.as_ref().and_then(PluginDockBadge::label) {
         Some(text) if !text.is_empty() => format!("{} ({text})", item.label).into(),
         Some(_) => format!("{} \u{00b7} new activity", item.label).into(),
         None => SharedString::from(item.label.clone()),
     }
-}
-
-pub(crate) fn open_dock_item(desk: Desk, host: Host, plugin: &str, canvas: &str) {
-    desk.show(&host);
-    desk.stage().toggle(SurfaceId::canvas_scoped(&CanvasScope::Host, plugin, canvas));
 }
 
 fn dock_surface_id(item: &PluginDockItem) -> SurfaceId {
@@ -145,7 +123,7 @@ fn bar_actions_for(desk: Desk, host: Host, items: Vec<PluginDockItem>) -> Vec<Ba
                 symbol,
                 name,
                 checked,
-                press: Rc::new(move || open_dock_item(desk, host, &plugin, &canvas)),
+                press: Rc::new(move || desk.open_dock_item(&host, &plugin, &canvas)),
             }
         })
         .collect()
@@ -154,9 +132,7 @@ fn bar_actions_for(desk: Desk, host: Host, items: Vec<PluginDockItem>) -> Vec<Ba
 /// Desktop `side_foot` dock launcher: up to 3 pinned items followed by one overflow menu button
 /// when additional enabled plugin dock items exist.
 pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
-    let partition = computed(move || {
-        desk.current().settings().map(|s| partition_dock(&s)).unwrap_or_default()
-    });
+    let partition = computed(move || desk.current().settings().map(|s| partition_dock(&s)).unwrap_or_default());
     let pinned_items = move || partition.with(|p| p.pinned.clone());
     let has_overflow = move || partition.with(|p| !p.overflow.is_empty());
 
@@ -170,21 +146,22 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
             let test_key = format!("plugin-dock:{key_id}");
             let open_item = move || {
                 let cur = item_sig.get_untracked();
-                open_dock_item(desk, desk.current(), &cur.plugin, &cur.canvas);
+                desk.open_dock_item(&desk.current(), &cur.plugin, &cur.canvas);
             };
-            let is_open = move || {
-                item_sig.with(|it| desk.stage().is_surface_open(&dock_surface_id(it)))
-            };
+            let is_open = move || item_sig.with(|it| desk.stage().is_surface_open(&dock_surface_id(it)));
             let badge = move || item_sig.with(|it| it.badge.clone());
             let name = move || item_sig.with(dock_button_label);
             let nav_order = 25_u16.saturating_add(idx.get_untracked() as u16);
-            foot_dock_button(glyph, name, is_open, badge)
-                .test_id(&test_key)
-                .on_press(open_item)
-                .nav_focus_scoped(NavZone::Sidebar, 30, nav_order, false, move || {
+            foot_dock_button(glyph, name, is_open, badge).test_id(&test_key).on_press(open_item).nav_focus_scoped(
+                NavZone::Sidebar,
+                30,
+                nav_order,
+                false,
+                move || {
                     open_item();
                     true
-                })
+                },
+            )
         },
     );
 
@@ -221,9 +198,7 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
 /// Collapsed desktop `corner_foot` dock launcher: collapses all enabled plugin dock items into
 /// one compact menu button (hidden when none are installed).
 pub(super) fn corner_foot_dock(desk: Desk) -> impl IntoElement {
-    let all_items = computed(move || {
-        desk.current().settings().map(|s| enabled_dock_items(&s)).unwrap_or_default()
-    });
+    let all_items = computed(move || desk.current().settings().map(|s| enabled_dock_items(&s)).unwrap_or_default());
     when(
         move || all_items.with(|items| !items.is_empty()),
         move || {
@@ -254,16 +229,10 @@ pub(super) fn corner_foot_dock(desk: Desk) -> impl IntoElement {
 /// Phone & tablet floating capsule / collapsed bar launcher: collapses all enabled plugin dock
 /// items into one `BarButton::menu` matching `Bars::computer`.
 pub(super) fn mobile_dock_button(desk: Desk) -> BarButton {
-    let items_of = move || {
-        desk.current().settings().map(|s| enabled_dock_items(&s)).unwrap_or_default()
-    };
+    let items_of = move || desk.current().settings().map(|s| enabled_dock_items(&s)).unwrap_or_default();
     let name = move || {
         let items = items_of();
-        if items.len() == 1 {
-            dock_button_label(&items[0])
-        } else {
-            SharedString::from("Plugin apps")
-        }
+        if items.len() == 1 { dock_button_label(&items[0]) } else { SharedString::from("Plugin apps") }
     };
     let actions = move || bar_actions_for(desk, desk.current(), items_of());
     BarButton::menu("plugin-dock", Icon::Plugin, "puzzlepiece.extension", name, actions)
@@ -336,10 +305,7 @@ mod tests {
             sample_plugin(
                 "google",
                 true,
-                vec![
-                    sample_item("google", "mail", "Gmail", None),
-                    sample_item("google", "cal", "Calendar", None),
-                ],
+                vec![sample_item("google", "mail", "Gmail", None), sample_item("google", "cal", "Calendar", None)],
             ),
             sample_plugin("linear", true, vec![sample_item("linear", "board", "Linear", None)]),
             sample_plugin("slack", true, vec![sample_item("slack", "chat", "Slack", None)]),
@@ -394,18 +360,5 @@ mod tests {
         assert!(agg_dot.dot);
         assert_eq!(agg_dot.tone, PluginDockBadgeTone::Live);
         assert_eq!(agg_dot.label().as_deref(), Some(""));
-    }
-
-    #[test]
-    fn toggle_pin_key_enforces_three_item_cap_and_unpins_cleanly() {
-        let empty: Vec<String> = Vec::new();
-        let one = toggle_pin_key(&empty, "a:1").unwrap();
-        assert_eq!(one, vec!["a:1"]);
-        let two = toggle_pin_key(&one, "b:2").unwrap();
-        let three = toggle_pin_key(&two, "c:3").unwrap();
-        assert_eq!(three, vec!["a:1", "b:2", "c:3"]);
-        assert!(toggle_pin_key(&three, "d:4").is_none(), "4th pin must be refused");
-        let unpinned = toggle_pin_key(&three, "b:2").unwrap();
-        assert_eq!(unpinned, vec!["a:1", "c:3"]);
     }
 }

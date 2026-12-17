@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use super::{
     ForgeCtx, ForgeFuture, ForgeProvider,
     auth::ForgeConnections,
-    gitlab::{encode_path_segment, parse_iso_ms, parse_iso_ms_opt, split_git_remote},
+    common::{
+        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, merged_branch, parse_iso_ms, split_git_remote,
+        split_unified_diff,
+    },
 };
 use crate::{
     files::{
@@ -47,8 +50,8 @@ impl BitbucketProvider {
     }
 
     pub(crate) fn is_bitbucket_host(&self, host: &str) -> bool {
-        let lower = host.trim().to_ascii_lowercase();
-        lower == "bitbucket.org" || self.connections.kind_for_host(&lower) == Some(ForgeKind::Bitbucket)
+        // Bitbucket Cloud only: its API is always asked at api.bitbucket.org.
+        host.trim().eq_ignore_ascii_case("bitbucket.org")
     }
 
     pub(crate) fn parse_remote(&self, url: &str) -> Option<ForgeRemote> {
@@ -66,10 +69,8 @@ impl BitbucketProvider {
 
     /// Parses a Bitbucket PR (`/pull-requests/<id>`) or issue (`/issues/<id>`) URL.
     pub(crate) fn parse_item_url_remote(&self, url: &str) -> Option<(ForgeRemote, GitHubKind, u64)> {
-        let trimmed = url.trim().trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.' | ';' | ':')
-        });
-        let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))?;
+        let url = url.trim();
+        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
         let rest = rest.split(['?', '#']).next()?;
         let (host_raw, path) = rest.split_once('/')?;
         let host = host_raw.to_ascii_lowercase();
@@ -89,25 +90,19 @@ impl BitbucketProvider {
         if number == 0 {
             return None;
         }
-        Some((ForgeRemote { kind: ForgeKind::Bitbucket, host, repo: format!("{}/{}", segs[0], segs[1]) }, item_kind, number))
+        Some((
+            ForgeRemote { kind: ForgeKind::Bitbucket, host, repo: format!("{}/{}", segs[0], segs[1]) },
+            item_kind,
+            number,
+        ))
     }
 
-    fn resolve_target(&self, folder: &Path, explicit_repo: &str) -> Result<ForgeRemote> {
-        if let Some(detected) = self.detect_remote(folder) {
-            if explicit_repo.trim().is_empty() {
-                return Ok(detected);
-            }
-            return Ok(ForgeRemote {
-                kind: ForgeKind::Bitbucket,
-                host: detected.host,
-                repo: explicit_repo.trim().to_owned(),
-            });
-        }
-        let repo = explicit_repo.trim();
-        if repo.is_empty() {
-            bail!("This repository does not have a Bitbucket origin remote.");
-        }
-        Ok(ForgeRemote { kind: ForgeKind::Bitbucket, host: "bitbucket.org".to_owned(), repo: repo.to_owned() })
+    fn remote_of(&self, folder: &Path) -> Result<ForgeRemote> {
+        self.detect_remote(folder).context("This repository does not have a Bitbucket origin remote.")
+    }
+
+    fn target(&self, ctx: ForgeCtx<'_>) -> Option<ForgeRemote> {
+        ctx.target(self.detect_remote(ctx.folder), |host| self.is_bitbucket_host(host).then_some(ForgeKind::Bitbucket))
     }
 
     fn api_base(&self) -> String {
@@ -155,7 +150,7 @@ impl BitbucketProvider {
         }
         let resp = req.send().await.with_context(|| format!("Could not reach Bitbucket ({host})."))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = resp.text().await.with_context(|| format!("Could not reach Bitbucket ({host})."))?;
         if !status.is_success() {
             let msg = extract_bb_error(&text).unwrap_or_else(|| format!("Bitbucket HTTP {}", status.as_u16()));
             bail!("{msg}");
@@ -176,7 +171,7 @@ impl BitbucketProvider {
             .await
             .with_context(|| format!("Could not reach Bitbucket ({host})."))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = resp.text().await.with_context(|| format!("Could not reach Bitbucket ({host})."))?;
         if !status.is_success() {
             let msg = extract_bb_error(&text).unwrap_or_else(|| format!("Bitbucket HTTP {}", status.as_u16()));
             bail!("{msg}");
@@ -196,36 +191,31 @@ impl BitbucketProvider {
         .await
     }
 
-    async fn fetch_statuses(&self, remote: &ForgeRemote, number: u64) -> Vec<CheckItem> {
-        let Ok((ws, slug)) = split_workspace_repo(&remote.repo) else { return Vec::new() };
-        let Ok(v) = self
-            .api_json(
-                &remote.host,
-                reqwest::Method::GET,
-                &format!("/repositories/{ws}/{slug}/pullrequests/{number}/statuses?pagelen=50"),
-                None,
-                API_TIMEOUT,
-            )
-            .await
-        else {
-            return Vec::new();
-        };
-        parse_statuses(&v)
+    /// Every item of a paginated list.
+    async fn all_pages(&self, host: &str, path: &str) -> Result<Vec<Value>> {
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let path = format!("{path}?pagelen=100&page={page}");
+            let mut told = self.api_json(host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            if let Value::Array(items) = told["values"].take() {
+                all.extend(items);
+            }
+            if !told["next"].is_string() {
+                break;
+            }
+        }
+        Ok(all)
     }
 
-    async fn fetch_comments(&self, remote: &ForgeRemote, number: u64) -> Vec<Value> {
-        let Ok((ws, slug)) = split_workspace_repo(&remote.repo) else { return Vec::new() };
-        self.api_json(
-            &remote.host,
-            reqwest::Method::GET,
-            &format!("/repositories/{ws}/{slug}/pullrequests/{number}/comments?pagelen=100"),
-            None,
-            API_TIMEOUT,
-        )
-        .await
-        .ok()
-        .and_then(|v| v["values"].as_array().cloned())
-        .unwrap_or_default()
+    async fn fetch_statuses(&self, remote: &ForgeRemote, number: u64) -> Result<Vec<CheckItem>> {
+        let (ws, slug) = split_workspace_repo(&remote.repo)?;
+        let path = format!("/repositories/{ws}/{slug}/pullrequests/{number}/statuses");
+        Ok(parse_statuses(&self.all_pages(&remote.host, &path).await?))
+    }
+
+    async fn fetch_comments(&self, remote: &ForgeRemote, number: u64) -> Result<Vec<Value>> {
+        let (ws, slug) = split_workspace_repo(&remote.repo)?;
+        self.all_pages(&remote.host, &format!("/repositories/{ws}/{slug}/pullrequests/{number}/comments")).await
     }
 
     async fn fetch_viewer_login(&self, host: &str) -> String {
@@ -242,14 +232,18 @@ impl BitbucketProvider {
             .unwrap_or_default()
     }
 
-    async fn branch_exists(&self, remote: &ForgeRemote, branch: &str) -> bool {
-        let Ok(token) = self.require_token(&remote.host) else { return false };
-        let Ok((ws, slug)) = split_workspace_repo(&remote.repo) else { return false };
+    async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
+        let token = self.require_token(&remote.host)?;
+        let (ws, slug) = split_workspace_repo(&remote.repo)?;
         let b = encode_path_segment(branch);
         let url = format!("{}/repositories/{ws}/{slug}/refs/branches/{b}", self.api_base());
-        let Ok(client) = http::client(API_TIMEOUT) else { return false };
-        let Ok(resp) = self.apply_auth(client.get(&url), &token).send().await else { return false };
-        resp.status().is_success() && resp.status() != StatusCode::NOT_FOUND
+        let resp = self.apply_auth(http::client(API_TIMEOUT)?.get(&url), &token).send().await?;
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(BranchTip::Gone);
+        }
+        let body: Value = resp.error_for_status()?.json().await?;
+        // Which branches are restricted is not said here; Bitbucket refuses to delete one that is.
+        Ok(BranchTip::At { sha: body["target"]["hash"].as_str().unwrap_or_default().to_owned(), protected: false })
     }
 
     async fn author_trust(
@@ -267,18 +261,19 @@ impl BitbucketProvider {
         let Ok((ws, _)) = split_workspace_repo(&remote.repo) else {
             return AuthorTrust::Untrusted;
         };
-        let q = encode_path_segment(&format!("user.account_id=\"{id}\""));
+        let q = encode_path_segment(&format!("user.account_id={}", quoted(id)));
         let trust = match self
-            .api_json(
-                &remote.host,
-                reqwest::Method::GET,
-                &format!("/workspaces/{ws}/members?q={q}"),
-                None,
-                API_TIMEOUT,
-            )
+            .api_json(&remote.host, reqwest::Method::GET, &format!("/workspaces/{ws}/members?q={q}"), None, API_TIMEOUT)
             .await
         {
-            Ok(v) if v["values"].as_array().is_some_and(|arr| !arr.is_empty()) => AuthorTrust::Trusted,
+            // The filter is the server's to honour, so the member it answers with is looked at too.
+            Ok(v)
+                if v["values"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|m| m["user"]["account_id"].as_str() == Some(id))) =>
+            {
+                AuthorTrust::Trusted
+            }
             _ => AuthorTrust::Untrusted,
         };
         cache.insert(id.to_owned(), trust);
@@ -296,14 +291,9 @@ impl BitbucketProvider {
         }
         let head = pr_head_sha(pr);
         let fork = pr_is_fork(pr);
-        let (there, deletable_there) = if fork {
-            (false, None)
-        } else if self.branch_exists(remote, &name).await {
-            (true, Some(name.clone()))
-        } else {
-            (false, None)
-        };
-        Some(MergedBranch { name, head, fork, there, deletable_there })
+        let tip =
+            if fork { BranchTip::Gone } else { self.branch_tip(remote, &name).await.unwrap_or(BranchTip::Unknown) };
+        Some(merged_branch(name, head, fork, tip))
     }
 }
 
@@ -320,18 +310,6 @@ impl ForgeProvider for BitbucketProvider {
         self.parse_item_url_remote(url).map(|(r, kind, num)| (r.repo, kind, num))
     }
 
-    fn extract_pull_urls(&self, text: &str) -> Vec<(String, u64)> {
-        let mut found: Vec<(String, u64)> = Vec::new();
-        for token in text.split_whitespace() {
-            if let Some((remote, GitHubKind::PullRequest, num)) = self.parse_item_url_remote(token)
-                && !found.iter().any(|(r, n)| *n == num && r.eq_ignore_ascii_case(&remote.repo))
-            {
-                found.push((remote.repo, num));
-            }
-        }
-        found
-    }
-
     fn check_quota<'a>(&'a self, _home: &'a Path, _folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>> {
         Box::pin(async { None })
     }
@@ -340,7 +318,7 @@ impl ForgeProvider for BitbucketProvider {
         Box::pin(async move {
             let remote = self.detect_remote(folder)?;
             let (ws, slug) = split_workspace_repo(&remote.repo).ok()?;
-            let q = encode_path_segment(&format!("source.branch.name=\"{branch}\""));
+            let q = encode_path_segment(&format!("source.branch.name={}", quoted(branch)));
             let list = self
                 .api_json(
                     &remote.host,
@@ -360,7 +338,7 @@ impl ForgeProvider for BitbucketProvider {
         Box::pin(async move {
             let Some(remote) = self.detect_remote(folder) else { return false };
             let Ok((ws, slug)) = split_workspace_repo(&remote.repo) else { return false };
-            let q = encode_path_segment(&format!("source.branch.name=\"{branch}\""));
+            let q = encode_path_segment(&format!("source.branch.name={}", quoted(branch)));
             let Ok(list) = self
                 .api_json(
                     &remote.host,
@@ -403,10 +381,7 @@ impl ForgeProvider for BitbucketProvider {
             else {
                 return Vec::new();
             };
-            list["values"]
-                .as_array()
-                .map(|arr| arr.iter().filter_map(parse_open_pull).collect())
-                .unwrap_or_default()
+            list["values"].as_array().map(|arr| arr.iter().filter_map(parse_open_pull).collect()).unwrap_or_default()
         })
     }
 
@@ -417,7 +392,7 @@ impl ForgeProvider for BitbucketProvider {
         query: &'a str,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let state_qs = match state {
                 "all" => "state=OPEN&state=MERGED&state=DECLINED",
@@ -427,9 +402,8 @@ impl ForgeProvider for BitbucketProvider {
             };
             let mut path = format!("/repositories/{ws}/{slug}/pullrequests?{state_qs}&pagelen=30");
             if !query.trim().is_empty() {
-                let escaped = query.trim().replace('"', "\\\"");
                 path.push_str("&q=");
-                path.push_str(&encode_path_segment(&format!("title ~ \"{escaped}\"")));
+                path.push_str(&encode_path_segment(&format!("title ~ {}", quoted(query.trim()))));
             }
             let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
             Ok(list["values"]
@@ -446,7 +420,7 @@ impl ForgeProvider for BitbucketProvider {
         query: &'a str,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let mut filters = Vec::new();
             match state {
@@ -455,8 +429,7 @@ impl ForgeProvider for BitbucketProvider {
                 _ => filters.push("(state = \"new\" OR state = \"open\")".to_owned()),
             }
             if !query.trim().is_empty() {
-                let escaped = query.trim().replace('"', "\\\"");
-                filters.push(format!("title ~ \"{escaped}\""));
+                filters.push(format!("title ~ {}", quoted(query.trim())));
             }
             let mut path = format!("/repositories/{ws}/{slug}/issues?pagelen=30");
             if !filters.is_empty() {
@@ -471,16 +444,22 @@ impl ForgeProvider for BitbucketProvider {
         })
     }
 
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
+    fn pull<'a>(
+        &'a self,
+        folder: &'a Path,
+        number: u64,
+    ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
-            let mut summary = parse_pull_summary(&pr, &remote).context("Bitbucket returned an invalid pull request.")?;
+            let mut summary =
+                parse_pull_summary(&pr, &remote).context("Bitbucket returned an invalid pull request.")?;
             let (checks, raw_comments, merged) = tokio::join!(
                 self.fetch_statuses(&remote, number),
                 self.fetch_comments(&remote, number),
                 self.merged_branch_from_pr(&remote, &pr),
             );
+            let (checks, raw_comments) = (checks.unwrap_or_default(), raw_comments.unwrap_or_default());
             if !checks.is_empty() {
                 summary.checks = rollup_checks(&checks);
             }
@@ -505,7 +484,7 @@ impl ForgeProvider for BitbucketProvider {
 
     fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let issue = self
                 .api_json(
@@ -530,17 +509,13 @@ impl ForgeProvider for BitbucketProvider {
                 .and_then(|v| v["values"].as_array().cloned())
                 .unwrap_or_default();
             let comments = raw_comments.iter().filter_map(parse_comment).collect();
-            Ok(IssueDetail {
-                summary,
-                body: issue["content"]["raw"].as_str().unwrap_or_default().to_owned(),
-                comments,
-            })
+            Ok(IssueDetail { summary, body: issue["content"]["raw"].as_str().unwrap_or_default().to_owned(), comments })
         })
     }
 
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>> {
         Box::pin(async move {
-            let remote = self.resolve_target(ctx.folder, ctx.repo).ok()?;
+            let remote = self.target(ctx)?;
             let pr = self.fetch_pr_raw(&remote, number).await.ok()?;
             let viewer = self.fetch_viewer_login(&remote.host).await;
             let author = pr_author_name(&pr);
@@ -554,7 +529,7 @@ impl ForgeProvider for BitbucketProvider {
                 head_sha: pr_head_sha(&pr),
                 head_ref: pr["source"]["branch"]["name"].as_str().unwrap_or_default().to_owned(),
                 draft: pr["draft"].as_bool().unwrap_or(false),
-                created_ms: pr["created_on"].as_str().and_then(parse_iso_ms_opt),
+                created_ms: pr["created_on"].as_str().and_then(crate::time::parse_rfc3339_ms),
                 authored_by_viewer,
             })
         })
@@ -567,62 +542,32 @@ impl ForgeProvider for BitbucketProvider {
         expected_head: &'a str,
     ) -> ForgeFuture<'a, Result<(String, Vec<PullFile>)>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let live = pr_head_sha(&pr);
-            if !expected_head.is_empty() && !live.is_empty() && live != expected_head {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("PR #{number} moved to {short}. Refresh to inspect the latest diff.");
+            if !expected_head.is_empty() {
+                ensure_head(&format!("PR #{number}"), &live, expected_head)?;
             }
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
-            let diffstat = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/repositories/{ws}/{slug}/pullrequests/{number}/diffstat?pagelen=100"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
-            let raw_diff = self
+            let diff = self
                 .api_text(&remote.host, &format!("/repositories/{ws}/{slug}/pullrequests/{number}/diff"), API_TIMEOUT)
-                .await
-                .unwrap_or_default();
-            let patches = split_unified_diff_by_path(&raw_diff);
-            let files: Vec<PullFile> = diffstat["values"]
-                .as_array()
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|entry| {
-                            let path = entry["new"]["path"]
-                                .as_str()
-                                .or_else(|| entry["old"]["path"].as_str())?
-                                .to_owned();
-                            let patch = patches.get(&path).cloned().unwrap_or_default();
-                            Some(PullFile {
-                                path,
-                                status: entry["status"].as_str().unwrap_or("modified").to_owned(),
-                                additions: entry["lines_added"].as_u64().unwrap_or(0) as u32,
-                                deletions: entry["lines_removed"].as_u64().unwrap_or(0) as u32,
-                                patch,
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok((live, files))
+                .await?;
+            Ok((live, split_unified_diff(&diff)))
         })
     }
 
     fn pr_watch_snapshot<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrSnapshot>> {
         Box::pin(async move {
-            let remote = self.resolve_target(ctx.folder, ctx.repo).ok()?;
+            let remote = self.target(ctx)?;
             let pr = self.fetch_pr_raw(&remote, number).await.ok()?;
             let (checks, raw_comments, viewer) = tokio::join!(
                 self.fetch_statuses(&remote, number),
                 self.fetch_comments(&remote, number),
                 self.fetch_viewer_login(&remote.host),
             );
+            // What could not be read is not taken for nothing: that would look like green checks, and
+            // later bring every old comment back as a new one.
+            let (checks, raw_comments) = (checks.ok()?, raw_comments.ok()?);
             let mut trust_cache: HashMap<String, AuthorTrust> = HashMap::new();
             let mut remarks = Vec::new();
             for comment in &raw_comments {
@@ -638,10 +583,8 @@ impl ForgeProvider for BitbucketProvider {
                 let account_id = comment["user"]["account_id"].as_str();
                 let trust = self.author_trust(&remote, account_id, &mut trust_cache).await;
                 let path = comment["inline"]["path"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-                let line = comment["inline"]["to"]
-                    .as_u64()
-                    .or_else(|| comment["inline"]["from"].as_u64())
-                    .map(|n| n as u32);
+                let line =
+                    comment["inline"]["to"].as_u64().or_else(|| comment["inline"]["from"].as_u64()).map(|n| n as u32);
                 remarks.push(PrRemark {
                     id,
                     author,
@@ -675,7 +618,7 @@ impl ForgeProvider for BitbucketProvider {
 
     fn pr_head_sha<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let sha = pr_head_sha(&pr);
             if sha.is_empty() {
@@ -687,7 +630,7 @@ impl ForgeProvider for BitbucketProvider {
 
     fn merged_branch<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<Option<MergedBranch>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             Ok(self.merged_branch_from_pr(&remote, &pr).await)
         })
@@ -722,12 +665,9 @@ impl ForgeProvider for BitbucketProvider {
         method: MergeMethod,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let live = self.pr_head_sha(folder, number).await?;
-            if !expected_head_sha.is_empty() && live != expected_head_sha {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("PR #{number} moved to {short} since you viewed it. Refresh before merging.");
-            }
+            ensure_head(&format!("PR #{number}"), &live, expected_head_sha)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let strategy = match method {
                 MergeMethod::Squash => "squash",
@@ -757,13 +697,11 @@ impl ForgeProvider for BitbucketProvider {
         expected_head_sha: Option<&'a str>,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let live = self.pr_head_sha(folder, number).await?;
-            if let Some(expected) = expected_head_sha.filter(|s| !s.is_empty())
-                && live != expected
-            {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("PR #{number} moved to {short} since you reviewed it. Refresh first.");
+            let expected = expected_head_sha.unwrap_or_default();
+            if verdict != ReviewVerdict::Comment || !expected.is_empty() {
+                ensure_head(&format!("PR #{number}"), &live, expected)?;
             }
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             match verdict {
@@ -815,7 +753,7 @@ impl ForgeProvider for BitbucketProvider {
             if body.trim().is_empty() {
                 bail!("Comment body cannot be empty.");
             }
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let resource = match kind {
                 GitHubKind::Issue => "issues",
@@ -835,7 +773,7 @@ impl ForgeProvider for BitbucketProvider {
 
     fn delete_ref<'a>(&'a self, folder: &'a Path, id: &'a str) -> ForgeFuture<'a, Result<()>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let b = encode_path_segment(id);
             self.api_json(
@@ -859,6 +797,11 @@ fn split_workspace_repo(repo: &str) -> Result<(&str, &str)> {
     repo.split_once('/')
         .filter(|(w, s)| !w.is_empty() && !s.is_empty() && !s.contains('/'))
         .with_context(|| format!("Invalid Bitbucket repository `{repo}` (expected workspace/repo)."))
+}
+
+/// `text` as a string of Bitbucket's query language.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 fn extract_bb_error(text: &str) -> Option<String> {
@@ -910,11 +853,8 @@ fn parse_participants_decision(pr: &Value) -> ReviewDecision {
     }
 }
 
-fn parse_statuses(v: &Value) -> Vec<CheckItem> {
-    v["values"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+fn parse_statuses(statuses: &[Value]) -> Vec<CheckItem> {
+    statuses
         .iter()
         .filter_map(|s| {
             let name = s["name"].as_str().or_else(|| s["key"].as_str())?.to_owned();
@@ -1022,7 +962,8 @@ fn split_comments(raw: &[Value]) -> (Vec<ReviewThread>, Vec<GitHubComment>) {
         let Some(parsed) = parse_comment(c) else { continue };
         if let Some(inline) = c["inline"].as_object() {
             let path = inline.get("path").and_then(Value::as_str).unwrap_or_default().to_owned();
-            let line = inline.get("to").or_else(|| inline.get("from")).and_then(Value::as_u64).map(|n| n as u32);
+            let line = [inline.get("to"), inline.get("from")].into_iter().flatten().find_map(Value::as_u64);
+            let line = line.map(|n| n as u32);
             let resolved = c["resolution"].is_object();
             threads.push(ReviewThread {
                 id: parsed.id.clone(),
@@ -1039,33 +980,6 @@ fn split_comments(raw: &[Value]) -> (Vec<ReviewThread>, Vec<GitHubComment>) {
         }
     }
     (threads, comments)
-}
-
-fn split_unified_diff_by_path(diff: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let mut current_path: Option<String> = None;
-    let mut current_buf = String::new();
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            if let Some(path) = current_path.take() {
-                out.insert(path, std::mem::take(&mut current_buf));
-            }
-            if let Some((_, b_part)) = rest.split_once(" b/") {
-                current_path = Some(b_part.trim().to_owned());
-            }
-            continue;
-        }
-        if current_path.is_some() {
-            if !current_buf.is_empty() {
-                current_buf.push('\n');
-            }
-            current_buf.push_str(line);
-        }
-    }
-    if let Some(path) = current_path {
-        out.insert(path, current_buf);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1115,7 +1029,8 @@ mod tests {
                         .iter()
                         .find(|(m, p, _, _)| m == &method && p == &path)
                         .map(|(_, _, status, body)| (*status, body.clone()));
-                    let (status, resp_body) = matched.unwrap_or((404, r#"{"error":{"message":"Not Found"}}"#.to_owned()));
+                    let (status, resp_body) =
+                        matched.unwrap_or((404, r#"{"error":{"message":"Not Found"}}"#.to_owned()));
                     let raw = format!(
                         "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
                         resp_body.len()
@@ -1170,7 +1085,7 @@ mod tests {
             "updated_on": "2026-04-12T10:20:30+00:00",
             "links": { "html": { "href": "https://bitbucket.org/acme/web/pull-requests/33" } },
             "author": { "nickname": "ada", "account_id": "acc-1" },
-            "source": { "branch": { "name": "feat/bb" }, "commit": { "hash": "babe5678" }, "repository": { "full_name": "acme/web" } },
+            "source": { "branch": { "name": "feat/bb" }, "commit": { "hash": "babe5678cafe" }, "repository": { "full_name": "acme/web" } },
             "destination": { "branch": { "name": "main" }, "repository": { "full_name": "acme/web" } },
             "participants": [{ "approved": true, "state": "approved" }]
         })
@@ -1186,13 +1101,13 @@ mod tests {
             ("GET".into(), "/2.0/repositories/acme/web/pullrequests/33".into(), 200, pr_json.clone()),
             (
                 "GET".into(),
-                "/2.0/repositories/acme/web/pullrequests/33/statuses?pagelen=50".into(),
+                "/2.0/repositories/acme/web/pullrequests/33/statuses?pagelen=100&page=1".into(),
                 200,
                 json!({ "values": [{ "name": "pipelines", "state": "SUCCESSFUL", "url": "https://bitbucket.org/acme/web/pipelines/1" }] }).to_string(),
             ),
             (
                 "GET".into(),
-                "/2.0/repositories/acme/web/pullrequests/33/comments?pagelen=100".into(),
+                "/2.0/repositories/acme/web/pullrequests/33/comments?pagelen=100&page=1".into(),
                 200,
                 json!({
                     "values": [
@@ -1226,13 +1141,13 @@ mod tests {
                 "GET".into(),
                 "/2.0/workspaces/acme/members?q=user.account_id%3D%22acc-stranger%22".into(),
                 200,
-                r#"{"values":[]}"#.into(),
+                r#"{"values":[{"user":{"account_id":"acc-member"}}]}"#.into(),
             ),
             (
                 "POST".into(),
                 "/2.0/repositories/acme/web/pullrequests/33/merge".into(),
                 200,
-                r#"{"id":33,"state":"MERGED","source":{"commit":{"hash":"babe5678"}}}"#.into(),
+                r#"{"id":33,"state":"MERGED","source":{"commit":{"hash":"babe5678cafe"}}}"#.into(),
             ),
             ("POST".into(), "/2.0/repositories/acme/web/pullrequests/33/approve".into(), 200, r#"{"approved":true}"#.into()),
         ]));
@@ -1256,14 +1171,18 @@ mod tests {
         assert!(!snap.remarks.iter().find(|r| r.author == "stranger").unwrap().trusted_for_auto_wake());
 
         assert!(bb.merge_pr(&repo_dir, 33, "stale", MergeMethod::Squash).await.is_err());
-        let sha = bb.merge_pr(&repo_dir, 33, "babe5678", MergeMethod::Squash).await.unwrap();
-        assert_eq!(sha, "babe5678");
+        let sha = bb.merge_pr(&repo_dir, 33, "babe5678cafe", MergeMethod::Squash).await.unwrap();
+        assert_eq!(sha, "babe5678cafe");
         let merge_body =
             seen.lock().unwrap().iter().find(|(m, p, _)| m == "POST" && p.ends_with("/merge")).unwrap().2.clone();
         assert!(merge_body.contains("\"merge_strategy\":\"squash\""), "{merge_body}");
 
-        let rev_sha = bb.submit_review(&repo_dir, 33, ReviewVerdict::Approve, "", Some("babe5678")).await.unwrap();
-        assert_eq!(rev_sha, "babe5678");
+        // Bitbucket abbreviates the commit; the full one the person has checked out is the same.
+        let full = "babe5678cafebabe5678cafebabe5678cafebabe";
+        assert!(bb.merge_pr(&repo_dir, 33, full, MergeMethod::Squash).await.is_ok());
+
+        let rev_sha = bb.submit_review(&repo_dir, 33, ReviewVerdict::Approve, "", Some("babe5678cafe")).await.unwrap();
+        assert_eq!(rev_sha, "babe5678cafe");
 
         let _ = std::fs::remove_dir_all(&home);
     }

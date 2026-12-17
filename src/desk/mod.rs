@@ -624,6 +624,12 @@ impl Desk {
         self.stage
     }
 
+    /// Shows `host` and toggles a host-scoped plugin canvas in the Right Stage.
+    pub(crate) fn open_dock_item(&self, host: &Host, plugin: &str, canvas: &str) {
+        self.show(host);
+        self.stage.toggle(crate::stage::SurfaceId::canvas_scoped(&icebow_proto::CanvasScope::Host, plugin, canvas));
+    }
+
     pub(crate) fn drafts(&self) -> Drafts {
         self.drafts
     }

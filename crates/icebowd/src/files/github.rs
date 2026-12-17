@@ -181,26 +181,6 @@ pub(crate) fn parse_github_item_url(url: &str) -> Option<(String, icebow_proto::
     Some((format!("{owner}/{repo}"), kind, number))
 }
 
-/// Extracts distinct `(owner/repo, number)` pairs from GitHub pull request URLs mentioned in text.
-pub(crate) fn extract_github_pull_urls(text: &str) -> Vec<(String, u64)> {
-    let mut found: Vec<(String, u64)> = Vec::new();
-    let mut rest = text;
-    while let Some(pos) = rest.find("http://").into_iter().chain(rest.find("https://")).min() {
-        let slice = &rest[pos..];
-        let end = slice
-            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'' | '`' | '*'))
-            .unwrap_or(slice.len());
-        let candidate = slice[..end].trim_end_matches(['.', ',', ';', ':', '!', '*']);
-        if let Some((repo, icebow_proto::GitHubKind::PullRequest, number)) = parse_github_item_url(candidate)
-            && !found.iter().any(|(r, n)| *n == number && r.eq_ignore_ascii_case(&repo))
-        {
-            found.push((repo, number));
-        }
-        rest = &slice[end.max(1)..];
-    }
-    found
-}
-
 /// Lightweight pull request metadata used for automatic session PR linking and status sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PrLinkMeta {
@@ -1106,6 +1086,16 @@ fn format_log_tail(raw: &[u8], label: &str, id: &str, tail_lines: Option<u32>) -
     format!("{truncated}{}", lines[start..].join("\n"))
 }
 
+/// The patch of one file, its `hunks` under the `---`/`+++` headers the diff view reads.
+pub(crate) fn file_patch(status: &str, old_path: &str, path: &str, hunks: &str) -> String {
+    let (old, new) = match status {
+        "added" => ("/dev/null".to_owned(), format!("b/{path}")),
+        "removed" => (format!("a/{old_path}"), "/dev/null".to_owned()),
+        _ => (format!("a/{old_path}"), format!("b/{path}")),
+    };
+    format!("--- {old}\n+++ {new}\n{hunks}")
+}
+
 /// Parses GitHub's `/pulls/{number}/files` REST array into [`PullFile`] entries with unified
 /// diff headers ready for `diff_view`.
 fn parse_pull_files(told: &Value) -> Vec<PullFile> {
@@ -1121,15 +1111,7 @@ fn parse_pull_files(told: &Value) -> Vec<PullFile> {
             let patch = f["patch"]
                 .as_str()
                 .filter(|p| !p.trim().is_empty())
-                .map(|raw| {
-                    let prev = f["previous_filename"].as_str().unwrap_or(&path);
-                    let (old_hdr, new_hdr) = match status.as_str() {
-                        "added" => ("/dev/null".to_owned(), format!("b/{path}")),
-                        "removed" => (format!("a/{prev}"), "/dev/null".to_owned()),
-                        _ => (format!("a/{prev}"), format!("b/{path}")),
-                    };
-                    format!("--- {old_hdr}\n+++ {new_hdr}\n{raw}")
-                })
+                .map(|raw| file_patch(&status, f["previous_filename"].as_str().unwrap_or(&path), &path, raw))
                 .unwrap_or_default();
             Some(PullFile { path, status, additions, deletions, patch })
         })
@@ -1225,12 +1207,17 @@ pub(crate) async fn ci_logs(
     Ok(format_log_tail(&raw, workflow, &id, tail_lines))
 }
 
-fn sha_matches(live: &str, expected: &str) -> bool {
+pub(crate) fn sha_matches(live: &str, expected: &str) -> bool {
     live.eq_ignore_ascii_case(expected)
         || (expected.len() >= 7 && live.to_ascii_lowercase().starts_with(&expected.to_ascii_lowercase()))
 }
 
-fn short_sha(sha: &str) -> &str {
+/// Whether both are one commit, either of them perhaps abbreviated (Bitbucket lists them so).
+pub(crate) fn same_commit(a: &str, b: &str) -> bool {
+    sha_matches(a, b) || sha_matches(b, a)
+}
+
+pub(crate) fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
@@ -1837,7 +1824,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_and_extract_github_pull_urls_handles_multiple_repos_and_punctuation() {
+    fn parse_github_item_url_reads_pull_requests_and_issues() {
         assert_eq!(
             parse_github_item_url("https://github.com/tacshi/115Lab/pull/150"),
             Some(("tacshi/115Lab".into(), icebow_proto::GitHubKind::PullRequest, 150))
@@ -1845,16 +1832,6 @@ mod tests {
         assert_eq!(
             parse_github_item_url("https://github.com/tacshi/Portkey/issues/9#issuecomment-1"),
             Some(("tacshi/Portkey".into(), icebow_proto::GitHubKind::Issue, 9))
-        );
-        let reply = "Opened pull requests:\n\
-            - 115Lab (feat/115life-39.2.1 -> main): https://github.com/tacshi/115Lab/pull/150.\n\
-            - Portkey (w1412 -> main): [PR #3](https://github.com/tacshi/Portkey/pull/3)\n\
-            - Bold: **https://github.com/tacshi/Portkey/pull/4**\n\
-            - Duplicate: https://github.com/TACSHI/115lab/pull/150\n\
-            - Issue ignored: https://github.com/tacshi/Portkey/issues/4";
-        assert_eq!(
-            extract_github_pull_urls(reply),
-            vec![("tacshi/115Lab".into(), 150), ("tacshi/Portkey".into(), 3), ("tacshi/Portkey".into(), 4)]
         );
     }
 

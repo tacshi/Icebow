@@ -15,11 +15,18 @@ use icebow_proto::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-use super::{ForgeCtx, ForgeFuture, ForgeProvider, auth::ForgeConnections};
+use super::{
+    ForgeCtx, ForgeFuture, ForgeProvider,
+    auth::ForgeConnections,
+    common::{
+        BranchTip, MAX_PAGES, clean_repo_path, count_changes, encode_path_segment, ensure_head, merged_branch,
+        parse_iso_ms, split_git_remote,
+    },
+};
 use crate::{
     files::{
         self, BranchPr, PrLinkMeta,
-        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, rollup_checks},
+        github::{AuthorTrust, MergedBranch, PrRemark, PrSnapshot, QuotaStatus, file_patch, rollup_checks},
     },
     http,
 };
@@ -70,10 +77,8 @@ impl GitLabProvider {
 
     /// Parses a GitLab MR (`/-/merge_requests/<iid>`) or issue (`/-/issues/<iid>`) URL.
     pub(crate) fn parse_item_url_remote(&self, url: &str) -> Option<(ForgeRemote, GitHubKind, u64)> {
-        let trimmed = url.trim().trim_matches(|c: char| {
-            matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | ',' | '.' | ';' | ':')
-        });
-        let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))?;
+        let url = url.trim();
+        let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
         let rest = rest.split(['?', '#']).next()?;
         let (host_raw, path) = rest.split_once('/')?;
         let host = host_raw.to_ascii_lowercase();
@@ -95,22 +100,12 @@ impl GitLabProvider {
         Some((ForgeRemote { kind: ForgeKind::GitLab, host, repo }, kind, number))
     }
 
-    fn resolve_target(&self, folder: &Path, explicit_repo: &str) -> Result<ForgeRemote> {
-        if let Some(detected) = self.detect_remote(folder) {
-            if explicit_repo.trim().is_empty() {
-                return Ok(detected);
-            }
-            return Ok(ForgeRemote {
-                kind: ForgeKind::GitLab,
-                host: detected.host,
-                repo: explicit_repo.trim().to_owned(),
-            });
-        }
-        let repo = explicit_repo.trim();
-        if repo.is_empty() {
-            bail!("This repository does not have a GitLab origin remote.");
-        }
-        Ok(ForgeRemote { kind: ForgeKind::GitLab, host: "gitlab.com".to_owned(), repo: repo.to_owned() })
+    fn remote_of(&self, folder: &Path) -> Result<ForgeRemote> {
+        self.detect_remote(folder).context("This repository does not have a GitLab origin remote.")
+    }
+
+    fn target(&self, ctx: ForgeCtx<'_>) -> Option<ForgeRemote> {
+        ctx.target(self.detect_remote(ctx.folder), |host| self.is_gitlab_host(host).then_some(ForgeKind::GitLab))
     }
 
     fn api_base(&self, host: &str) -> String {
@@ -144,13 +139,15 @@ impl GitLabProvider {
         let token = self.require_token(host)?;
         let url = format!("{}{path_and_query}", self.api_base(host));
         let client = http::client(timeout)?;
-        let mut req = client.request(method, &url).header("PRIVATE-TOKEN", &token).header("Accept", "application/json");
+        // Not `PRIVATE-TOKEN`: only `Authorization` is left behind when a redirect leaves this host, as
+        // a job's trace does for object storage.
+        let mut req = client.request(method, &url).bearer_auth(&token).header("Accept", "application/json");
         if let Some(payload) = body {
             req = req.json(&payload);
         }
         let resp = req.send().await.with_context(|| format!("Could not reach GitLab ({host})."))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = resp.text().await.with_context(|| format!("Could not reach GitLab ({host})."))?;
         if !status.is_success() {
             let msg = extract_gitlab_error(&text).unwrap_or_else(|| format!("GitLab HTTP {}", status.as_u16()));
             bail!("{msg}");
@@ -167,12 +164,12 @@ impl GitLabProvider {
         let client = http::client(timeout)?;
         let resp = client
             .get(&url)
-            .header("PRIVATE-TOKEN", &token)
+            .bearer_auth(&token)
             .send()
             .await
             .with_context(|| format!("Could not reach GitLab ({host})."))?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = resp.text().await.with_context(|| format!("Could not reach GitLab ({host})."))?;
         if !status.is_success() {
             let msg = extract_gitlab_error(&text).unwrap_or_else(|| format!("GitLab HTTP {}", status.as_u16()));
             bail!("{msg}");
@@ -180,48 +177,57 @@ impl GitLabProvider {
         Ok(text)
     }
 
-    async fn branch_status(&self, remote: &ForgeRemote, branch: &str) -> Result<Option<bool>> {
-        // Returns Ok(Some(protected)) when branch exists, Ok(None) on 404.
+    async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
         let token = self.require_token(&remote.host)?;
         let pid = encode_path_segment(&remote.repo);
         let b = encode_path_segment(branch);
         let url = format!("{}/projects/{pid}/repository/branches/{b}", self.api_base(&remote.host));
-        let client = http::client(API_TIMEOUT)?;
-        let resp = client.get(&url).header("PRIVATE-TOKEN", &token).send().await?;
+        let resp = http::client(API_TIMEOUT)?.get(&url).bearer_auth(&token).send().await?;
         if resp.status() == StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(BranchTip::Gone);
         }
-        if !resp.status().is_success() {
-            return Ok(None);
+        let body: Value = resp.error_for_status()?.json().await?;
+        Ok(BranchTip::At {
+            sha: body["commit"]["id"].as_str().unwrap_or_default().to_owned(),
+            protected: body["protected"].as_bool().unwrap_or(true),
+        })
+    }
+
+    /// Every item of a paginated list, as `path?per_page=100` gives them.
+    async fn all_pages(&self, host: &str, path: &str) -> Result<Vec<Value>> {
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let page_of = if page == 1 { String::new() } else { format!("&page={page}") };
+            let path = format!("{path}?per_page=100{page_of}");
+            let told = self.api_json(host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let items = told.as_array().context("GitLab returned unexpected JSON.")?;
+            all.extend_from_slice(items);
+            if items.len() < 100 {
+                break;
+            }
         }
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        Ok(Some(body["protected"].as_bool().unwrap_or(false)))
+        Ok(all)
     }
 
     async fn fetch_mr_raw(&self, remote: &ForgeRemote, number: u64) -> Result<Value> {
         let pid = encode_path_segment(&remote.repo);
-        self.api_json(&remote.host, reqwest::Method::GET, &format!("/projects/{pid}/merge_requests/{number}"), None, API_TIMEOUT)
-            .await
+        self.api_json(
+            &remote.host,
+            reqwest::Method::GET,
+            &format!("/projects/{pid}/merge_requests/{number}"),
+            None,
+            API_TIMEOUT,
+        )
+        .await
     }
 
-    async fn fetch_pipeline_checks(&self, remote: &ForgeRemote, mr: &Value) -> Vec<CheckItem> {
+    async fn fetch_pipeline_checks(&self, remote: &ForgeRemote, mr: &Value) -> Result<Vec<CheckItem>> {
         let Some(pipeline_id) = mr["head_pipeline"]["id"].as_u64() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let pid = encode_path_segment(&remote.repo);
-        let Ok(jobs) = self
-            .api_json(
-                &remote.host,
-                reqwest::Method::GET,
-                &format!("/projects/{pid}/pipelines/{pipeline_id}/jobs?per_page=100"),
-                None,
-                API_TIMEOUT,
-            )
-            .await
-        else {
-            return Vec::new();
-        };
-        parse_pipeline_jobs(&jobs)
+        let jobs = self.all_pages(&remote.host, &format!("/projects/{pid}/pipelines/{pipeline_id}/jobs")).await?;
+        Ok(parse_pipeline_jobs(&jobs))
     }
 
     async fn fetch_review_decision(&self, remote: &ForgeRemote, number: u64) -> ReviewDecision {
@@ -241,19 +247,9 @@ impl GitLabProvider {
         parse_approvals(&approvals)
     }
 
-    async fn fetch_discussions(&self, remote: &ForgeRemote, number: u64) -> Vec<Value> {
+    async fn fetch_discussions(&self, remote: &ForgeRemote, number: u64) -> Result<Vec<Value>> {
         let pid = encode_path_segment(&remote.repo);
-        self.api_json(
-            &remote.host,
-            reqwest::Method::GET,
-            &format!("/projects/{pid}/merge_requests/{number}/discussions?per_page=100"),
-            None,
-            API_TIMEOUT,
-        )
-        .await
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
+        self.all_pages(&remote.host, &format!("/projects/{pid}/merge_requests/{number}/discussions")).await
     }
 
     async fn fetch_viewer_login(&self, host: &str) -> String {
@@ -264,7 +260,12 @@ impl GitLabProvider {
             .unwrap_or_default()
     }
 
-    async fn author_trust(&self, remote: &ForgeRemote, user_id: Option<u64>, cache: &mut HashMap<u64, AuthorTrust>) -> AuthorTrust {
+    async fn author_trust(
+        &self,
+        remote: &ForgeRemote,
+        user_id: Option<u64>,
+        cache: &mut HashMap<u64, AuthorTrust>,
+    ) -> AuthorTrust {
         let Some(uid) = user_id else {
             return AuthorTrust::Untrusted;
         };
@@ -300,15 +301,9 @@ impl GitLabProvider {
         }
         let head = mr_head_sha(mr);
         let fork = mr_is_fork(mr);
-        let (there, deletable_there) = if fork {
-            (false, None)
-        } else {
-            match self.branch_status(remote, &name).await.ok().flatten() {
-                Some(protected) => (true, (!protected).then(|| name.clone())),
-                None => (false, None),
-            }
-        };
-        Some(MergedBranch { name, head, fork, there, deletable_there })
+        let tip =
+            if fork { BranchTip::Gone } else { self.branch_tip(remote, &name).await.unwrap_or(BranchTip::Unknown) };
+        Some(merged_branch(name, head, fork, tip))
     }
 }
 
@@ -325,18 +320,6 @@ impl ForgeProvider for GitLabProvider {
         self.parse_item_url_remote(url).map(|(r, kind, num)| (r.repo, kind, num))
     }
 
-    fn extract_pull_urls(&self, text: &str) -> Vec<(String, u64)> {
-        let mut found: Vec<(String, u64)> = Vec::new();
-        for token in text.split_whitespace() {
-            if let Some((remote, GitHubKind::PullRequest, num)) = self.parse_item_url_remote(token)
-                && !found.iter().any(|(r, n)| *n == num && r.eq_ignore_ascii_case(&remote.repo))
-            {
-                found.push((remote.repo, num));
-            }
-        }
-        found
-    }
-
     fn check_quota<'a>(&'a self, _home: &'a Path, _folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>> {
         Box::pin(async { None })
     }
@@ -345,7 +328,7 @@ impl ForgeProvider for GitLabProvider {
         Box::pin(async move {
             let remote = self.detect_remote(folder)?;
             let pid = encode_path_segment(&remote.repo);
-            let b = encode_query_value(branch);
+            let b = encode_path_segment(branch);
             let list = self
                 .api_json(
                     &remote.host,
@@ -365,7 +348,7 @@ impl ForgeProvider for GitLabProvider {
         Box::pin(async move {
             let Some(remote) = self.detect_remote(folder) else { return false };
             let pid = encode_path_segment(&remote.repo);
-            let b = encode_query_value(branch);
+            let b = encode_path_segment(branch);
             let Ok(list) = self
                 .api_json(
                     &remote.host,
@@ -408,9 +391,7 @@ impl ForgeProvider for GitLabProvider {
             else {
                 return Vec::new();
             };
-            list.as_array()
-                .map(|arr| arr.iter().filter_map(parse_open_pull).collect())
-                .unwrap_or_default()
+            list.as_array().map(|arr| arr.iter().filter_map(parse_open_pull).collect()).unwrap_or_default()
         })
     }
 
@@ -421,7 +402,7 @@ impl ForgeProvider for GitLabProvider {
         query: &'a str,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
             let gl_state = match state {
                 "all" => "all",
@@ -429,10 +410,11 @@ impl ForgeProvider for GitLabProvider {
                 "merged" => "merged",
                 _ => "opened",
             };
-            let mut path = format!("/projects/{pid}/merge_requests?state={gl_state}&order_by=updated_at&sort=desc&per_page=30");
+            let mut path =
+                format!("/projects/{pid}/merge_requests?state={gl_state}&order_by=updated_at&sort=desc&per_page=30");
             if !query.trim().is_empty() {
                 path.push_str("&search=");
-                path.push_str(&encode_query_value(query.trim()));
+                path.push_str(&encode_path_segment(query.trim()));
             }
             let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
             Ok(list
@@ -449,7 +431,7 @@ impl ForgeProvider for GitLabProvider {
         query: &'a str,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
             let gl_state = match state {
                 "all" => "all",
@@ -459,7 +441,7 @@ impl ForgeProvider for GitLabProvider {
             let mut path = format!("/projects/{pid}/issues?state={gl_state}&order_by=updated_at&sort=desc&per_page=30");
             if !query.trim().is_empty() {
                 path.push_str("&search=");
-                path.push_str(&encode_query_value(query.trim()));
+                path.push_str(&encode_path_segment(query.trim()));
             }
             let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
             Ok(list
@@ -469,9 +451,13 @@ impl ForgeProvider for GitLabProvider {
         })
     }
 
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
+    fn pull<'a>(
+        &'a self,
+        folder: &'a Path,
+        number: u64,
+    ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let mr = self.fetch_mr_raw(&remote, number).await?;
             let mut summary = parse_pull_summary(&mr, &remote).context("GitLab returned an invalid merge request.")?;
             let (checks, review_decision, discussions, merged) = tokio::join!(
@@ -480,6 +466,7 @@ impl ForgeProvider for GitLabProvider {
                 self.fetch_discussions(&remote, number),
                 self.merged_branch_from_mr(&remote, &mr),
             );
+            let (checks, discussions) = (checks.unwrap_or_default(), discussions.unwrap_or_default());
             summary.review_decision = review_decision;
             if !checks.is_empty() {
                 summary.checks = rollup_checks(&checks);
@@ -510,10 +497,16 @@ impl ForgeProvider for GitLabProvider {
 
     fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
             let issue = self
-                .api_json(&remote.host, reqwest::Method::GET, &format!("/projects/{pid}/issues/{number}"), None, API_TIMEOUT)
+                .api_json(
+                    &remote.host,
+                    reqwest::Method::GET,
+                    &format!("/projects/{pid}/issues/{number}"),
+                    None,
+                    API_TIMEOUT,
+                )
                 .await?;
             let summary = parse_issue_summary(&issue, &remote).context("GitLab returned an invalid issue.")?;
             let notes = self
@@ -533,21 +526,17 @@ impl ForgeProvider for GitLabProvider {
                 .filter(|n| !n["system"].as_bool().unwrap_or(false))
                 .filter_map(parse_note_comment)
                 .collect();
-            Ok(IssueDetail {
-                summary,
-                body: issue["description"].as_str().unwrap_or_default().to_owned(),
-                comments,
-            })
+            Ok(IssueDetail { summary, body: issue["description"].as_str().unwrap_or_default().to_owned(), comments })
         })
     }
 
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>> {
         Box::pin(async move {
-            let remote = self.resolve_target(ctx.folder, ctx.repo).ok()?;
+            let remote = self.target(ctx)?;
             let mr = self.fetch_mr_raw(&remote, number).await.ok()?;
             let viewer = self.fetch_viewer_login(&remote.host).await;
             let state = normalize_mr_state(mr["state"].as_str().unwrap_or("opened"));
-            let created_ms = mr["created_at"].as_str().and_then(parse_iso_ms_opt);
+            let created_ms = mr["created_at"].as_str().and_then(crate::time::parse_rfc3339_ms);
             let author = mr["author"]["username"].as_str().unwrap_or_default();
             let authored_by_viewer = !viewer.is_empty() && author.eq_ignore_ascii_case(&viewer);
             Some(PrLinkMeta {
@@ -572,34 +561,21 @@ impl ForgeProvider for GitLabProvider {
         expected_head: &'a str,
     ) -> ForgeFuture<'a, Result<(String, Vec<PullFile>)>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let mr = self.fetch_mr_raw(&remote, number).await?;
             let live = mr_head_sha(&mr);
-            if !expected_head.is_empty() && !live.is_empty() && live != expected_head {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("MR !{number} moved to {short}. Refresh to inspect the latest diff.");
+            if !expected_head.is_empty() {
+                ensure_head(&format!("MR !{number}"), &live, expected_head)?;
             }
             let pid = encode_path_segment(&remote.repo);
-            let diffs = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/merge_requests/{number}/diffs?per_page=100"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
-            let files: Vec<PullFile> = diffs
-                .as_array()
-                .map(|arr| arr.iter().filter_map(parse_diff_file).collect())
-                .unwrap_or_default();
-            Ok((live, files))
+            let diffs = self.all_pages(&remote.host, &format!("/projects/{pid}/merge_requests/{number}/diffs")).await?;
+            Ok((live, diffs.iter().filter_map(parse_diff_file).collect()))
         })
     }
 
     fn pr_watch_snapshot<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrSnapshot>> {
         Box::pin(async move {
-            let remote = self.resolve_target(ctx.folder, ctx.repo).ok()?;
+            let remote = self.target(ctx)?;
             let mr = self.fetch_mr_raw(&remote, number).await.ok()?;
             let (checks, review_decision, discussions, viewer) = tokio::join!(
                 self.fetch_pipeline_checks(&remote, &mr),
@@ -607,6 +583,9 @@ impl ForgeProvider for GitLabProvider {
                 self.fetch_discussions(&remote, number),
                 self.fetch_viewer_login(&remote.host),
             );
+            // What could not be read is not taken for nothing: that would look like green checks, and
+            // later bring every old comment back as a new one.
+            let (checks, discussions) = (checks.ok()?, discussions.ok()?);
             let mut trust_cache: HashMap<u64, AuthorTrust> = HashMap::new();
             let mut remarks = Vec::new();
             for disc in &discussions {
@@ -636,8 +615,9 @@ impl ForgeProvider for GitLabProvider {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
                     let line = first_pos
-                        .and_then(|p| p.get("new_line").or_else(|| p.get("old_line")))
-                        .and_then(Value::as_u64)
+                        .and_then(|p| {
+                            [p.get("new_line"), p.get("old_line")].into_iter().flatten().find_map(Value::as_u64)
+                        })
                         .map(|n| n as u32);
                     remarks.push(PrRemark {
                         id,
@@ -691,7 +671,7 @@ impl ForgeProvider for GitLabProvider {
 
     fn pr_head_sha<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let mr = self.fetch_mr_raw(&remote, number).await?;
             let sha = mr_head_sha(&mr);
             if sha.is_empty() {
@@ -703,7 +683,7 @@ impl ForgeProvider for GitLabProvider {
 
     fn merged_branch<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<Option<MergedBranch>>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let mr = self.fetch_mr_raw(&remote, number).await?;
             Ok(self.merged_branch_from_mr(&remote, &mr).await)
         })
@@ -717,7 +697,9 @@ impl ForgeProvider for GitLabProvider {
         _url: &'a str,
         tail_lines: Option<u32>,
     ) -> ForgeFuture<'a, Result<String>> {
-        Box::pin(async move { self.ci_logs(folder, commit, (!check.trim().is_empty()).then_some(check), tail_lines).await })
+        Box::pin(
+            async move { self.ci_logs(folder, commit, (!check.trim().is_empty()).then_some(check), tail_lines).await },
+        )
     }
 
     fn ci_logs<'a>(
@@ -728,9 +710,9 @@ impl ForgeProvider for GitLabProvider {
         tail_lines: Option<u32>,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
-            let sha = encode_query_value(commit);
+            let sha = encode_path_segment(commit);
             let pipelines = self
                 .api_json(
                     &remote.host,
@@ -744,16 +726,7 @@ impl ForgeProvider for GitLabProvider {
             else {
                 bail!("No GitLab pipeline found for commit {commit}.");
             };
-            let jobs = self
-                .api_json(
-                    &remote.host,
-                    reqwest::Method::GET,
-                    &format!("/projects/{pid}/pipelines/{pipeline_id}/jobs?per_page=100"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
-            let arr = jobs.as_array().map(Vec::as_slice).unwrap_or_default();
+            let arr = self.all_pages(&remote.host, &format!("/projects/{pid}/pipelines/{pipeline_id}/jobs")).await?;
             let needle = check.map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty());
             let chosen = arr
                 .iter()
@@ -767,9 +740,8 @@ impl ForgeProvider for GitLabProvider {
                 bail!("No failing GitLab CI jobs found for pipeline #{pipeline_id}.");
             };
             let job_id = job["id"].as_u64().context("GitLab job missing id.")?;
-            let trace = self
-                .api_text(&remote.host, &format!("/projects/{pid}/jobs/{job_id}/trace"), API_TIMEOUT)
-                .await?;
+            let trace =
+                self.api_text(&remote.host, &format!("/projects/{pid}/jobs/{job_id}/trace"), API_TIMEOUT).await?;
             let limit = tail_lines.unwrap_or(DEFAULT_TAIL_LINES).clamp(1, MAX_TAIL_LINES) as usize;
             let lines: Vec<&str> = trace.lines().collect();
             let start = lines.len().saturating_sub(limit);
@@ -785,15 +757,15 @@ impl ForgeProvider for GitLabProvider {
         method: MergeMethod,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
-            let live = self.pr_head_sha(folder, number).await?;
-            if !expected_head_sha.is_empty() && live != expected_head_sha {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("MR !{number} moved to {short} since you viewed it. Refresh before merging.");
+            let remote = self.remote_of(folder)?;
+            if method == MergeMethod::Rebase {
+                bail!("GitLab merges as the project is set to. Choose squash or merge instead of rebase.");
             }
+            let live = self.pr_head_sha(folder, number).await?;
+            ensure_head(&format!("MR !{number}"), &live, expected_head_sha)?;
             let pid = encode_path_segment(&remote.repo);
             let payload = json!({
-                "sha": if expected_head_sha.is_empty() { live.as_str() } else { expected_head_sha },
+                "sha": live,
                 "squash": method == MergeMethod::Squash,
             });
             let merged = self
@@ -819,13 +791,11 @@ impl ForgeProvider for GitLabProvider {
         expected_head_sha: Option<&'a str>,
     ) -> ForgeFuture<'a, Result<String>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let live = self.pr_head_sha(folder, number).await?;
-            if let Some(expected) = expected_head_sha.filter(|s| !s.is_empty())
-                && live != expected
-            {
-                let short = live.get(..7).unwrap_or(&live);
-                bail!("MR !{number} moved to {short} since you reviewed it. Refresh first.");
+            let expected = expected_head_sha.unwrap_or_default();
+            if verdict != ReviewVerdict::Comment || !expected.is_empty() {
+                ensure_head(&format!("MR !{number}"), &live, expected)?;
             }
             let pid = encode_path_segment(&remote.repo);
             match verdict {
@@ -872,7 +842,7 @@ impl ForgeProvider for GitLabProvider {
             if body.trim().is_empty() {
                 bail!("Comment body cannot be empty.");
             }
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
             let resource = match kind {
                 GitHubKind::Issue => "issues",
@@ -892,7 +862,7 @@ impl ForgeProvider for GitLabProvider {
 
     fn delete_ref<'a>(&'a self, folder: &'a Path, id: &'a str) -> ForgeFuture<'a, Result<()>> {
         Box::pin(async move {
-            let remote = self.resolve_target(folder, "")?;
+            let remote = self.remote_of(folder)?;
             let pid = encode_path_segment(&remote.repo);
             let branch = encode_path_segment(id);
             self.api_json(
@@ -910,64 +880,6 @@ impl ForgeProvider for GitLabProvider {
     fn revert_pr<'a>(&'a self, _folder: &'a Path, _number: u64) -> ForgeFuture<'a, Result<u64>> {
         Box::pin(async { bail!("Reverting merge requests directly from Icebow is not supported on GitLab yet.") })
     }
-}
-
-/// Splits an HTTPS or SSH git remote URL into `(lowercase_host, clean_repo_path)`.
-pub(crate) fn split_git_remote(url: &str) -> Option<(String, String)> {
-    let trimmed = url.trim();
-    if trimmed.contains('?') || trimmed.contains('#') {
-        return None;
-    }
-    let (host, path) = if let Some(rest) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")) {
-        let rest = rest.split_once('@').map_or(rest, |(_, after)| after);
-        let (host_port, path) = rest.split_once('/')?;
-        (host_port.to_ascii_lowercase(), path)
-    } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
-        let rest = rest.split_once('@').map_or(rest, |(_, after)| after);
-        let (host_port, path) = rest.split_once('/')?;
-        // Strip non-HTTPS SSH port (e.g. `git.corp.internal:2222` -> `git.corp.internal`).
-        let host = host_port.split(':').next().unwrap_or(host_port).to_ascii_lowercase();
-        (host, path)
-    } else if let Some((left, path)) = trimmed.split_once(':')
-        && !left.contains('/')
-    {
-        // SCP-style SSH URL: `git@gitlab.com:group/sub/repo.git`
-        let host = left.rsplit_once('@').map_or(left, |(_, h)| h).to_ascii_lowercase();
-        (host, path)
-    } else {
-        return None;
-    };
-    if host.is_empty() || host.contains("..") {
-        return None;
-    }
-    let repo = clean_repo_path(path)?;
-    Some((host, repo))
-}
-
-fn clean_repo_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim_matches('/').strip_suffix(".git").unwrap_or(raw.trim_matches('/'));
-    let segs: Vec<&str> = trimmed.split('/').collect();
-    if segs.len() < 2 || segs.iter().any(|s| s.is_empty() || *s == "." || *s == "..") {
-        return None;
-    }
-    Some(segs.join("/"))
-}
-
-pub(crate) fn encode_path_segment(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for byte in raw.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(&mut out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
-fn encode_query_value(raw: &str) -> String {
-    encode_path_segment(raw)
 }
 
 fn extract_gitlab_error(text: &str) -> Option<String> {
@@ -1033,16 +945,15 @@ fn parse_pipeline_status(status: &str) -> CheckRollup {
     }
 }
 
-fn parse_pipeline_jobs(jobs: &Value) -> Vec<CheckItem> {
-    jobs.as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-        .iter()
+fn parse_pipeline_jobs(jobs: &[Value]) -> Vec<CheckItem> {
+    jobs.iter()
         .filter_map(|job| {
             let name = job["name"].as_str()?.to_owned();
             let raw_status = job["status"].as_str().unwrap_or_default();
+            let allowed_to_fail = job["allow_failure"].as_bool().unwrap_or(false);
             let (status, conclusion) = match raw_status {
                 "success" => ("completed", "success"),
+                "failed" if allowed_to_fail => ("completed", "neutral"),
                 "failed" => ("completed", "failure"),
                 "canceled" => ("completed", "cancelled"),
                 "skipped" => ("completed", "skipped"),
@@ -1054,7 +965,7 @@ fn parse_pipeline_jobs(jobs: &Value) -> Vec<CheckItem> {
                 status: status.to_owned(),
                 conclusion: conclusion.to_owned(),
                 url: job["web_url"].as_str().unwrap_or_default().to_owned(),
-                required: !job["allow_failure"].as_bool().unwrap_or(false),
+                required: !allowed_to_fail,
                 awaiting_approval: false,
             })
         })
@@ -1151,11 +1062,7 @@ fn parse_issue_summary(issue: &Value, remote: &ForgeRemote) -> Option<IssueSumma
 }
 
 fn note_id(note: &Value) -> String {
-    note["id"]
-        .as_u64()
-        .map(|n| n.to_string())
-        .or_else(|| note["id"].as_str().map(str::to_owned))
-        .unwrap_or_default()
+    note["id"].as_u64().map(|n| n.to_string()).or_else(|| note["id"].as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 fn parse_note_comment(note: &Value) -> Option<GitHubComment> {
@@ -1193,7 +1100,11 @@ fn split_discussions(discussions: &[Value]) -> (Vec<ReviewThread>, Vec<GitHubCom
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
-                line: pos.get("new_line").or_else(|| pos.get("old_line")).and_then(Value::as_u64).map(|n| n as u32),
+                line: [pos.get("new_line"), pos.get("old_line")]
+                    .into_iter()
+                    .flatten()
+                    .find_map(Value::as_u64)
+                    .map(|n| n as u32),
                 author: last.author.clone(),
                 body: last.body.clone(),
                 resolved,
@@ -1221,52 +1132,15 @@ fn parse_diff_file(d: &Value) -> Option<PullFile> {
         "renamed"
     } else {
         "modified"
-    }
-    .to_owned();
-    let patch = d["diff"].as_str().unwrap_or_default().to_owned();
-    let mut additions = 0_u32;
-    let mut deletions = 0_u32;
-    for line in patch.lines() {
-        if line.starts_with('+') && !line.starts_with("+++") {
-            additions += 1;
-        } else if line.starts_with('-') && !line.starts_with("---") {
-            deletions += 1;
-        }
-    }
-    Some(PullFile { path, status, additions, deletions, patch })
-}
-
-pub(super) fn parse_iso_ms(raw: Option<&str>) -> u64 {
-    raw.and_then(parse_iso_ms_opt).unwrap_or(0)
-}
-
-/// Parses RFC 3339 / ISO-8601 UTC timestamps (`2026-04-12T10:20:30.123Z` or `+00:00`) into unix ms.
-pub(super) fn parse_iso_ms_opt(raw: &str) -> Option<u64> {
-    let s = raw.trim();
-    if s.len() < 19 {
-        return None;
-    }
-    let y: i64 = s.get(0..4)?.parse().ok()?;
-    let mo: i64 = s.get(5..7)?.parse().ok()?;
-    let d: i64 = s.get(8..10)?.parse().ok()?;
-    let h: i64 = s.get(11..13)?.parse().ok()?;
-    let mi: i64 = s.get(14..16)?.parse().ok()?;
-    let se: i64 = s.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
-        return None;
-    }
-    let days = days_from_civil(y, mo, d);
-    let secs = days * 86_400 + h * 3600 + mi * 60 + se;
-    (secs >= 0).then_some(secs as u64 * 1000)
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    };
+    let hunks = d["diff"].as_str().unwrap_or_default();
+    let (additions, deletions) = count_changes(hunks);
+    let patch = if hunks.trim().is_empty() {
+        String::new()
+    } else {
+        file_patch(status, d["old_path"].as_str().unwrap_or(&path), &path, hunks)
+    };
+    Some(PullFile { path, status: status.to_owned(), additions, deletions, patch })
 }
 
 #[cfg(test)]
@@ -1347,11 +1221,7 @@ mod tests {
 
         assert_eq!(
             gl.parse_remote("https://gitlab.com/org/sub/team/app.git"),
-            Some(ForgeRemote {
-                kind: ForgeKind::GitLab,
-                host: "gitlab.com".into(),
-                repo: "org/sub/team/app".into(),
-            })
+            Some(ForgeRemote { kind: ForgeKind::GitLab, host: "gitlab.com".into(), repo: "org/sub/team/app".into() })
         );
         assert_eq!(
             gl.parse_remote("git@git.corp.internal:platform/core/icebow.git"),
@@ -1383,10 +1253,6 @@ mod tests {
                 GitHubKind::Issue,
                 7,
             ))
-        );
-        assert_eq!(
-            gl.extract_pull_urls("Opened https://gitlab.com/org/sub/app/-/merge_requests/19."),
-            vec![("org/sub/app".into(), 19)]
         );
 
         let _ = std::fs::remove_dir_all(&home);
@@ -1509,7 +1375,7 @@ mod tests {
             ),
         ]));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let base = spawn_mock_gitlab(routes, seen.clone()).await;
+        let base = spawn_mock_gitlab(routes.clone(), seen.clone()).await;
         let gl = GitLabProvider::with_api_base(conns, base);
 
         // 1. List MRs with nested group percent-encoding.
@@ -1547,21 +1413,59 @@ mod tests {
         assert!(gl.merge_pr(&repo_dir, 19, "stale0000", MergeMethod::Squash).await.is_err());
         let sha = gl.merge_pr(&repo_dir, 19, "deadbeef1234", MergeMethod::Squash).await.unwrap();
         assert_eq!(sha, "deadbeef1234");
-        let merge_req = seen
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(m, p, _)| m == "PUT" && p.ends_with("/merge"))
-            .unwrap()
-            .2
-            .clone();
+        let merge_req =
+            seen.lock().unwrap().iter().find(|(m, p, _)| m == "PUT" && p.ends_with("/merge")).unwrap().2.clone();
         assert!(merge_req.contains("\"sha\":\"deadbeef1234\""), "{merge_req}");
         assert!(merge_req.contains("\"squash\":true"), "{merge_req}");
 
         // 6. Approve submits native sha guard and returns head SHA.
-        let rev_sha =
-            gl.submit_review(&repo_dir, 19, ReviewVerdict::Approve, "", Some("deadbeef1234")).await.unwrap();
+        let rev_sha = gl.submit_review(&repo_dir, 19, ReviewVerdict::Approve, "", Some("deadbeef1234")).await.unwrap();
         assert_eq!(rev_sha, "deadbeef1234");
+
+        // 7. What GitLab cannot do, or was not asked to check, is refused rather than done otherwise.
+        assert!(gl.merge_pr(&repo_dir, 19, "", MergeMethod::Squash).await.is_err());
+        assert!(gl.merge_pr(&repo_dir, 19, "deadbeef1234", MergeMethod::Rebase).await.is_err());
+
+        // 8. A watch that cannot read the discussions says nothing, instead of that there are none.
+        routes.lock().unwrap().retain(|(_, path, _, _)| !path.contains("/discussions"));
+        assert!(gl.pr_watch_snapshot(ForgeCtx::new(&repo_dir, "org/sub/app"), 19).await.is_none());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_merged_branch_is_deleted_only_while_it_points_at_what_merged() {
+        let home = std::env::temp_dir().join(format!("icebow-gl-branch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let repo_dir = home.join("repo");
+        init_gitlab_repo(&repo_dir, "https://gitlab.com/org/app.git");
+        let conns = ForgeConnections::open(&home).unwrap();
+        conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token")).unwrap();
+
+        let merged = json!([{
+            "iid": 4, "state": "merged", "sha": "aaaa1111", "source_branch": "feat/x", "target_branch": "main",
+            "source_project_id": 1, "target_project_id": 1
+        }]);
+        let project = "/api/v4/projects/org%2Fapp";
+        let branch = format!("{project}/repository/branches/feat%2Fx");
+        let at = |sha: &str| json!({ "protected": false, "commit": { "id": sha } }).to_string();
+        let list = format!("{project}/merge_requests?source_branch=feat%2Fx&state=merged&per_page=1");
+        let routes = Arc::new(Mutex::new(vec![
+            ("GET".to_owned(), list, 200, merged.to_string()),
+            ("GET".to_owned(), branch.clone(), 200, at("bbbb2222")),
+            ("DELETE".to_owned(), branch.clone(), 204, String::new()),
+        ]));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let gl = GitLabProvider::with_api_base(conns, spawn_mock_gitlab(routes.clone(), seen.clone()).await);
+        let deleted = || seen.lock().unwrap().iter().any(|(method, _, _)| method == "DELETE");
+
+        assert!(!gl.delete_merged_ref(&repo_dir, "feat/x").await, "commits pushed since the merge must survive");
+        routes.lock().unwrap()[1].2 = 503;
+        assert!(!gl.delete_merged_ref(&repo_dir, "feat/x").await, "a failed look is not a deleted branch");
+        assert!(!deleted());
+        routes.lock().unwrap()[1] = ("GET".to_owned(), branch, 200, at("aaaa1111"));
+        assert!(gl.delete_merged_ref(&repo_dir, "feat/x").await);
+        assert!(deleted());
 
         let _ = std::fs::remove_dir_all(&home);
     }
