@@ -187,7 +187,7 @@ impl Following {
     /// Follows terminal `id` for the connection from `device` (`None`: this computer's own screen):
     /// its output, and what its programs copy for that device.
     fn follow(&mut self, terminals: Arc<Terminals>, id: TerminalId, device: Option<DeviceId>) -> Result<()> {
-        let mut watch = terminals.watch(&id)?;
+        let Ok(mut watch) = terminals.watch(&id) else { return Ok(()) };
         let output = self.output.clone();
         let task = tokio::spawn({
             let id = id.clone();
