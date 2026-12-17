@@ -308,6 +308,11 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         }
         let target = active_target.get_untracked();
         let key = target.key();
+        term_refs.with(|map| {
+            if let Some(api) = map.get(&target.block_id).and_then(|r| r.api::<TerminalApi>()) {
+                api.scroll_to_bottom();
+            }
+        });
         open.mark_focused(true);
         host.rex_claim_size(&key);
         host.rex_write(target.host_id, target.session_id, target.block_id, bytes.as_bytes().to_vec());

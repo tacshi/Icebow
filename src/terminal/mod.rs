@@ -1046,6 +1046,14 @@ impl Shells {
         });
     }
 
+    pub(crate) fn scroll_to_bottom(&self, id: &TerminalId) {
+        self.feeds.with(|feeds| {
+            if let Some(api) = feeds.get(id).and_then(Feed::api) {
+                api.scroll_to_bottom();
+            }
+        });
+    }
+
     pub(crate) fn focused_pane(&self) -> Option<PaneId> {
         self.tabs.with(Tabs::focused)
     }
@@ -1072,6 +1080,7 @@ impl Shells {
         if self.shell(&id).is_some_and(|shell| shell.agent) {
             return;
         }
+        self.scroll_to_bottom(&id);
         self.typed(&id, data);
         self.clear_input(&id);
     }

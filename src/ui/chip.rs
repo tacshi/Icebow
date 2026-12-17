@@ -431,7 +431,7 @@ fn menu_chip<D>(
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
-        .child(lead)
+        .child(lead.map(|lead| view().flex_shrink_0().child(lead)))
         .child(body)
         .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 12.0)))
 }
