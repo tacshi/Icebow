@@ -747,7 +747,7 @@ impl Setup {
         let key = format!("{OFFERS}{agent}");
         let existing: Vec<AgentOption> =
             self.setting(&key).and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-        let merged = merge_kept_options(existing, said);
+        let merged = merge_live_options(existing, said);
         self.set_setting(&key, &serde_json::to_string(&merged)?)
     }
 
@@ -1756,6 +1756,22 @@ fn merge_kept_options(existing: Vec<AgentOption>, incoming: &[AgentOption]) -> V
             merged.push(kept);
         } else {
             merged.push(next.clone());
+        }
+    }
+    merged
+}
+
+/// Merges config options reported by a live session into the host's cached option catalog without
+/// letting one session's active override (such as switching that session to `auto` or `plan` mode)
+/// overwrite the agent's fresh-session `current` default seen by Settings and new sessions.
+fn merge_live_options(existing: Vec<AgentOption>, incoming: &[AgentOption]) -> Vec<AgentOption> {
+    let mut merged = merge_kept_options(existing.clone(), incoming);
+    for option in &mut merged {
+        if let Some(prev) = existing.iter().find(|opt| opt.id == option.id)
+            && !prev.current.is_empty()
+            && option.choices.iter().any(|choice| choice.value == prev.current)
+        {
+            option.current = prev.current.clone();
         }
     }
     merged
