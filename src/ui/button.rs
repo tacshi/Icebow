@@ -1859,34 +1859,91 @@ pub fn key_bar_divider() -> View {
     view().w(px(1.0)).h(px(16.0)).mx_0p5().flex_shrink_0().bg(|| theme().border.opacity(0.75))
 }
 
+/// Cardinal direction highlighted on [`key_direction_wheel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelDirection {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl WheelDirection {
+    fn chevron(self) -> Icon {
+        match self {
+            Self::Up => Icon::ChevronUp,
+            Self::Down => Icon::ChevronDown,
+            Self::Left => Icon::ChevronLeft,
+            Self::Right => Icon::ChevronRight,
+        }
+    }
+}
+
 pub fn key_direction_wheel(
     engaged: impl Fn() -> bool + Copy + 'static,
+    active_dir: impl Fn() -> Option<WheelDirection> + Copy + 'static,
+    turbo: impl Fn() -> bool + Copy + 'static,
     thumb_x: &AnimatedValue,
     thumb_y: &AnimatedValue,
 ) -> View {
     let side = tokens::touch_target();
-    let rim_chevron =
-        |glyph: Icon| {
-            view()
-                .pointer_events(PointerEvents::None)
-                .text_color(move || {
-                    if engaged() { theme().primary.opacity(0.65) } else { theme().muted_foreground.opacity(0.55) }
-                })
-                .child(icon(glyph, 9.0))
-        };
+    let last_dir = signal(WheelDirection::Up);
+    effect(move || {
+        if let Some(dir) = active_dir() {
+            last_dir.set(dir);
+        }
+    });
+
+    let rim_chevron = |dir: WheelDirection, glyph: Icon| {
+        let is_active = move || active_dir() == Some(dir);
+        view()
+            .pointer_events(PointerEvents::None)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .scale(move || if is_active() && !reduce_motion() { 1.22_f32 } else { 1.0 })
+            .text_color(move || match active_dir() {
+                Some(active) if active == dir => theme().primary,
+                Some(_) => theme().muted_foreground.opacity(0.28),
+                None if engaged() => theme().foreground.opacity(0.68),
+                None => theme().muted_foreground.opacity(0.68),
+            })
+            .child(icon(glyph, 10.0))
+    };
+
+    let puck_active = move || engaged() || active_dir().is_some();
+    let puck_halo = view()
+        .absolute()
+        .size(px(18.0))
+        .rounded_full()
+        .pointer_events(PointerEvents::None)
+        .bind_translate_x(thumb_x)
+        .bind_translate_y(thumb_y)
+        .transition_colors()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .bg(move || {
+            if active_dir().is_some() {
+                theme().primary.opacity(0.22)
+            } else if engaged() {
+                theme().primary.opacity(0.14)
+            } else {
+                theme().primary.opacity(0.0)
+            }
+        });
 
     let puck = view()
-        .size(px(9.0))
+        .size(px(10.0))
         .rounded_full()
         .items_center()
         .justify_center()
         .pointer_events(PointerEvents::None)
         .bind_translate_x(thumb_x)
         .bind_translate_y(thumb_y)
-        .transition_all()
+        .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .bg(move || if engaged() { theme().primary } else { theme().foreground });
+        .bg(move || if puck_active() { theme().primary } else { theme().foreground });
 
     let inner = view()
         .relative()
@@ -1894,30 +1951,92 @@ pub fn key_direction_wheel(
         .rounded_full()
         .items_center()
         .justify_center()
-        .transition_all()
+        .pointer_events(PointerEvents::None)
+        .border_1()
+        .transition_colors()
         .duration(motion::INSTANT)
         .ease_out()
-        .style_when(engaged, |s| s.bg(|| theme().primary.opacity(0.14)))
-        .child(view().absolute().top(px(2.0)).child(rim_chevron(Icon::ChevronUp)))
-        .child(view().absolute().bottom(px(2.0)).child(rim_chevron(Icon::ChevronDown)))
-        .child(view().absolute().left(px(2.0)).child(rim_chevron(Icon::ChevronLeft)))
-        .child(view().absolute().right(px(2.0)).child(rim_chevron(Icon::ChevronRight)))
+        .border_color(move || {
+            if active_dir().is_some() {
+                theme().primary.opacity(0.36)
+            } else if engaged() {
+                theme().primary.opacity(0.22)
+            } else {
+                theme().border.opacity(0.0)
+            }
+        })
+        .bg(move || {
+            if active_dir().is_some() {
+                theme().primary.opacity(0.16)
+            } else if engaged() {
+                theme().primary.opacity(0.10)
+            } else {
+                theme().primary.opacity(0.0)
+            }
+        })
+        .child(view().absolute().top(px(3.0)).child(rim_chevron(WheelDirection::Up, Icon::ChevronUp)))
+        .child(view().absolute().bottom(px(3.0)).child(rim_chevron(WheelDirection::Down, Icon::ChevronDown)))
+        .child(view().absolute().left(px(3.0)).child(rim_chevron(WheelDirection::Left, Icon::ChevronLeft)))
+        .child(view().absolute().right(px(3.0)).child(rim_chevron(WheelDirection::Right, Icon::ChevronRight)))
+        .child(puck_halo)
         .child(puck);
 
-    frosted_interactive(
-        view()
-            .size(px(side))
-            .flex_shrink_0()
-            .rounded_full()
-            .accessible(true)
-            .label("Direction wheel, drag or tap to move cursor")
-            .test_id("terminal-direction-wheel")
-            .child(inner),
+    let dial = frosted_interactive(
+        view().size(px(side)).flex_shrink_0().rounded_full().pointer_events(PointerEvents::None).child(inner),
     )
+    .pointer_events(PointerEvents::None)
     .transition_all()
     .duration(motion::INSTANT)
     .ease_out()
-    .scale(move || if engaged() && !reduce_motion() { 1.3_f32 } else { 1.0 })
+    .scale(move || if engaged() && !reduce_motion() { 1.22_f32 } else { 1.0 });
+
+    let badge_size = 30.0_f32;
+    let badge_visible = move || engaged() && active_dir().is_some();
+    let indicator = view()
+        .absolute()
+        .left(px((side - badge_size) * 0.5))
+        .bottom(px(side + 12.0))
+        .size(px(badge_size))
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .bg(|| theme().primary)
+        .text_color(|| theme().primary_foreground)
+        .shadow_md()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .opacity(move || if badge_visible() { 1.0_f32 } else { 0.0_f32 })
+        .translate_y(move || px(if badge_visible() || reduce_motion() { 0.0 } else { 4.0 }))
+        .scale(move || {
+            if reduce_motion() {
+                1.0_f32
+            } else if !badge_visible() {
+                0.85_f32
+            } else if turbo() {
+                1.12_f32
+            } else {
+                1.0_f32
+            }
+        })
+        .test_id("terminal-direction-wheel-indicator")
+        .child(icon_of(move || last_dir.get().chevron(), 15.0));
+
+    view()
+        .relative()
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .hit_slop(EdgeInsets { top: px(6.0), right: px(2.0), bottom: px(6.0), left: px(2.0) })
+        .z_index(move || if engaged() || active_dir().is_some() { 10 } else { 0 })
+        .accessible(true)
+        .label("Direction wheel, drag or tap to move cursor")
+        .test_id("terminal-direction-wheel")
+        .child(dial)
+        .child(indicator)
 }
 
 /// Floating Liquid Glass / frosted accessory bar sitting above the mobile software keyboard:
