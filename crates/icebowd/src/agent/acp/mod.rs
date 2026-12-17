@@ -725,6 +725,10 @@ struct Runner<F> {
     legacy_models: bool,
     /// What the person chose of the agent's options and its session does not have yet, in order.
     chosen: VecDeque<(String, String)>,
+    /// Options from `chosen` skipped because the agent had not offered that option or choice yet
+    /// (for example, Antigravity cold-start omitting tier-gated `auto` mode until tier loads);
+    /// promoted back into `chosen` once a later `config_option_update` offers them.
+    deferred_chosen: Vec<(String, String)>,
     choosing: Option<Choosing>,
     tasks: Tasks,
     /// Running async subagents carried across turn boundaries so later polls, kills, or
@@ -1035,6 +1039,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         for option in &mut self.options {
             option.current.clear();
         }
+        self.chosen = self.last_chosen.clone().into();
+        self.deferred_chosen.clear();
         if !self.tasks.listed().is_empty() {
             self.tasks = Tasks::default();
             (self.did)(self.last, Did::Tasks(Vec::new()));
@@ -1135,6 +1141,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             option.current.clear();
         }
         self.chosen = self.last_chosen.clone().into();
+        self.deferred_chosen.clear();
         match reconnect(&self.command, &self.start).await {
             Ok(opened) => {
                 self.apply_opened(opened);
@@ -1206,6 +1213,55 @@ impl<F: Fn(u64, Did)> Runner<F> {
         )
     }
 
+    fn defer_unoffered(&mut self, option: String, value: String) {
+        if self.start.read_only && is_mode_option(&self.options, &option) {
+            return;
+        }
+        if self.options.iter().any(|offered| offered.id == option && offered.current == value) {
+            return;
+        }
+        if let Some(existing) = self.deferred_chosen.iter_mut().find(|(id, _)| *id == option) {
+            existing.1 = value;
+        } else {
+            self.deferred_chosen.push((option, value));
+        }
+    }
+
+    fn promote_deferred(&mut self) {
+        if self.deferred_chosen.is_empty() {
+            return;
+        }
+        let mut still_deferred = Vec::with_capacity(self.deferred_chosen.len());
+        for (option, value) in std::mem::take(&mut self.deferred_chosen) {
+            if self.start.read_only && is_mode_option(&self.options, &option) {
+                continue;
+            }
+            if wanted(&self.options, &option, &value, false) {
+                if !self.chosen.iter().any(|(id, _)| *id == option) {
+                    self.chosen.push_back((option, value));
+                }
+            } else if !self.options.iter().any(|offered| offered.id == option && offered.current == value) {
+                still_deferred.push((option, value));
+            }
+        }
+        self.deferred_chosen = still_deferred;
+    }
+
+    fn is_option_pending(&self, option: &str) -> bool {
+        self.choosing.is_some()
+            || self.chosen.iter().any(|(id, _)| id == option)
+            || self.deferred_chosen.iter().any(|(id, _)| id == option)
+    }
+
+    fn record_agent_switch(&mut self, option: &str, value: &str) {
+        self.deferred_chosen.retain(|(id, _)| id != option);
+        if let Some(existing) = self.last_chosen.iter_mut().find(|(id, _)| id == option) {
+            existing.1 = value.to_owned();
+        } else {
+            self.last_chosen.push((option.to_owned(), value.to_owned()));
+        }
+    }
+
     /// Asks the agent's session for the next of what was chosen that it does not have yet. It is
     /// not waited for, so a choice reaches the agent while it works, as a model chosen in Claude
     /// Code answers from its next request on; a turn begins once what was chosen is set.
@@ -1226,8 +1282,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.confirm_model = false;
             }
         }
-        let Some(session) = self.session.as_mut() else { return };
         if self.start.read_only {
+            self.deferred_chosen.retain(|(option, _)| !is_mode_option(&self.options, option));
             if let Some((mode, asks)) = shape::asking_mode(&self.options) {
                 // A read-only role stays in a mode where the agent asks before it edits or runs
                 // anything, whatever was chosen for it, so every such step meets the read-only gate.
@@ -1243,8 +1299,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.confirm_model = false;
             }
             if !wanted(&self.options, &option, &value, force) {
+                self.defer_unoffered(option, value);
                 continue;
             }
+            let Some(session) = self.session.as_mut() else { return };
             let (method, params) = if self.legacy_modes && is_mode_option(&self.options, &option) {
                 ("session/set_mode", json!({ "sessionId": session.id, "modeId": value }))
             } else if self.legacy_models && is_model_option(&self.options, &option) {
@@ -1283,6 +1341,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     said => self.offered(said),
                 }
                 (self.did)(self.last, Did::Offers(self.options.clone()));
+                self.promote_deferred();
             }
             Err(refused) => {
                 if setting_model {
@@ -1530,12 +1589,20 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let now = shape::options(update);
         if kind == "config_option_update" && !now.is_empty() {
-            let own = if self.choosing.is_none() { switched(&self.options, &now) } else { Vec::new() };
+            let own: Vec<(String, String)> = switched(&self.options, &now)
+                .into_iter()
+                .filter(|(option, _)| !self.is_option_pending(option))
+                .collect();
             self.options.clone_from(&now);
             self.allowed_while_planning &= shape::planning(&self.options).is_some();
             (self.did)(self.last, Did::Offers(now));
             for (option, value) in own {
+                self.record_agent_switch(&option, &value);
                 (self.did)(self.last, Did::Switched { option, value });
+            }
+            self.promote_deferred();
+            if self.choosing.is_none() && !self.chosen.is_empty() {
+                self.choose().await;
             }
         }
         if let Some(mode_id) = shape::current_mode_update(update)
@@ -1543,7 +1610,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         {
             self.allowed_while_planning &= shape::planning(&self.options).is_some();
             (self.did)(self.last, Did::Offers(self.options.clone()));
-            if changed && self.choosing.is_none() {
+            if changed && !self.is_option_pending(&option) {
+                self.record_agent_switch(&option, &mode_id);
                 (self.did)(self.last, Did::Switched { option, value: mode_id });
             }
         }
@@ -1869,12 +1937,14 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
+                self.deferred_chosen.clear();
                 self.queue(Said { turn, of, text, files, wakes: false }).await
             }
             Ask::Choose(chosen) => {
                 self.desired_model = chosen.iter().find(|(id, _)| is_model_option(&self.options, id)).cloned();
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
+                self.deferred_chosen.clear();
                 self.choose().await;
                 Ok(())
             }
@@ -1887,6 +1957,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Ask::Compact { turn, compaction_id, instructions, mode, chosen } => {
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
+                self.deferred_chosen.clear();
                 if matches!(self.doing, Doing::Guessing { .. }) {
                     self.abandon_guess().await;
                 }
@@ -2100,6 +2171,7 @@ pub(super) async fn run(
         legacy_modes: false,
         legacy_models: false,
         chosen: VecDeque::new(),
+        deferred_chosen: Vec::new(),
         choosing: None,
         tasks: Tasks::default(),
         running_subagents: shape::RunningSubagents::default(),
@@ -2496,6 +2568,7 @@ mod tests {
             legacy_modes: false,
             legacy_models: false,
             chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
@@ -2581,6 +2654,7 @@ mod tests {
             legacy_modes: false,
             legacy_models: false,
             chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
@@ -2712,6 +2786,7 @@ mod tests {
             legacy_modes: false,
             legacy_models: false,
             chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
@@ -2857,6 +2932,7 @@ mod tests {
             legacy_modes: false,
             legacy_models: false,
             chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
@@ -3083,6 +3159,7 @@ mod tests {
             legacy_modes: false,
             legacy_models: false,
             chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
             choosing: None,
             tasks: Tasks::default(),
             running_subagents: shape::RunningSubagents::default(),
@@ -3197,5 +3274,137 @@ mod tests {
             &record,
         );
         assert_eq!(emitted.borrow().as_slice(), &[Did::Heartbeat]);
+    }
+
+    #[tokio::test]
+    async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() {
+        let emitted = std::cell::RefCell::new(Vec::new());
+        let record = |_turn: u64, did: Did| emitted.borrow_mut().push(did);
+        let opt = |id: &str, cat: &str, values: &[&str], current: &str| AgentOption {
+            id: id.into(),
+            name: id.into(),
+            about: String::new(),
+            category: cat.into(),
+            choices: values
+                .iter()
+                .map(|v| icebow_proto::OptionChoice { value: (*v).into(), name: (*v).into(), about: String::new() })
+                .collect(),
+            current: current.into(),
+            chosen: String::new(),
+        };
+        let mut runner = Runner {
+            command: vec!["agy".into(), "acp".into()],
+            start: Start {
+                folders: Vec::new(),
+                agent_session: None,
+                outbox: PathBuf::new(),
+                inbox: PathBuf::new(),
+                attached: PathBuf::new(),
+                tool: None,
+                allowed: Vec::new(),
+                browser: None,
+                desktop: None,
+                told: String::new(),
+                before: None,
+                guardian: false,
+                read_only: false,
+                env: std::collections::BTreeMap::new(),
+                disabled_tools: Vec::new(),
+                classifier: None,
+                words: super::super::Words::default(),
+            },
+            did: &record,
+            session: None,
+            options: vec![opt("mode", "mode", &["default", "accept-edits", "plan"], "default")],
+            commands: Vec::new(),
+            legacy_modes: false,
+            legacy_models: false,
+            chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
+            choosing: None,
+            tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
+            agy_transcript: None,
+            subagent_poll_at: None,
+            ran: Ran::default(),
+            tool_calls: ToolCalls::default(),
+            waiting: VecDeque::new(),
+            pending_compact: None,
+            steering: HashMap::new(),
+            follow: VecDeque::new(),
+            doing: Doing::Idle,
+            last: 1,
+            answering: None,
+            open: true,
+            pending: Vec::new(),
+            asked_for: 0,
+            allowed: Allowed::new(Vec::new()),
+            stopping: None,
+            allowed_while_planning: false,
+            before: None,
+            last_said: String::new(),
+            last_replied: String::new(),
+            opening_guesser: None,
+            cancelling_guesser: None,
+            read_only_denied: None,
+            read_only_continuations: 0,
+            plan_answered: false,
+            confirm_model: false,
+            last_chosen: vec![("mode".into(), "auto".into())],
+            desired_model: None,
+            active_said: None,
+            retried_model_turn: None,
+            last_model_error: None,
+            needs_folder_reconnect: false,
+            folder_deltas: FolderDeltas::default(),
+        };
+
+        // Cold-start omitted tier-gated `auto`: defer it rather than dropping it.
+        assert!(!wanted(&runner.options, "mode", "auto", false));
+        runner.defer_unoffered("mode".into(), "auto".into());
+        assert_eq!(runner.deferred_chosen, vec![("mode".into(), "auto".into())]);
+
+        // An intermediate `current_mode_update` reporting `default` while `auto` is deferred must
+        // not emit `Did::Switched` and overwrite the session's `auto` preference.
+        runner.options[0].current = "plan".into();
+        runner
+            .updated(None, &json!({ "sessionUpdate": "current_mode_update", "currentModeId": "default" }))
+            .await
+            .unwrap();
+        assert!(
+            !emitted.borrow().iter().any(|d| matches!(d, Did::Switched { .. })),
+            "deferred mode must suppress spurious Did::Switched: {:?}",
+            emitted.borrow()
+        );
+
+        // Once tier loads and `config_option_update` includes `auto`, `promote_deferred` re-queues
+        // `("mode", "auto")` into `runner.chosen`.
+        runner
+            .updated(
+                None,
+                &json!({
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": [{
+                        "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                        "currentValue": "default",
+                        "options": [
+                            { "value": "default", "name": "Default" },
+                            { "value": "accept-edits", "name": "Accept edits" },
+                            { "value": "auto", "name": "Auto" },
+                            { "value": "plan", "name": "Plan" }
+                        ]
+                    }]
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(runner.deferred_chosen.is_empty());
+        assert_eq!(runner.chosen, VecDeque::from(vec![("mode".into(), "auto".into())]));
+
+        // After `lost()`, `runner.chosen` is restored from `runner.last_chosen` so a subsequent
+        // `session/load` (which resets Antigravity's mode to `default`) re-applies `auto`.
+        runner.chosen.clear();
+        runner.lost();
+        assert_eq!(runner.chosen, VecDeque::from(vec![("mode".into(), "auto".into())]));
     }
 }

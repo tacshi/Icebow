@@ -382,7 +382,8 @@ fn what_an_agent_lets_its_owner_choose_is_listed_once_it_has_started_and_set_at_
     assert!(again.ends_with("Set to: model large, mode ask."), "{again}");
     sessions_when(&updates, ended);
     assert!(own.does(Call::Settings {}));
-    assert_eq!(settings(&updates).options[0].current, "large");
+    let after = settings(&updates);
+    assert_eq!((after.options[0].current.as_str(), after.options[0].chosen.as_str()), ("default", "large"));
     assert!(own.does(set("option:mode", "plan")));
     settings_where(&updates, |settings| settings.options.get(1).is_some_and(|o| o.chosen == "plan"));
     assert!(own.send("A new one", &[], None, None));
@@ -467,6 +468,13 @@ fn a_session_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_
     assert!(own.send("And now?", &[], Some(&first.id), None));
     assert!(said("turn 2").ends_with("Set to: model large, mode plan."));
     sessions_when(&updates, ended);
+    assert!(own.does(Call::Settings {}));
+    let host_options = settings(&updates).options;
+    assert_eq!(
+        (host_options[1].current.as_str(), host_options[1].chosen.as_str()),
+        ("ask", ""),
+        "a per-session mode override must not pollute the host-wide default shown to new sessions"
+    );
     assert!(own.send("A second one", &[], None, None));
     assert!(said("You said: A second one").ends_with("Set to: model large, mode ask."));
     sessions_when(&updates, |sessions| ended(sessions) && sessions[0].id != first.id);
@@ -518,7 +526,12 @@ fn a_model_chosen_for_a_session_reaches_its_agent_at_once_even_while_it_works() 
     assert!(said.ends_with("Model large from here on."), "{said}");
     sessions_when(&updates, ended);
     assert!(own.does(Call::Settings {}));
-    assert_eq!(settings(&updates).options[0].current, "large");
+    let after = settings(&updates);
+    assert_eq!(
+        (after.options[0].current.as_str(), after.options[0].chosen.as_str()),
+        ("default", ""),
+        "a per-session model override must not overwrite the host-wide default"
+    );
 }
 
 #[test]

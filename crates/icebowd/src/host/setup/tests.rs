@@ -256,6 +256,44 @@ fn merge_kept_options_preserves_cached_model_on_partial_update_and_replaces_when
 }
 
 #[test]
+fn merge_live_options_preserves_host_defaults_when_a_session_switches_mode_or_model() {
+    let opt = |id: &str, cat: &str, values: &[&str], current: &str| AgentOption {
+        id: id.into(),
+        name: id.into(),
+        about: String::new(),
+        category: cat.into(),
+        choices: values
+            .iter()
+            .map(|v| icebow_proto::OptionChoice { value: (*v).into(), name: (*v).into(), about: String::new() })
+            .collect(),
+        current: current.into(),
+        chosen: String::new(),
+    };
+    let existing = vec![
+        opt("model", "model", &["gemini-4-neon", "claude-opus-5-5"], "gemini-4-neon"),
+        opt("mode", "mode", &["default", "accept-edits", "auto", "plan"], "default"),
+    ];
+
+    // A live session switching to `auto` mode and another model must not overwrite the host's
+    // fresh-session `current` defaults (otherwise Settings and new sessions display `Auto` while
+    // new ACP sessions still start in `default`).
+    let live = vec![
+        opt("model", "model", &["gemini-4-neon", "claude-opus-5-5"], "claude-opus-5-5"),
+        opt("mode", "mode", &["default", "accept-edits", "auto", "plan"], "auto"),
+    ];
+    let merged = merge_live_options(existing.clone(), &live);
+    assert_eq!(merged[0].current, "gemini-4-neon");
+    assert_eq!(merged[1].current, "default");
+
+    // When the previous default is no longer offered at all, adopt the incoming valid `current`.
+    let renamed =
+        vec![opt("model", "model", &["gemini-5-neon"], "gemini-5-neon"), opt("mode", "mode", &["ask", "auto"], "ask")];
+    let merged = merge_live_options(existing, &renamed);
+    assert_eq!(merged[0].current, "gemini-5-neon");
+    assert_eq!(merged[1].current, "ask");
+}
+
+#[test]
 fn rex_line_lists_only_connected_enabled_hosts() {
     let host = |label: &str, enabled: bool, state: icebow_proto::RexHostState, sessions: usize, blocked: usize| {
         icebow_proto::RexHostStatus {
