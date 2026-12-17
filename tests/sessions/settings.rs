@@ -116,21 +116,21 @@ fn what_icebow_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_wor
     let back = kept(&app, "label:Tidying up after a merge")?;
     assert!(back.starts_with("If this session uses an Icebow worktree"), "{back}");
     // Toggle off and back on with the switch (consistent with Agents).
-    app.press("id:instruction-pictures >> label:Use Showing pictures")?;
-    app.wait_for("id:instruction-pictures >> text:/^Off$/")?;
-    assert_eq!(app.screen().count("label:Showing pictures")?, 0, "a piece turned off stays folded");
-    app.press("id:instruction-pictures >> label:Use Showing pictures")?;
-    app.wait_for_gone("id:instruction-pictures >> text:/^Off$/", GONE)?;
+    app.press("id:instruction-parallel >> label:Use Working in parallel")?;
+    app.wait_for("id:instruction-parallel >> text:/^Off$/")?;
+    assert_eq!(app.screen().count("label:Working in parallel")?, 0, "a piece turned off stays folded");
+    app.press("id:instruction-parallel >> label:Use Working in parallel")?;
+    app.wait_for_gone("id:instruction-parallel >> text:/^Off$/", GONE)?;
     // Delete a seed template from its unfolded details, then restore it.
-    app.press("id:instruction-pictures >> text:/^Showing pictures$/")?;
-    app.wait_for("id:instruction-pictures >> text:/^Delete$/")?;
-    app.press("id:instruction-pictures >> text:/^Delete$/")?;
-    app.wait_for_gone("id:instruction-pictures", GONE)?;
+    app.press("id:instruction-parallel >> text:/^Working in parallel$/")?;
+    app.wait_for("id:instruction-parallel >> text:/^Delete$/")?;
+    app.press("id:instruction-parallel >> text:/^Delete$/")?;
+    app.wait_for_gone("id:instruction-parallel", GONE)?;
     app.wait_for("text:/^Restore removed \\(1\\)$/")?;
     app.press("text:/^Restore removed \\(1\\)$/")?;
-    app.wait_for("label:Restore Showing pictures")?;
-    app.press("label:Restore Showing pictures")?;
-    app.wait_for("id:instruction-pictures")?;
+    app.wait_for("label:Restore Working in parallel")?;
+    app.press("label:Restore Working in parallel")?;
+    app.wait_for("id:instruction-parallel")?;
     app.wait_for_gone("text:/^Restore removed/", GONE)?;
     let mut phone = bench.app(PHONE);
     phone.wait_for("label:Settings")?;

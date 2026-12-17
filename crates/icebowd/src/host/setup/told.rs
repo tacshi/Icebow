@@ -56,7 +56,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 11] = [
+const PIECES: [Piece; 10] = [
     Piece {
         id: "icebow",
         name: "Working inside Icebow",
@@ -68,7 +68,7 @@ const PIECES: [Piece; 11] = [
     },
     working("machine", "This computer", "This computer:", Goes::Every, Tail::Machine),
     working("providers", "Available providers", "Available providers on this host:", Goes::Tools, Tail::Providers),
-    working("rex", "Connected Rex servers", "Connected Rex servers:", Goes::Tools, Tail::Rex),
+    working("rex", "Rex servers", "Rex servers:", Goes::Tools, Tail::Rex),
     working(
         "handing",
         "Handing over files",
@@ -83,12 +83,6 @@ const PIECES: [Piece; 11] = [
          sessions and remote jobs arrive in:",
         Goes::Tools,
         Tail::Received,
-    ),
-    theirs(
-        "pictures",
-        "Showing pictures",
-        "Embed local images as `![alt](/abs/path.png)` to render them on any device.",
-        Goes::Every,
     ),
     theirs(
         "parallel",
@@ -412,7 +406,7 @@ mod tests {
         let bare = theirs.told(&has(true, false), machine, providers, rex);
         assert!(bare.contains(&format!("This computer: {machine}")), "{bare}");
         assert!(bare.contains(&format!("Available providers on this host: {providers}")), "{bare}");
-        assert!(bare.contains(&format!("Connected Rex servers: {rex}")), "{bare}");
+        assert!(bare.contains(&format!("Rex servers: {rex}")), "{bare}");
         assert!(bare.contains(words("parallel")), "{bare}");
         assert!(bare.contains(words("tools")), "{bare}");
         assert!(!bare.contains(words("tidying")), "{bare}");
@@ -421,11 +415,11 @@ mod tests {
         let without_tools = theirs.told(&has(false, true), machine, providers, rex);
         assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("tools")));
         assert!(!without_tools.contains("Available providers on this host:"), "{without_tools}");
-        assert!(!without_tools.contains("Connected Rex servers:"), "{without_tools}");
+        assert!(!without_tools.contains("Rex servers:"), "{without_tools}");
         let without_machine = theirs.told(&has(true, false), "", "", "");
         assert!(!without_machine.contains("This computer:"), "{without_machine}");
         assert!(!without_machine.contains("Available providers on this host:"), "{without_machine}");
-        assert!(!without_machine.contains("Connected Rex servers:"), "{without_machine}");
+        assert!(!without_machine.contains("Rex servers:"), "{without_machine}");
     }
 
     #[test]
@@ -443,16 +437,16 @@ mod tests {
     fn the_persons_words_stand_in_place_of_a_piece_one_turned_off_says_nothing_and_their_own_come_last() {
         let theirs = Theirs::from_kept(
             [changed("tidying", "Leave every branch as it is.")],
-            ["pictures".to_owned(), "handing".to_owned()],
-            ["tools".to_owned(), "parallel".to_owned(), "handing".to_owned()],
+            ["parallel".to_owned(), "handing".to_owned()],
+            ["tools".to_owned(), "handing".to_owned()],
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
         let told = theirs.told(&has(true, true), "MacBook Pro (macOS 15, arm64)", "", "");
         assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
-        assert!(!told.contains(words("tidying")) && !told.contains(words("pictures")), "{told}");
+        assert!(!told.contains(words("tidying")) && !told.contains(words("parallel")), "{told}");
         assert!(!told.contains("preview_*"), "a removed template is not told: {told}");
-        assert!(!told.contains("subagents"), "a removed parallel template is not told: {told}");
+        assert!(!told.contains("subagents"), "an off parallel template is not told: {told}");
         assert!(told.contains(words("handing")), "what Icebow's features need cannot be turned off: {told}");
         assert!(told.ends_with("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     }
@@ -462,9 +456,9 @@ mod tests {
         assert_eq!(kept("tidying", words("tidying")).unwrap(), Kept::Icebows);
         assert_eq!(kept("tidying", "  ").unwrap(), Kept::Off);
         assert!(kept("handing", "Keep files to yourself.").is_err());
-        assert!(switchable("handing").is_err() && switchable("pictures").is_ok() && switchable("tools").is_ok());
+        assert!(switchable("handing").is_err() && switchable("parallel").is_ok() && switchable("tools").is_ok());
         assert!(kept("nothing-like-it", "Hello").is_err());
-        assert!(kept("pictures", &"a".repeat(PIECE_WORDS + 1)).is_err());
+        assert!(kept("parallel", &"a".repeat(PIECE_WORDS + 1)).is_err());
         assert!(own(&"a".repeat(OWN_WORDS + 1)).is_err());
     }
 
@@ -483,9 +477,9 @@ mod tests {
     fn settings_list_the_pieces_with_the_persons_words_and_say_when_icebows_changed_under_them() {
         let stale = serde_json::to_string(&Changed { words: "Mine.".into(), from: "Icebow's, before.".into() });
         let theirs = Theirs::from_kept(
-            [("pictures".to_owned(), stale.unwrap()), changed("tidying", "Leave every branch as it is.")],
+            [("parallel".to_owned(), stale.unwrap()), changed("tidying", "Leave every branch as it is.")],
             ["tools".to_owned()],
-            ["parallel".to_owned()],
+            ["project".to_owned()],
             String::new(),
             String::new(),
         );
@@ -498,18 +492,18 @@ mod tests {
         let of = |id: &str| listed.iter().find(|piece| piece.id == id).unwrap();
         assert_eq!(of("machine").icebows, "This computer: Studio PC (Windows 11, x86_64)");
         assert_eq!(of("providers").icebows, "Available providers on this host: Codex (@codex)");
-        assert_eq!(of("rex").icebows, "Connected Rex servers: LinuxBox (1 session)");
+        assert_eq!(of("rex").icebows, "Rex servers: LinuxBox (1 session)");
         assert!(!of("providers").changeable);
         assert!(!of("machine").changeable);
         assert!(!of("rex").changeable);
-        assert_eq!((of("pictures").yours.as_deref(), of("pictures").moved), (Some("Mine."), true));
+        assert_eq!((of("parallel").yours.as_deref(), of("parallel").moved), (Some("Mine."), true));
         assert_eq!(
             (of("tidying").yours.as_deref(), of("tidying").moved),
             (Some("Leave every branch as it is."), false)
         );
         assert!(of("tools").off && !of("tidying").off);
         assert!(of("tools").icebows.contains("preview_*") && of("tools").icebows.contains("canvas_*"));
-        assert!(of("parallel").deleted && !of("tidying").deleted);
+        assert!(of("project").deleted && !of("tidying").deleted);
         assert!(
             of("handing")
                 .icebows

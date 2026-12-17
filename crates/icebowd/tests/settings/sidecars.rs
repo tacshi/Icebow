@@ -371,11 +371,11 @@ fn sync_config_merges_instructions_and_own_words() {
     connected(&pc_updates);
 
     assert!(mac.does(super::set("instruction:tidying", "Never delete branches.")));
-    assert!(mac.does(super::set("instruction-off:pictures", "true")));
+    assert!(mac.does(super::set("instruction-off:parallel", "true")));
     assert!(mac.does(super::set("own-words", "Answer concisely.")));
 
     let mac_settings = super::settings_where(&mac_updates, |s| {
-        s.own_words == "Answer concisely." && s.instructions.iter().any(|p| p.id == "pictures" && p.off)
+        s.own_words == "Answer concisely." && s.instructions.iter().any(|p| p.id == "parallel" && p.off)
     });
     let mac_cfg = mac_settings.shared_config.expect("host advertises shared_config");
 
@@ -383,7 +383,7 @@ fn sync_config_merges_instructions_and_own_words() {
     let pc_settings = super::settings_where(&pc_updates, |s| {
         s.own_words == "Answer concisely."
             && s.instructions.iter().any(|p| p.id == "tidying" && p.yours.as_deref() == Some("Never delete branches."))
-            && s.instructions.iter().any(|p| p.id == "pictures" && p.off)
+            && s.instructions.iter().any(|p| p.id == "parallel" && p.off)
     });
     assert!(pc_settings.shared_config.is_some());
 }

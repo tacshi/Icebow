@@ -294,7 +294,7 @@ fn merge_live_options_preserves_host_defaults_when_a_session_switches_mode_or_mo
 }
 
 #[test]
-fn rex_line_lists_only_connected_enabled_hosts() {
+fn rex_line_lists_enabled_hosts_with_their_state() {
     let host = |label: &str, enabled: bool, state: icebow_proto::RexHostState, sessions: usize, blocked: usize| {
         icebow_proto::RexHostStatus {
             id: label.to_ascii_lowercase(),
@@ -313,21 +313,23 @@ fn rex_line_lists_only_connected_enabled_hosts() {
         }
     };
     assert_eq!(Setup::rex_line_of(&[]), "");
-    assert_eq!(
-        Setup::rex_line_of(&[
-            host("Paused", false, icebow_proto::RexHostState::Connected, 2, 0),
-            host("Offline", true, icebow_proto::RexHostState::Disconnected, 0, 0),
-        ]),
-        ""
-    );
+    assert_eq!(Setup::rex_line_of(&[host("Paused", false, icebow_proto::RexHostState::Connected, 2, 0)]), "");
+    let disconnected_only =
+        Setup::rex_line_of(&[host("Offline", true, icebow_proto::RexHostState::Disconnected, 0, 0)]);
+    assert!(disconnected_only.contains("Offline (disconnected)"), "{disconnected_only}");
+    assert!(disconnected_only.contains("list_rex"), "{disconnected_only}");
     let line = Setup::rex_line_of(&[
+        host("Paused", false, icebow_proto::RexHostState::Connected, 2, 0),
         host("LinuxBox", true, icebow_proto::RexHostState::Connected, 3, 1),
         host("IdleBox", true, icebow_proto::RexHostState::Connected, 0, 0),
-        host("Offline", true, icebow_proto::RexHostState::Error, 0, 0),
+        host("Booting", true, icebow_proto::RexHostState::Connecting, 0, 0),
+        host("Broken", true, icebow_proto::RexHostState::Error, 0, 0),
     ]);
+    assert!(!line.contains("Paused"), "{line}");
     assert!(line.contains("LinuxBox (3 sessions, 1 blocked)"), "{line}");
     assert!(line.contains("IdleBox (no sessions)"), "{line}");
-    assert!(!line.contains("Offline"), "{line}");
+    assert!(line.contains("Booting (connecting)"), "{line}");
+    assert!(line.contains("Broken (error)"), "{line}");
     assert!(line.contains("list_rex"), "{line}");
     assert!(line.contains("include_reply_hint: true"), "{line}");
     assert!(line.contains("wake this session automatically"), "{line}");

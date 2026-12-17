@@ -245,12 +245,12 @@ fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them()
     let (own, updates) = device(&home);
     connected(&updates);
     assert!(own.does(set("instruction:tidying", "Leave every branch as it is.")));
-    assert!(own.does(set("instruction-off:pictures", "true")));
+    assert!(own.does(set("instruction-off:parallel", "true")));
     assert!(own.does(set("own-words", "  Answer in French.\n")));
     let listed = settings_where(&updates, |settings| settings.own_words == "Answer in French.");
     let piece = |id: &str| listed.instructions.iter().find(|piece| piece.id == id).cloned().unwrap();
     assert_eq!(piece("tidying").yours.as_deref(), Some("Leave every branch as it is."));
-    assert!(piece("tidying").changeable && !piece("handing").changeable && piece("pictures").off);
+    assert!(piece("tidying").changeable && !piece("handing").changeable && piece("parallel").off);
     assert!(own.does(set("instruction:handing", "Keep files to yourself.")));
     let refused = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
@@ -265,24 +265,24 @@ fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them()
     });
     assert!(!told.contains("Icebow removes this session"), "{told}");
     assert!(
-        told.contains(&piece("handing").icebows[..40]) && !told.contains(&piece("pictures").icebows[..30]),
+        told.contains(&piece("handing").icebows[..40]) && !told.contains(&piece("parallel").icebows[..30]),
         "{told}"
     );
     assert!(told.contains("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     assert!(own.does(set("instruction:tidying", &piece("tidying").icebows)));
-    assert!(own.does(set("instruction:pictures", &piece("pictures").icebows)));
+    assert!(own.does(set("instruction:parallel", &piece("parallel").icebows)));
     let back = settings_where(&updates, |settings| {
         settings.instructions.iter().all(|piece| piece.yours.is_none() && !piece.off && !piece.deleted)
     });
     assert_eq!(back.own_words, "Answer in French.");
     // Removing a template hides it from agents; restoring brings it back in Icebow's default words.
-    assert!(own.does(set("instruction-deleted:pictures", "true")));
+    assert!(own.does(set("instruction-deleted:parallel", "true")));
     assert!(own.does(set("instruction-deleted:tools", "true")));
     let removed = settings_where(&updates, |settings| {
-        settings.instructions.iter().any(|p| p.id == "pictures" && p.deleted)
+        settings.instructions.iter().any(|p| p.id == "parallel" && p.deleted)
             && settings.instructions.iter().any(|p| p.id == "tools" && p.deleted)
     });
-    assert!(removed.instructions.iter().find(|p| p.id == "pictures").unwrap().deleted);
+    assert!(removed.instructions.iter().find(|p| p.id == "parallel").unwrap().deleted);
     assert!(own.does(set("instruction-deleted:handing", "true")));
     let refused_del = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
@@ -292,7 +292,7 @@ fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them()
     assert!(own.does(set("instruction-deleted:*", "")));
     let restored =
         settings_where(&updates, |settings| settings.instructions.iter().all(|piece| !piece.deleted && !piece.off));
-    assert!(!restored.instructions.iter().find(|p| p.id == "pictures").unwrap().deleted);
+    assert!(!restored.instructions.iter().find(|p| p.id == "parallel").unwrap().deleted);
 }
 
 #[test]
