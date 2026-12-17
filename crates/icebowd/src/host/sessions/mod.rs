@@ -1090,9 +1090,7 @@ impl Sessions {
         let folders = self.folders(session)?;
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
-        let summary = self.store().summary(session)?;
-        let role_meta = summary.as_ref().and_then(|summary| summary.role.clone());
-        let from_agent = summary.as_ref().is_some_and(|summary| summary.from.is_some());
+        let role_meta = self.store().summary(session)?.and_then(|summary| summary.role);
         let project_brief = if role_meta.is_none() {
             self.store().project_intelligence(session).unwrap_or_default()
         } else {
@@ -1125,7 +1123,13 @@ impl Sessions {
             disabled_tools = p.disabled_tools;
         }
         if let Some((_, command)) = &taking {
-            agent::Dialect::apply_compaction_env(command, compact_pct, compact_window, &mut env);
+            agent::Dialect::apply_compaction_env(
+                command,
+                compact_pct,
+                compact_window,
+                self.setup.compact_at(),
+                &mut env,
+            );
         }
         if let Some(sidecar) = &role_meta {
             let (sidecar_extra, sidecar_disabled) = self.sidecar_system_prompt(sidecar);
@@ -1157,7 +1161,6 @@ impl Sessions {
             before,
             guardian: self.setup.guardian(),
             read_only,
-            skip_predictions: read_only || role_meta.is_some() || from_agent,
             env,
             disabled_tools,
             classifier: self.plugin_classifier(),

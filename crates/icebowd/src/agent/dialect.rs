@@ -1,22 +1,13 @@
 //! Isolates ACP capability detection and vendor-specific protocol/environment quirks away from
 //! the core JSON-RPC transport in [`super::acp`].
 
-use std::{collections::BTreeMap, ffi::OsString, path::Path};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use serde_json::{Value, json};
-
-/// How Icebow asks an agent for the person's likely next request when it sends none of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum Guessing {
-    /// Do not inject synthetic next-prompt requests (still accepts native `prompt_suggestions_update`).
-    #[default]
-    Off,
-    /// In the agent's own session (for steering-capable adapters such as Claude Code and Codex).
-    InSession,
-    /// In a separate side session on the same wire, given the last exchange, so the agent's main
-    /// conversation and planning stay untouched.
-    Aside,
-}
 
 /// How an agent hears what the person says while its turn runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,7 +29,6 @@ pub(crate) struct Dialect {
     pub(super) protocol_version: u64,
     pub(super) images: bool,
     pub(super) steering: Steering,
-    pub(super) guessing: Guessing,
     /// Whether the connected agent is Antigravity (`agy`).
     pub(super) is_antigravity: bool,
     /// Whether the agent runs commands in PowerShell (`pwsh`) on Windows (as Antigravity does).
@@ -63,10 +53,29 @@ fn is_codex_command(command: &[String]) -> bool {
     bin.contains("codex") || joined.contains("codex-acp")
 }
 
+const CLAUDE_COMPACT_WINDOW: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+const CLAUDE_COMPACT_PCT: &str = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+
+/// Whether the person chose where Claude Code compacts: in an environment, or in its own settings,
+/// as `/autocompact` does. The window in the environment would go before that choice.
+fn claude_compacts_as_chosen(env: &BTreeMap<String, String>) -> bool {
+    if [CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT]
+        .iter()
+        .any(|key| env.contains_key(*key) || std::env::var_os(key).is_some())
+    {
+        return true;
+    }
+    let folder = env
+        .get("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from))
+        .or_else(|| crate::projects::home_dir().map(|home| home.join(".claude")));
+    folder.and_then(|folder| std::fs::read_to_string(folder.join("settings.json")).ok()).is_some_and(|settings| {
+        ["autoCompactWindow", CLAUDE_COMPACT_WINDOW, CLAUDE_COMPACT_PCT].iter().any(|key| settings.contains(key))
+    })
+}
+
 const AGY_COMPACT_AT: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
-/// Where an Antigravity session compacts its context unless the person says otherwise. Its own
-/// threshold lets a session grow to several hundred thousand tokens, sent again with every call.
-const AGY_COMPACT_AT_DEFAULT: &str = "200000";
 
 fn is_antigravity_command(command: &[String]) -> bool {
     command
@@ -113,13 +122,6 @@ impl Dialect {
             } else {
                 Steering::Waits
             };
-        let guessing = if is_antigravity {
-            Guessing::Aside
-        } else if steering == Steering::Request {
-            Guessing::InSession
-        } else {
-            Guessing::Off
-        };
         let native_compact_rpc = caps["session"]["compaction"].is_object()
             || caps["sessionCapabilities"]["compaction"].is_object()
             || caps["session"]["compact"].is_object()
@@ -131,7 +133,6 @@ impl Dialect {
             protocol_version,
             images,
             steering,
-            guessing,
             is_antigravity,
             powershell_on_windows: is_antigravity,
             append_meta_antigravity_prompt: agy_meta["systemPrompt"]["append"] == true,
@@ -198,12 +199,13 @@ impl Dialect {
     }
 
     /// Injects provider-specific automatic compaction thresholds into `env`: those a profile asks
-    /// for, and for Antigravity an early one when nothing else says where it compacts. Never
-    /// overrides explicit user env keys or clobbers existing `CODEX_CONFIG` entries.
+    /// for, else, for Antigravity and Claude Code, the host's own `compact_at` (in tokens, `None` to
+    /// leave it to the agent) when the person did not choose one for the agent itself. Never overrides explicit user env keys or clobbers existing `CODEX_CONFIG` entries.
     pub(crate) fn apply_compaction_env(
         command: &[String],
         pct: Option<u8>,
         window: Option<u64>,
+        compact_at: Option<u64>,
         env: &mut BTreeMap<String, String>,
     ) {
         let pct = pct.map(|p| p.clamp(10, 99));
@@ -214,12 +216,12 @@ impl Dialect {
                 (None, Some(p)) => format!("{p}%"),
                 // One set for the whole computer reaches the agent by itself.
                 (None, None) if std::env::var_os(AGY_COMPACT_AT).is_some() => return,
-                (None, None) => AGY_COMPACT_AT_DEFAULT.to_owned(),
+                (None, None) => {
+                    let Some(at) = compact_at else { return };
+                    at.to_string()
+                }
             };
             env.entry(AGY_COMPACT_AT.to_owned()).or_insert(limit);
-            return;
-        }
-        if pct.is_none() && window.is_none() {
             return;
         }
         let Some(first) = command.first() else { return };
@@ -227,15 +229,22 @@ impl Dialect {
         let bin = Path::new(first).file_stem().and_then(|s| s.to_str()).unwrap_or(first).to_ascii_lowercase();
 
         if bin.contains("claude") || joined.contains("claude-agent-acp") || joined.contains("claude-acp") {
+            if let Some(at) = compact_at
+                && pct.is_none()
+                && window.is_none()
+                && !claude_compacts_as_chosen(env)
+            {
+                env.insert(CLAUDE_COMPACT_WINDOW.to_owned(), at.to_string());
+            }
             if let Some(p) = pct {
-                env.entry("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".to_owned()).or_insert_with(|| p.to_string());
+                env.entry(CLAUDE_COMPACT_PCT.to_owned()).or_insert_with(|| p.to_string());
             }
             if let Some(w) = window {
-                env.entry("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_owned()).or_insert_with(|| w.to_string());
+                env.entry(CLAUDE_COMPACT_WINDOW.to_owned()).or_insert_with(|| w.to_string());
             }
             return;
         }
-        if is_codex_command(command) {
+        if is_codex_command(command) && (pct.is_some() || window.is_some()) {
             let mut config = env
                 .get("CODEX_CONFIG")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -276,7 +285,6 @@ mod tests {
         let d = Dialect::from_initialize(&standard);
         assert!(d.images);
         assert_eq!(d.steering, Steering::Request);
-        assert_eq!(d.guessing, Guessing::InSession);
         assert!(!d.powershell_on_windows);
         assert!(!d.append_meta_antigravity_prompt);
         assert!(!d.native_compact_rpc);
@@ -297,7 +305,6 @@ mod tests {
         });
         let d_generic = Dialect::from_initialize(&generic);
         assert_eq!(d_generic.steering, Steering::Waits);
-        assert_eq!(d_generic.guessing, Guessing::Off);
         assert!(!d_generic.images);
 
         let agy = json!({
@@ -307,7 +314,6 @@ mod tests {
         });
         let d_agy = Dialect::from_initialize(&agy);
         assert_eq!(d_agy.steering, Steering::Prompt);
-        assert_eq!(d_agy.guessing, Guessing::Aside);
         assert!(d_agy.powershell_on_windows);
         assert!(d_agy.append_meta_antigravity_prompt);
         assert!(d_agy.confirm_model_on_open);
@@ -337,18 +343,34 @@ mod tests {
     #[test]
     fn compaction_env_maps_claude_and_codex_thresholds_without_clobbering_defaults() {
         let mut claude_env = BTreeMap::new();
-        Dialect::apply_compaction_env(&["claude-agent-acp".into()], Some(70), Some(1_000_000), &mut claude_env);
+        Dialect::apply_compaction_env(&["claude-agent-acp".into()], Some(70), Some(1_000_000), None, &mut claude_env);
         assert_eq!(claude_env.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE").map(String::as_str), Some("70"));
         assert_eq!(claude_env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").map(String::as_str), Some("1000000"));
 
         // Explicit user env values take precedence over profile knobs.
         claude_env.insert("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE".into(), "55".into());
-        Dialect::apply_compaction_env(&["claude-agent-acp".into()], Some(80), None, &mut claude_env);
+        Dialect::apply_compaction_env(&["claude-agent-acp".into()], Some(80), None, Some(200_000), &mut claude_env);
         assert_eq!(claude_env.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE").map(String::as_str), Some("55"));
+
+        // Claude Code compacts where the host says unless the person chose in its own settings.
+        let folder = std::env::temp_dir().join(format!("icebow-claude-compact-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let window_with = |settings: &str| {
+            std::fs::write(folder.join("settings.json"), settings).unwrap();
+            let mut env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_owned(), folder.to_string_lossy().into_owned())]);
+            Dialect::apply_compaction_env(&["claude-agent-acp".into()], None, None, Some(200_000), &mut env);
+            env.remove(CLAUDE_COMPACT_WINDOW)
+        };
+        assert_eq!(window_with(r#"{ "model": "opus" }"#).as_deref(), Some("200000"));
+        assert_eq!(window_with(r#"{ "autoCompactWindow": 500000 }"#), None);
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut plain_codex = BTreeMap::new();
+        Dialect::apply_compaction_env(&["codex-acp".into()], None, None, Some(200_000), &mut plain_codex);
+        assert!(plain_codex.is_empty());
 
         // Codex merges into CODEX_CONFIG while keeping `tools.update_plan.enabled`.
         let mut codex_env = BTreeMap::new();
-        Dialect::apply_compaction_env(&["codex-acp".into()], Some(75), Some(400_000), &mut codex_env);
+        Dialect::apply_compaction_env(&["codex-acp".into()], Some(75), Some(400_000), None, &mut codex_env);
         let parsed: Value = serde_json::from_str(codex_env.get("CODEX_CONFIG").unwrap()).unwrap();
         assert_eq!(parsed["tools"]["update_plan"]["enabled"], true);
         assert_eq!(parsed["model_context_window"], 400_000);
@@ -357,20 +379,36 @@ mod tests {
         // Antigravity takes one threshold: a token count, or a share of the model's window.
         let agy = |pct, window| {
             let mut env = BTreeMap::new();
-            Dialect::apply_compaction_env(&["C:/agents/agy/agy.exe".into(), "acp".into()], pct, window, &mut env);
+            Dialect::apply_compaction_env(
+                &["C:/agents/agy/agy.exe".into(), "acp".into()],
+                pct,
+                window,
+                Some(200_000),
+                &mut env,
+            );
             env.remove(AGY_COMPACT_AT)
         };
-        assert_eq!(agy(None, None).as_deref(), Some("200000"), "it compacts early unless told otherwise");
+        assert_eq!(agy(None, None).as_deref(), Some("200000"), "it compacts where the host says");
         let mut own = BTreeMap::from([(AGY_COMPACT_AT.to_owned(), "600K".to_owned())]);
-        Dialect::apply_compaction_env(&["agy".into(), "acp".into()], None, None, &mut own);
+        Dialect::apply_compaction_env(&["agy".into(), "acp".into()], None, None, Some(200_000), &mut own);
         assert_eq!(own[AGY_COMPACT_AT], "600K", "the person's own threshold stands");
+        let mut left = BTreeMap::new();
+        Dialect::apply_compaction_env(&["agy".into(), "acp".into()], None, None, None, &mut left);
+        Dialect::apply_compaction_env(&["claude-agent-acp".into()], None, None, None, &mut left);
+        assert!(left.is_empty(), "it is left to the agent when the host says so");
         assert_eq!(agy(Some(70), Some(1_000_000)).as_deref(), Some("700000"));
         assert_eq!(agy(None, Some(200_000)).as_deref(), Some("200000"));
         assert_eq!(agy(Some(20), None).as_deref(), Some("20%"));
 
         // Unrelated agents stay clean.
         let mut other_env = BTreeMap::new();
-        Dialect::apply_compaction_env(&["opencode".into(), "acp".into()], Some(70), Some(1_000_000), &mut other_env);
+        Dialect::apply_compaction_env(
+            &["opencode".into(), "acp".into()],
+            Some(70),
+            Some(1_000_000),
+            Some(200_000),
+            &mut other_env,
+        );
         assert!(other_env.is_empty());
     }
 

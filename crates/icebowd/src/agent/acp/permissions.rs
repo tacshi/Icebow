@@ -12,7 +12,7 @@ use anyhow::Result;
 use icebow_proto::{AgentOption, RequestDetail, StepDetail, StepKind, StepStatus};
 use serde_json::{Value, json};
 
-use super::{Doing, Runner, compact::CompactKind, guess::Guess, wire};
+use super::{Doing, Runner, compact::CompactKind, wire};
 use crate::agent::{
     Did,
     always::{self, Allowed},
@@ -239,18 +239,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
             let cancelled = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": { "outcome": "cancelled" } } });
             return wire(&mut self.session)?.send(cancelled).await;
         }
-        let in_session_guess =
-            !self.aside() && matches!(self.doing, Doing::Guessing { state: Guess::Asked(_) | Guess::WaitingIdle, .. });
-        if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) || in_session_guess {
+        if matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. }) {
             let outcome = match shape::reject_once(params) {
                 Some(no) => json!({ "outcome": "selected", "optionId": no }),
                 None => json!({ "outcome": "cancelled" }),
             };
             let reply = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(reply).await;
-        }
-        if matches!(self.doing, Doing::Guessing { state: Guess::Waiting(_), .. }) {
-            self.doing = Doing::Idle;
         }
         let enriched = self.tool_calls.enrich(params);
         let params = enriched.as_ref();
@@ -407,7 +402,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     /// declined, as if the person had skipped it.
     pub(super) async fn elicited(&mut self, id: Value, params: &Value, line: &str) -> Result<()> {
         if self.is_other_session(params)
-            || matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. } | Doing::Guessing { .. })
+            || matches!(self.doing, Doing::Compacting { kind: CompactKind::FreshHandoff, .. })
         {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
             return wire(&mut self.session)?.send(declined).await;

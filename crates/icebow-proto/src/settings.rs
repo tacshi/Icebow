@@ -707,6 +707,10 @@ pub struct HostSettings {
     /// when their agent hits a usage limit (with a reset > 5 minutes away) or stops working.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_failover: bool,
+    /// The context, in tokens, at which sessions of agents that take such a limit (Claude Code and
+    /// Antigravity) compact. 0 leaves it to the agent, as a host that knows no such setting does.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compact_at: u64,
     /// Ordered list of agent IDs to try on failover. Empty means any installed healthy agent in
     /// default order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

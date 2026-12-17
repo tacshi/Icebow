@@ -284,6 +284,29 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         ),
         false,
     );
+    let compact_choices = move || {
+        [
+            ("200000", "200K tokens", "Uses the least. Long tasks are summarized sooner."),
+            ("300000", "300K tokens", "Keeps more detail of long tasks."),
+            ("500000", "500K tokens", "Keeps much more, and uses much more."),
+            ("0", "Agent\u{2019}s default", "Icebow sets no limit."),
+        ]
+        .map(|(key, name, about)| Pick { key: key.into(), name: name.into(), about: about.into() })
+        .to_vec()
+    };
+    let compaction = setting(
+        "Compact sessions at",
+        "Claude Code and Antigravity read the whole session again with every step, so long sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
+        pick(
+            PickStyle::Standard,
+            || "Compact sessions at".into(),
+            compact_choices,
+            move || SharedString::from(settings().compact_at.to_string()),
+            || false,
+            move |value: &SharedString| host.set("compact_at", value),
+        ),
+        false,
+    );
     let show_order = computed(move || {
         let s = settings();
         s.auto_failover && s.agents.iter().filter(|agent| agent.found && !agent.disabled).count() >= 2
@@ -414,6 +437,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         .child(head)
         .child(install_priority)
         .child(guardian)
+        .child(compaction)
         .child(failover)
         .child(failover_order)
         .child(agent_split(rows, add, act, on_toggle, move |key| agent_body(host, open, key, changes)))

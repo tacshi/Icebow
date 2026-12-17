@@ -67,7 +67,6 @@ struct Agent {
     v2_running: bool,
     /// Whether the main session has been opened, and the separate side session id when one is opened.
     opened: bool,
-    aside: Option<String>,
 }
 
 const LOGIN: &str = "--login";
@@ -319,21 +318,6 @@ impl Agent {
 
     fn prompt(&mut self, id: &Value, params: &Value) {
         let asked = params["prompt"][0]["text"].as_str().unwrap_or("").to_owned();
-        if let Some(aside) = self.aside.clone()
-            && params["sessionId"].as_str() == Some(aside.as_str())
-        {
-            let reply = if asked.contains("Heard while working: Too soon") {
-                "\"Commit the changes\"\n"
-            } else {
-                "\"Run the tests again\"\n"
-            };
-            self.update_for(
-                &aside,
-                json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": reply } }),
-            );
-            answer(id, json!({ "stopReason": "end_turn" }));
-            return;
-        }
         if self.antigravity
             && let Some(earlier) = self.waiting.take()
         {
@@ -481,11 +465,6 @@ impl Agent {
         }
         if asked.contains("what were you told") {
             self.says(&format!("Told: {}", self.prompted));
-            answer(id, json!({ "stopReason": "end_turn" }));
-            return;
-        }
-        if !self.antigravity && asked.contains("most likely to send you next") {
-            self.says("\"Run the tests again\"\n");
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
@@ -1337,18 +1316,6 @@ test tides ... ok
                     let error = json!({ "code": -32602, "message": "Invalid params" });
                     return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                 }
-                if self.opened {
-                    let aside = format!("{}-aside", self.session);
-                    self.aside = Some(aside.clone());
-                    let options = config_options_for(&self.model, "ask", self.v2);
-                    answer(id, json!({ "sessionId": aside, "configOptions": options }));
-                    self.update_for(&aside, json!({ "sessionUpdate": "session_info_update", "title": "Aside Title" }));
-                    self.update_for(
-                        &aside,
-                        json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
-                    );
-                    return;
-                }
                 self.opened = true;
                 self.place(params);
                 if self.folder == "signed-out" || self.signs_in.as_ref().is_some_and(|at| !at.exists()) {
@@ -1641,7 +1608,6 @@ fn main() {
         looked: Vec::new(),
         prompted: String::new(),
         opened: false,
-        aside: None,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     agent.antigravity = args.iter().any(|arg| arg == ANTIGRAVITY);

@@ -61,7 +61,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         }
         self.last = turn;
-        self.abandon_guess().await;
         self.doing = Doing::Idle;
         self.opened().await?;
         self.choose().await;
