@@ -18,9 +18,9 @@ pub(crate) use button::{
     action_button, action_tooltip, away_glyph, bindable, button, capsule, capsule_button, corner_icon_button_of,
     foot_dock_button, foot_icon_button, foot_menu_button, glyph_tile, hint_on, icon_action_button, icon_button,
     icon_text_button, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button,
-    key_direction_wheel, key_toggle_button, picked_tile_row, picker_button, pressable, sidebar_icon_button,
-    sized_icon_button, small_icon_button, small_icon_button_of, small_icon_button_sized, system_menu, tile_row,
-    tool_button, update_button, waiting_icon_button, way_button,
+    key_direction_wheel, key_toggle_button, picked_tile_row, picker_button, pressable, provider_tile,
+    sidebar_icon_button, sized_icon_button, small_icon_button, small_icon_button_of, small_icon_button_sized,
+    system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
@@ -38,7 +38,7 @@ pub(crate) use github::{
     gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle,
     gh_session_link, gh_state, gh_status, gh_status_when, is_safe_http_url,
 };
-pub(crate) use icons::{Icon, ToolIcon, icon, icon_of, is_shell_command, looks_like_shell_prompt_title};
+pub(crate) use icons::{Icon, ProviderLogo, ToolIcon, icon, icon_of, is_shell_command, looks_like_shell_prompt_title};
 #[cfg(test)]
 pub(crate) use layout::server_group;
 pub(crate) use layout::{

@@ -7,7 +7,7 @@ use nsh_core::{
 };
 
 use super::{
-    icons::{Icon, icon, icon_of},
+    icons::{Icon, ProviderLogo, icon, icon_of, provider_badge},
     motion,
     text::{STRONG, Type, label, mono},
     tokens::{self, Corner, Ink},
@@ -677,6 +677,22 @@ pub fn glyph_tile(glyph: Icon) -> View {
         .bg(|| theme().muted)
         .text_color(|| theme().muted_foreground)
         .child(icon(glyph, 16.0))
+}
+
+/// Leading slot for a connection row, showing the provider's full-color logo badge over the
+/// same muted surface [`glyph_tile`] uses, so logo and generic-glyph rows share one tile.
+pub fn provider_tile(logo: ProviderLogo) -> View {
+    view()
+        .size(px(TILE))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(|| theme().muted)
+        .border_1()
+        .border_color(|| theme().border.opacity(0.28))
+        .child(provider_badge(logo, TILE))
 }
 
 pub const TILE: f32 = 30.0;
