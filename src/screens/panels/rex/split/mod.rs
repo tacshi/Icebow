@@ -32,7 +32,8 @@ use crate::{
     keybindings::NavZone,
     screens::terminal::keys,
     ui::{
-        Icon, Ink, NavFocusable, Size, Type, Variant, button, icon, ink, label,
+        Icon, Ink, NavFocusable, Size, ToolIcon, Type, Variant, button, icon, ink, is_shell_command, label,
+        looks_like_shell_prompt_title,
         pane_stage::{
             DRAG_ACTIVATE_PX, MinimizedPaneChip, PaneDividerGeometry, bind_frozen_terminal_size, pane_card_shell,
             pane_card_z_index, pane_drag_ghost_pill, pane_drag_pill_shell, pane_drop_preview_overlay,
@@ -733,11 +734,22 @@ fn rex_split_pane(
                         s.slot.pane.pwd.clone(),
                         s.slot.pane.target.block_label.clone(),
                         s.slot.pane.program_state.clone(),
+                        s.slot.pane.program_kind.clone(),
+                        s.slot.pane.process.clone(),
+                        s.slot.pane.process_ancestors.clone(),
                     )
                 })
             });
             let title_parts = computed(move || {
-                let (pane_title, pane_pwd, block_label, pane_program_state) = pane_meta.get();
+                let (
+                    pane_title,
+                    pane_pwd,
+                    block_label,
+                    pane_program_state,
+                    pane_program_kind,
+                    pane_process,
+                    pane_ancestors,
+                ) = pane_meta.get();
                 let snap = snapshot_memo.get();
                 let raw_title = snap
                     .as_ref()
@@ -751,40 +763,62 @@ fn rex_split_pane(
                     .or(pane_pwd.as_deref())
                     .map(clean_rex_pwd)
                     .filter(|p| !p.is_empty());
+                let raw_kind = snap.as_ref().and_then(|sn| sn.program_kind.as_deref()).or(pane_program_kind.as_deref());
+                let raw_process = snap.as_ref().and_then(|sn| sn.process.as_deref()).or(pane_process.as_deref());
+                let raw_ancestors: &[String] = snap
+                    .as_ref()
+                    .filter(|sn| !sn.process_ancestors.is_empty())
+                    .map(|sn| sn.process_ancestors.as_slice())
+                    .unwrap_or(&pane_ancestors);
+                let detected_tool =
+                    ToolIcon::detect(raw_process, raw_ancestors, raw_kind, raw_title, Some(block_label.as_str()));
+                let header_glyph = detected_tool.map_or(Icon::Terminal, Icon::Tool);
+                let process_tool = ToolIcon::detect(raw_process, raw_ancestors, None, None, None);
+
                 let short_pwd = raw_pwd.as_deref().map(|p| host.written(p).to_string());
-                let prog = raw_title
-                    .or_else(|| {
-                        let lbl = block_label.trim();
-                        (!lbl.is_empty()).then_some(lbl)
-                    })
-                    .unwrap_or("shell");
+                let clean_title = raw_title.filter(|t| !looks_like_shell_prompt_title(t));
+                let prog: String = if let Some(t) = clean_title {
+                    t.to_owned()
+                } else if let Some(tool) = process_tool {
+                    tool.display_name().to_owned()
+                } else if let Some(proc_name) = raw_process.map(str::trim).filter(|s| !s.is_empty())
+                    && (is_shell_command(proc_name) || raw_title.is_none_or(looks_like_shell_prompt_title))
+                {
+                    proc_name.to_owned()
+                } else if let Some(t) = raw_title {
+                    t.to_owned()
+                } else {
+                    let lbl = block_label.trim();
+                    if lbl.is_empty() { "shell".to_owned() } else { lbl.to_owned() }
+                };
                 let display_pwd = short_pwd.filter(|p| !prog.contains(p.as_str()));
                 let combined = match display_pwd {
                     Some(ref p) => format!("{prog} {p}"),
-                    None => prog.to_owned(),
+                    None => prog.clone(),
                 };
                 let state = RexRowState::from_raw(
                     snap.as_ref().and_then(|sn| sn.program_state.as_deref()).or(pane_program_state.as_deref()),
                 );
                 (
-                    SharedString::from(prog.to_owned()),
+                    SharedString::from(prog),
                     SharedString::from(display_pwd.unwrap_or_default()),
                     SharedString::from(combined),
                     state,
+                    header_glyph,
                 )
             });
 
-            // Left lead icon: `>_` (or status dot) at rest, smoothly swaps to `✥` on pill hover when draggable.
+            // Left lead icon: running tool glyph or `>_` (or status dot) at rest, smoothly swaps to `✥` on pill hover when draggable.
             let can_drag_tiled = move || is_split() && !is_zoomed() && !is_floating();
             let can_drag = move || can_drag_tiled() || is_floating();
             let pill_height = if is_desktop() { 22.0 } else { 34.0 };
             let lead_icon = pane_lead_icon(is_dragging_this, can_drag, move |lead_glyph, lead_dot| {
-                let state = title_parts.with(|p| p.3);
+                let (state, glyph) = title_parts.with(|p| (p.3, p.4));
                 match state {
                     RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
                         view().size(px(lead_dot)).rounded_full().bg(move || state.dot_color()).into_element()
                     }
-                    RexRowState::Done | RexRowState::Idle => icon(Icon::Terminal, lead_glyph).into_element(),
+                    RexRowState::Done | RexRowState::Idle => icon(glyph, lead_glyph).into_element(),
                 }
             });
 

@@ -18,6 +18,9 @@ mod settle;
 mod sidecars;
 mod tidy;
 mod waiting;
+mod watches;
+
+pub(in crate::host) use watches::WatchRequest;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -129,6 +132,7 @@ struct Live {
     turn: u64,
     steers: bool,
     outputs: HashMap<String, Option<PathBuf>>,
+    agent_tasks: Vec<Task>,
     busy: Busy,
     words: agent::Words,
     compaction: Option<compact::ActiveCompaction>,
@@ -234,6 +238,8 @@ pub(super) struct Sessions {
     failover_tried: Mutex<HashMap<SessionId, HashSet<String>>>,
     /// Per-session `preview_act(eval)` approvals already granted through ACP `request_permission`.
     approved_preview_evals: Mutex<HashMap<SessionId, usize>>,
+    /// Host-managed background watches (GitHub Actions runs or workspace commands) per session.
+    watches: watches::SessionWatches,
 }
 
 impl Sessions {
@@ -272,6 +278,7 @@ impl Sessions {
             waiting: Mutex::new(HashSet::new()),
             failover_tried: Mutex::new(HashMap::new()),
             approved_preview_evals: Mutex::new(HashMap::new()),
+            watches: watches::SessionWatches::default(),
         });
         sessions.sweep_empty_session_dirs();
         sessions.recover_interrupted(interrupted);
@@ -1165,6 +1172,7 @@ impl Sessions {
                 turn,
                 steers: false,
                 outputs: HashMap::new(),
+                agent_tasks: Vec::new(),
                 busy,
                 words,
                 compaction: None,
@@ -1300,7 +1308,7 @@ impl Sessions {
             if had_busy {
                 self.tell(Change::Busy { session: session.clone(), text: None });
             }
-            let _ = self.keep_tasks(session, &[]);
+            let _ = self.sync_tasks(session);
             self.ci.forget(session);
             if let Ok((_, Some(event))) = self.store().release(session, None) {
                 self.tell(Change::Shell(event));
@@ -1694,12 +1702,14 @@ impl Sessions {
                 Ok(())
             }
             Did::Tasks(listed) => {
-                let outputs = listed.iter().map(|known| (known.task.id.clone(), known.output.clone()));
-                if let Some(live) = self.live().get_mut(session) {
-                    live.outputs = outputs.collect();
-                }
+                let outputs: HashMap<_, _> =
+                    listed.iter().map(|known| (known.task.id.clone(), known.output.clone())).collect();
                 let tasks: Vec<Task> = listed.into_iter().map(|known| known.task).collect();
-                self.keep_tasks(session, &tasks)
+                if let Some(live) = self.live().get_mut(session) {
+                    live.outputs = outputs;
+                    live.agent_tasks = tasks;
+                }
+                self.sync_tasks(session)
             }
             Did::Woke(why) => {
                 let says = if why.trim().is_empty() { "Going on" } else { why.trim() };
@@ -1939,6 +1949,16 @@ impl Sessions {
         }
     }
 
+    pub(super) fn sync_tasks(&self, session: &SessionId) -> Result<()> {
+        let mut merged = self.live().get(session).map(|live| live.agent_tasks.clone()).unwrap_or_default();
+        for task in self.watches.tasks_for(session) {
+            merged.retain(|existing| existing.id != task.id);
+            merged.push(task);
+        }
+        merged.sort_by_key(|task| (!agent::live(task.state), std::cmp::Reverse(task.since_ms)));
+        self.keep_tasks(session, &merged)
+    }
+
     pub(self) fn keep_tasks(&self, session: &SessionId, tasks: &[Task]) -> Result<()> {
         if let Some(event) = self.store().keep_tasks(session, tasks)? {
             self.tell(Change::Shell(event));
@@ -1975,6 +1995,10 @@ impl Sessions {
     }
 
     pub(super) fn task_output(&self, session: &SessionId, task: &str) -> Result<Value> {
+        if let Some(path) = self.watches.output_path(session, task) {
+            let (text, cut) = agent::printed(&path)?;
+            return Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }));
+        }
         let kept = self.live().get(session).map(|live| live.outputs.get(task).cloned());
         let kept = kept.context("What that task printed is no longer kept: its agent has stopped.")?;
         let Some(kept) = kept.context("That task is no longer listed.")? else {
@@ -1985,6 +2009,10 @@ impl Sessions {
     }
 
     pub(super) fn stop_task(&self, session: &SessionId, task: &str) -> Result<()> {
+        if self.watches.stop_one(session, task) {
+            let _ = self.sync_tasks(session);
+            return Ok(());
+        }
         let asked = self.live().get(session).map(|live| live.asks.send(Ask::StopTask(task.to_owned())).is_ok());
         if asked != Some(true) {
             bail!("That task's agent is no longer running.")

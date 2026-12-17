@@ -6,7 +6,8 @@ use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL,
     LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
     PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_PR, plugin_mcp,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR,
+    plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -662,9 +663,81 @@ pub(super) fn tools() -> Value {
         Value::Array(items) => items,
         _ => Vec::new(),
     };
+    list.push(watch_background_schema());
     list.extend(rex_tools());
     list.push(plugin_mcp::propose_plugin_schema());
     Value::Array(list)
+}
+
+fn watch_background_schema() -> Value {
+    json!({
+        "name": WATCH_BACKGROUND,
+        "description": "Watches a long-running GitHub Actions workflow/release build (`kind: \"workflow\"`) or \
+                        workspace command (`kind: \"command\"`) in the background, surfaces live status and logs in \
+                        Icebow's Background Tasks UI (keeping this session visibly Working), and automatically \
+                        wakes this session when it finishes. Use this instead of ending a turn promising to \
+                        continue later.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["workflow", "command"],
+                    "description": "\"workflow\" watches a GitHub Actions run via `gh`; \"command\" runs a workspace shell command in the background."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "Short label shown in Background Tasks (e.g. \"Release v2026.12.1\")."
+                },
+                "run_id": {
+                    "type": "integer",
+                    "description": "GitHub Actions workflow run id (for `kind: \"workflow\"`); omit to pick the active/latest run matching `workflow`/`branch`."
+                },
+                "workflow": {
+                    "type": "string",
+                    "description": "Optional workflow name or filename filter (e.g. \"release.yml\")."
+                },
+                "branch": {
+                    "type": "string",
+                    "description": "Optional branch or tag filter for `kind: \"workflow\"`."
+                },
+                "repo": {
+                    "type": "string",
+                    "description": "Optional GitHub repo slug (`owner/repo`); defaults to this session's repo."
+                },
+                "command": {
+                    "type": "string",
+                    "description": "Shell command to run in the background (for `kind: \"command\"`)."
+                },
+                "cwd": {
+                    "type": "string",
+                    "description": "Working directory inside workspace folders (for `kind: \"command\"`)."
+                },
+                "on_done": {
+                    "type": "string",
+                    "description": "Short reminder of what to do next when Icebow wakes this session after completion."
+                },
+                "wake_on_done": {
+                    "type": "boolean",
+                    "description": "Automatically wake this session when the watch finishes (default true)."
+                },
+                "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "maximum": 14400,
+                    "description": "Max watch duration in seconds (default 7200, max 14400)."
+                },
+                "stop": {
+                    "type": "boolean",
+                    "description": "Set true to stop an active background watch (`task` id, or all watches if omitted)."
+                },
+                "task": {
+                    "type": "string",
+                    "description": "Watch task id to stop when `stop: true`."
+                }
+            }
+        }
+    })
 }
 
 fn rex_tools() -> [Value; 4] {

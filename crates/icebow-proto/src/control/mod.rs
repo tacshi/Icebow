@@ -523,6 +523,39 @@ pub enum Call {
     TaskOutput { session: SessionId, task: String },
     #[serde(rename = "tasks.stop")]
     StopTask { session: SessionId, task: String },
+    /// Starts or stops a host-managed background watch (GitHub Actions workflow run or workspace
+    /// command) that surfaces in the session's Background Tasks and automatically wakes the session
+    /// when it finishes.
+    #[serde(rename = "tasks.watch")]
+    WatchBackground {
+        session: SessionId,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_id: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_done: Option<String>,
+        #[serde(default = "default_rex_submit")]
+        wake_on_done: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_seconds: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stop: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+    },
     #[serde(rename = "changes.patch")]
     Patch {
         session: SessionId,

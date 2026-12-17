@@ -51,6 +51,7 @@ pub(super) const READ_ONLY_DISABLED_TOOLS: &[&str] = &[
     "request_github_approval",
     "link_github_item",
     "watch_pull_request",
+    "watch_background",
 ];
 /// Icebow MCP tools always hidden from every sidecar (including `Workspace` sidecars) so a sidecar
 /// cannot recursively consult another sidecar or propose host plugins.

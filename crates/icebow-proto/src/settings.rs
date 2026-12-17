@@ -1357,6 +1357,12 @@ pub struct RexBlockInfo {
     pub program_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_detail: Option<String>,
+    /// Clean foreground process basename reported by `com.superlogical.terminal.process` (e.g. `"zsh"`, `"brew"`, `"cargo"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    /// Safe program/script basenames from `foreground` wrappers and `ancestors` (e.g. `["brew.rb", "brew"]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_ancestors: Vec<String>,
 }
 
 /// One Rex session and its windows/blocks on a connected Rex server.
@@ -1442,6 +1448,10 @@ pub struct RexPaneSnapshot {
     pub program_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_ancestors: Vec<String>,
     #[serde(default)]
     pub output: String,
 }

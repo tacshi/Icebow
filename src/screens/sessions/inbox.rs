@@ -1360,6 +1360,10 @@ pub(super) fn acted_on(
             ARCHIVE => host.command(Call::Archive { session, archived: true }),
             RESTORE => host.command(Call::Archive { session, archived: false }),
             MUTE | UNMUTE => desk.toggle_mute(&host, &session),
+            COPY_ID if !session.0.is_empty() => {
+                drop(set_clipboard_text(session.0.clone()));
+                host.say(format!("Copied {}.", session.0));
+            }
             _ => {}
         }
     };
@@ -1395,6 +1399,7 @@ const ARCHIVE: &str = "archive";
 const RESTORE: &str = "restore";
 const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
+const COPY_ID: &str = "copy-id";
 
 fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     let act = Act::new;
@@ -1414,6 +1419,9 @@ fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     }
     if !session.archived {
         items.push(if muted { act(UNMUTE, "Unmute", "bell") } else { act(MUTE, "Mute", "bell.slash") });
+    }
+    if !session.id.0.is_empty() {
+        items.push(act(COPY_ID, "Copy ID", "doc.on.doc"));
     }
     items
 }
@@ -1676,13 +1684,13 @@ mod tests {
         let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
         let keys =
             |muted, can_beside| acts(&done, muted, can_beside).into_iter().map(|act| act.key).collect::<Vec<_>>();
-        assert_eq!(keys(false, false), vec![PIN, SETTLE, ARCHIVE, MUTE]);
-        assert_eq!(keys(true, false), vec![PIN, SETTLE, ARCHIVE, UNMUTE]);
-        assert_eq!(keys(false, true), vec![BESIDE, PIN, SETTLE, ARCHIVE, MUTE]);
+        assert_eq!(keys(false, false), vec![PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
+        assert_eq!(keys(true, false), vec![PIN, SETTLE, ARCHIVE, UNMUTE, COPY_ID]);
+        assert_eq!(keys(false, true), vec![BESIDE, PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
         let pinned = SessionSummary { pinned: true, ..done.clone() };
         assert_eq!(
             acts(&pinned, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>(),
-            vec![UNPIN, SETTLE, ARCHIVE, MUTE]
+            vec![UNPIN, SETTLE, ARCHIVE, MUTE, COPY_ID]
         );
         let sidecar = SessionSummary {
             role: Some(icebow_proto::SessionSidecar {
@@ -1697,9 +1705,12 @@ mod tests {
             ..done.clone()
         };
         assert!(!acts(&sidecar, false, false).iter().any(|act| act.key == PIN), "a sidecar cannot be pinned");
-        let archived = SessionSummary { archived: true, ..done };
+        assert!(acts(&sidecar, false, false).iter().any(|act| act.key == COPY_ID), "a sidecar can still copy its ID");
+        let archived = SessionSummary { archived: true, ..done.clone() };
         let archived_keys: Vec<_> = acts(&archived, false, true).into_iter().map(|act| act.key).collect();
-        assert_eq!(archived_keys, vec![RESTORE]);
+        assert_eq!(archived_keys, vec![RESTORE, COPY_ID]);
+        let nameless = SessionSummary { id: SessionId(String::new()), ..done };
+        assert!(!acts(&nameless, false, false).iter().any(|act| act.key == COPY_ID), "empty id omits Copy ID");
     }
 
     #[test]

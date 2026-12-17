@@ -843,8 +843,7 @@ impl RexBridge {
         let raw_text = fmt_resp["content"].as_str().unwrap_or_default();
         let tail = tail_lines(raw_text, max_lines);
 
-        let (title, pwd, program_state, program_kind, program_detail) =
-            fetch_terminal_meta(&client, &target.session_id, &target.block_id).await;
+        let meta = fetch_terminal_meta(&client, &target.session_id, &target.block_id).await;
 
         Ok(RexPaneSnapshot {
             host_id: cfg.id,
@@ -853,11 +852,13 @@ impl RexBridge {
             session_label: target.session_label,
             block_id: target.block_id,
             block_label: target.block_label,
-            title,
-            pwd,
-            program_state,
-            program_kind,
-            program_detail,
+            title: meta.title,
+            pwd: meta.pwd,
+            program_state: meta.program_state,
+            program_kind: meta.program_kind,
+            program_detail: meta.program_detail,
+            process: meta.process,
+            process_ancestors: meta.process_ancestors,
             output: tail,
         })
     }

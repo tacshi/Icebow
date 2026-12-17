@@ -477,6 +477,8 @@ mod tests {
             program_state: state.map(ToOwned::to_owned),
             program_kind: kind.map(ToOwned::to_owned),
             program_detail: detail.map(ToOwned::to_owned),
+            process: None,
+            process_ancestors: Vec::new(),
         }
     }
 
@@ -503,6 +505,7 @@ mod tests {
             questions: Vec::new(),
             details: Vec::new(),
             errand: None,
+            url: None,
         };
         let asking = SessionSummary { request: Some(request), ..session("w4", SessionState::Waiting, 40) };
         let all = [

@@ -603,6 +603,7 @@ impl Sessions {
             questions: Vec::new(),
             details: prompt.details,
             errand: None,
+            url: None,
         };
 
         struct OnDrop<F: FnOnce()>(Option<F>);

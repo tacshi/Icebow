@@ -17,6 +17,16 @@ pub(super) struct ResolvedBlock {
     pub(super) block_label: String,
 }
 
+pub(super) struct TerminalMeta {
+    pub(super) title: Option<String>,
+    pub(super) pwd: Option<String>,
+    pub(super) program_state: Option<String>,
+    pub(super) program_kind: Option<String>,
+    pub(super) program_detail: Option<String>,
+    pub(super) process: Option<String>,
+    pub(super) process_ancestors: Vec<String>,
+}
+
 pub(super) async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSessionInfo>> {
     let list_val = client.call("session.list", json!({}), REX_RPC_TIMEOUT).await?;
     let raw_sessions = list_val["sessions"].as_array().cloned().unwrap_or_default();
@@ -41,22 +51,31 @@ pub(super) async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSess
             };
             let block_label = blk["label"].as_str().unwrap_or_default().to_owned();
             let creator_name = blk["creator_name"].as_str().unwrap_or_default().to_owned();
-            let (title, pwd, program_state, program_kind, program_detail) =
-                if creator_name == "com.superlogical.terminal" {
-                    terminal_ids.insert(block_id.clone());
-                    fetch_terminal_meta(client, &session_id, &block_id).await
-                } else {
-                    (None, None, None, None, None)
-                };
+            let meta = if creator_name == "com.superlogical.terminal" {
+                terminal_ids.insert(block_id.clone());
+                fetch_terminal_meta(client, &session_id, &block_id).await
+            } else {
+                TerminalMeta {
+                    title: None,
+                    pwd: None,
+                    program_state: None,
+                    program_kind: None,
+                    program_detail: None,
+                    process: None,
+                    process_ancestors: Vec::new(),
+                }
+            };
             blocks.push(RexBlockInfo {
                 block_id,
                 label: block_label,
                 creator_name,
-                title,
-                pwd,
-                program_state,
-                program_kind,
-                program_detail,
+                title: meta.title,
+                pwd: meta.pwd,
+                program_state: meta.program_state,
+                program_kind: meta.program_kind,
+                program_detail: meta.program_detail,
+                process: meta.process,
+                process_ancestors: meta.process_ancestors,
             });
         }
 
@@ -241,24 +260,23 @@ fn collect_layout_block_ids(node: &RexLayoutNode, out: &mut Vec<String>) {
     }
 }
 
-pub(super) async fn fetch_terminal_meta(
-    client: &RexClient,
-    session_id: &str,
-    block_id: &str,
-) -> (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>) {
+pub(super) async fn fetch_terminal_meta(client: &RexClient, session_id: &str, block_id: &str) -> TerminalMeta {
     let meta_timeout = Duration::from_secs(5);
     let base_req = || json!({ "session_id": session_id, "block_id": block_id, "args": {} });
 
-    let (title_res, pwd_res, status_res) = tokio::join!(
+    let (title_res, pwd_res, status_res, proc_res) = tokio::join!(
         client.call("com.superlogical.terminal.title", base_req(), meta_timeout),
         client.call("com.superlogical.terminal.pwd", base_req(), meta_timeout),
         client.call("com.superlogical.terminal.program_status", base_req(), meta_timeout),
+        client.call("com.superlogical.terminal.process", base_req(), meta_timeout),
     );
 
     let title = title_res
         .ok()
         .and_then(|v| v["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned));
     let pwd = pwd_res.ok().and_then(|v| v["pwd"].as_str().map(icebow_proto::clean_rex_pwd).filter(|s| !s.is_empty()));
+    let (process, process_ancestors) =
+        proc_res.ok().map(|v| parse_terminal_process(&v)).unwrap_or_else(|| (None, Vec::new()));
 
     let (mut program_state, mut program_kind, mut program_detail) = status_res
         .ok()
@@ -302,7 +320,169 @@ pub(super) async fn fetch_terminal_meta(
         }
     }
 
-    (title, pwd, program_state, program_kind, program_detail)
+    TerminalMeta { title, pwd, program_state, program_kind, program_detail, process, process_ancestors }
+}
+
+const MAX_PROCESS_ANCESTORS: usize = 6;
+const MAX_PROCESS_TOKEN_LEN: usize = 64;
+
+fn clean_process_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Strip login-shell leading dash (e.g. `-zsh`, `-/bin/zsh`).
+    let unprefixed = trimmed.strip_prefix('-').unwrap_or(trimmed).trim();
+    let base = unprefixed.rsplit(['/', '\\']).next().unwrap_or(unprefixed).trim();
+    let base = base.strip_prefix('-').unwrap_or(base).trim();
+    if base.is_empty() || base.len() > MAX_PROCESS_TOKEN_LEN {
+        return None;
+    }
+    // Reject tokens that look like CLI flags, URLs, or key=value env assignments.
+    if base.starts_with('-') || base.contains('=') || base.contains("://") {
+        return None;
+    }
+    Some(base.to_owned())
+}
+
+fn is_wrapper_or_interpreter(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    matches!(
+        stem,
+        "node"
+            | "nodejs"
+            | "bun"
+            | "deno"
+            | "ruby"
+            | "python"
+            | "python3"
+            | "python3.11"
+            | "python3.12"
+            | "python3.13"
+            | "python3.14"
+            | "perl"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "env"
+            | "sudo"
+            | "doas"
+            | "npx"
+            | "pnpm"
+            | "yarn"
+            | "uv"
+            | "uvx"
+            | "pipx"
+            | "exec"
+    ) || stem.starts_with("python3.")
+        || stem.starts_with("ruby3.")
+}
+
+fn is_ignored_ancestor(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(lower.as_str(), "login" | "rex" | "rex-server" | "rexd" | "sshd" | "systemd" | "init" | "launchd")
+}
+
+fn push_unique_token(out: &mut Vec<String>, token: String) {
+    if out.len() >= MAX_PROCESS_ANCESTORS {
+        return;
+    }
+    if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&token)) {
+        out.push(token);
+    }
+}
+
+fn extract_node_tokens(node: &Value) -> (Option<String>, Vec<String>) {
+    if let Some(s) = node.as_str() {
+        return (clean_process_basename(s), Vec::new());
+    }
+    let Some(obj) = node.as_object() else {
+        return (None, Vec::new());
+    };
+
+    let primary = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .and_then(clean_process_basename)
+        .or_else(|| obj.get("argv0").and_then(Value::as_str).and_then(clean_process_basename))
+        .or_else(|| obj.get("exe").and_then(Value::as_str).and_then(clean_process_basename))
+        .or_else(|| obj.get("path").and_then(Value::as_str).and_then(clean_process_basename));
+
+    let mut hints = Vec::new();
+    // Preserve `argv0` if it carries a different program name (e.g. `name = "ruby"`, `argv0 = "/opt/homebrew/Library/Homebrew/brew.rb"`).
+    for field in ["argv0", "exe", "path", "command"] {
+        if let Some(raw) = obj.get(field).and_then(Value::as_str) {
+            // If `argv0` or `command` holds whitespace-separated words (e.g. `"npm run dev"`), inspect the leading command.
+            let first_word = raw.split_whitespace().next().unwrap_or(raw);
+            if let Some(tok) = clean_process_basename(first_word)
+                && primary.as_deref().is_none_or(|p| !p.eq_ignore_ascii_case(&tok))
+            {
+                push_unique_token(&mut hints, tok);
+            }
+        }
+    }
+
+    // When the process is a runtime/interpreter/wrapper, pull the first non-flag script basename
+    // from `argv` (or `cmdline`) without forwarding flags or arbitrary arguments.
+    if primary.as_deref().is_some_and(is_wrapper_or_interpreter) {
+        let mut args: Vec<&str> = Vec::new();
+        if let Some(arr) = obj.get("argv").and_then(Value::as_array) {
+            for item in arr.iter().skip(1) {
+                if let Some(s) = item.as_str() {
+                    args.push(s);
+                }
+            }
+        } else if let Some(cmd) = obj.get("cmdline").or_else(|| obj.get("command")).and_then(Value::as_str) {
+            args.extend(cmd.split_whitespace().skip(1));
+        }
+        for arg in args {
+            let trimmed = arg.trim();
+            if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.contains('=') {
+                continue;
+            }
+            if let Some(tok) = clean_process_basename(trimmed) {
+                if primary.as_deref().is_none_or(|p| !p.eq_ignore_ascii_case(&tok)) {
+                    push_unique_token(&mut hints, tok);
+                }
+                break;
+            }
+        }
+    }
+
+    (primary, hints)
+}
+
+/// Extracts `(foreground_process, safe_ancestors)` from a `com.superlogical.terminal.process`
+/// response without forwarding raw paths or command-line flags/secrets.
+pub(super) fn parse_terminal_process(val: &Value) -> (Option<String>, Vec<String>) {
+    let fg_node = val.get("foreground").filter(|v| !v.is_null()).or_else(|| val.get("child").filter(|v| !v.is_null()));
+
+    let (process, fg_hints) = fg_node.map(extract_node_tokens).unwrap_or((None, Vec::new()));
+
+    let mut ancestors = Vec::new();
+    for hint in fg_hints {
+        if !is_ignored_ancestor(&hint) {
+            push_unique_token(&mut ancestors, hint);
+        }
+    }
+
+    for anc in val.get("ancestors").and_then(Value::as_array).into_iter().flatten() {
+        let (name, hints) = extract_node_tokens(anc);
+        for tok in name.into_iter().chain(hints) {
+            if is_ignored_ancestor(&tok) {
+                continue;
+            }
+            if process.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&tok)) {
+                continue;
+            }
+            push_unique_token(&mut ancestors, tok);
+        }
+    }
+
+    (process, ancestors)
 }
 
 fn is_root_status_record(record: &Value) -> bool {
@@ -551,5 +731,57 @@ mod tests {
         assert_eq!(win.floating_layers[1].bounds, [0.2, 0.2, 0.5, 0.5]);
         assert!(win.floating_layers[1].minimized);
         assert_eq!(win.floating_layers[1].block_ids, vec!["block:f2"]);
+    }
+
+    #[test]
+    fn parse_terminal_process_extracts_homebrew_and_strips_login_dashes_and_flags() {
+        let brew_val = json!({
+            "foreground": {
+                "pid": 9001,
+                "name": "curl",
+                "argv0": "/usr/bin/curl",
+                "argv": ["curl", "-fsSL", "https://ghcr.io/v2/homebrew/core/rtk/blobs/sha256:abc"]
+            },
+            "ancestors": [
+                {
+                    "pid": 8900,
+                    "name": "ruby",
+                    "argv0": "/opt/homebrew/Library/Homebrew/vendor/portable-ruby/current/bin/ruby",
+                    "argv": ["ruby", "-W1", "/opt/homebrew/Library/Homebrew/brew.rb", "upgrade"]
+                },
+                {
+                    "pid": 8800,
+                    "name": "bash",
+                    "argv0": "/opt/homebrew/bin/brew",
+                    "argv": ["/opt/homebrew/bin/brew", "upgrade"]
+                },
+                { "pid": 8700, "name": "zsh", "argv0": "-zsh" },
+                { "pid": 1, "name": "launchd" }
+            ]
+        });
+        let (proc_name, ancestors) = parse_terminal_process(&brew_val);
+        assert_eq!(proc_name.as_deref(), Some("curl"));
+        assert!(ancestors.contains(&"brew.rb".to_owned()), "expected brew.rb in {ancestors:?}");
+        assert!(ancestors.contains(&"brew".to_owned()), "expected brew in {ancestors:?}");
+        assert!(!ancestors.iter().any(|a| a.contains("launchd") || a.contains("http") || a.starts_with('-')));
+
+        let shell_val = json!({
+            "foreground": { "pid": 42, "argv0": "-zsh" },
+            "ancestors": [{ "pid": 1, "name": "rex-server" }]
+        });
+        let (shell_proc, shell_anc) = parse_terminal_process(&shell_val);
+        assert_eq!(shell_proc.as_deref(), Some("zsh"));
+        assert!(shell_anc.is_empty());
+
+        let claude_val = json!({
+            "foreground": {
+                "pid": 55,
+                "name": "node",
+                "argv": ["node", "--max-old-space-size=4096", "API_KEY=secret", "/opt/homebrew/bin/claude", "--model", "opus"]
+            }
+        });
+        let (node_proc, node_anc) = parse_terminal_process(&claude_val);
+        assert_eq!(node_proc.as_deref(), Some("node"));
+        assert_eq!(node_anc, vec!["claude"]);
     }
 }

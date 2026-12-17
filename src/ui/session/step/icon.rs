@@ -187,15 +187,16 @@ fn is_guardian_review_step(text: &str, detail: Option<&StepDetail>) -> bool {
 /// pre-inferred [`StepKind`] and falling back to text heuristics.
 pub(in crate::ui::session) fn classify_doing(text: &str, kind: Option<StepKind>) -> StepGlyphKind {
     let trimmed = text.trim();
+    let subject = trimmed.strip_prefix("Waiting on ").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(trimmed);
     if let Some(kind) = kind
         && kind != StepKind::Other
     {
-        if kind == StepKind::Think && is_guardian_review_text(trimmed) {
+        if kind == StepKind::Think && is_guardian_review_text(subject) {
             return StepGlyphKind::Guardian;
         }
         return kind.into();
     }
-    classify_text(trimmed)
+    classify_text(subject)
 }
 
 /// Resolves the semantic visual kind for a timeline step or live `busy` indicator.
@@ -204,12 +205,13 @@ pub(in crate::ui::session) fn classify_step(text: &str, detail: Option<&StepDeta
         return StepGlyphKind::Moment;
     }
     let trimmed = text.trim();
+    let subject = trimmed.strip_prefix("Waiting on ").map(str::trim).filter(|s| !s.is_empty()).unwrap_or(trimmed);
     if let Some(kind) = detail.and_then(|d| d.kind)
         && kind != StepKind::Other
     {
         // Codex reports its Guardian Review assessment tool call with ACP `kind: "think"`.
         // Reclassify persisted or legacy-daemon Guardian Review steps so they render the shield.
-        if kind == StepKind::Think && is_guardian_review_step(trimmed, detail) {
+        if kind == StepKind::Think && is_guardian_review_step(subject, detail) {
             return StepGlyphKind::Guardian;
         }
         return kind.into();
@@ -222,13 +224,13 @@ pub(in crate::ui::session) fn classify_step(text: &str, detail: Option<&StepDeta
             return StepGlyphKind::Subagent;
         }
         if d.file.is_some() {
-            return classify_file_verb(trimmed).unwrap_or(StepGlyphKind::Read);
+            return classify_file_verb(subject).unwrap_or(StepGlyphKind::Read);
         }
         if d.command.is_some() || d.exit_code.is_some() || d.computer.is_some() {
             return StepGlyphKind::Command;
         }
     }
-    classify_text(trimmed)
+    classify_text(subject)
 }
 
 fn classify_text(text: &str) -> StepGlyphKind {
@@ -1111,5 +1113,14 @@ mod tests {
         assert_eq!(classify_step("Load skill android-reverse-engineering", None, false), StepGlyphKind::Read);
         assert_eq!(classify_step("Loading skill\u{2026}", None, false), StepGlyphKind::Read);
         assert_eq!(classify_step("Searching web\u{2026}", None, false), StepGlyphKind::Web);
+        // "Waiting on …" live busy prefix preserves the underlying step's icon
+        assert_eq!(classify_step("Waiting on Run settings UI headless tests", None, false), StepGlyphKind::Command);
+        let edit_detail = StepDetail {
+            file: Some(icebow_proto::StepFile { path: "src/foo.rs".into(), lines: None }),
+            ..StepDetail::default()
+        };
+        assert_eq!(classify_step("Waiting on Edit src/foo.rs", Some(&edit_detail), false), StepGlyphKind::Edit);
+        let guardian_think = StepDetail { kind: Some(StepKind::Think), ..StepDetail::default() };
+        assert_eq!(classify_step("Waiting on Guardian Review", Some(&guardian_think), false), StepGlyphKind::Guardian);
     }
 }

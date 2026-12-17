@@ -1370,8 +1370,9 @@ pub(in crate::agent) fn call_title(call: &Value, fallback_path: Option<&str>) ->
     let verb = file_verb(tool, kind, append, writes, patches);
     let query = call_command(call, tool, verb, kind);
     let file_count = call_file_count(call);
-    let formatted =
-        format_file_title(raw_title, name, kind, append, writes, patches, path, query.as_deref(), file_count)?;
+    let formatted = format_codex_app_title(name, raw_title.unwrap_or_default(), call).or_else(|| {
+        format_file_title(raw_title, name, kind, append, writes, patches, path, query.as_deref(), file_count)
+    })?;
     Some(with_child_prefix(&formatted, child_prefix))
 }
 
@@ -1934,8 +1935,8 @@ fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option
             return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
         }
     } else if raw.is_object() {
-        if let Some(output) = raw["output"].as_str().or_else(|| raw["text"].as_str()) {
-            let cleaned = strip_ansi(output);
+        if let Some(extracted) = extract_mcp_or_object_output(raw, update["status"].as_str() == Some("failed")) {
+            let cleaned = strip_ansi(&extracted);
             let (parsed_code, body) = parse_exit_code_preamble(&cleaned);
             if exit_code.is_none() {
                 exit_code = parsed_code;
@@ -1944,20 +1945,11 @@ fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option
                 return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
             }
         }
-        let stdout = raw["stdout"].as_str().map(strip_ansi).unwrap_or_default();
-        let stderr = raw["stderr"].as_str().map(strip_ansi).unwrap_or_default();
-        match (!stdout.trim().is_empty(), !stderr.trim().is_empty()) {
-            (true, true) => {
-                let mut combined = stdout;
-                if !combined.ends_with('\n') {
-                    combined.push('\n');
-                }
-                combined.push_str(&stderr);
-                return (Some(OutputChunk::Replace(combined)), exit_code);
-            }
-            (true, false) => return (Some(OutputChunk::Replace(stdout)), exit_code),
-            (false, true) => return (Some(OutputChunk::Replace(stderr)), exit_code),
-            (false, false) => {}
+    }
+    if let Some(top_err) = extract_error_value(&update["error"]) {
+        let cleaned = strip_ansi(&top_err);
+        if !cleaned.trim().is_empty() {
+            return (Some(OutputChunk::Replace(cleaned)), exit_code);
         }
     }
     if let Some(preview) = diff_preview_from_input(update) {
@@ -1966,8 +1958,104 @@ fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option
     (None, exit_code)
 }
 
+fn extract_error_value(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(s.to_owned());
+    }
+    if let Some(obj) = val.as_object() {
+        for key in ["message", "error", "detail", "reason", "description"] {
+            if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(s.to_owned());
+            }
+        }
+        if !obj.is_empty()
+            && let Ok(pretty) = serde_json::to_string_pretty(val)
+        {
+            return Some(pretty);
+        }
+    }
+    None
+}
+
+fn extract_mcp_content_array(parts: &[Value]) -> Option<String> {
+    let texts: Vec<&str> = parts
+        .iter()
+        .filter_map(|part| {
+            if part["type"] == "text" {
+                part["text"].as_str()
+            } else if part["type"] == "content" && part["content"]["type"] == "text" {
+                part["content"]["text"].as_str()
+            } else {
+                part["text"].as_str()
+            }
+        })
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    (!texts.is_empty()).then(|| texts.join("\n"))
+}
+
+fn extract_mcp_or_object_output(raw: &Value, is_failed: bool) -> Option<String> {
+    if let Some(output) = raw["output"].as_str().or_else(|| raw["text"].as_str())
+        && !output.trim().is_empty()
+    {
+        return Some(output.to_owned());
+    }
+    let stdout = raw["stdout"].as_str().map(strip_ansi).unwrap_or_default();
+    let stderr = raw["stderr"].as_str().map(strip_ansi).unwrap_or_default();
+    match (!stdout.trim().is_empty(), !stderr.trim().is_empty()) {
+        (true, true) => {
+            let mut combined = stdout;
+            if !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&stderr);
+            return Some(combined);
+        }
+        (true, false) => return Some(stdout),
+        (false, true) => return Some(stderr),
+        (false, false) => {}
+    }
+    if let Some(err) = extract_error_value(&raw["Err"]).or_else(|| extract_error_value(&raw["error"])) {
+        return Some(err);
+    }
+    if let Some(ok) = raw.get("Ok") {
+        if let Some(s) = ok.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_owned());
+        }
+        if ok.is_object()
+            && let Some(nested) = extract_mcp_or_object_output(ok, is_failed)
+        {
+            return Some(nested);
+        }
+    }
+    if let Some(parts) = raw["content"].as_array()
+        && let Some(joined) = extract_mcp_content_array(parts)
+    {
+        return Some(joined);
+    }
+    if let Some(msg) = raw["message"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(msg.to_owned());
+    }
+    for key in ["structuredContent", "structured_content"] {
+        if let Some(structured) = raw.get(key)
+            && !structured.is_null()
+            && let Ok(pretty) = serde_json::to_string_pretty(structured)
+            && !pretty.trim().is_empty()
+        {
+            return Some(pretty);
+        }
+    }
+    if is_failed
+        && raw.as_object().is_some_and(|map| !map.is_empty())
+        && let Ok(pretty) = serde_json::to_string_pretty(raw)
+    {
+        return Some(pretty);
+    }
+    None
+}
+
 fn call_detail(call: &Call) -> Option<StepDetail> {
-    let command = if call.subagent {
+    let command = if call.subagent || call.is_mcp {
         None
     } else {
         call.command.clone().or_else(|| {
@@ -2025,10 +2113,173 @@ fn call_detail(call: &Call) -> Option<StepDetail> {
     Some(detail)
 }
 
-fn is_mcp_call(update: &Value, name: &str, title: &str) -> bool {
+fn humanize_app_name(slug: &str) -> String {
+    let trimmed = slug.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "github" => "GitHub".to_owned(),
+        "gitlab" => "GitLab".to_owned(),
+        "gmail" => "Gmail".to_owned(),
+        "google_calendar" | "google-calendar" | "gcal" => "Google Calendar".to_owned(),
+        "google_drive" | "google-drive" | "gdrive" => "Google Drive".to_owned(),
+        "google_docs" | "google-docs" => "Google Docs".to_owned(),
+        "slack" => "Slack".to_owned(),
+        "linear" => "Linear".to_owned(),
+        "notion" => "Notion".to_owned(),
+        "jira" => "Jira".to_owned(),
+        "figma" => "Figma".to_owned(),
+        "sentry" => "Sentry".to_owned(),
+        "vercel" => "Vercel".to_owned(),
+        "supabase" => "Supabase".to_owned(),
+        "cloudflare" => "Cloudflare".to_owned(),
+        "asana" => "Asana".to_owned(),
+        "trello" => "Trello".to_owned(),
+        "dropbox" => "Dropbox".to_owned(),
+        "hubspot" => "HubSpot".to_owned(),
+        "salesforce" => "Salesforce".to_owned(),
+        _ => trimmed
+            .split(['_', '-'])
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn humanize_action_name(action: &str) -> String {
+    let words: Vec<&str> = action.trim().split(['_', '-', '.']).filter(|part| !part.is_empty()).collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    for (idx, word) in words.iter().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        if idx == 0 {
+            let mut chars = word.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                out.push_str(chars.as_str());
+            }
+        } else if matches!(word.to_ascii_lowercase().as_str(), "pr" | "prs" | "api" | "url" | "id" | "ci") {
+            out.push_str(&word.to_ascii_uppercase());
+        } else {
+            out.push_str(word);
+        }
+    }
+    out
+}
+
+fn split_codex_app_tool(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("codex_apps:")
+        .or_else(|| trimmed.strip_prefix("codex_apps/"))
+        .or_else(|| trimmed.strip_prefix("codex_apps."))
+        .or_else(|| trimmed.strip_prefix("mcp__codex_apps__"))?
+        .trim();
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some((app, action)) = rest.split_once('.').or_else(|| rest.split_once('/')).or_else(|| rest.split_once(':'))
+        && !app.trim().is_empty()
+        && !action.trim().is_empty()
+    {
+        return Some((app.trim().to_owned(), action.trim().to_owned()));
+    }
+    if let Some((app, action)) = rest.split_once("__").or_else(|| rest.split_once('_'))
+        && !app.trim().is_empty()
+        && !action.trim().is_empty()
+    {
+        return Some((app.trim().to_owned(), action.trim().to_owned()));
+    }
+    Some(("Codex App".to_owned(), rest.to_owned()))
+}
+
+/// Extracts `(server, tool, human_label)` for an external MCP or Codex Apps tool call so
+/// step rendering, permission cards, Guardian, and session-scoped Always-allow share one parser.
+pub(in crate::agent) fn mcp_tool_identity(call: &Value) -> Option<(String, String, String)> {
+    let name = call["name"].as_str().unwrap_or_default().trim();
+    let title = call["title"].as_str().unwrap_or_default().trim();
+    let meta = &call["_meta"];
+    let server_from_meta = meta["jetbrains"]["air"]["mcp"]["server"]
+        .as_str()
+        .or_else(|| meta["gemini-cli"]["mcp"]["server"].as_str())
+        .or_else(|| meta["mcp"]["server"].as_str())
+        .or_else(|| meta["server"].as_str())
+        .or_else(|| call["rawInput"]["ServerName"].as_str())
+        .or_else(|| call["rawInput"]["server"].as_str());
+    let tool_from_meta = meta["jetbrains"]["air"]["mcp"]["tool"]
+        .as_str()
+        .or_else(|| meta["gemini-cli"]["mcp"]["tool"].as_str())
+        .or_else(|| meta["mcp"]["tool"].as_str())
+        .or_else(|| meta["tool"].as_str())
+        .or_else(|| call["rawInput"]["ToolName"].as_str())
+        .or_else(|| call["rawInput"]["tool"].as_str());
+    if let (Some(server), Some(tool)) = (server_from_meta, tool_from_meta)
+        && !server.trim().is_empty()
+        && !tool.trim().is_empty()
+    {
+        let label = if server.eq_ignore_ascii_case("codex_apps") {
+            let prefixed = format!("codex_apps: {tool}");
+            format_codex_app_title(&prefixed, &prefixed, call).unwrap_or_else(|| format!("Codex App \u{00b7} {tool}"))
+        } else {
+            format!("{server}: {tool}")
+        };
+        return Some((server.trim().to_owned(), tool.trim().to_owned(), label));
+    }
+    if let Some((app, action)) = split_codex_app_tool(name).or_else(|| split_codex_app_tool(title)) {
+        let tool = format!("{app}.{action}");
+        let label = format!("{} \u{00b7} {}", humanize_app_name(&app), humanize_action_name(&action));
+        return Some(("codex_apps".to_owned(), tool, label));
+    }
+    for candidate in [name, title] {
+        if let Some(rest) = candidate.strip_prefix("mcp__")
+            && let Some((server, tool)) = rest.split_once("__")
+            && !server.is_empty()
+            && !tool.is_empty()
+        {
+            return Some((server.to_owned(), tool.to_owned(), format!("{server}: {tool}")));
+        }
+    }
+    None
+}
+
+fn format_codex_app_title(name: &str, title: &str, update: &Value) -> Option<String> {
+    if let Some((app, action)) = split_codex_app_tool(name).or_else(|| split_codex_app_tool(title)) {
+        return Some(format!("{} \u{00b7} {}", humanize_app_name(&app), humanize_action_name(&action)));
+    }
+    let meta = &update["_meta"];
+    let server = meta["jetbrains"]["air"]["mcp"]["server"]
+        .as_str()
+        .or_else(|| meta["mcp"]["server"].as_str())
+        .or_else(|| meta["server"].as_str())?;
+    if !server.eq_ignore_ascii_case("codex_apps") {
+        return None;
+    }
+    let tool = meta["jetbrains"]["air"]["mcp"]["tool"]
+        .as_str()
+        .or_else(|| meta["mcp"]["tool"].as_str())
+        .or_else(|| meta["tool"].as_str())
+        .or_else(|| (!name.is_empty()).then_some(name))
+        .or_else(|| (!title.is_empty()).then_some(title))?;
+    let (app, action) = split_codex_app_tool(&format!("codex_apps: {tool}"))?;
+    Some(format!("{} \u{00b7} {}", humanize_app_name(&app), humanize_action_name(&action)))
+}
+
+pub(in crate::agent) fn is_mcp_call(update: &Value, name: &str, title: &str) -> bool {
     if update["_meta"]["is_mcp_tool_call"] == true
         || update["_meta"]["jetbrains"]["air"]["mcp"].is_object()
         || update["_meta"]["gemini-cli"]["mcp"].is_object()
+        || update["_meta"]["mcp"].is_object()
+        || split_codex_app_tool(name).is_some()
+        || split_codex_app_tool(title).is_some()
     {
         return true;
     }
@@ -2159,6 +2410,9 @@ fn step(call: &Call) -> Option<String> {
     }
     let words = match (&call.purpose, call.kind.as_str()) {
         (Some(purpose), _) => purpose.clone(),
+        (None, _) if call.is_mcp => {
+            format_codex_app_title(&call.name, title, &Value::Null).unwrap_or_else(|| title.to_owned())
+        }
         (None, "execute") => format!("Run {}", clean_execute_title(title, &call.name)),
         (None, _) => format_provider_tool_title(call, title)
             .or_else(|| {
@@ -2306,5 +2560,49 @@ mod tests {
 
         assert_eq!(line_changes("a\nb", "a\nb\nc"), (1, 0));
         assert_eq!(format_diff_preview("a\nb", "a\nb\nc"), "  a\n  b\n+ c");
+    }
+
+    #[test]
+    fn codex_apps_calls_format_cleanly_without_shell_prompt_and_extract_mcp_errors() {
+        let mut call = Call::new("call_gh_pr".into(), 0);
+        let start = serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_gh_pr",
+            "kind": "execute",
+            "status": "in_progress",
+            "title": "codex_apps: github.create_pull_request",
+            "rawInput": { "owner": "tacshi", "repo": "Leaflet", "title": "Fix PR" }
+        });
+        let started = call.hear("tool_call", &start, false).expect("codex_apps emits step");
+        assert_eq!(started.text, "GitHub \u{00b7} Create pull request");
+        let start_detail = started.detail.expect("step carries detail");
+        assert_eq!(start_detail.kind, Some(StepKind::Tool));
+        assert_eq!(start_detail.command, None, "MCP/Codex App calls must not render a fake `$` shell prompt");
+
+        let failed = serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_gh_pr",
+            "status": "failed",
+            "rawOutput": { "Err": { "message": "GitHub connector requires re-authentication" } }
+        });
+        let ended = call.hear("tool_call_update", &failed, false).expect("failure updates step");
+        let end_detail = ended.detail.expect("failure carries output detail");
+        assert_eq!(end_detail.status, StepStatus::Failed);
+        assert_eq!(end_detail.command, None);
+        assert_eq!(end_detail.output.as_deref(), Some("GitHub connector requires re-authentication"));
+
+        // Standard MCP CallToolResult content array inside rawOutput is extracted too.
+        let mut mcp_ok = Call::new("call_slack".into(), 1);
+        let done = serde_json::json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_slack",
+            "kind": "other",
+            "status": "completed",
+            "title": "codex_apps: slack.list_channels",
+            "rawOutput": { "Ok": { "content": [{ "type": "text", "text": "#general\n#releases" }] } }
+        });
+        let emitted = mcp_ok.hear("tool_call_update", &done, false).expect("completed MCP step");
+        assert_eq!(emitted.text, "Slack \u{00b7} List channels");
+        assert_eq!(emitted.detail.unwrap().output.as_deref(), Some("#general\n#releases"));
     }
 }

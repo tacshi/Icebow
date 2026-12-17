@@ -36,6 +36,7 @@ fn asked(permission: &Permission, why: &str) -> Request {
         questions: Vec::new(),
         details: Vec::new(),
         errand: None,
+        url: None,
     }
 }
 

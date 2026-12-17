@@ -252,6 +252,8 @@ pub(super) fn windows_for_session_labeled(
             program_state: blk.program_state.clone(),
             program_kind: blk.program_kind.clone(),
             program_detail: blk.program_detail.clone(),
+            process: blk.process.clone(),
+            process_ancestors: blk.process_ancestors.clone(),
         };
         block_map.insert(blk.block_id.as_str(), row.clone());
         flat_panes.push(row);
@@ -612,7 +614,7 @@ pub fn hit_test_drop_target(slots: &[PaneSlot], dragged_block_id: &str, nx: f32,
 }
 
 /// True when `label` looks like Rex's auto-generated default window name (e.g. `"Window 89abcdef"`).
-fn is_default_window_label(label: &str) -> bool {
+pub(super) fn is_default_window_label(label: &str) -> bool {
     let trimmed = label.trim();
     if trimmed.is_empty() {
         return true;

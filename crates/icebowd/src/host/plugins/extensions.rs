@@ -706,6 +706,7 @@ pub(crate) fn build_plugin_save_request(
         questions: Vec::new(),
         details,
         errand: None,
+        url: None,
     }
 }
 
@@ -728,6 +729,7 @@ pub(crate) fn build_plugin_delete_request(existing: &PluginSummary, summary: &st
         questions: Vec::new(),
         details: Vec::new(),
         errand: None,
+        url: None,
     }
 }
 

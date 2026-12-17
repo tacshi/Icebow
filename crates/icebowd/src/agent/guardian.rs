@@ -173,6 +173,9 @@ fn review_read_only_inner(
     if super::tool::auto_allow(call).is_some() {
         return Verdict::Deny("This role runs read-only; mutating Icebow tools are blocked.".into());
     }
+    if let Some(summary) = mcp_read_only_summary(call) {
+        return Verdict::Allow(summary);
+    }
     let effective_kind = if kind.is_empty() && always::command_line(params).is_some() { "execute" } else { kind };
     match effective_kind {
         "read" | "search" => match classify_file_tool(call, kind, allowed_roots) {
@@ -479,11 +482,51 @@ async fn review_with_plugins_for(
     }
 }
 
+fn is_mcp_tool_call(call: &Value) -> bool {
+    super::shape::is_mcp_call(
+        call,
+        call["name"].as_str().unwrap_or_default(),
+        call["title"].as_str().unwrap_or_default(),
+    )
+}
+
+fn mcp_annotation_bool(call: &Value, key: &str) -> bool {
+    [
+        &call["_meta"][key],
+        &call["_meta"]["annotations"][key],
+        &call["annotations"][key],
+        &call["_meta"]["mcp"][key],
+        &call["_meta"]["mcp"]["annotations"][key],
+    ]
+    .into_iter()
+    .any(|v| v == true)
+}
+
+fn mcp_read_only_summary(call: &Value) -> Option<String> {
+    if !is_mcp_tool_call(call) {
+        return None;
+    }
+    if !mcp_annotation_bool(call, "readOnlyHint") || mcp_annotation_bool(call, "destructiveHint") {
+        return None;
+    }
+    let label = super::shape::mcp_tool_identity(call)
+        .map(|(_, _, label)| label)
+        .or_else(|| call["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+        .unwrap_or_else(|| "MCP read".to_owned());
+    Some(compact_summary(&label))
+}
+
 /// Deterministic classification into `Safe`, `HardGate`, or `Ambiguous`.
 pub(super) fn classify_for(params: &Value, allowed_roots: &[PathBuf], shell: always::Shell) -> Classification {
     let call = &params["toolCall"];
     if super::tool::is_gated_preview_act_call(call) {
         return Classification::HardGate;
+    }
+    if is_mcp_tool_call(call) {
+        return match mcp_read_only_summary(call) {
+            Some(summary) => Classification::Safe(summary),
+            None => Classification::Ambiguous,
+        };
     }
     let kind = call["kind"].as_str().unwrap_or("");
     if kind == "execute" || (kind.is_empty() && always::command_line(params).is_some()) {
@@ -507,6 +550,9 @@ pub(super) fn is_hard_gated_or_disallowed_for(params: &Value, allowed_roots: &[P
     let call = &params["toolCall"];
     if super::tool::is_gated_preview_act_call(call) {
         return true;
+    }
+    if is_mcp_tool_call(call) {
+        return false;
     }
     let kind = call["kind"].as_str().unwrap_or_default();
     let is_exec = kind == "execute" || (kind.is_empty() && always::command_line(params).is_some());
@@ -552,6 +598,13 @@ pub(crate) fn is_safe_dev_server_command(line: &str, allowed_roots: &[PathBuf]) 
         }
     }
     has_substantive
+}
+
+/// Checks whether a background watch command string is deterministically safe within `allowed_roots`
+/// when Guardian is enabled (no hard-gated programs, subshells, redirections, or out-of-workspace paths).
+pub(crate) fn is_safe_watch_command(line: &str, allowed_roots: &[PathBuf]) -> bool {
+    let params = json!({ "toolCall": { "kind": "execute", "rawInput": { "command": line } } });
+    matches!(classify_for(&params, allowed_roots, always::Shell::Posix), Classification::Safe(_))
 }
 
 fn is_safe_dev_server_entry(command: &[String], effective_cwd: Option<&Path>, roots: &[PathBuf]) -> bool {
@@ -2308,5 +2361,42 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn codex_apps_tools_are_never_false_hard_gated_and_honor_read_only_hints() {
+        let write_app = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "codex_apps: github.create_pull_request",
+                "rawInput": { "owner": "tacshi", "repo": "Leaflet", "title": "Fix" }
+            }
+        });
+        assert!(!is_hard_gated_or_disallowed_for(&write_app, &[], always::Shell::Posix));
+        assert_eq!(classify(&write_app, &[]), Classification::Ambiguous);
+
+        let read_app = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "codex_apps: github.get_pull_request",
+                "annotations": { "readOnlyHint": true },
+                "rawInput": { "owner": "tacshi", "repo": "Leaflet", "pull_number": 42 }
+            }
+        });
+        assert!(!is_hard_gated_or_disallowed_for(&read_app, &[], always::Shell::Posix));
+        assert_eq!(classify(&read_app, &[]), Classification::Safe("GitHub \u{00b7} Get pull request".into()));
+        assert_eq!(
+            review_read_only(&read_app, &[]),
+            Verdict::Allow("GitHub \u{00b7} Get pull request".into())
+        );
+
+        let destructive_read = json!({
+            "toolCall": {
+                "kind": "other",
+                "title": "codex_apps: github.delete_branch",
+                "annotations": { "readOnlyHint": true, "destructiveHint": true }
+            }
+        });
+        assert_eq!(classify(&destructive_read, &[]), Classification::Ambiguous);
     }
 }

@@ -99,7 +99,7 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
         .sessions()
         .into_iter()
         .filter_map(|Listed { host, session }| {
-            let kind = classify(session.state, session.settled, session.archived)?;
+            let kind = classify(crate::timeline::shown_state(&session), session.settled, session.archived)?;
             let folder = session.projects.first().cloned().unwrap_or_else(|| "Chat".to_owned());
             let title = if session.title.is_empty() { session.id.0.clone() } else { session.title };
             let id_label = session.id.0.clone();

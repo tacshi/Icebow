@@ -38,7 +38,7 @@ pub(crate) use github::{
     gh_item_row, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_search_input, gh_section_toggle,
     gh_session_link, gh_state, gh_status, gh_status_when, is_safe_http_url,
 };
-pub(crate) use icons::{Icon, icon, icon_of};
+pub(crate) use icons::{Icon, ToolIcon, icon, icon_of, is_shell_command, looks_like_shell_prompt_title};
 #[cfg(test)]
 pub(crate) use layout::server_group;
 pub(crate) use layout::{
@@ -110,9 +110,9 @@ pub(crate) use widgets::quota::{
     quota_subtitle,
 };
 pub(crate) use widgets::rex::{
-    RexSettingsTone, RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card, rex_pill_divider,
-    rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header, rex_settings_header,
-    rex_settings_icon_button, rex_settings_server_row, rex_tab_row,
+    RexIconBadge, RexSettingsTone, RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card,
+    rex_pill_divider, rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header,
+    rex_settings_header, rex_settings_icon_button, rex_settings_server_row, rex_tab_row,
 };
 #[cfg(test)]
 pub(crate) use widgets::terminal::PAGER_PAGE_GAP;
