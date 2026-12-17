@@ -85,6 +85,67 @@ fn the_names_codex_gives_its_thoughts_are_steps_and_a_thought_with_none_is_not()
 }
 
 #[test]
+fn inline_bold_in_streamed_reasoning_does_not_become_think_steps() {
+    let mut turn = Turn::default();
+    let thought =
+        |text: &str| json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": text } });
+    // Token-by-token chain of thought (e.g. DeepSeek via OpenCode) with inline bold spans,
+    // split `**` markers, bold-led prose lines, and multiple bold spans on one line.
+    let chunks = [
+        "We should check the ",
+        "**",
+        "offset",
+        "**",
+        " here.\n",
+        "It does ",
+        "**not**",
+        " shift the ",
+        "**start ",
+        "column**",
+        ".\n",
+        "This might *",
+        "*change",
+        "**, but line wrapping for full content could shift cursor row? Row positions of earlier content do not depend on later content except ",
+        "**later**",
+        " rows.\n",
+        "**offset** is calculated from the start column.\n",
+        "**foo** and **bar**\n",
+        "***\n",
+        "****\n",
+        "***bold italic***\n",
+    ];
+    let mut shown = Vec::new();
+    for chunk in chunks {
+        shown.extend(turn.shown(&thought(chunk)));
+    }
+    assert_eq!(shown, vec![Shown::Busy(Some(THINKING.to_owned()))]);
+
+    // A genuine standalone bold heading (even split across `*` and `\r\n`) still becomes a Think step.
+    let mut heading_shown = Vec::new();
+    for chunk in ["  *", "*Inspecting ", "reflow**\r", "\n", "Body text."] {
+        heading_shown.extend(turn.shown(&thought(chunk)));
+    }
+    assert_eq!(heading_shown, vec![kind_step("Inspecting reflow", StepKind::Think), Shown::Busy(None)]);
+
+    // A tool call resets any unclosed thought line so later thoughts cannot stitch onto it.
+    turn.shown(&thought("\n**unfinished"));
+    turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "t1",
+        "name": "read",
+        "kind": "read",
+        "title": "Read Screen.zig",
+        "status": "in_progress",
+        "rawInput": { "path": "Screen.zig" }
+    }));
+    assert!(new_step_texts(&turn.shown(&thought(" bold**\n"))).is_empty());
+
+    // A very long line without newlines stays skipped rather than resetting to line-start.
+    let long = format!("{} **not a heading**\n", "a".repeat(600));
+    assert!(new_step_texts(&turn.shown(&thought(&long))).is_empty());
+}
+
+#[test]
 fn the_name_an_agent_gives_its_session_is_one_plain_line() {
     let info = |title: Value| json!({ "sessionUpdate": "session_info_update", "title": title });
     assert_eq!(session_name(&info(json!("Fix the tax totals"))).as_deref(), Some("Fix the tax totals"));
