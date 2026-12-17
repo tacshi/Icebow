@@ -316,7 +316,7 @@ fn stall_warning_copy_and_sidebar_when_line_reflect_quiet_tool_and_unresponsive_
     let (c_title, c_badge, c_body) = stall_warning_copy(&checked_in_idle, now);
     assert_eq!(c_title, "Turn has gone quiet");
     assert_eq!(c_badge, "Quiet 7m");
-    assert_eq!(c_body, "Icebow checked in, but the agent hasn\u{2019}t replied yet. Keep waiting, or restart?");
+    assert_eq!(c_body, "You asked the agent, but it hasn\u{2019}t replied yet. Keep waiting, or restart?");
 
     let steer_warn = StallWarning {
         since_ms: (now - 45_000.0) as u64,

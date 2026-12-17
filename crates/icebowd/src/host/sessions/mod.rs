@@ -1398,9 +1398,8 @@ impl Sessions {
         let mut pr_tracker = TurnPrTracker::default();
         let mut looks = tokio::time::interval(LOOK_AGAIN);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // A turn that goes quiet checks in once automatically when idle (no active tool), then
-        // asks the person whether to keep waiting, check in, restart, or stop instead of forcibly
-        // killing live work.
+        // A turn that goes quiet asks the person whether to keep waiting, check in, restart, or
+        // stop: Icebow neither prompts the agent nor kills live work by itself.
         let (stall_after, mut watch) = (self.stall_after(), recover::Watch::default());
         let mut warning_shown = false;
         let mut checks = tokio::time::interval(recover::STALL_CHECK);
@@ -1440,24 +1439,6 @@ impl Sessions {
                                 if warning_shown {
                                     self.keep_stall_warning(session, None);
                                     warning_shown = false;
-                                }
-                            }
-                            recover::WatchState::AutoCheckIn { turn } => {
-                                watch.mark_check_in(now, true);
-                                if warning_shown {
-                                    self.keep_stall_warning(session, None);
-                                    warning_shown = false;
-                                }
-                                if let Some(to) = to_agent.as_ref()
-                                    && to
-                                        .send(Ask::Steer {
-                                            turn,
-                                            text: recover::idle_check_in_prompt(),
-                                            files: Vec::new(),
-                                        })
-                                        .is_ok()
-                                {
-                                    self.moment(session, "Checked in with agent");
                                 }
                             }
                             recover::WatchState::Warn(warning) => {
@@ -1510,7 +1491,7 @@ impl Sessions {
                             .filter(|live| live.id == id)
                             .and_then(|live| live.quiet.pending_check_in.take());
                         if let Some(at) = check_in_at {
-                            watch.mark_check_in(at, false);
+                            watch.mark_check_in(at);
                             warning_shown = false;
                         } else {
                             watch.steered();

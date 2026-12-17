@@ -913,7 +913,7 @@ impl Setup {
 
     /// The person's words for what Icebow tells the agents it starts here.
     fn theirs(&self) -> told::Theirs {
-        let (changed, off, deleted, own) = Settings::read(&self.shared, |s| {
+        let (changed, off, deleted, chosen, own) = Settings::read(&self.shared, |s| {
             let under = |prefix: &str| -> Result<Vec<(String, String)>> {
                 Ok(s.under(prefix)?
                     .into_iter()
@@ -922,11 +922,12 @@ impl Setup {
             };
             let off = under(INSTRUCTION_OFF)?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
             let deleted = under(INSTRUCTION_DELETED)?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+            let chosen = under(INSTRUCTION_AT)?.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
             let own = s.get(OWN_WORDS)?.unwrap_or_default();
-            Ok((under(INSTRUCTION)?, off, deleted, own))
+            Ok((under(INSTRUCTION)?, off, deleted, chosen, own))
         })
         .unwrap_or_default();
-        told::Theirs::from_kept(changed, off, deleted, own, told::own_file(self.shared.home()))
+        told::Theirs::from_kept(changed, off, deleted, chosen, own, told::own_file(self.shared.home()))
     }
 
     /// Keeps the person's words in place of a piece of what Icebow tells agents (`instruction:<id>`),

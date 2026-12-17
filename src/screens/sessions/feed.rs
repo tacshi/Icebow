@@ -157,13 +157,13 @@ pub(super) fn stall_warning_copy(warn: &StallWarning, now_ms: f64) -> (String, S
         }
         (true, _, _) => "The agent has not responded yet. Keep waiting, or restart the turn?".to_owned(),
         (false, true, step) if !step.is_empty() => {
-            format!("Checked in, still no reply while on \u{201c}{step}\u{201d}. Keep waiting, or restart?")
+            format!("You asked the agent, still no reply while on \u{201c}{step}\u{201d}. Keep waiting, or restart?")
         }
         (false, false, step) if !step.is_empty() => {
             format!("No progress on \u{201c}{step}\u{201d} yet. Keep waiting, or restart?")
         }
         (false, true, _) => {
-            "Icebow checked in, but the agent hasn\u{2019}t replied yet. Keep waiting, or restart?".to_owned()
+            "You asked the agent, but it hasn\u{2019}t replied yet. Keep waiting, or restart?".to_owned()
         }
         (false, false, _) => "No progress from the agent yet. Keep waiting, or restart?".to_owned(),
     };
