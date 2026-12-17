@@ -9,34 +9,83 @@ use nsh_core::prelude::*;
 
 use crate::ui::{
     button::{NavFocusable, Size, Variant, button},
-    settings::fields::{MaskedFieldCopy, masked_secret_field},
+    motion,
+    settings::{
+        fields::{SecretDrawerCopy, secret_edit_box},
+        rows::{note, row_toggle_button},
+    },
     text::{STRONG, Type, label},
-    tokens::{self, Corner},
+    tokens::{self, Corner, Ink},
 };
 
-/// Masked write-only secret input for a plugin secret key. Never displays stored secret values.
+/// Collapsible masked write-only secret control for a plugin secret key. Rests as a compact status
+/// line + `Set` / `Edit` button so unset secrets never show empty inputs and disabled `Save` buttons.
 pub(crate) fn plugin_secret_field(
     field_label: impl Fn() -> SharedString + Copy + 'static,
     configured: impl Fn() -> bool + Copy + 'static,
     on_save: impl Fn(String) + Copy + 'static,
     on_clear: impl Fn() + Copy + 'static,
 ) -> View {
-    masked_secret_field(
+    let open = signal(false);
+    let toggle = move || {
+        motion::glides();
+        let next = !open.get_untracked();
+        open.set(next);
+        if !next {
+            dismiss_keyboard();
+        }
+    };
+    let dot = when(configured, || view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Success)));
+    let summary = note(move || SharedString::from(if configured() { "Stored in host Keychain" } else { "Not set" }))
+        .flex_1()
+        .min_w(px(100.0));
+    let edit_btn = row_toggle_button(
+        move || {
+            SharedString::from(if open.get() {
+                "Done"
+            } else if configured() {
+                "Edit"
+            } else {
+                "Set"
+            })
+        },
+        move || open.get(),
+    )
+    .accessibility_label(move || {
+        let name = field_label();
+        Some(SharedString::from(if open.get() {
+            format!("Done editing {name}")
+        } else if configured() {
+            format!("Edit {name}")
+        } else {
+            format!("Set {name}")
+        }))
+    })
+    .on_press(toggle)
+    .nav_focus_in_scope(2, 150, false, move || {
+        toggle();
+        true
+    });
+    let top = view().flex_row().items_center().gap_2().child(dot).child(summary).child(edit_btn);
+    let drawer = secret_edit_box(
         field_label,
+        open,
         configured,
         || false,
-        MaskedFieldCopy {
-            saved_note: "Stored in host Keychain",
-            show_dot: true,
-            change_label: "Replace",
+        SecretDrawerCopy {
+            title: "Keychain secret",
+            saved_hint: "Stored in host Keychain",
+            unset_hint: "Not set",
+            placeholder_unset: "Paste secret value\u{2026}",
+            placeholder_saved: "Paste new secret value\u{2026}",
             clear_label: "Clear",
-            placeholder: "Paste secret value\u{2026}",
             password_autofill: false,
             trim_input: true,
         },
         on_save,
         on_clear,
-    )
+    );
+    view().gap_2().child(top).child(drawer)
 }
 
 /// Formats the compact scorecard summary line without mislabeling stopped or disabled plugins as

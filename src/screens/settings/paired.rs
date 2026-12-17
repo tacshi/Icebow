@@ -11,8 +11,9 @@ use crate::{
     host::{Host, off_thread},
     scanner::scans,
     ui::{
-        Devices, Icon, MaskedFieldCopy, NavFocusable, Paired, SegmentedStyle, Type, glyph_tile, group_of, kept_field,
-        label, listed, masked_secret_field, note, pairing, row_button, segmented, setting, spaced, tile_row,
+        Devices, Icon, NavFocusable, Paired, SecretDrawerCopy, SegmentedStyle, TextDrawerCopy, Type, glides,
+        glyph_tile, group_of, label, listed, note, pairing, row_button, row_toggle_button, secret_edit_drawer,
+        segmented, setting, spaced, text_edit_drawer, tile_row,
     },
     unlock,
 };
@@ -57,28 +58,90 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 host.computer_name()
             }
         };
+        let can_unlock = host.elsewhere() && unlock::keeps();
+        let can_ssh = host.elsewhere() && is_desktop();
+        let can_edit_row = can_unlock || can_ssh;
+        let prefs = desk.prefs();
+        let ssh_value =
+            move || host.host_id().and_then(|id| prefs.ssh_host(&id.0)).map(SharedString::from).unwrap_or_default();
+        let unlock_kept = signal(false);
+        let unlock_saving = signal(false);
+        let editing_row = signal(false);
+        if can_unlock {
+            let checked = signal(None::<String>);
+            effect(move || {
+                let Some(computer) = host.host_id().map(|id| id.0) else { return };
+                if checked.get_untracked().as_deref() == Some(computer.as_str()) {
+                    return;
+                }
+                checked.set(Some(computer.clone()));
+                spawn(async move {
+                    if off_thread(move || unlock::kept(&computer)).await == Some(true) {
+                        let _ = unlock_kept.try_set(true);
+                    }
+                });
+            });
+        }
         let state = move || {
             let _ = desk.devices();
             let both = host.screen().is_some();
-            SharedString::from(computer_state(
-                &host.link(),
-                host.elsewhere(),
-                both,
-                host.transport(),
-                desk.start_failed().is_some(),
-            ))
+            let mut summary =
+                computer_state(&host.link(), host.elsewhere(), both, host.transport(), desk.start_failed().is_some());
+            if can_unlock && unlock_kept.get() {
+                summary.push_str(" \u{00b7} Face ID");
+            }
+            if can_ssh {
+                let ssh = ssh_value();
+                if !ssh.trim().is_empty() {
+                    summary.push_str(" \u{00b7} ssh: ");
+                    summary.push_str(ssh.trim());
+                }
+            }
+            SharedString::from(summary)
         };
         let end = if host.elsewhere() {
-            Some(
-                row_button("Remove", true)
-                    .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
-                    .on_press(move || desk.forget(&host))
-                    .nav_focus_in_trap(2, 10, false, move || {
-                        desk.forget(&host);
-                        true
-                    })
-                    .into_element(),
-            )
+            let remove = row_button("Remove", true)
+                .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
+                .on_press(move || desk.forget(&host))
+                .nav_focus_in_trap(2, 10, false, move || {
+                    desk.forget(&host);
+                    true
+                });
+            if can_edit_row {
+                let edit = when(
+                    move || host.has_host(),
+                    move || {
+                        let toggle = move || {
+                            glides();
+                            let next = !editing_row.get_untracked();
+                            editing_row.set(next);
+                            if !next {
+                                dismiss_keyboard();
+                            }
+                        };
+                        row_toggle_button(
+                            move || SharedString::from(if editing_row.get() { "Done" } else { "Edit" }),
+                            move || editing_row.get(),
+                        )
+                        .accessibility_label(move || {
+                            let what = if can_unlock { "Face ID unlock password" } else { "SSH host" };
+                            Some(SharedString::from(if editing_row.get() {
+                                format!("Done editing {what} for {}", name())
+                            } else {
+                                format!("Edit {what} for {}", name())
+                            }))
+                        })
+                        .on_press(toggle)
+                        .nav_focus_in_trap(2, 9, false, move || {
+                            toggle();
+                            true
+                        })
+                    },
+                );
+                Some(view().flex_row().items_center().gap_1p5().child(edit).child(remove).into_element())
+            } else {
+                Some(remove.into_element())
+            }
         } else {
             Some(
                 when(
@@ -166,74 +229,75 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 )
                 .child(guardrail)
         });
-        let ssh_field = (host.elsewhere() && is_desktop()).then(|| {
-            let prefs = desk.prefs();
+        let ssh_field = can_ssh.then(|| {
             when(
                 move || host.has_host(),
                 move || {
-                    let value = move || {
-                        host.host_id().and_then(|id| prefs.ssh_host(&id.0)).map(SharedString::from).unwrap_or_default()
-                    };
-                    let field = kept_field("SSH host", value, "mac-studio or user@studio.local", true, move |ssh| {
-                        if let Some(id) = host.host_id() {
-                            prefs.set_ssh_host(&id.0, &ssh);
-                        }
-                    });
-                    view().pl(px(40.0)).pb_2().child(field)
+                    text_edit_drawer(
+                        || SharedString::from("SSH host"),
+                        editing_row,
+                        ssh_value,
+                        TextDrawerCopy {
+                            title: "SSH host",
+                            saved_hint: "Saved",
+                            unset_hint: "Optional",
+                            placeholder: "mac-studio or user@studio.local",
+                            clear_label: "Clear",
+                            plain: true,
+                        },
+                        move |ssh| {
+                            if let Some(id) = host.host_id() {
+                                prefs.set_ssh_host(&id.0, &ssh);
+                            }
+                        },
+                    )
                 },
             )
         });
-        let unlock_field = (host.elsewhere() && unlock::keeps()).then(|| {
+        let unlock_field = can_unlock.then(|| {
             when(
                 move || host.has_host(),
                 move || {
-                    let kept = signal(false);
-                    let saving = signal(false);
-                    if let Some(computer) = host.host_id().map(|id| id.0) {
-                        spawn(async move {
-                            if off_thread(move || unlock::kept(&computer)).await == Some(true) {
-                                let _ = kept.try_set(true);
-                            }
-                        });
-                    }
                     let on_save = move |password: String| {
                         let Some(computer) = host.host_id().map(|id| id.0) else { return };
-                        saving.set(true);
+                        unlock_saving.set(true);
                         spawn(async move {
                             match off_thread(move || unlock::keep(&computer, &password)).await {
                                 Some(Ok(())) => {
-                                    let _ = kept.try_set(true);
+                                    let _ = unlock_kept.try_set(true);
                                 }
                                 Some(Err(why)) => host.say(why),
                                 None => {}
                             }
-                            let _ = saving.try_set(false);
+                            let _ = unlock_saving.try_set(false);
                         });
                     };
                     let on_forget = move || {
-                        kept.set(false);
+                        unlock_kept.set(false);
                         if let Some(computer) = host.host_id().map(|id| id.0) {
                             spawn(async move {
                                 let _ = off_thread(move || unlock::forget(&computer)).await;
                             });
                         }
                     };
-                    view().pl(px(40.0)).pb_2().child(masked_secret_field(
+                    secret_edit_drawer(
                         || SharedString::from("Face ID unlock password"),
-                        move || kept.get(),
-                        move || saving.get(),
-                        MaskedFieldCopy {
-                            saved_note: "Password saved for Face ID unlock.",
-                            show_dot: false,
-                            change_label: "Change",
+                        editing_row,
+                        move || unlock_kept.get(),
+                        move || unlock_saving.get(),
+                        SecretDrawerCopy {
+                            title: "Face ID unlock password",
+                            saved_hint: "Saved in Keychain",
+                            unset_hint: "Optional",
+                            placeholder_unset: "Enter computer password",
+                            placeholder_saved: "Enter new computer password",
                             clear_label: "Forget",
-                            placeholder: "Computer password for Face ID unlock",
                             password_autofill: true,
                             trim_input: false,
                         },
                         on_save,
                         on_forget,
-                    ))
+                    )
                 },
             )
         });

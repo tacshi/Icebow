@@ -5,8 +5,9 @@ use nsh_base::{ButtonElement, switch, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
 use crate::ui::{
-    button::{NavFocusable, Size, Variant, button, focus_ring, glyph_tile},
+    button::{NavFocusable, Size, Variant, button, focus_ring, glyph_tile, mobile_hit_slop},
     icons::{Icon, icon},
+    motion,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink, grouped},
 };
@@ -51,6 +52,11 @@ pub fn rule() -> View {
     view().h(px(1.0)).bg(|| theme().border)
 }
 
+/// An inset hairline rule aligned to the text column after a leading 30pt icon tile.
+pub fn rule_inset() -> View {
+    view().pl(px(40.0)).child(rule())
+}
+
 pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M>) -> View {
     if grouped() {
         let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
@@ -58,6 +64,26 @@ pub fn group_of<M>(name: impl IntoReactive<SharedString>, rows: impl IntoChild<M
     }
     let name = label(name, Type::Body).font_weight(STRONG).px_1();
     view().mb_6().gap_2().child(name).child(card(rows))
+}
+
+/// Like [`group_of`], with an optional quiet footnote tucked directly beneath the card.
+pub fn group_of_with_footnote<M, F>(
+    name: impl IntoReactive<SharedString>,
+    rows: impl IntoChild<M>,
+    footnote: impl IntoChild<F>,
+) -> View {
+    if grouped() {
+        let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
+        return view().mt_6().gap_1p5().child(name).child(card(rows)).child(footnote);
+    }
+    let name = label(name, Type::Body).font_weight(STRONG).px_1();
+    view().mb_6().gap_2().child(name).child(card(rows)).child(footnote)
+}
+
+/// Quiet explanatory footnote aligned with a settings group's heading.
+pub fn group_footnote(says: impl IntoReactive<SharedString>) -> View {
+    let text = label(says, Type::Micro).text_pretty().text_color(|| theme().muted_foreground);
+    if grouped() { view().px_4().child(text) } else { view().px_1().child(text) }
 }
 
 /// A row of Settings: `name` and `about` beside `control`, or stacked above `control` when
@@ -359,4 +385,118 @@ pub fn listed<E>(
 pub fn row_button(says: impl IntoReactive<SharedString>, danger: bool) -> ButtonElement {
     let variant = if danger { Variant::Danger } else { Variant::Default };
     button(variant, Size::Sm, says)
+}
+
+/// A compact settings-row toggle button (such as `Edit` / `Done`) that stays on the standard
+/// `Size::Sm` geometry and visibly marks its active/expanded state.
+pub fn row_toggle_button(
+    says: impl IntoReactive<SharedString>,
+    active: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    button(Variant::Default, Size::Sm, says)
+        .selected(active)
+        .style_when(active, |s| s.bg(|| theme().muted).border_color(|| theme().ring))
+}
+
+/// Visual tone for the status dot inside [`card_status_header`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusPillTone {
+    Live,
+    Muted,
+    Error,
+}
+
+/// Compact single-band header inside a Settings card: title and optional status pill on the
+/// leading side, compact controls on the trailing side, and an optional quiet description below.
+pub fn card_status_header<C>(
+    title: impl IntoReactive<SharedString>,
+    subtitle: impl IntoReactive<SharedString>,
+    pill: impl Fn() -> Option<(StatusPillTone, SharedString)> + Copy + 'static,
+    controls: impl IntoChild<C>,
+) -> View {
+    let badge = dynamic(move || {
+        let (tone, text) = pill()?;
+        Some(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py(px(2.0))
+                .rounded_full()
+                .bg(|| theme().muted)
+                .flex_shrink_0()
+                .child(view().size(px(6.0)).rounded_full().flex_shrink_0().bg(move || match tone {
+                    StatusPillTone::Live => tokens::ink(Ink::Success),
+                    StatusPillTone::Error => theme().destructive,
+                    StatusPillTone::Muted => theme().border,
+                }))
+                .child(
+                    label(text, Type::Micro)
+                        .font_weight(FontWeight::MEDIUM)
+                        .tabular_nums()
+                        .number_of_lines(1)
+                        .text_color(move || match tone {
+                            StatusPillTone::Error => theme().destructive,
+                            StatusPillTone::Live | StatusPillTone::Muted => theme().muted_foreground,
+                        }),
+                ),
+        )
+    });
+    let heading = if grouped() {
+        label(title, Type::Body).font_weight(STRONG).number_of_lines(1)
+    } else {
+        label(title, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1)
+    };
+    let top = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(view().flex_row().items_center().gap_2().flex_1().min_w(px(0.0)).child(heading).child(badge))
+        .child(view().flex_shrink_0().child(controls));
+    let pad = if grouped() { view().py_2().gap_1() } else { view().py_2p5().gap_1() };
+    pad.child(top).child(described(subtitle))
+}
+
+/// Square icon button matching `Size::Sm` row-button height (`32pt` on touch with 44pt hit-slop,
+/// `30pt` on desktop) for compact Settings card actions (such as `+`, Bell alerts, or Options).
+pub fn row_icon_button(
+    glyph: impl Fn() -> Icon + Copy + 'static,
+    active: impl Fn() -> bool + Copy + 'static,
+    spoken: impl Fn() -> SharedString + 'static,
+) -> ButtonElement {
+    let side = if is_desktop() { 30.0 } else { 32.0 };
+    let scale = motion::press_scale(true);
+    let btn = nsh_base::button()
+        .size(px(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .disabled_style(|s| s.opacity(0.5))
+        .selected(active)
+        .style_when(active, |s| {
+            s.bg(|| tokens::ink(Ink::LiveWash))
+                .border_color(|| tokens::ink(Ink::LiveWash))
+                .text_color(|| theme().foreground)
+        })
+        .style_when(
+            move || !active(),
+            |s| {
+                s.bg(|| if grouped() { theme().card } else { theme().background })
+                    .border_color(|| theme().border)
+                    .text_color(|| theme().muted_foreground)
+            },
+        )
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).scale(scale))
+        .accessibility_label(move || Some(spoken()))
+        .child(dynamic(move || icon(glyph(), 14.0)));
+    if is_desktop() { btn } else { btn.hit_slop(mobile_hit_slop(side, tokens::touch_target())) }
 }

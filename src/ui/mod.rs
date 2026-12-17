@@ -77,13 +77,17 @@ pub(crate) use session::{
 pub(crate) use settings::{
     HostStatus, Part,
     choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways},
-    fields::{MaskedFieldCopy, kept_field, kept_words, masked_secret_field, quiet_kept_field},
+    fields::{
+        SecretDrawerCopy, TextDrawerCopy, kept_field, kept_words, quiet_kept_field, secret_edit_drawer,
+        text_edit_drawer,
+    },
     grouped_page,
     instructions::{habits, workings},
     projects::{FolderBrowser, Kept, Listing, Projects},
     rows::{
-        Allowance, allowances, group_of, listed, note, row_button, rule, setting, setting_with_status, spaced,
-        status_note, toggle,
+        Allowance, StatusPillTone, allowances, card_status_header, group_footnote, group_of, group_of_with_footnote,
+        listed, note, row_button, row_icon_button, row_toggle_button, rule, rule_inset, setting, setting_with_status,
+        spaced, status_note, toggle,
     },
     settings_frame, settings_list,
 };
@@ -106,8 +110,9 @@ pub(crate) use widgets::quota::{
     quota_subtitle,
 };
 pub(crate) use widgets::rex::{
-    RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card, rex_pill_divider, rex_pill_inner_radius,
-    rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row,
+    RexSettingsTone, RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card, rex_pill_divider,
+    rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header, rex_settings_header,
+    rex_settings_icon_button, rex_settings_server_row, rex_tab_row,
 };
 #[cfg(test)]
 pub(crate) use widgets::terminal::PAGER_PAGE_GAP;
