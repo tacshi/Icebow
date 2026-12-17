@@ -31,6 +31,7 @@ pub(super) use self::{
 
 const STEP: usize = 140;
 const SENTENCE: usize = 240;
+const MAX_THOUGHT_LINE: usize = 512;
 const COMPACTING: &str = "Compacting context\u{2026}";
 const WRITING: &str = "Writing\u{2026}";
 const THINKING: &str = "Thinking\u{2026}";
@@ -325,7 +326,7 @@ pub(super) struct Turn {
     message: super::Words,
     directives: directives::DirectiveStream,
     compactions: HashMap<String, String>,
-    thought: String,
+    thought: ThoughtHeadings,
     thinking: String,
     titled: bool,
     busy: Option<String>,
@@ -401,20 +402,85 @@ fn picture(block: &Value, read: Option<&String>) -> Option<super::Picture> {
     (!bytes.is_empty()).then_some(super::Picture { kind, bytes, read })
 }
 
-fn named(thought: &str) -> Option<(String, usize)> {
-    let marks: Vec<usize> = thought.match_indices("**").map(|(at, _)| at).collect();
-    let (pairs, _) = marks.as_chunks::<2>();
-    let end = pairs.last()?[1] + 2;
-    let own_line = |start: usize| {
-        let before = thought[..start].trim_end_matches([' ', '\t']);
-        before.is_empty() || before.ends_with('\n')
-    };
-    let name = pairs
-        .iter()
-        .rev()
-        .find(|[start, _]| own_line(*start))
-        .map(|[start, end]| line(&thought[start + 2..*end], STEP));
-    Some((name.unwrap_or_default(), end))
+/// Tracks a streaming thought line-by-line so only standalone bold heading lines (`**Heading**`)
+/// become `StepKind::Think` steps, while inline `**bold**` spans in chain-of-thought prose (even
+/// when streamed token-by-token or split across `**` markers) are never misread as headings.
+#[derive(Default)]
+struct ThoughtHeadings {
+    line: String,
+    skip: bool,
+    message_id: Option<String>,
+}
+
+impl ThoughtHeadings {
+    fn reset(&mut self) {
+        self.line.clear();
+        self.skip = false;
+        self.message_id = None;
+    }
+
+    fn push(&mut self, message_id: Option<&str>, delta: &str) -> Option<String> {
+        if message_id.is_some() && self.message_id.as_deref() != message_id {
+            self.line.clear();
+            self.skip = false;
+            self.message_id = message_id.map(str::to_owned);
+        }
+        let mut found = None;
+        let mut rest = delta;
+        while let Some(nl) = rest.find('\n') {
+            let segment = &rest[..nl];
+            if !self.skip {
+                self.push_segment(segment);
+                if !self.skip
+                    && let Some(heading) = parse_thought_heading(&self.line)
+                {
+                    found = Some(heading);
+                }
+            }
+            self.line.clear();
+            self.skip = false;
+            rest = &rest[nl + 1..];
+        }
+        if !rest.is_empty() && !self.skip {
+            self.push_segment(rest);
+        }
+        found
+    }
+
+    fn push_segment(&mut self, segment: &str) {
+        if self.line.is_empty() {
+            let trimmed = segment.trim_start_matches([' ', '\t']);
+            if trimmed.is_empty() {
+                return;
+            }
+            if !trimmed.starts_with('*') {
+                self.skip = true;
+                return;
+            }
+            self.line.push_str(trimmed);
+        } else {
+            self.line.push_str(segment);
+        }
+        if self.line.len() >= 2 && !self.line.starts_with("**") {
+            self.line.clear();
+            self.skip = true;
+            return;
+        }
+        if self.line.len() > MAX_THOUGHT_LINE {
+            self.line.clear();
+            self.skip = true;
+        }
+    }
+}
+
+fn parse_thought_heading(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix("**")?.strip_suffix("**")?;
+    if inner.contains("**") || inner.starts_with('*') || inner.ends_with('*') {
+        return None;
+    }
+    let heading = line(inner, STEP);
+    (!heading.is_empty()).then_some(heading)
 }
 
 fn line(text: &str, most: usize) -> String {
@@ -640,6 +706,7 @@ impl Turn {
         let update = as_todos.as_ref().unwrap_or(update);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();
         if matches!(kind, "agent_message_chunk" | "agent_message") {
+            self.thought.reset();
             let chunk = self.message_delta(kind, update);
             let mut out = if chunk.is_empty() { Vec::new() } else { self.hear_message(&chunk) };
             let stepped = out.iter().any(|item| matches!(item, Shown::Step { .. } | Shown::Proposal(_)));
@@ -650,6 +717,9 @@ impl Turn {
         }
         let is_new_call =
             kind == "tool_call_update" && update["toolCallId"].as_str().is_some_and(|id| !self.calls.contains_key(id));
+        if kind == "tool_call" || is_new_call {
+            self.thought.reset();
+        }
         let (step, extra_steps) = self.steps_for(update);
         let new_step = step.as_ref().is_some_and(|s| !s.update);
         let has_new_extra = extra_steps.iter().any(|s| !s.update);
@@ -1012,15 +1082,9 @@ impl Turn {
                 if delta.is_empty() {
                     return None;
                 }
-                self.thought.push_str(&delta);
-                let Some((name, end)) = named(&self.thought) else {
-                    if !self.thought.contains("**") || self.thought.len() > 8192 {
-                        self.thought.clear();
-                    }
-                    return None;
-                };
-                self.thought.drain(..end);
-                (!name.is_empty() && name != self.thinking).then(|| {
+                let message_id = update["messageId"].as_str().filter(|id| !id.is_empty());
+                let name = self.thought.push(message_id, &delta)?;
+                (name != self.thinking).then(|| {
                     self.thinking.clone_from(&name);
                     EmittedStep {
                         text: name,
