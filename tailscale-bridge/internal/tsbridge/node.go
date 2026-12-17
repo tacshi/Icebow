@@ -179,7 +179,7 @@ func (n *Node) Start(cfg Config) error {
 	n.mu.Unlock()
 
 	routeUnreg := startDefaultRouteMonitor(
-		func() { n.NetworkChange(context.Background()) },
+		func() { n.networkChange(context.Background(), false) },
 		func() { n.PollNetwork() },
 	)
 	n.mu.Lock()
@@ -494,8 +494,9 @@ func shouldSkipDebouncedNetworkChange(
 	curIf string,
 	lastAt time.Time,
 	now time.Time,
+	explicit bool,
 ) bool {
-	if lastGen != curGen || lastAt.IsZero() {
+	if explicit || lastGen != curGen || lastAt.IsZero() {
 		return false
 	}
 	if now.Sub(lastAt) >= networkChangeDebounce {
@@ -504,11 +505,32 @@ func shouldSkipDebouncedNetworkChange(
 	return lastIf == curIf
 }
 
-// NetworkChange synchronously refreshes netmon interface state, rebinds magicsock/DERP, and
-// refreshes node status (e.g. after iOS/Android foreground resume or Wi-Fi/cellular switches).
-// Waiting for netmon before calling Rebind ensures magicsock sees the new default route and avoids
-// double-rebinding when netmon's own major linkChange already rebound magicsock.
+// shouldResetControlClient reports whether NetworkChange should reinitialize LocalBackend's
+// controlclient via lc.Start(ctx, ipn.Options{}). On mobile route transitions or foreground
+// resume where AnyInterfaceUp() never drops to false (e.g. turning Wi-Fi off while 5G is up),
+// LocalBackend.linkChange does not pause/resume controlclient, leaving a hung PollNetMap socket
+// (up to 120s watchdog) or 30s auth/map backoff stuck.
+func shouldResetControlClient(backendState string, inMapPoll bool, explicit bool) bool {
+	switch backendState {
+	case "NeedsLogin", "NeedsMachineAuth", "Stopped":
+		return false
+	case "Starting", "NoState", "":
+		return true
+	case "Running":
+		return !inMapPoll || explicit
+	default:
+		return !inMapPoll
+	}
+}
+
+// NetworkChange synchronously refreshes netmon interface state, rebinds magicsock/DERP, resets
+// stale/backed-off controlclient sessions, and refreshes node status (e.g. after iOS/Android
+// foreground resume, Wi-Fi/cellular switches, or dial-failure recovery).
 func (n *Node) NetworkChange(ctx context.Context) {
+	n.networkChange(ctx, true)
+}
+
+func (n *Node) networkChange(ctx context.Context, explicit bool) {
 	n.mu.Lock()
 	srv := n.srv
 	lc := n.lc
@@ -541,7 +563,7 @@ func (n *Node) NetworkChange(ctx context.Context) {
 		curIf = dr.InterfaceName
 	}
 	now := time.Now()
-	if shouldSkipDebouncedNetworkChange(n.lastNetChangeGen, gen, n.lastNetChangeIf, curIf, n.lastNetChangeAt, now) {
+	if shouldSkipDebouncedNetworkChange(n.lastNetChangeGen, gen, n.lastNetChangeIf, curIf, n.lastNetChangeAt, now, explicit) {
 		return
 	}
 
@@ -552,15 +574,14 @@ func (n *Node) NetworkChange(ctx context.Context) {
 	}
 	runNetworkChangeSequence(
 		probeCtx,
-		func(waitCtx context.Context) bool {
+		func(waitCtx context.Context) {
 			if nm == nil {
-				return false
+				return
 			}
-			refreshed := make(chan bool, 1)
-			unreg := nm.RegisterChangeCallback(func(delta *netmon.ChangeDelta) {
-				major := delta != nil && delta.Major
+			refreshed := make(chan struct{}, 1)
+			unreg := nm.RegisterChangeCallback(func(_ *netmon.ChangeDelta) {
 				select {
-				case refreshed <- major:
+				case refreshed <- struct{}{}:
 				default:
 				}
 			})
@@ -569,12 +590,9 @@ func (n *Node) NetworkChange(ctx context.Context) {
 			t := time.NewTimer(netMonRefreshWaitBudget)
 			defer t.Stop()
 			select {
-			case major := <-refreshed:
-				return major
+			case <-refreshed:
 			case <-t.C:
-				return false
 			case <-waitCtx.Done():
-				return false
 			}
 		},
 		func() {
@@ -582,6 +600,33 @@ func (n *Node) NetworkChange(ctx context.Context) {
 				if ms := sys.MagicSock.Get(); ms != nil {
 					ms.Rebind()
 				}
+			}
+		},
+		func() {
+			if sys != nil {
+				if ms := sys.MagicSock.Get(); ms != nil {
+					_ = ms.DebugBreakDERPConns()
+				}
+			}
+		},
+		func(resetCtx context.Context) {
+			inMapPoll := false
+			if sys != nil {
+				if ht := sys.HealthTracker(); ht != nil {
+					inMapPoll = ht.GetInPollNetMap()
+				}
+			}
+			statusCtx, statusCancel := context.WithTimeout(resetCtx, 2*time.Second)
+			st, err := lc.StatusWithoutPeers(statusCtx)
+			statusCancel()
+			backendState := ""
+			if err == nil && st != nil {
+				backendState = st.BackendState
+			}
+			if shouldResetControlClient(backendState, inMapPoll, explicit) {
+				startCtx, startCancel := context.WithTimeout(resetCtx, 3*time.Second)
+				_ = lc.Start(startCtx, ipn.Options{})
+				startCancel()
 			}
 		},
 		func() {
@@ -607,28 +652,39 @@ func (n *Node) NetworkChange(ctx context.Context) {
 
 func runNetworkChangeSequence(
 	ctx context.Context,
-	refreshNetMon func(context.Context) bool,
+	refreshNetMon func(context.Context),
 	rebind func(),
+	breakDERP func(),
+	resetControl func(context.Context),
 	restun func(),
 	refreshStatus func(context.Context),
 ) {
 	if ctx.Err() != nil {
 		return
 	}
-	majorHandled := false
 	if refreshNetMon != nil {
-		majorHandled = refreshNetMon(ctx)
+		refreshNetMon(ctx)
 	}
 	if ctx.Err() != nil {
 		return
 	}
-	if !majorHandled {
-		if rebind != nil {
-			rebind()
-		}
-		if restun != nil {
-			restun()
-		}
+	if rebind != nil {
+		rebind()
+	}
+	if breakDERP != nil {
+		breakDERP()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if resetControl != nil {
+		resetControl(ctx)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if restun != nil {
+		restun()
 	}
 	if ctx.Err() != nil {
 		return

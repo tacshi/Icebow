@@ -11,6 +11,7 @@ extern void icebow_tsnet_start_path_monitor(void);
 import "C"
 
 import (
+	"net"
 	"sync"
 	"time"
 
@@ -22,13 +23,29 @@ type iosPathListener struct {
 	onPoll        func()
 }
 
+const primeDefaultRouteWaitBudget = 250 * time.Millisecond
+
 var (
-	iosPathStartOnce sync.Once
-	iosPathMu        sync.Mutex
-	iosPathState     pathMonitorState
-	iosPathNextID    uint64
-	iosPathListeners = make(map[uint64]iosPathListener)
+	iosPathStartOnce  sync.Once
+	iosPathFirstOnce  sync.Once
+	iosPathFirstReady = make(chan struct{})
+	iosPathMu         sync.Mutex
+	iosPathState      pathMonitorState
+	iosPathNextID     uint64
+	iosPathListeners  = make(map[uint64]iosPathListener)
 )
+
+func interfaceHasUsableIP(name string) bool {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil || ifc == nil || ifc.Flags&net.FlagUp == 0 {
+		return false
+	}
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		return false
+	}
+	return hasUsableInterfaceAddr(addrs)
+}
 
 //export icebowTsnetOnPathUpdate
 func icebowTsnetOnPathUpdate(cIfNames *C.char, cSatisfied C.int) {
@@ -36,7 +53,7 @@ func icebowTsnetOnPathUpdate(cIfNames *C.char, cSatisfied C.int) {
 	if cIfNames != nil {
 		rawIfaces = C.GoString(cIfNames)
 	}
-	ifaces := parsePathInterfaces(rawIfaces)
+	ifaces := filterUsablePathInterfaces(parsePathInterfaces(rawIfaces), interfaceHasUsableIP)
 	satisfied := cSatisfied != 0
 
 	iosPathMu.Lock()
@@ -62,6 +79,9 @@ func icebowTsnetOnPathUpdate(cIfNames *C.char, cSatisfied C.int) {
 	if chosen != "" {
 		netmon.UpdateLastKnownDefaultRouteInterface(chosen)
 	}
+	iosPathFirstOnce.Do(func() {
+		close(iosPathFirstReady)
+	})
 
 	for _, fn := range callbacks {
 		go fn()
@@ -72,6 +92,12 @@ func primeDefaultRouteMonitor() {
 	iosPathStartOnce.Do(func() {
 		C.icebow_tsnet_start_path_monitor()
 	})
+	t := time.NewTimer(primeDefaultRouteWaitBudget)
+	defer t.Stop()
+	select {
+	case <-iosPathFirstReady:
+	case <-t.C:
+	}
 }
 
 func startDefaultRouteMonitor(onMajorChange func(), onPoll func()) func() {

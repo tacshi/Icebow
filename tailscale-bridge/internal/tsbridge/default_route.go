@@ -1,6 +1,8 @@
 package tsbridge
 
 import (
+	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +34,31 @@ type pathMonitorState struct {
 	offlineSince time.Time
 }
 
+// isIgnoredPathInterface reports whether a Darwin/iOS interface name is a local, peer-to-peer,
+// or non-internet interface (e.g. AirDrop awdl0, llw0, VoWiFi ipsec0) that must never be
+// selected as the active Tailscale default route.
+func isIgnoredPathInterface(name string) bool {
+	lower := strings.ToLower(name)
+	for _, prefix := range []string{
+		"lo", "awdl", "llw", "anpi", "ap", "bridge", "ipsec", "stf", "gif", "xhc", "pktap",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTunnelInterface(name string) bool {
+	fam := strings.ToLower(ifaceFamily(name))
+	switch fam {
+	case "utun", "tun", "wg", "tailscale":
+		return true
+	default:
+		return false
+	}
+}
+
 func parsePathInterfaces(raw string) []string {
 	if raw == "" {
 		return nil
@@ -40,12 +67,57 @@ func parsePathInterfaces(raw string) []string {
 	out := make([]string, 0, len(parts))
 	for _, part := range parts {
 		name := strings.TrimSpace(part)
-		if name == "" || slices.Contains(out, name) {
+		if name == "" || isIgnoredPathInterface(name) || slices.Contains(out, name) {
 			continue
 		}
 		out = append(out, name)
 	}
 	return out
+}
+
+// hasUsableInterfaceAddr reports whether addrs includes at least one routable non-loopback,
+// non-link-local IPv4 or IPv6 address (excluding link-local-only fe80:: interfaces such as an
+// unassociated iOS Wi-Fi en0 while Wi-Fi is switched on).
+func hasUsableInterfaceAddr(addrs []net.Addr) bool {
+	for _, a := range addrs {
+		var stdIP net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			stdIP = v.IP
+		case *net.IPAddr:
+			stdIP = v.IP
+		default:
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(stdIP)
+		if !ok {
+			continue
+		}
+		ip = ip.Unmap()
+		if !ip.IsValid() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// filterUsablePathInterfaces prefers interfaces that currently have a usable routable IP,
+// falling back to the full candidate list if none report one yet (e.g. during initial DHCP/PDP setup).
+func filterUsablePathInterfaces(ifaces []string, hasUsableIP func(string) bool) []string {
+	if len(ifaces) == 0 || hasUsableIP == nil {
+		return ifaces
+	}
+	usable := make([]string, 0, len(ifaces))
+	for _, name := range ifaces {
+		if hasUsableIP(name) {
+			usable = append(usable, name)
+		}
+	}
+	if len(usable) > 0 {
+		return usable
+	}
+	return ifaces
 }
 
 func ifaceFamily(name string) string {
@@ -60,7 +132,6 @@ func (s *pathMonitorState) update(ifName string, satisfied bool) pathUpdateActio
 func (s *pathMonitorState) updateAt(ifaces []string, satisfied bool, now time.Time) (string, pathUpdateAction) {
 	prevSeen := s.seen
 	prevIf := s.ifName
-	prevIfaces := s.prevIfaces
 	prevSatisfied := s.satisfied
 	s.seen = true
 	s.satisfied = satisfied
@@ -82,13 +153,14 @@ func (s *pathMonitorState) updateAt(ifaces []string, satisfied bool, now time.Ti
 	if len(ifaces) > 0 {
 		if prevIf != "" && slices.Contains(ifaces, prevIf) {
 			primary := ifaces[0]
-			// Switch away from an existing interface only when a newly appearing different-family
-			// interface becomes primary (e.g. Wi-Fi en0 or VPN utun* joining ahead of pdp_ip0).
-			// Ignore enumeration reorders of already-present interfaces and secondary same-family
-			// interfaces (e.g. dual-PDP pdp_ip1 alongside pdp_ip0).
+			// Keep the existing interface across same-family churn (e.g. dual-PDP pdp_ip1
+			// alongside pdp_ip0) or while a VPN tunnel (utun*) stays active alongside its
+			// underlay. When iOS switches the preferred physical family (e.g. Wi-Fi Assist
+			// promoting pdp_ip0 ahead of failing en0, or returning home from pdp_ip0 to en0),
+			// switch immediately to primary so Tailscale rebinds onto the active route.
 			if primary != prevIf &&
 				ifaceFamily(primary) != ifaceFamily(prevIf) &&
-				!slices.Contains(prevIfaces, primary) {
+				!isTunnelInterface(prevIf) {
 				chosen = primary
 			} else {
 				chosen = prevIf
