@@ -15,7 +15,7 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
         button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button_sized, system_menu},
-        icons::{Icon, icon, icon_of},
+        icons::{Icon, ToolIcon, icon, icon_of, tool_badge},
         motion,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
@@ -58,14 +58,22 @@ impl RexTabTone {
     }
 }
 
+/// One rounded-square icon tile in a Rex sidebar tab row's stacked deck: either the classic dark
+/// `>_` terminal badge or a recognized running tool / coding agent app tile (e.g. Homebrew, Claude).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RexIconBadge {
+    Terminal,
+    Tool(ToolIcon),
+}
+
 /// Snapshot of display state rendered by [`rex_tab_row`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RexTabFace {
     pub primary: SharedString,
     pub detail: SharedString,
     pub detail_attention: bool,
-    pub glyph: Icon,
-    pub is_agent: bool,
+    /// Ordered front-to-back badges for the tab's panes (1 for single pane, up to 3 stacked for split tabs).
+    pub badges: Vec<RexIconBadge>,
     pub tone: RexTabTone,
     pub status_word: Option<SharedString>,
     pub pane_count: usize,
@@ -579,28 +587,122 @@ pub fn rex_empty_pill(says: &'static str) -> View {
 }
 
 /// Inset hairline divider separating adjacent tab rows inside a [`rex_pill_card`], indented past
-/// the leading icon tile to align with the text spine.
+/// the leading icon stack slot to align with the text spine.
 pub fn rex_pill_divider() -> View {
     let touch = !is_desktop();
-    let (h, inset) = if touch { (0.5, 58.0) } else { (1.0, 42.0) };
+    let (h, inset) = if touch { (0.5, 62.0) } else { (1.0, 44.0) };
     view().w_full().pl(px(inset)).child(view().w_full().h(px(h)).bg(|| theme().border.opacity(0.75)))
 }
 
-/// Dark rounded-square terminal (`>_`) or agent badge leading each Rex tab row.
-fn rex_tab_icon(glyph: impl Fn() -> Icon + Copy + 'static, is_agent: impl Fn() -> bool + Copy + 'static) -> View {
+const MAX_STACKED_BADGES: usize = 3;
+
+fn render_badge_tile(badge: RexIconBadge, side: f32, radius: f32) -> View {
+    match badge {
+        RexIconBadge::Terminal => view()
+            .size(px(side))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .border_1()
+            .border_color(|| theme().border.opacity(0.45))
+            .bg(|| tokens::ink(Ink::Term))
+            .text_color(|| tokens::ink(Ink::TermForeground))
+            .child(icon(Icon::Terminal, (side * 0.58).round())),
+        RexIconBadge::Tool(tool) => view()
+            .size(px(side))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius))
+            .border_1()
+            .border_color(|| theme().border.opacity(0.28))
+            .child(tool_badge(tool, side)),
+    }
+}
+
+/// Stacked app-badge deck leading each Rex tab row: displays a single rounded-square tile for
+/// single-pane tabs, or up to 3 vertically stacked cards (front active pane lifted over peeking
+/// sibling panes with a crisp row-surface cutout ring) matching Rex's official client.
+fn rex_tab_icon_stack(
+    key: &str,
+    badges: impl Fn() -> Vec<RexIconBadge> + Copy + 'static,
+    selected: impl Fn() -> bool + Copy + 'static,
+) -> View {
     let touch = !is_desktop();
-    let (tile_side, icon_size, radius) = if touch { (32.0, 17.0, Corner::Medium) } else { (22.0, 13.0, Corner::Small) };
-    view()
-        .size(px(tile_side))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(move || tokens::corner(radius))
-        .border_1()
-        .border_color(move || if is_agent() { theme().border.opacity(0.85) } else { theme().border.opacity(0.45) })
-        .bg(move || if is_agent() { theme().muted } else { tokens::ink(Ink::Term) })
-        .text_color(move || if is_agent() { theme().foreground } else { tokens::ink(Ink::TermForeground) })
-        .child(icon_of(glyph, icon_size))
+    let slot = if touch { 36.0 } else { 26.0 };
+    let key_owned = key.to_owned();
+    let badges_memo = computed(badges);
+
+    view().size(px(slot)).flex_shrink_0().items_center().justify_center().child(dynamic(move || {
+        let list = badges_memo.get();
+        let count = list.len().clamp(1, MAX_STACKED_BADGES);
+        let front = list.first().copied().unwrap_or(RexIconBadge::Terminal);
+
+        if count == 1 {
+            let (side, radius) = if touch { (32.0, 9.0) } else { (22.0, 6.0) };
+            return render_badge_tile(front, side, radius).test_id(&format!("{key_owned}-badge-0")).into_element();
+        }
+
+        let ring_wrap = move |inner: View, pad: f32, radius: f32, top: Option<f32>, bottom: Option<f32>, left: f32| {
+            let mut wrap = view()
+                .absolute()
+                .left(px(left))
+                .p(px(pad))
+                .rounded(px(radius + pad))
+                .bg(move || row_surface_bg(selected(), touch))
+                .transition_colors()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .child(inner);
+            if let Some(t) = top {
+                wrap = wrap.top(px(t));
+            }
+            if let Some(b) = bottom {
+                wrap = wrap.bottom(px(b));
+            }
+            wrap
+        };
+
+        if count == 2 {
+            let back = list[1];
+            let (back_side, back_r, back_top, back_left, front_side, front_r, ring_pad, front_left) = if touch {
+                (26.0, 7.5, 0.5, 5.0, 30.0, 8.5, 1.5, 1.5)
+            } else {
+                (18.0, 5.0, 0.5, 4.0, 21.0, 5.5, 1.5, 1.0)
+            };
+            let back_tile = render_badge_tile(back, back_side, back_r)
+                .test_id(&format!("{key_owned}-badge-1"))
+                .absolute()
+                .top(px(back_top))
+                .left(px(back_left))
+                .opacity(0.92);
+            let front_tile = render_badge_tile(front, front_side, front_r).test_id(&format!("{key_owned}-badge-0"));
+            let front_wrapped = ring_wrap(front_tile, ring_pad, front_r, None, Some(0.0), front_left);
+            return view().relative().size(px(slot)).child(back_tile).child(front_wrapped).into_element();
+        }
+
+        // 3 stacked panes (capped at 3 visible cards).
+        let mid = list[1];
+        let back = list[2];
+        let (b2_side, b2_r, b2_left, b1_side, b1_r, b1_pad, b1_top, b1_left, f_side, f_r, f_pad, f_left) = if touch {
+            (20.0, 6.0, 8.0, 25.0, 7.0, 1.0, 3.0, 4.5, 29.0, 8.5, 1.5, 2.0)
+        } else {
+            (14.0, 4.0, 6.0, 18.0, 5.0, 1.0, 2.0, 3.0, 20.0, 5.5, 1.5, 1.5)
+        };
+        let back_tile = render_badge_tile(back, b2_side, b2_r)
+            .test_id(&format!("{key_owned}-badge-2"))
+            .absolute()
+            .top(px(0.0))
+            .left(px(b2_left))
+            .opacity(0.72);
+        let mid_tile = render_badge_tile(mid, b1_side, b1_r).test_id(&format!("{key_owned}-badge-1")).opacity(0.92);
+        let mid_wrapped = ring_wrap(mid_tile, b1_pad, b1_r, Some(b1_top), None, b1_left);
+        let front_tile = render_badge_tile(front, f_side, f_r).test_id(&format!("{key_owned}-badge-0"));
+        let front_wrapped = ring_wrap(front_tile, f_pad, f_r, None, Some(0.0), f_left);
+        view().relative().size(px(slot)).child(back_tile).child(mid_wrapped).child(front_wrapped).into_element()
+    }))
 }
 
 fn row_surface_bg(selected: bool, touch: bool) -> AdaptiveColor {
@@ -634,7 +736,7 @@ pub fn rex_tab_row(
     let detail_step = if touch { Type::Body } else { Type::Meta };
     let status_step = if touch { Type::Meta } else { Type::Micro };
 
-    let lead_icon = rex_tab_icon(move || face.with(|f| f.glyph), move || face.with(|f| f.is_agent));
+    let lead_icon = rex_tab_icon_stack(key, move || face.with(|f| f.badges.clone()), selected);
 
     let host_chip = when(
         move || face.with(|f| f.host_badge.is_some()),
@@ -1161,8 +1263,7 @@ mod tests {
                                 primary: "zsh".into(),
                                 detail: "~/Code/personal/rust/Icebow".into(),
                                 detail_attention: false,
-                                glyph: Icon::Terminal,
-                                is_agent: false,
+                                badges: vec![RexIconBadge::Terminal],
                                 tone: RexTabTone::Idle,
                                 status_word: None,
                                 pane_count: 1,
@@ -1182,8 +1283,7 @@ mod tests {
                                 primary: "claude".into(),
                                 detail: "Allow cargo test?".into(),
                                 detail_attention: true,
-                                glyph: Icon::Claude,
-                                is_agent: true,
+                                badges: vec![RexIconBadge::Tool(ToolIcon::Claude), RexIconBadge::Terminal],
                                 tone: RexTabTone::Blocked,
                                 status_word: Some("Blocked".into()),
                                 pane_count: 2,
@@ -1250,6 +1350,20 @@ mod tests {
             let tab1 = app.screen().layout("id:rex-tab-1")?.ok_or("missing tab 1")?.bounds;
             assert!(tab0.size.height.0 >= min_row_h - 0.5, "tab 0 height below target on {os:?}: {tab0:?}");
             assert!(tab1.origin.y.0 >= tab0.origin.y.0 + tab0.size.height.0, "tabs must stack cleanly without overlap");
+
+            // Single-pane tab renders one centered badge; split tab renders front + peeking back badge above it.
+            app.wait_for("id:rex-tab-0-badge-0")?;
+            assert_eq!(app.screen().count("id:rex-tab-0-badge-1")?, 0);
+            let front1 = app.screen().layout("id:rex-tab-1-badge-0")?.ok_or("missing front badge")?.bounds;
+            let back1 = app.screen().layout("id:rex-tab-1-badge-1")?.ok_or("missing back badge")?.bounds;
+            assert!(
+                back1.origin.y.0 < front1.origin.y.0,
+                "stacked back badge must peek above front badge on {os:?}: back={back1:?}, front={front1:?}"
+            );
+            assert!(
+                back1.size.width.0 < front1.size.width.0,
+                "stacked back badge must be narrower than front badge on {os:?}: back={back1:?}, front={front1:?}"
+            );
 
             // Tapping a tab row triggers selection; tapping `+` triggers add-tab.
             app.press("id:rex-tab-1")?;

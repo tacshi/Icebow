@@ -179,6 +179,19 @@ Both built-in Terminal and Rex panes share `nsh_base::Terminal`'s native cursor 
 | Active terminal cursor blink (`terminal-cursor`) | Native `AnimatedValue` (`bind_opacity`) driven by `Animation::sequence([delay(500ms / 530ms), keyframes(1060ms, Steps(1, JumpEnd), infinite)])`; snaps solid (`1.0`) on input or cursor move and stops at `1.0` on blur/background/steady mode | Steady at `opacity(1.0)`, no animation |
 | `Blink terminal cursor` toggle in Settings → Appearance | Shared `ui::toggle` switch motion (`INSTANT`, ease-out) | Instant toggle state |
 
+# Rex Stacked Tool Icons
+
+Rex tab rows in the sidebar and mobile list mirror the Rex client's stacked app-badge deck: each pane resolves its running foreground tool (Homebrew, Claude, Codex, Cargo, Docker, Git, Neovim, Node.js, Python, Go, Ruby, Swift, SSH, Kubernetes, Database, etc.) from `com.superlogical.terminal.process` (with ancestor inspection for wrappers like `brew` → `ruby`/`curl` or `claude` → `node`) and renders up to three vertically stacked rounded-square badges inside a fixed leading slot (`26×26pt` desktop, `36×36pt` touch) with the active/primary pane in front and sibling panes peeking above behind a row-surface cutout ring. Split pane headers and desktop top-bar window tabs show the running tool's crisp monochrome glyph beside its clean name when the terminal title is generic.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Front/back badge stack swap on process or pane-focus change | Updates in place inside the fixed `26×26pt` / `36×36pt` leading slot without shifting row text | Instant |
+| Cutout ring border tint on row selection | Follows row surface color via `transition_colors` (`INSTANT`, ease-out) | Instant |
+| Pane header tool glyph ↔ drag handle (`Icon::Move`) | Shared `pane_lead_icon` opacity cross-fade (`INSTANT`, ease-out) on hover / drag | Instant swap |
+
+
 
 
 

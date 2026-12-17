@@ -140,6 +140,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             program_state: snap.as_ref().and_then(|s| s.program_state.clone()),
             program_kind: snap.as_ref().and_then(|s| s.program_kind.clone()),
             program_detail: snap.as_ref().and_then(|s| s.program_detail.clone()),
+            process: snap.as_ref().and_then(|s| s.process.clone()),
+            process_ancestors: snap.as_ref().map(|s| s.process_ancestors.clone()).unwrap_or_default(),
         }]
     });
 
@@ -174,6 +176,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 program_state: snap.as_ref().and_then(|s| s.program_state.clone()),
                 program_kind: snap.as_ref().and_then(|s| s.program_kind.clone()),
                 program_detail: snap.as_ref().and_then(|s| s.program_detail.clone()),
+                process: snap.as_ref().and_then(|s| s.process.clone()),
+                process_ancestors: snap.as_ref().map(|s| s.process_ancestors.clone()).unwrap_or_default(),
             }],
             server_window: false,
         }]
@@ -204,6 +208,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                         program_state: None,
                         program_kind: None,
                         program_detail: None,
+                        process: None,
+                        process_ancestors: Vec::new(),
                     }],
                     server_window: false,
                 }
@@ -1522,6 +1528,8 @@ pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElem
                         program_state: snap.and_then(|s| s.program_state.clone()),
                         program_kind: snap.and_then(|s| s.program_kind.clone()),
                         program_detail: snap.and_then(|s| s.program_detail.clone()),
+                        process: snap.and_then(|s| s.process.clone()),
+                        process_ancestors: snap.map(|s| s.process_ancestors.clone()).unwrap_or_default(),
                     }],
                     server_window: false,
                 }]
@@ -1608,6 +1616,7 @@ pub(super) fn top_bar_windows_strip(
             let close_key = format!("rex-pane-close-{tab_id}");
             let pick_target = win.primary_pane().map(|p| p.target.clone());
             let pick_target_remote = pick_target.clone();
+            let lead_glyph = win.primary_pane().map_or(Icon::Terminal, RexPaneRow::header_icon);
             let close_window = win;
             let close_window_remote = close_window.clone();
             let on_select = on_select.clone();
@@ -1620,7 +1629,7 @@ pub(super) fn top_bar_windows_strip(
                     view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || state.dot_color()).into_element()
                 }
                 RexRowState::Done | RexRowState::Idle => {
-                    view().flex_shrink_0().child(icon(Icon::Terminal, 12.0)).into_element()
+                    view().flex_shrink_0().child(icon(lead_glyph, 12.0)).into_element()
                 }
             };
 

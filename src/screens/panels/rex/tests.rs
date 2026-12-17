@@ -48,6 +48,7 @@ fn sample_snapshot() -> RexListSnapshot {
                             program_state: Some("idle".into()),
                             program_kind: None,
                             program_detail: None,
+                            ..RexBlockInfo::default()
                         },
                         RexBlockInfo {
                             block_id: "block:blocked".into(),
@@ -58,6 +59,7 @@ fn sample_snapshot() -> RexListSnapshot {
                             program_state: Some("blocked".into()),
                             program_kind: Some("permission".into()),
                             program_detail: Some("Run `cargo test`?".into()),
+                            ..RexBlockInfo::default()
                         },
                         RexBlockInfo {
                             block_id: "block:working".into(),
@@ -68,6 +70,7 @@ fn sample_snapshot() -> RexListSnapshot {
                             program_state: Some("working".into()),
                             program_kind: None,
                             program_detail: None,
+                            ..RexBlockInfo::default()
                         },
                         RexBlockInfo {
                             block_id: "block:nonterm".into(),
@@ -430,6 +433,7 @@ fn build_handoff_prompt_includes_metadata_osc7501_and_tail() {
         program_kind: Some("permission".into()),
         program_detail: Some("Run `cargo test`?".into()),
         output: "compiling...\nAllow running cargo test? (y/n)\n".into(),
+        ..RexPaneSnapshot::default()
     };
     let prompt = build_handoff_prompt(&target, Some(&snap));
     assert!(prompt.contains("main / claude"));
@@ -567,6 +571,8 @@ fn disambiguate_pane_titles_numbers_duplicates_and_preserves_distinct_names() {
         program_state: None,
         program_kind: None,
         program_detail: None,
+        process: None,
+        process_ancestors: Vec::new(),
     };
     let same = vec![
         make("b1", "shell", Some("zsh ~")),
@@ -2603,6 +2609,8 @@ fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Resu
                         program_state: None,
                         program_kind: None,
                         program_detail: None,
+                        process: None,
+                        process_ancestors: Vec::new(),
                     }],
                     tabs: Vec::new(),
                 };
@@ -4044,6 +4052,7 @@ fn watched_blocks_for_list_includes_adjacent_windows_on_tablet_and_adjacent_pane
         program_state: Some("idle".into()),
         program_kind: None,
         program_detail: None,
+        ..RexBlockInfo::default()
     });
     snap.hosts[0].sessions[0].windows = vec![
         RexWindowInfo {
@@ -4514,6 +4523,8 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
             program_state: Some("idle".into()),
             program_kind: None,
             program_detail: None,
+            process: None,
+            process_ancestors: Vec::new(),
         }],
     };
     let (primary, detail, attention) =
@@ -4542,13 +4553,88 @@ fn tab_primary_detail_and_icon_resolve_shell_vs_agent_without_duplicating_pwd() 
             program_state: Some("blocked".into()),
             program_kind: Some("permission".into()),
             program_detail: Some("Allow cargo test?".into()),
+            process: None,
+            process_ancestors: Vec::new(),
         }],
     };
     let (primary, detail, attention) = super::sidebar::tab_primary_and_detail(&claude_tab, |p| p.to_owned());
     assert_eq!(primary, "claude");
     assert_eq!(detail, "Allow cargo test?");
     assert!(attention);
-    assert_eq!(super::sidebar::tab_icon_for_pane(&claude_tab.panes[0]), (Icon::Claude, true));
+    assert_eq!(
+        super::sidebar::tab_icon_for_pane(&claude_tab.panes[0]),
+        (Icon::Tool(crate::ui::ToolIcon::Claude), true)
+    );
+}
+
+#[test]
+fn rex_tab_badges_stack_running_tools_front_to_back_and_resolve_homebrew_title() {
+    use crate::ui::{RexIconBadge, ToolIcon};
+
+    let make_pane = |id: &str, process: Option<&str>, ancestors: &[&str]| RexPaneRow {
+        target: RexTarget {
+            host_id: "rockymac".into(),
+            host_label: "This Mac".into(),
+            session_id: "default".into(),
+            session_label: "default".into(),
+            block_id: id.into(),
+            block_label: "shell".into(),
+        },
+        title: Some("shibang@RockyMac:~/Code/personal/rust/Icebow".into()),
+        pwd: Some("/Users/shibang/Code/personal/rust/Icebow".into()),
+        program_state: Some("idle".into()),
+        program_kind: None,
+        program_detail: None,
+        process: process.map(str::to_owned),
+        process_ancestors: ancestors.iter().map(|s| (*s).to_owned()).collect(),
+    };
+
+    // Mirrors Rex official client: left zsh pane + right focused Homebrew pane under default `Window <hex>` label.
+    let mut split_tab = super::RexTabRow {
+        window_id: "w1".into(),
+        window_label: "Window aa19428e".into(),
+        focused_block_id: Some("b-brew".into()),
+        server_window: true,
+        panes: vec![make_pane("b-zsh", Some("zsh"), &[]), make_pane("b-brew", Some("ruby"), &["brew.rb", "brew"])],
+    };
+
+    assert_eq!(
+        super::sidebar::tab_badges(&split_tab),
+        vec![RexIconBadge::Tool(ToolIcon::Homebrew), RexIconBadge::Terminal]
+    );
+    let (primary, detail, attention) =
+        super::sidebar::tab_primary_and_detail(&split_tab, |p| p.replace("/Users/shibang", "~"));
+    assert_eq!(primary, "Homebrew");
+    assert_eq!(detail, "~/Code/personal/rust/Icebow");
+    assert!(!attention);
+
+    // Switching focus to the zsh pane lifts Terminal to the front and tucks Homebrew behind it.
+    split_tab.focused_block_id = Some("b-zsh".into());
+    assert_eq!(
+        super::sidebar::tab_badges(&split_tab),
+        vec![RexIconBadge::Terminal, RexIconBadge::Tool(ToolIcon::Homebrew)]
+    );
+    let (primary, detail, _) = super::sidebar::tab_primary_and_detail(&split_tab, |p| p.replace("/Users/shibang", "~"));
+    assert_eq!(primary, "zsh");
+    assert_eq!(detail, "~/Code/personal/rust/Icebow");
+
+    // 4-pane window caps stacked badges at 3 and prefers tool siblings ahead of duplicate shells.
+    let four_pane_tab = super::RexTabRow {
+        window_id: "w4".into(),
+        window_label: "Window deadbeef".into(),
+        focused_block_id: Some("b1".into()),
+        server_window: true,
+        panes: vec![
+            make_pane("b1", Some("zsh"), &[]),
+            make_pane("b2", Some("zsh"), &[]),
+            make_pane("b3", Some("docker"), &[]),
+            make_pane("b4", Some("cargo"), &[]),
+        ],
+    };
+    assert_eq!(
+        super::sidebar::tab_badges(&four_pane_tab),
+        vec![RexIconBadge::Terminal, RexIconBadge::Tool(ToolIcon::Docker), RexIconBadge::Tool(ToolIcon::Cargo)]
+    );
 }
 
 #[test]

@@ -15,10 +15,10 @@ use crate::{
     host::Host,
     screens::settings,
     ui::{
-        Act, Corner, Icon, Ink, NavFocusable, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct, SwipeTone, Type,
-        corner, fingers, icon, ink, label, offering, panes, rex_empty_pill, rex_pill_card, rex_pill_divider,
-        rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row,
-        small_icon_button, system_menu,
+        Act, Corner, Icon, Ink, NavFocusable, RexIconBadge, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct,
+        SwipeTone, Type, corner, fingers, icon, ink, label, looks_like_shell_prompt_title, offering, panes,
+        rex_empty_pill, rex_pill_card, rex_pill_divider, rex_pill_inner_radius, rex_server_header,
+        rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu,
     },
 };
 
@@ -91,31 +91,65 @@ pub(in crate::screens) fn filter_server_group(
     RexServerGroup { sessions, ..group.clone() }
 }
 
-/// Resolves the leading icon for a Rex tab row: uses the specific coding agent's glyph when the
-/// pane is running a recognized agent, and falls back to the dark `>_` terminal badge otherwise.
-pub(super) fn tab_icon_for_pane(pane: &RexPaneRow) -> (Icon, bool) {
-    for candidate in [pane.program_kind.as_deref(), pane.title.as_deref(), Some(pane.target.block_label.as_str())]
-        .into_iter()
-        .flatten()
-    {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
+const MAX_TAB_BADGES: usize = 3;
+
+/// Resolves the leading icon for a single Rex pane: uses the detected running tool / coding agent
+/// badge when recognized, and falls back to the dark `>_` terminal badge otherwise.
+pub(super) fn tab_badge_for_pane(pane: &RexPaneRow) -> RexIconBadge {
+    pane.icon_badge()
+}
+
+/// Resolves the ordered front-to-back badge stack for a Rex tab row (capped at 3 visible cards):
+/// - Front card: the tab's primary/focused pane (matching the row's displayed primary label).
+/// - Back cards: sibling panes in the tab, preferring recognized tools ahead of plain shells so
+///   active tools (e.g. Homebrew, Docker, Claude) stay visible behind the front card.
+pub(super) fn tab_badges(tab: &RexTabRow) -> Vec<RexIconBadge> {
+    let Some(primary) = tab.primary_pane() else {
+        return vec![RexIconBadge::Terminal];
+    };
+    let mut out = Vec::with_capacity(tab.panes.len().min(MAX_TAB_BADGES));
+    out.push(tab_badge_for_pane(primary));
+    let mut tool_siblings = Vec::new();
+    let mut shell_siblings = Vec::new();
+    for pane in &tab.panes {
+        if pane.target.block_id == primary.target.block_id {
             continue;
         }
-        let glyph = Icon::of_agent(trimmed);
-        if glyph != Icon::Agent {
-            return (glyph, true);
+        let badge = tab_badge_for_pane(pane);
+        match badge {
+            RexIconBadge::Tool(_) => tool_siblings.push(badge),
+            RexIconBadge::Terminal => shell_siblings.push(badge),
         }
     }
-    (Icon::Terminal, false)
+    for badge in tool_siblings.into_iter().chain(shell_siblings) {
+        if out.len() >= MAX_TAB_BADGES {
+            break;
+        }
+        out.push(badge);
+    }
+    out
+}
+
+/// Resolves the leading icon for a Rex tab row: uses the specific coding agent or running tool's
+/// glyph when recognized, and falls back to the dark `>_` terminal badge otherwise.
+#[cfg(test)]
+pub(super) fn tab_icon_for_pane(pane: &RexPaneRow) -> (Icon, bool) {
+    match pane.detected_tool() {
+        Some(tool) => (Icon::Tool(tool), tool.is_agent()),
+        None => (Icon::Terminal, false),
+    }
 }
 
 /// Splits a Rex tab into its crisp single-line `(primary, detail)` pair matching Rex's
-/// **`zsh`** `~/Code/personal/rust/Icebow` presentation without duplicating the path.
+/// **`Homebrew`** `~/Code/personal/rust/Icebow` presentation without duplicating the path.
 pub(super) fn tab_primary_and_detail(tab: &RexTabRow, written_pwd: impl Fn(&str) -> String) -> (String, String, bool) {
     let Some(primary) = tab.primary_pane() else {
         let label = tab.window_label.trim();
-        return (if label.is_empty() { "shell".to_owned() } else { label.to_owned() }, String::new(), false);
+        return (
+            if super::layout::is_default_window_label(label) { "shell".to_owned() } else { label.to_owned() },
+            String::new(),
+            false,
+        );
     };
 
     let state = tab.aggregate_state();
@@ -126,14 +160,26 @@ pub(super) fn tab_primary_and_detail(tab: &RexTabRow, written_pwd: impl Fn(&str)
 
     let raw_primary = {
         let win_lbl = tab.window_label.trim();
-        if !win_lbl.is_empty() {
+        if !super::layout::is_default_window_label(win_lbl) {
             win_lbl.to_owned()
         } else {
             let blk = primary.target.block_label.trim();
-            if !blk.is_empty() && blk != primary.target.session_label.trim() {
+            let custom_blk =
+                !blk.is_empty() && blk != primary.target.session_label.trim() && !blk.eq_ignore_ascii_case("shell");
+            let clean_title =
+                primary.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !looks_like_shell_prompt_title(t));
+            if custom_blk {
                 blk.to_owned()
-            } else if let Some(title) = primary.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            } else if let Some(proc_name) = primary.process_display_name() {
+                // Prefer the live tool/shell name (e.g. `Homebrew`, `zsh`) when OSC title is a generic
+                // `user@host:path` shell prompt or empty; preserve explicit custom program titles.
+                if let Some(title) = clean_title { title.to_owned() } else { proc_name }
+            } else if let Some(title) = clean_title {
                 title.to_owned()
+            } else if let Some(raw_title) = primary.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                raw_title.to_owned()
+            } else if !blk.is_empty() && blk != primary.target.session_label.trim() {
+                blk.to_owned()
             } else {
                 "shell".to_owned()
             }
@@ -529,7 +575,7 @@ fn sidebar_tab_row(
         let kind = state_kind.get();
         tab.with(|t| {
             let (primary, detail, detail_attention) = tab_primary_and_detail(t, |p| host.written(p).to_string());
-            let (glyph, is_agent) = t.primary_pane().map_or((Icon::Terminal, false), tab_icon_for_pane);
+            let badges = tab_badges(t);
             let status_word = (kind != RexRowState::Idle).then(|| SharedString::from(kind.label()));
             let host_badge = show_host.then(|| {
                 let h = t.primary_pane().map_or("Rex", |p| p.target.host_display());
@@ -545,8 +591,7 @@ fn sidebar_tab_row(
                 primary: SharedString::from(primary),
                 detail: SharedString::from(detail),
                 detail_attention,
-                glyph,
-                is_agent,
+                badges,
                 tone: kind.into(),
                 status_word,
                 pane_count,
@@ -748,6 +793,18 @@ pub(in crate::screens) fn sidebar_session_title(row: &RexSessionRow) -> String {
 /// Primary title for an individual Rex pane (used for pane tabs and single-pane fallbacks).
 pub(in crate::screens) fn sidebar_pane_title(row: &RexPaneRow) -> String {
     let blk = row.target.block_label.trim();
+    let custom_blk = !blk.is_empty() && blk != row.target.session_label.trim() && !blk.eq_ignore_ascii_case("shell");
+    if custom_blk {
+        return blk.to_owned();
+    }
+    if let Some(proc_name) = row.process_display_name() {
+        if let Some(title) =
+            row.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && !looks_like_shell_prompt_title(t))
+        {
+            return title.to_owned();
+        }
+        return proc_name;
+    }
     if !blk.is_empty() && blk != row.target.session_label.trim() {
         return blk.to_owned();
     }

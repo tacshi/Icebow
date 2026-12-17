@@ -205,13 +205,13 @@ impl RexBridge {
                         }
                     }
                 }
-                let (_, _, program_state, _, _) = fetch_terminal_meta(client, &key.1, &key.2).await;
+                let meta = fetch_terminal_meta(client, &key.1, &key.2).await;
                 let output = fetch_watch_tail(client, &key.1, &key.2).await;
                 WaitedRexWatch {
                     completed: false,
                     waiting: true,
                     watching_status: still_watching,
-                    status: program_state.or_else(|| Some("running".to_owned())),
+                    status: meta.program_state.or_else(|| Some("running".to_owned())),
                     output: (!output.is_empty()).then_some(output),
                 }
             }
