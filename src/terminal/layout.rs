@@ -673,6 +673,17 @@ impl Tabs {
         pane_ids.into_iter().filter_map(|pane| self.close(pane)).collect()
     }
 
+    /// Returns the focused pane in the active tab when it can be closed via `Cmd+W`.
+    /// Returns `None` for the pinned agent pane itself so callers hide the Terminal surface
+    /// rather than terminating the agent's live run view.
+    pub(crate) fn active_tab_closable_focused(&self) -> Option<PaneId> {
+        let tab = self.tabs.get(self.shown)?;
+        if tab.pinned && tab.focus == tab.id {
+            return None;
+        }
+        Some(tab.focus)
+    }
+
     pub(crate) fn show(&mut self, at: usize) {
         if at < self.tabs.len() {
             self.shown = at;
@@ -1208,5 +1219,29 @@ mod tests {
                 (p3.0, Rect { x: 0.0, y: 0.5, w: 0.5, h: 0.5 }),
             ]
         );
+    }
+
+    #[test]
+    fn active_tab_closable_focused_protects_pinned_agent_pane_but_allows_split_shells() {
+        let mut tabs = Tabs::default();
+        let w1 = SessionId("w1".into());
+        assert!(tabs.known(&[agent_of("w1")], Some(&w1)));
+        let agent_pane = tabs.focused().unwrap();
+
+        // Focusing the pinned agent pane itself returns None so Cmd+W hides the Terminal surface
+        // without killing the agent's live run view.
+        assert_eq!(tabs.active_tab_closable_focused(), None);
+
+        // Splitting a shell pane beside the agent allows closing that split shell pane with Cmd+W.
+        let split_shell = tabs.split(Across::Right).unwrap();
+        assert_eq!(tabs.active_tab_closable_focused(), Some(split_shell));
+
+        // Focusing back to the pinned agent pane protects it again.
+        tabs.focus(agent_pane);
+        assert_eq!(tabs.active_tab_closable_focused(), None);
+
+        // Normal shell tabs are always closable.
+        let normal = tabs.new_tab();
+        assert_eq!(tabs.active_tab_closable_focused(), Some(normal));
     }
 }

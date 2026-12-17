@@ -461,6 +461,7 @@ pub(in crate::screens) struct Open {
     focus_tick: Signal<u64>,
     autofocus_allowed: Signal<bool>,
     has_focus: Signal<bool>,
+    surface_focused: Signal<bool>,
     acked: Signal<AckedRexStates>,
 }
 
@@ -476,6 +477,7 @@ impl Open {
             focus_tick: signal(0),
             autofocus_allowed: signal(true),
             has_focus: signal(false),
+            surface_focused: signal(false),
             acked: signal(AckedRexStates::default()),
         }
     }
@@ -556,6 +558,16 @@ impl Open {
 
     pub(super) fn is_focused(self) -> bool {
         self.has_focus.get_untracked()
+    }
+
+    pub(super) fn set_surface_focused(self, focused: bool) {
+        if self.surface_focused.get_untracked() != focused {
+            self.surface_focused.set(focused);
+        }
+    }
+
+    pub(super) fn is_surface_focused(self) -> bool {
+        self.surface_focused.get()
     }
 
     pub(in crate::screens) fn effective_session_state(self, host: Host, session: &RexSessionRow) -> RexRowState {
@@ -953,6 +965,12 @@ impl Open {
         })
     }
 
+    /// Returns whether a live Rex pane currently holds keyboard focus and should capture `Cmd+W`
+    /// to close that pane rather than letting `Cmd+W` close the focused OS window.
+    pub(in crate::screens) fn owns_close_shortcut(self, desk: Desk) -> bool {
+        self.picked().is_some() && !desk.glancing() && !desk.stage().is_full() && self.is_surface_focused()
+    }
+
     pub(in crate::screens) fn start_creating(self, desk: Desk, host: Host) {
         self.start_creating_for(desk, host, None);
     }
@@ -996,6 +1014,7 @@ impl Open {
         batch(|| {
             self.active.set(None);
             self.prefer_blocked.set(None);
+            self.surface_focused.set(false);
         });
     }
 
@@ -1330,9 +1349,9 @@ pub(in crate::screens) fn close(open: Open) {
     open.close();
 }
 
-/// Registers hardware keyboard shortcuts (`Cmd+T`, `Cmd+D`, `Cmd+Shift+D`, `Cmd+Shift+Enter`,
-/// `Ctrl+PageUp/Down`, and `Ctrl+Shift+Arrows`) for Rex on desktop and iPad/touch hardware
-/// keyboards when a Rex pane owns terminal focus.
+/// Registers hardware keyboard shortcuts (`Cmd+T`, `Cmd+W`, `Cmd+D`, `Cmd+Shift+D`,
+/// `Cmd+Shift+Enter`, `Ctrl+PageUp/Down`, and `Ctrl+Shift+Arrows`) for Rex on desktop and
+/// iPad/touch hardware keyboards when a Rex pane owns terminal focus.
 pub(in crate::screens) fn bind_keys(desk: Desk, open: Open) {
     let first = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
     let dirs = [
@@ -1368,6 +1387,11 @@ pub(in crate::screens) fn bind_keys(desk: Desk, open: Open) {
         kb.register_action(ActionId::TerminalPrevTab, move || {
             open.owns_terminal_shortcuts(desk) && open.step_window(desk, -1)
         });
+        kb.register_action_when(
+            ActionId::CloseFocused,
+            move || open.owns_close_shortcut(desk),
+            move || untracked(|| open.owns_close_shortcut(desk)) && open.close_active_pane(desk),
+        );
     }
 }
 

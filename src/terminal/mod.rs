@@ -813,6 +813,20 @@ impl Shells {
         }
     }
 
+    /// Closes the focused pane in the active tab and refocuses the surviving pane/tab.
+    /// Returns `false` when no closable pane is focused (for example, the pinned agent pane),
+    /// allowing the caller to hide the Terminal surface instead.
+    pub(crate) fn close_focused_pane(&self) -> bool {
+        let Some(pane) = self.tabs.with_untracked(Tabs::active_tab_closable_focused) else {
+            return false;
+        };
+        self.close_pane(pane);
+        if !self.tabs.with_untracked(Tabs::is_empty) {
+            self.refocus();
+        }
+        true
+    }
+
     pub(crate) fn close_tab(&self, at: usize) {
         for shell in self.change(|tabs| tabs.close_tab(at)) {
             self.close_shell_id(shell);

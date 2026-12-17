@@ -574,12 +574,19 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let surface_focused = signal(false);
     surface_ref.on_focus_in(move || {
         surface_focused.set(true);
+        open.set_surface_focused(true);
         if !use_split_stage {
             let key = active_target.with_untracked(RexTarget::key);
             host.rex_claim_size(&key);
         }
     });
-    surface_ref.on_focus_out(move || surface_focused.set(false));
+    surface_ref.on_focus_out(move || {
+        surface_focused.set(false);
+        open.set_surface_focused(false);
+    });
+    cleanup(move || {
+        open.set_surface_focused(false);
+    });
     if !is_desktop()
         && let Some(hub) = shared_keys
     {

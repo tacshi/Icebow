@@ -362,20 +362,23 @@ pub fn pane_actions_view(
                             let on_close = on_close.clone();
                             let on_close_remote = on_close_remote.clone();
                             let can_close_remote = can_close_remote.clone();
-                            pane_header_icon_button(Icon::Close, || "Close this pane".into())
-                                .test_id(close_id.as_ref())
-                                .on_press(move || on_close())
-                                .nav_focus_scoped_when(
-                                    nav_zone,
-                                    1,
-                                    160,
-                                    false,
-                                    move || can_close_remote(),
-                                    move || {
-                                        on_close_remote();
-                                        true
-                                    },
-                                )
+                            pane_header_icon_button(
+                                Icon::Close,
+                                action_tooltip(|| "Close this pane".into(), ActionId::CloseFocused),
+                            )
+                            .test_id(close_id.as_ref())
+                            .on_press(move || on_close())
+                            .nav_focus_scoped_when(
+                                nav_zone,
+                                1,
+                                160,
+                                false,
+                                move || can_close_remote(),
+                                move || {
+                                    on_close_remote();
+                                    true
+                                },
+                            )
                         }
                     },
                 ))
@@ -419,20 +422,23 @@ pub fn pane_actions_view(
                             let on_close = on_close.clone();
                             let on_close_remote = on_close_remote.clone();
                             let can_close_remote = can_close_remote.clone();
-                            pane_header_icon_button(Icon::Close, || "Close this pane".into())
-                                .test_id(close_id.as_ref())
-                                .on_press(move || on_close())
-                                .nav_focus_scoped_when(
-                                    nav_zone,
-                                    1,
-                                    160,
-                                    false,
-                                    move || can_close_remote(),
-                                    move || {
-                                        on_close_remote();
-                                        true
-                                    },
-                                )
+                            pane_header_icon_button(
+                                Icon::Close,
+                                action_tooltip(|| "Close this pane".into(), ActionId::CloseFocused),
+                            )
+                            .test_id(close_id.as_ref())
+                            .on_press(move || on_close())
+                            .nav_focus_scoped_when(
+                                nav_zone,
+                                1,
+                                160,
+                                false,
+                                move || can_close_remote(),
+                                move || {
+                                    on_close_remote();
+                                    true
+                                },
+                            )
                         }
                     },
                 ))
@@ -589,20 +595,23 @@ pub fn pane_actions_view(
                             let on_close = on_close.clone();
                             let on_close_remote = on_close_remote.clone();
                             let can_close_remote = can_close_remote.clone();
-                            pane_header_icon_button(Icon::Close, || "Close this pane".into())
-                                .test_id(close_id.as_ref())
-                                .on_press(move || on_close())
-                                .nav_focus_scoped_when(
-                                    nav_zone,
-                                    1,
-                                    160,
-                                    false,
-                                    move || is_focused() && can_close_remote(),
-                                    move || {
-                                        on_close_remote();
-                                        true
-                                    },
-                                )
+                            pane_header_icon_button(
+                                Icon::Close,
+                                action_tooltip(|| "Close this pane".into(), ActionId::CloseFocused),
+                            )
+                            .test_id(close_id.as_ref())
+                            .on_press(move || on_close())
+                            .nav_focus_scoped_when(
+                                nav_zone,
+                                1,
+                                160,
+                                false,
+                                move || is_focused() && can_close_remote(),
+                                move || {
+                                    on_close_remote();
+                                    true
+                                },
+                            )
                         }
                     },
                 ))
