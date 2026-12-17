@@ -324,9 +324,12 @@ pub struct ConnectionAccountSummary {
     pub status: ConnectionStatus,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub expires_at_ms: u64,
+    /// Local token version stored in this host's vault (`0` when not yet synced locally).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub secret_version: u64,
 }
 
-/// Write-only summary of a user-supplied (BYO) OAuth client configuration for a provider.
+/// Write-only summary of a user-supplied OAuth client configuration for a provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthAppSummary {
     pub provider: String,
@@ -337,6 +340,9 @@ pub struct OAuthAppSummary {
     pub authorize_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token_url: String,
+    /// Local client-secret version stored in this host's vault (`0` when none/unsynced).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub secret_version: u64,
 }
 
 /// Pending PKCE OAuth authorization session returned by `Call::StartConnectionAuth`.
@@ -353,6 +359,96 @@ pub struct StartedConnectionAuth {
     pub loopback: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_warnings: Vec<String>,
+}
+
+/// One forge credential transferred between paired hosts over encrypted `icebow/2` during sync.
+/// Secret fields are redacted in [`std::fmt::Debug`] so logs never leak tokens.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeSecretEntry {
+    pub kind: crate::ForgeKind,
+    pub host: String,
+    #[serde(default)]
+    pub secret_version: u64,
+    pub token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
+}
+
+impl std::fmt::Debug for ForgeSecretEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForgeSecretEntry")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("secret_version", &self.secret_version)
+            .field("token", &"<redacted>")
+            .field("account", &self.account)
+            .finish()
+    }
+}
+
+/// One OAuth client secret transferred between paired hosts over encrypted `icebow/2` during sync.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthAppSecretEntry {
+    pub provider: String,
+    #[serde(default)]
+    pub secret_version: u64,
+    pub client_secret: String,
+}
+
+impl std::fmt::Debug for OAuthAppSecretEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthAppSecretEntry")
+            .field("provider", &self.provider)
+            .field("secret_version", &self.secret_version)
+            .field("client_secret", &"<redacted>")
+            .finish()
+    }
+}
+
+/// One OAuth account token pair transferred between paired hosts over encrypted `icebow/2`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionSecretEntry {
+    pub id: String,
+    #[serde(default)]
+    pub secret_version: u64,
+    pub access_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expires_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+}
+
+impl std::fmt::Debug for ConnectionSecretEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionSecretEntry")
+            .field("id", &self.id)
+            .field("secret_version", &self.secret_version)
+            .field("access_token", &"<redacted>")
+            .field("has_refresh_token", &self.refresh_token.is_some())
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("scopes", &self.scopes)
+            .finish()
+    }
+}
+
+/// Bundle of connection secrets relayed strictly in memory over encrypted `icebow/2` between
+/// paired hosts' Keychain vaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionSecretBundle {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forges: Vec<ForgeSecretEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oauth_apps: Vec<OAuthAppSecretEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<ConnectionSecretEntry>,
+}
+
+impl ConnectionSecretBundle {
+    pub fn is_empty(&self) -> bool {
+        self.forges.is_empty() && self.oauth_apps.is_empty() && self.accounts.is_empty()
+    }
 }
 
 /// Custom file/diff opener contributed by an enabled plugin (`Call::OpenIn`).
@@ -693,6 +789,7 @@ mod tests {
             scope_warnings: Vec::new(),
             status: ConnectionStatus::Connected,
             expires_at_ms: 1_800_000_000_000,
+            secret_version: 1,
         };
         let decoded_conn: ConnectionAccountSummary =
             serde_json::from_str(&serde_json::to_string(&conn).unwrap()).unwrap();

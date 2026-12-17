@@ -19,7 +19,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ConnectionAccountSummary, ConnectionStatus, OAuthAppSummary, StartedConnectionAuth, valid_plugin_id,
+    ConnectionAccountSummary, ConnectionSecretEntry, ConnectionStatus, OAuthAppSecretEntry, OAuthAppSummary,
+    StartedConnectionAuth, SyncedConnection, SyncedOAuthApp, valid_plugin_id,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -72,8 +73,34 @@ pub(crate) fn describe_scope_warnings(provider: &str, scopes: &[String]) -> Vec<
         if s.contains("/auth/calendar") && !s.contains("readonly") {
             push_unique("Can create, modify, and delete events on your calendar.");
         }
-        if prov != "google"
-            && (s == "write" || s.ends_with(":write") || s.contains("admin") || s.contains("delete") || s == "repo")
+        if prov == "microsoft" {
+            if s.contains("mail.send") {
+                push_unique("Can send email as you.");
+            }
+            if s.contains("mail.readwrite") {
+                push_unique("Can read, move, and delete email in your mailbox.");
+            }
+            if s.contains("calendars.readwrite") {
+                push_unique("Can create, edit, and delete calendar events.");
+            }
+            if s.contains("files.readwrite") {
+                push_unique("Can read, edit, and delete files in your OneDrive.");
+            }
+        } else if prov == "slack" && (s == "chat:write" || s == "im:write") {
+            push_unique("Can send messages in Slack as you.");
+        } else if prov == "github" && (s == "repo" || s == "delete_repo") {
+            push_unique("Can read and write your repositories.");
+        } else if prov == "gitlab" && (s == "api" || s == "write_repository") {
+            push_unique("Can read and make changes to your GitLab repositories.");
+        } else if prov == "linear" && s == "write" {
+            push_unique("Can create and update issues in Linear.");
+        } else if prov != "google"
+            && (s == "write"
+                || s.ends_with(":write")
+                || s.starts_with("write:")
+                || s.contains("admin")
+                || s.contains("delete")
+                || s == "repo")
         {
             push_unique(&format!("Grants write or administrative scope `{raw}`."));
         }
@@ -91,6 +118,44 @@ struct ProviderEndpoints {
     identity_scopes: &'static [&'static str],
 }
 
+const BUILTIN_PROVIDERS: &[&str] = &[
+    "google",
+    "microsoft",
+    "github",
+    "gitlab",
+    "bitbucket",
+    "codeberg",
+    "linear",
+    "slack",
+    "notion",
+    "atlassian",
+    "figma",
+    "discord",
+];
+
+fn builtin_provider_client_id(provider: &str) -> Option<String> {
+    let compile_time = match provider {
+        "google" => option_env!("ICEBOW_OAUTH_GOOGLE_CLIENT_ID"),
+        "microsoft" => option_env!("ICEBOW_OAUTH_MICROSOFT_CLIENT_ID"),
+        "github" => option_env!("ICEBOW_OAUTH_GITHUB_CLIENT_ID"),
+        "gitlab" => option_env!("ICEBOW_OAUTH_GITLAB_CLIENT_ID"),
+        "bitbucket" => option_env!("ICEBOW_OAUTH_BITBUCKET_CLIENT_ID"),
+        "codeberg" => option_env!("ICEBOW_OAUTH_CODEBERG_CLIENT_ID"),
+        "linear" => option_env!("ICEBOW_OAUTH_LINEAR_CLIENT_ID"),
+        "slack" => option_env!("ICEBOW_OAUTH_SLACK_CLIENT_ID"),
+        "notion" => option_env!("ICEBOW_OAUTH_NOTION_CLIENT_ID"),
+        "atlassian" => option_env!("ICEBOW_OAUTH_ATLASSIAN_CLIENT_ID"),
+        "figma" => option_env!("ICEBOW_OAUTH_FIGMA_CLIENT_ID"),
+        "discord" => option_env!("ICEBOW_OAUTH_DISCORD_CLIENT_ID"),
+        _ => None,
+    };
+    if let Some(id) = compile_time.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(id.to_owned());
+    }
+    let env_name = format!("ICEBOW_OAUTH_{}_CLIENT_ID", sanitize_vault_key_part(provider));
+    std::env::var(env_name).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
 fn builtin_provider_endpoints(provider: &str) -> Option<ProviderEndpoints> {
     match provider {
         "google" => Some(ProviderEndpoints {
@@ -99,6 +164,83 @@ fn builtin_provider_endpoints(provider: &str) -> Option<ProviderEndpoints> {
             userinfo_url: Some("https://openidconnect.googleapis.com/v1/userinfo".to_owned()),
             extra_authorize_params: &[("access_type", "offline"), ("prompt", "consent")],
             identity_scopes: &["openid", "email"],
+        }),
+        "microsoft" => Some(ProviderEndpoints {
+            authorize_url: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize".to_owned(),
+            token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token".to_owned(),
+            userinfo_url: Some("https://graph.microsoft.com/v1.0/me".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["openid", "email", "offline_access", "User.Read"],
+        }),
+        "github" => Some(ProviderEndpoints {
+            authorize_url: "https://github.com/login/oauth/authorize".to_owned(),
+            token_url: "https://github.com/login/oauth/access_token".to_owned(),
+            userinfo_url: Some("https://api.github.com/user".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["read:user"],
+        }),
+        "gitlab" => Some(ProviderEndpoints {
+            authorize_url: "https://gitlab.com/oauth/authorize".to_owned(),
+            token_url: "https://gitlab.com/oauth/token".to_owned(),
+            userinfo_url: Some("https://gitlab.com/api/v4/user".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["read_user"],
+        }),
+        "bitbucket" => Some(ProviderEndpoints {
+            authorize_url: "https://bitbucket.org/site/oauth2/authorize".to_owned(),
+            token_url: "https://bitbucket.org/site/oauth2/access_token".to_owned(),
+            userinfo_url: Some("https://api.bitbucket.org/2.0/user".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["account"],
+        }),
+        "codeberg" => Some(ProviderEndpoints {
+            authorize_url: "https://codeberg.org/login/oauth/authorize".to_owned(),
+            token_url: "https://codeberg.org/login/oauth/access_token".to_owned(),
+            userinfo_url: Some("https://codeberg.org/api/v1/user".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["read:user"],
+        }),
+        "linear" => Some(ProviderEndpoints {
+            authorize_url: "https://linear.app/oauth/authorize".to_owned(),
+            token_url: "https://api.linear.app/oauth/token".to_owned(),
+            userinfo_url: None,
+            extra_authorize_params: &[("prompt", "consent")],
+            identity_scopes: &["read"],
+        }),
+        "slack" => Some(ProviderEndpoints {
+            authorize_url: "https://slack.com/oauth/v2/authorize".to_owned(),
+            token_url: "https://slack.com/api/oauth.v2.access".to_owned(),
+            userinfo_url: Some("https://slack.com/api/users.identity".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &[],
+        }),
+        "notion" => Some(ProviderEndpoints {
+            authorize_url: "https://api.notion.com/v1/oauth/authorize".to_owned(),
+            token_url: "https://api.notion.com/v1/oauth/token".to_owned(),
+            userinfo_url: Some("https://api.notion.com/v1/users/me".to_owned()),
+            extra_authorize_params: &[("owner", "user")],
+            identity_scopes: &[],
+        }),
+        "atlassian" => Some(ProviderEndpoints {
+            authorize_url: "https://auth.atlassian.com/authorize".to_owned(),
+            token_url: "https://auth.atlassian.com/oauth/token".to_owned(),
+            userinfo_url: Some("https://api.atlassian.com/me".to_owned()),
+            extra_authorize_params: &[("audience", "api.atlassian.com"), ("prompt", "consent")],
+            identity_scopes: &["read:me", "offline_access"],
+        }),
+        "figma" => Some(ProviderEndpoints {
+            authorize_url: "https://www.figma.com/oauth".to_owned(),
+            token_url: "https://api.figma.com/v1/oauth/token".to_owned(),
+            userinfo_url: Some("https://api.figma.com/v1/me".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["current_user:read"],
+        }),
+        "discord" => Some(ProviderEndpoints {
+            authorize_url: "https://discord.com/oauth2/authorize".to_owned(),
+            token_url: "https://discord.com/api/oauth2/token".to_owned(),
+            userinfo_url: Some("https://discord.com/api/users/@me".to_owned()),
+            extra_authorize_params: &[],
+            identity_scopes: &["identify"],
         }),
         _ => None,
     }
@@ -112,6 +254,12 @@ struct StoredOAuthApp {
     authorize_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     token_url: String,
+    #[serde(default)]
+    updated_ms: u64,
+    #[serde(default)]
+    secret_version: u64,
+    #[serde(default)]
+    local_secret_version: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +275,12 @@ struct StoredAccount {
     expires_at_ms: u64,
     /// Stable secret key suffix inside `SecretVault` (alphanumeric + `_` only).
     vault_slug: String,
+    #[serde(default)]
+    updated_ms: u64,
+    #[serde(default)]
+    secret_version: u64,
+    #[serde(default)]
+    local_secret_version: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -135,6 +289,10 @@ struct ConnectionsFile {
     apps: BTreeMap<String, StoredOAuthApp>,
     #[serde(default)]
     accounts: BTreeMap<String, StoredAccount>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    app_tombstones: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    account_tombstones: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -216,7 +374,27 @@ impl HostConnections {
         let root = home.join("connections");
         std::fs::create_dir_all(&root).with_context(|| format!("could not create {}", root.display()))?;
         let vault = SecretVault::open(&root)?;
-        let state = crate::machine::read_json_or_set_aside(&root.join(STATE_FILE));
+        let mut state: ConnectionsFile = crate::machine::read_json_or_set_aside(&root.join(STATE_FILE));
+        for app in state.apps.values_mut() {
+            if app.updated_ms == 0 {
+                app.updated_ms = 1;
+            }
+            if vault.is_configured(VAULT_NAMESPACE, &app_secret_key(&app.provider)) && app.local_secret_version == 0 {
+                app.local_secret_version = 1;
+                app.secret_version = app.secret_version.max(1);
+            }
+        }
+        for acc in state.accounts.values_mut() {
+            if acc.updated_ms == 0 {
+                acc.updated_ms = 1;
+            }
+            let has_tok = vault.is_configured(VAULT_NAMESPACE, &access_key(&acc.vault_slug))
+                || vault.is_configured(VAULT_NAMESPACE, &refresh_key(&acc.vault_slug));
+            if has_tok && acc.local_secret_version == 0 {
+                acc.local_secret_version = 1;
+                acc.secret_version = acc.secret_version.max(1);
+            }
+        }
         Ok(Arc::new(Self {
             root,
             vault,
@@ -226,15 +404,33 @@ impl HostConnections {
         }))
     }
 
+    /// Returns built-in provider IDs that have a bundled or environment-supplied `client_id`.
+    pub(crate) fn builtin_ready_providers(&self) -> Vec<String> {
+        BUILTIN_PROVIDERS
+            .iter()
+            .copied()
+            .filter(|p| builtin_provider_client_id(p).is_some())
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub(crate) fn list_accounts(&self) -> Vec<ConnectionAccountSummary> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.accounts.values().map(account_summary).collect()
+        guard.accounts.values().map(|acc| self.account_summary(acc)).collect()
     }
 
     pub(crate) fn list_accounts_for_provider(&self, provider: &str) -> Vec<ConnectionAccountSummary> {
         let prov = normalize_provider(provider);
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.accounts.values().filter(|a| a.provider == prov).map(account_summary).collect()
+        guard.accounts.values().filter(|a| a.provider == prov).map(|acc| self.account_summary(acc)).collect()
+    }
+
+    fn account_summary(&self, acc: &StoredAccount) -> ConnectionAccountSummary {
+        let has_tok = self.vault.is_configured(VAULT_NAMESPACE, &access_key(&acc.vault_slug))
+            || self.vault.is_configured(VAULT_NAMESPACE, &refresh_key(&acc.vault_slug));
+        let mut summary = account_summary(acc);
+        summary.secret_version = if has_tok { acc.local_secret_version.max(1) } else { 0 };
+        summary
     }
 
     pub(crate) fn list_apps(&self) -> Vec<OAuthAppSummary> {
@@ -242,12 +438,16 @@ impl HostConnections {
         guard
             .apps
             .values()
-            .map(|app| OAuthAppSummary {
-                provider: app.provider.clone(),
-                client_id: app.client_id.clone(),
-                has_client_secret: self.vault.is_configured(VAULT_NAMESPACE, &app_secret_key(&app.provider)),
-                authorize_url: app.authorize_url.clone(),
-                token_url: app.token_url.clone(),
+            .map(|app| {
+                let has_secret = self.vault.is_configured(VAULT_NAMESPACE, &app_secret_key(&app.provider));
+                OAuthAppSummary {
+                    provider: app.provider.clone(),
+                    client_id: app.client_id.clone(),
+                    has_client_secret: has_secret,
+                    authorize_url: app.authorize_url.clone(),
+                    token_url: app.token_url.clone(),
+                    secret_version: if has_secret { app.local_secret_version.max(1) } else { 0 },
+                }
             })
             .collect()
     }
@@ -268,8 +468,14 @@ impl HostConnections {
         let cid = client_id.trim();
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if cid.is_empty() {
-            guard.apps.remove(&prov);
+            let prev_ts = guard
+                .apps
+                .remove(&prov)
+                .map(|a| a.updated_ms)
+                .unwrap_or(0)
+                .max(guard.app_tombstones.get(&prov).copied().unwrap_or(0));
             let _ = self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), None);
+            guard.app_tombstones.insert(prov, bump_ms(prev_ts));
             self.save_locked(&guard)?;
             drop(guard);
             return Ok(self.list_apps());
@@ -285,12 +491,32 @@ impl HostConnections {
         if !tok_url.is_empty() {
             validate_oauth_endpoint(&tok_url, "token_url")?;
         }
-        if let Some(sec) = client_secret {
-            self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), Some(sec))?;
-        }
+        let prev = guard.apps.get(&prov).cloned();
+        let prev_tomb = guard.app_tombstones.remove(&prov).unwrap_or(0);
+        let prev_ts = prev.as_ref().map(|a| a.updated_ms).unwrap_or(0).max(prev_tomb);
+        let (secret_version, local_secret_version) = match client_secret {
+            Some(sec) if !sec.trim().is_empty() => {
+                self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), Some(sec.trim()))?;
+                let next_v = prev.as_ref().map(|a| a.secret_version.max(a.local_secret_version)).unwrap_or(0) + 1;
+                (next_v, next_v)
+            }
+            Some(_) => {
+                self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), None)?;
+                (0, 0)
+            }
+            None => prev.as_ref().map(|a| (a.secret_version, a.local_secret_version)).unwrap_or((0, 0)),
+        };
         guard.apps.insert(
             prov.clone(),
-            StoredOAuthApp { provider: prov, client_id: cid.to_owned(), authorize_url: auth_url, token_url: tok_url },
+            StoredOAuthApp {
+                provider: prov,
+                client_id: cid.to_owned(),
+                authorize_url: auth_url,
+                token_url: tok_url,
+                updated_ms: bump_ms(prev_ts),
+                secret_version,
+                local_secret_version,
+            },
         );
         self.save_locked(&guard)?;
         drop(guard);
@@ -449,6 +675,10 @@ impl HostConnections {
         if let Some(rt) = &grant.refresh_token {
             self.vault.set(VAULT_NAMESPACE, &refresh_key(&vault_slug), Some(rt))?;
         }
+        let prev_acc = guard.accounts.get(&account_id).cloned();
+        let prev_tomb = guard.account_tombstones.remove(&account_id).unwrap_or(0);
+        let prev_ts = prev_acc.as_ref().map(|a| a.updated_ms).unwrap_or(0).max(prev_tomb);
+        let next_v = prev_acc.as_ref().map(|a| a.secret_version.max(a.local_secret_version)).unwrap_or(0) + 1;
         let account = StoredAccount {
             id: account_id.clone(),
             provider: flow.provider,
@@ -457,8 +687,11 @@ impl HostConnections {
             status: ConnectionStatus::Connected,
             expires_at_ms: grant.expires_at_ms,
             vault_slug,
+            updated_ms: bump_ms(prev_ts),
+            secret_version: next_v,
+            local_secret_version: next_v,
         };
-        let summary = account_summary(&account);
+        let summary = self.account_summary(&account);
         guard.accounts.insert(account_id, account);
         self.save_locked(&guard)?;
         Ok(summary)
@@ -488,19 +721,24 @@ impl HostConnections {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = guard.accounts.get_mut(account_id) {
             entry.status = ConnectionStatus::NeedsReauth;
+            entry.updated_ms = bump_ms(entry.updated_ms);
             let _ = self.save_locked(&guard);
         }
     }
 
-    /// Removes a connected account and wipes its access and refresh tokens from Keychain.
+    /// Removes a connected account and wipes its access and refresh tokens from Keychain,
+    /// recording a tombstone so paired hosts remove it too.
     pub(crate) fn remove_account(&self, id: &str) -> Result<Vec<ConnectionAccountSummary>> {
+        let key = id.trim();
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(removed) = guard.accounts.remove(id.trim()) {
+        if let Some(removed) = guard.accounts.remove(key) {
             let _ = self.vault.set(VAULT_NAMESPACE, &access_key(&removed.vault_slug), None);
             let _ = self.vault.set(VAULT_NAMESPACE, &refresh_key(&removed.vault_slug), None);
+            let prev_ts = removed.updated_ms.max(guard.account_tombstones.get(key).copied().unwrap_or(0));
+            guard.account_tombstones.insert(key.to_owned(), bump_ms(prev_ts));
             self.save_locked(&guard)?;
         }
-        Ok(guard.accounts.values().map(account_summary).collect())
+        Ok(guard.accounts.values().map(|acc| self.account_summary(acc)).collect())
     }
 
     /// Returns a fresh short-lived `access_token` for `provider` (refreshing via the Keychain
@@ -601,6 +839,12 @@ impl HostConnections {
         if let Some(scopes) = grant.scopes {
             entry.scopes = scopes;
         }
+        if grant.refresh_token.is_some() {
+            let next_v = entry.secret_version.max(entry.local_secret_version).saturating_add(1);
+            entry.secret_version = next_v;
+            entry.local_secret_version = next_v;
+            entry.updated_ms = bump_ms(entry.updated_ms);
+        }
         account = entry.clone();
         if let Some(rotated) = &grant.refresh_token {
             self.vault.set(VAULT_NAMESPACE, &refresh_key(&account.vault_slug), Some(rotated))?;
@@ -617,8 +861,11 @@ impl HostConnections {
 
         let builtin = builtin_provider_endpoints(provider);
         let Some(app) = app else {
+            if let (Some(client_id), Some(endpoints)) = (builtin_provider_client_id(provider), builtin) {
+                return Ok((client_id, endpoints));
+            }
             bail!(
-                "No OAuth client app is configured for `{provider}`. Add your OAuth client ID in Settings → Connections first."
+                "No OAuth client app is configured for `{provider}`. Add your app credentials in Settings → Connections first."
             );
         };
         let endpoints = match builtin {
@@ -652,6 +899,355 @@ impl HostConnections {
         std::fs::write(&tmp, format!("{text}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
     }
+
+    /// Builds the non-secret LWW snapshot of configured OAuth apps for `SharedConfig`.
+    pub(crate) fn synced_apps(&self) -> BTreeMap<String, SyncedOAuthApp> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = BTreeMap::new();
+        for app in guard.apps.values() {
+            out.insert(
+                app.provider.clone(),
+                SyncedOAuthApp {
+                    updated_ms: app.updated_ms.max(1),
+                    client_id: app.client_id.clone(),
+                    authorize_url: app.authorize_url.clone(),
+                    token_url: app.token_url.clone(),
+                    has_secret: app.secret_version > 0,
+                    secret_version: app.secret_version,
+                    deleted: false,
+                },
+            );
+        }
+        for (prov, ts) in &guard.app_tombstones {
+            if !out.contains_key(prov) && *ts > 0 {
+                out.insert(prov.clone(), SyncedOAuthApp { updated_ms: *ts, deleted: true, ..Default::default() });
+            }
+        }
+        out
+    }
+
+    /// Builds the non-secret LWW snapshot of connected OAuth accounts for `SharedConfig`.
+    pub(crate) fn synced_accounts(&self) -> BTreeMap<String, SyncedConnection> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = BTreeMap::new();
+        for acc in guard.accounts.values() {
+            out.insert(
+                acc.id.clone(),
+                SyncedConnection {
+                    updated_ms: acc.updated_ms.max(1),
+                    provider: acc.provider.clone(),
+                    label: acc.label.clone(),
+                    scopes: acc.scopes.clone(),
+                    status: acc.status,
+                    expires_at_ms: acc.expires_at_ms,
+                    secret_version: acc.secret_version,
+                    deleted: false,
+                },
+            );
+        }
+        for (id, ts) in &guard.account_tombstones {
+            if !out.contains_key(id) && *ts > 0 {
+                out.insert(id.clone(), SyncedConnection { updated_ms: *ts, deleted: true, ..Default::default() });
+            }
+        }
+        out
+    }
+
+    /// Applies incoming non-secret OAuth app metadata and tombstones using LWW timestamps.
+    pub(crate) fn apply_synced_apps(&self, incoming: &BTreeMap<String, SyncedOAuthApp>) -> Result<bool> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = false;
+        for (raw_prov, entry) in incoming {
+            if entry.updated_ms == 0 {
+                continue;
+            }
+            let prov = normalize_provider(raw_prov);
+            if !valid_plugin_id(&prov) {
+                continue;
+            }
+            let local_ts = guard
+                .apps
+                .get(&prov)
+                .map(|a| a.updated_ms)
+                .unwrap_or(0)
+                .max(guard.app_tombstones.get(&prov).copied().unwrap_or(0));
+            if entry.updated_ms <= local_ts {
+                continue;
+            }
+            if entry.deleted {
+                if guard.apps.remove(&prov).is_some() {
+                    let _ = self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), None);
+                }
+                guard.app_tombstones.insert(prov, entry.updated_ms);
+                changed = true;
+                continue;
+            }
+            if entry.client_id.trim().is_empty() {
+                continue;
+            }
+            if !entry.authorize_url.is_empty()
+                && validate_oauth_endpoint(&entry.authorize_url, "authorize_url").is_err()
+            {
+                continue;
+            }
+            if !entry.token_url.is_empty() && validate_oauth_endpoint(&entry.token_url, "token_url").is_err() {
+                continue;
+            }
+            guard.app_tombstones.remove(&prov);
+            let mut local_sv = guard.apps.get(&prov).map(|a| a.local_secret_version).unwrap_or(0);
+            let next_sv = if entry.has_secret { entry.secret_version } else { 0 };
+            if !entry.has_secret {
+                let _ = self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), None);
+                local_sv = 0;
+            }
+            guard.apps.insert(
+                prov.clone(),
+                StoredOAuthApp {
+                    provider: prov,
+                    client_id: entry.client_id.clone(),
+                    authorize_url: entry.authorize_url.clone(),
+                    token_url: entry.token_url.clone(),
+                    updated_ms: entry.updated_ms,
+                    secret_version: next_sv,
+                    local_secret_version: local_sv,
+                },
+            );
+            changed = true;
+        }
+        if changed {
+            self.save_locked(&guard)?;
+        }
+        Ok(changed)
+    }
+
+    /// Applies incoming non-secret OAuth account metadata and tombstones using LWW timestamps.
+    pub(crate) fn apply_synced_accounts(&self, incoming: &BTreeMap<String, SyncedConnection>) -> Result<bool> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = false;
+        for (id, entry) in incoming {
+            let id = id.trim();
+            if id.is_empty() || entry.updated_ms == 0 {
+                continue;
+            }
+            let local_ts = guard
+                .accounts
+                .get(id)
+                .map(|a| a.updated_ms)
+                .unwrap_or(0)
+                .max(guard.account_tombstones.get(id).copied().unwrap_or(0));
+            if entry.updated_ms <= local_ts {
+                continue;
+            }
+            if entry.deleted {
+                if let Some(removed) = guard.accounts.remove(id) {
+                    let _ = self.vault.set(VAULT_NAMESPACE, &access_key(&removed.vault_slug), None);
+                    let _ = self.vault.set(VAULT_NAMESPACE, &refresh_key(&removed.vault_slug), None);
+                }
+                guard.account_tombstones.insert(id.to_owned(), entry.updated_ms);
+                changed = true;
+                continue;
+            }
+            let prov = normalize_provider(&entry.provider);
+            if !valid_plugin_id(&prov) || entry.label.trim().is_empty() {
+                continue;
+            }
+            guard.account_tombstones.remove(id);
+            let existing = guard.accounts.get(id);
+            let vault_slug = existing.map(|a| a.vault_slug.clone()).unwrap_or_else(|| make_vault_slug(id));
+            let local_sv = existing.map(|a| a.local_secret_version).unwrap_or(0);
+            guard.accounts.insert(
+                id.to_owned(),
+                StoredAccount {
+                    id: id.to_owned(),
+                    provider: prov,
+                    label: entry.label.clone(),
+                    scopes: entry.scopes.clone(),
+                    status: entry.status,
+                    expires_at_ms: entry.expires_at_ms,
+                    vault_slug,
+                    updated_ms: entry.updated_ms,
+                    secret_version: entry.secret_version,
+                    local_secret_version: local_sv,
+                },
+            );
+            changed = true;
+        }
+        if changed {
+            self.save_locked(&guard)?;
+        }
+        Ok(changed)
+    }
+
+    /// Exports requested OAuth client secrets for encrypted in-memory sync to a paired host.
+    pub(crate) fn export_app_secrets(&self, providers: &[String]) -> Vec<OAuthAppSecretEntry> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = Vec::new();
+        for raw in providers {
+            let prov = normalize_provider(raw);
+            let Some(app) = guard.apps.get(&prov) else { continue };
+            if app.local_secret_version == 0 {
+                continue;
+            }
+            let Ok(Some(sec)) = self.vault.get(VAULT_NAMESPACE, &app_secret_key(&prov)) else { continue };
+            if sec.trim().is_empty() {
+                continue;
+            }
+            out.push(OAuthAppSecretEntry {
+                provider: prov,
+                secret_version: app.local_secret_version,
+                client_secret: sec,
+            });
+        }
+        out
+    }
+
+    /// Imports OAuth client secrets received from a paired host when newer than the local version.
+    pub(crate) fn import_app_secrets(&self, entries: &[OAuthAppSecretEntry]) -> Result<bool> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = false;
+        for entry in entries {
+            if entry.secret_version == 0 || entry.client_secret.trim().is_empty() {
+                continue;
+            }
+            let prov = normalize_provider(&entry.provider);
+            if guard.app_tombstones.contains_key(&prov) {
+                continue;
+            }
+            let Some(local) = guard.apps.get_mut(&prov) else { continue };
+            if local.local_secret_version >= entry.secret_version {
+                continue;
+            }
+            self.vault.set(VAULT_NAMESPACE, &app_secret_key(&prov), Some(entry.client_secret.trim()))?;
+            local.local_secret_version = entry.secret_version;
+            local.secret_version = local.secret_version.max(entry.secret_version);
+            changed = true;
+        }
+        if changed {
+            self.save_locked(&guard)?;
+        }
+        Ok(changed)
+    }
+
+    /// Exports requested OAuth account token pairs for encrypted in-memory sync to a paired host.
+    pub(crate) fn export_account_secrets(&self, account_ids: &[String]) -> Vec<ConnectionSecretEntry> {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out = Vec::new();
+        for id in account_ids {
+            let Some(acc) = guard.accounts.get(id.trim()) else { continue };
+            if acc.local_secret_version == 0 {
+                continue;
+            }
+            let access =
+                self.vault.get(VAULT_NAMESPACE, &access_key(&acc.vault_slug)).ok().flatten().unwrap_or_default();
+            let refresh =
+                self.vault.get(VAULT_NAMESPACE, &refresh_key(&acc.vault_slug)).ok().flatten().filter(|s| !s.is_empty());
+            if access.is_empty() && refresh.is_none() {
+                continue;
+            }
+            out.push(ConnectionSecretEntry {
+                id: acc.id.clone(),
+                secret_version: acc.local_secret_version,
+                access_token: access,
+                refresh_token: refresh,
+                expires_at_ms: acc.expires_at_ms,
+                scopes: acc.scopes.clone(),
+            });
+        }
+        out
+    }
+
+    /// Imports OAuth account token pairs received from a paired host when newer than the local copy.
+    pub(crate) fn import_account_secrets(&self, entries: &[ConnectionSecretEntry]) -> Result<bool> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut changed = false;
+        for entry in entries {
+            let id = entry.id.trim();
+            if id.is_empty() || entry.secret_version == 0 || guard.account_tombstones.contains_key(id) {
+                continue;
+            }
+            if entry.access_token.is_empty() && entry.refresh_token.is_none() {
+                continue;
+            }
+            let Some(local) = guard.accounts.get_mut(id) else { continue };
+            if local.local_secret_version >= entry.secret_version {
+                continue;
+            }
+            if !entry.access_token.is_empty() {
+                self.vault.set(VAULT_NAMESPACE, &access_key(&local.vault_slug), Some(&entry.access_token))?;
+            }
+            if let Some(rt) = &entry.refresh_token {
+                self.vault.set(VAULT_NAMESPACE, &refresh_key(&local.vault_slug), Some(rt))?;
+            }
+            local.local_secret_version = entry.secret_version;
+            local.secret_version = local.secret_version.max(entry.secret_version);
+            if entry.expires_at_ms > 0 {
+                local.expires_at_ms = entry.expires_at_ms;
+            }
+            if !entry.scopes.is_empty() {
+                local.scopes = entry.scopes.clone();
+            }
+            changed = true;
+        }
+        if changed {
+            self.save_locked(&guard)?;
+        }
+        Ok(changed)
+    }
+}
+
+impl crate::files::forge::ForgeOAuthSource for HostConnections {
+    fn access_token<'a>(
+        &'a self,
+        provider: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move { self.get_access_token(provider, None, &[]).await.ok().map(|t| t.access_token) })
+    }
+}
+
+/// Discovers OAuth 2.0 `authorization_endpoint` and `token_endpoint` from an issuer URL or domain
+/// via `/.well-known/openid-configuration`.
+pub(crate) async fn discover_oauth(issuer: &str) -> Result<(String, String)> {
+    let trimmed = issuer.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("Enter a server address or issuer domain first.");
+    }
+    let base = if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    };
+    validate_oauth_endpoint(&base, "issuer")?;
+    let url = if base.ends_with("/.well-known/openid-configuration") {
+        base
+    } else {
+        format!("{base}/.well-known/openid-configuration")
+    };
+    let resp = http::client(OAUTH_HTTP_TIMEOUT)?
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("User-Agent", "Icebow")
+        .send()
+        .await
+        .with_context(|| format!("Could not reach {url}."))?;
+    if !resp.status().is_success() {
+        bail!("Could not auto-detect sign-in URLs (HTTP {}). You can enter them manually.", resp.status());
+    }
+    let body: serde_json::Value = resp.json().await.context("Discovery response was not valid JSON.")?;
+    let auth_url = body["authorization_endpoint"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .context("Discovery document is missing `authorization_endpoint`.")?
+        .to_owned();
+    let token_url = body["token_endpoint"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .context("Discovery document is missing `token_endpoint`.")?
+        .to_owned();
+    validate_oauth_endpoint(&auth_url, "authorize_url")?;
+    validate_oauth_endpoint(&token_url, "token_url")?;
+    Ok((auth_url, token_url))
 }
 
 /// Posts `form` to a token endpoint, and gives its answer. Redirects are not followed, which could
@@ -759,13 +1355,19 @@ async fn answer_callback(conns: Arc<HostConnections>, mut stream: TcpStream, exp
 }
 
 async fn fetch_userinfo_label(client: &reqwest::Client, url: &str, access_token: &str) -> Option<String> {
-    let resp = client.get(url).bearer_auth(access_token).send().await.ok()?;
+    let resp = client.get(url).header("User-Agent", "Icebow").bearer_auth(access_token).send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
     let val: serde_json::Value = resp.json().await.ok()?;
     val["email"]
         .as_str()
+        .or_else(|| val["mail"].as_str())
+        .or_else(|| val["userPrincipalName"].as_str())
+        .or_else(|| val["login"].as_str())
+        .or_else(|| val["username"].as_str())
+        .or_else(|| val["handle"].as_str())
+        .or_else(|| val["display_name"].as_str())
         .or_else(|| val["name"].as_str())
         .or_else(|| val["sub"].as_str())
         .map(str::trim)
@@ -787,6 +1389,7 @@ fn account_summary(acc: &StoredAccount) -> ConnectionAccountSummary {
         scope_warnings: describe_scope_warnings(&acc.provider, &acc.scopes),
         status,
         expires_at_ms: acc.expires_at_ms,
+        secret_version: acc.local_secret_version,
     }
 }
 
@@ -847,6 +1450,10 @@ fn validate_oauth_endpoint(url: &str, field: &str) -> Result<()> {
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn bump_ms(prev: u64) -> u64 {
+    now_ms().max(prev.saturating_add(1)).max(1)
 }
 
 fn random_base64url(num_bytes: usize) -> Result<String> {
@@ -1171,5 +1778,89 @@ mod tests {
         done.recv().await.unwrap();
         assert_eq!(conns.list_accounts().len(), 1);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn builtin_providers_cover_popular_services() {
+        for id in [
+            "google",
+            "microsoft",
+            "github",
+            "gitlab",
+            "bitbucket",
+            "codeberg",
+            "linear",
+            "slack",
+            "notion",
+            "atlassian",
+            "figma",
+            "discord",
+        ] {
+            assert!(builtin_provider_endpoints(id).is_some(), "missing built-in endpoints for {id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_apps_and_accounts_sync_metadata_secrets_and_tombstones() {
+        let granted =
+            serde_json::json!({ "access_token": "tok_sync", "refresh_token": "ref_sync", "expires_in": 3600 });
+        let (url, _) = token_endpoint(vec![(200, granted)]).await;
+        let mac_home = std::env::temp_dir().join(format!("icebow-oauth-sync-mac-{}", std::process::id()));
+        let pc_home = std::env::temp_dir().join(format!("icebow-oauth-sync-pc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&mac_home);
+        let _ = std::fs::remove_dir_all(&pc_home);
+        let mac = HostConnections::open(&mac_home).unwrap();
+        let pc = HostConnections::open(&pc_home).unwrap();
+
+        mac.configure_app("linear", "lin-client", Some("lin-secret"), None, Some(&url)).unwrap();
+        let started = mac.start_auth("linear", vec!["read".into()], true, None).await.unwrap();
+        let acc = mac.finish_auth(&started.state, "code", Some("ada@acme.com")).await.unwrap();
+
+        assert!(pc.apply_synced_apps(&mac.synced_apps()).unwrap());
+        assert!(pc.apply_synced_accounts(&mac.synced_accounts()).unwrap());
+        assert_eq!(pc.list_apps()[0].secret_version, 0);
+        assert_eq!(pc.list_accounts()[0].secret_version, 0);
+
+        let app_secs = mac.export_app_secrets(&["linear".into()]);
+        let acc_secs = mac.export_account_secrets(&[acc.id.clone()]);
+        assert!(pc.import_app_secrets(&app_secs).unwrap());
+        assert!(pc.import_account_secrets(&acc_secs).unwrap());
+        assert!(!pc.import_account_secrets(&acc_secs).unwrap());
+        assert_eq!(pc.list_apps()[0].secret_version, 1);
+        assert_eq!(pc.list_accounts()[0].secret_version, 1);
+        assert_eq!(pc.get_access_token("linear", Some(&acc.id), &[]).await.unwrap().access_token, "tok_sync");
+
+        pc.remove_account(&acc.id).unwrap();
+        assert!(mac.apply_synced_accounts(&pc.synced_accounts()).unwrap());
+        assert!(mac.list_accounts().is_empty());
+        assert!(!mac.import_account_secrets(&acc_secs).unwrap());
+
+        let _ = std::fs::remove_dir_all(&mac_home);
+        let _ = std::fs::remove_dir_all(&pc_home);
+    }
+
+    #[tokio::test]
+    async fn discover_oauth_reads_openid_configuration() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let body = serde_json::json!({
+                "authorization_endpoint": "https://sso.example.com/authorize",
+                "token_endpoint": "https://sso.example.com/token"
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        });
+        let (auth, token) = discover_oauth(&format!("http://{addr}")).await.unwrap();
+        assert_eq!(auth, "https://sso.example.com/authorize");
+        assert_eq!(token, "https://sso.example.com/token");
     }
 }

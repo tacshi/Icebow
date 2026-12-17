@@ -744,9 +744,13 @@ pub struct HostSettings {
     /// Host-owned OAuth connection accounts (Google, Linear, Slack, etc.) with write-only status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connections: Vec<crate::ConnectionAccountSummary>,
-    /// User-supplied (BYO) OAuth client app configurations on this host (client secrets never leave Keychain).
+    /// User-supplied OAuth client app configurations on this host (client secrets never leave Keychain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub oauth_apps: Vec<crate::OAuthAppSummary>,
+    /// Built-in OAuth provider ids that have a bundled or environment-configured client ID ready
+    /// for one-click browser sign-in without entering custom app credentials.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builtin_oauth_providers: Vec<String>,
     /// Cross-device LWW sync snapshot for portable user configuration (roles + instructions).
     /// `None` when talking to an older host that does not support config sync yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]

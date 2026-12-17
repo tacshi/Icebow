@@ -127,10 +127,10 @@ impl ForgejoProvider {
         format!("https://{host}/api/v1")
     }
 
-    fn require_token(&self, remote: &ForgeRemote) -> Result<String> {
-        self.connections.token_for(remote.kind, &remote.host).with_context(|| {
+    async fn require_token(&self, remote: &ForgeRemote) -> Result<String> {
+        self.connections.credential_for(remote.kind, &remote.host).await.with_context(|| {
             format!(
-                "{} token is not configured for {}. Add a Personal Access Token in Settings \u{2192} Connections.",
+                "{} is not connected for {}. Connect it in Settings \u{2192} Connections.",
                 remote.kind.display_name(),
                 remote.host
             )
@@ -160,7 +160,7 @@ impl ForgejoProvider {
         body: Option<Value>,
         timeout: Duration,
     ) -> Result<String> {
-        let token = self.require_token(remote)?;
+        let token = self.require_token(remote).await?;
         let url = format!("{}{path_and_query}", self.api_base(remote.kind, &remote.host));
         let client = http::client(timeout)?;
         let mut req = client.request(method, &url).header("Authorization", format!("token {token}"));
@@ -243,7 +243,7 @@ impl ForgejoProvider {
     }
 
     async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
-        let token = self.require_token(remote)?;
+        let token = self.require_token(remote).await?;
         let (owner, name) = split_owner_repo(&remote.repo)?;
         let b = encode_path_segment(branch);
         let url = format!("{}/repos/{owner}/{name}/branches/{b}", self.api_base(remote.kind, &remote.host));
@@ -1101,7 +1101,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("icebow-fj-parse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let conns = ForgeConnections::open(&home).unwrap();
-        conns.set(ForgeKind::Gitea, "git.home.lan", Some("gt-tok")).unwrap();
+        conns.set(ForgeKind::Gitea, "git.home.lan", Some("gt-tok"), None).unwrap();
         let fj = ForgejoProvider::new(conns);
 
         assert_eq!(
@@ -1132,7 +1132,7 @@ mod tests {
         init_repo(&repo_dir, "https://codeberg.org/ada/icebow.git");
 
         let conns = ForgeConnections::open(&home).unwrap();
-        conns.set(ForgeKind::Codeberg, "codeberg.org", Some("cb-token")).unwrap();
+        conns.set(ForgeKind::Codeberg, "codeberg.org", Some("cb-token"), None).unwrap();
 
         let pr_json = json!({
             "number": 7,

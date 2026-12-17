@@ -191,6 +191,28 @@ Rex tab rows in the sidebar and mobile list mirror the Rex client's stacked app-
 | Cutout ring border tint on row selection | Follows row surface color via `transition_colors` (`INSTANT`, ease-out) | Instant |
 | Pane header tool glyph ↔ drag handle (`Icon::Move`) | Shared `pane_lead_icon` opacity cross-fade (`INSTANT`, ease-out) on hover / drag | Instant swap |
 
+# Settings → Connections
+
+`Settings → Connections` (`src/screens/settings/connections.rs`) presents one account list that syncs across all paired computers—no per-computer switcher, no token jargon, no permanently exposed forms. Non-secret connection metadata and deletion tombstones sync via `SharedConfig` LWW rules while credentials stay strictly inside each host's OS Keychain (`SecretVault`) and relay in memory over encrypted `icebow/2` when paired hosts are both online.
+
+- **Page.** A single `Connected` `group_of` card (titled `Connections` with an empty-state note when nothing is connected) lists every connection as a whole-row `tile_row` (`glyph_tile`, name, one detail line, chevron) that opens its manage dialog, followed by an `Add connection…` `tile_row` (`Icon::Plus`). An optional `Suggested` card offers sign-ins Icebow already found (GitLab CLI). There is no catalog wall on the page and no service appears twice.
+- **Badges are exceptions only.** Healthy rows carry no badge. Rows show `Reconnect` / `Needs key` (attention), or `Syncing` / `Paused` (muted). `ConnectionStatus::Unknown` never claims "Connected". Syncing rows name the offline computer ("Waiting for RockyPC to come online").
+- **Add connection picker.** A `dialog_frame` with a search field and sections: `Code hosts` (GitHub, GitLab, Codeberg, Bitbucket, GitLab on your own server, Gitea or Forgejo — public hosts already connected are hidden), `Apps` (one-click ready), `Apps that need a one-time setup` (no built-in sign-in app yet, explained honestly), and `Another service` for any browser sign-in.
+- **Sign-in paths.** Apps and public code hosts use browser sign-in when a sign-in app is available (built in, or registered once and synced). Otherwise apps show a one-time setup: a link to the provider's developer site, the copyable callback address `http://127.0.0.1`, and `Client ID` / `Client secret (if your app has one)`. Code hosts without browser sign-in fall back to pasting a key from the host, with a guided `Open …` link. GitHub signs in inside Icebow through GitHub CLI's browser flow: a large copyable one-time code, the GitHub page opened automatically, and the dialog updating by itself when sign-in completes.
+- **Dialogs.** Exactly one `Variant::Primary` per decision surface, or none when there is no decision; the dialog close button replaces `Done`/`Close`. Disconnect is a two-step inline confirm (`Disconnect…` → `Disconnect everywhere`) that states it removes the account from all paired computers. Every action is keyboard reachable (`nav_focus_in_trap` in dialogs, `nav_focus_in_scope` on the page). Plain-English permission labels pair with `Icon::ShieldBlocked` write/send warnings.
+- **Icons.** GitHub `PullRequest`, GitLab `Merged`, Bitbucket `Fork`, Codeberg `Branch`, Gitea/Forgejo `Code`, other services `Globe`; Google `Calendar`, Microsoft `Mail`, Linear `Board`, Slack `Chat`, Notion `File`, Atlassian `Ticket`, Figma `Canvas`, Discord `People`.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Connect / Manage modal or sheet enter & dismiss | Shared `dialog_frame` (`ModalAnimation::Fade` on desktop, native `PageSheet` detents on mobile/tablet) | Instant show/hide |
+| Connection rows, picker rows & primary CTAs | Shared `tile_row` hover/press wash and `ui::button` (`INSTANT`, ease-out, `press_scale`) | Instant state change, no scale |
+| Picker search filtering | Rows mount/unmount in place as the query changes | Instant |
+| Disconnect confirm step & GitHub one-time code | In-place swap inside the same `dialog_frame` body | Instant |
+| GitHub integration toggle & disclosure chevron | Shared `ui::toggle` (`INSTANT`, ease-out) and in-place chevron swap (`Icon::ChevronRight` ↔ `Icon::ChevronDown`) | Instant |
+| Pending sign-in banner & inline verification/error feedback | In-place conditional mount inside `dialog_frame` / card using semantic tokens (`Ink::LiveWash`, `Ink::AttentionWash`, `theme().destructive`) | Instant |
+
 
 
 

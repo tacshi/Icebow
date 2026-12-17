@@ -343,14 +343,37 @@ pub enum Call {
         wait: u64,
     },
     /// Registers a forge host (e.g. `gitlab.com` or self-hosted GitLab/Gitea) and stores or
-    /// clears its Personal Access Token in the host OS Keychain.
+    /// clears its token in the host OS Keychain.
     #[serde(rename = "forge.setConnection")]
     SetForgeConnection {
         kind: ForgeKind,
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
     },
+    /// Verifies a forge sign-in key (provided or already stored) against the forge's user API.
+    #[serde(rename = "forge.verifyConnection")]
+    VerifyForgeConnection {
+        kind: ForgeKind,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    /// Probes locally installed forge CLIs (`gh`, `glab`) and reports authentication status.
+    #[serde(rename = "forge.probeCli")]
+    ProbeForgeCli {},
+    /// Imports an authenticated CLI login (e.g. `glab auth token`) into the host's forge vault.
+    #[serde(rename = "forge.importCli")]
+    ImportForgeCli { kind: ForgeKind, host: String },
+    /// Starts a browser sign-in through the host's installed forge CLI (GitHub device code) and
+    /// returns the one-time code and verification URL; the CLI finishes in the background.
+    #[serde(rename = "forge.startCliLogin")]
+    StartForgeCliLogin { kind: ForgeKind },
+    /// Signs the host's forge CLI out (GitHub: `gh auth logout`) and returns fresh CLI statuses.
+    #[serde(rename = "forge.cliLogout")]
+    ForgeCliLogout { kind: ForgeKind },
     /// Removes a forge connection and deletes its stored token from the host OS Keychain.
     #[serde(rename = "forge.removeConnection")]
     RemoveForgeConnection { kind: ForgeKind, host: String },
@@ -801,6 +824,23 @@ pub enum Call {
     /// Removes a host-owned OAuth connection and deletes its Keychain tokens.
     #[serde(rename = "connections.remove")]
     RemoveConnection { id: String },
+    /// Discovers `authorize_url` and `token_url` from a domain's OIDC well-known configuration.
+    #[serde(rename = "connections.discoverOAuth")]
+    DiscoverOAuth { issuer: String },
+    /// Exports requested connection secrets so a paired client can sync them into another host's
+    /// Keychain vault over encrypted `icebow/2`.
+    #[serde(rename = "connections.exportSecrets")]
+    ExportConnectionSecrets {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        forges: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        oauth_apps: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        accounts: Vec<String>,
+    },
+    /// Imports connection secrets synced from a paired host into this host's Keychain vault.
+    #[serde(rename = "connections.importSecrets")]
+    ImportConnectionSecrets { bundle: crate::ConnectionSecretBundle },
     #[serde(rename = "sessions.busy")]
     Busy {
         session: SessionId,
