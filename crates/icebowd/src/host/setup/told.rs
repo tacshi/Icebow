@@ -96,7 +96,9 @@ const PIECES: [Piece; 10] = [
         "Icebow\u{2019}s tools",
         "The `icebow` MCP server extends this session across devices, sessions, and Icebow\u{2019}s UI (check its tools \
          as needed). For UI panes, use `canvas_*` and `preview_*`; `http://localhost:<port>` links also open \
-         previews.",
+         previews. Use `claim` / `release_claim` strictly around exclusive host resources (the screen, simulators, \
+         shared build folders, or shared pushes)\u{2014}claim right before use and release immediately after, never \
+         while building or preparing.",
         Goes::Tools,
     ),
     theirs(
@@ -502,7 +504,12 @@ mod tests {
             (Some("Leave every branch as it is."), false)
         );
         assert!(of("tools").off && !of("tidying").off);
-        assert!(of("tools").icebows.contains("preview_*") && of("tools").icebows.contains("canvas_*"));
+        assert!(
+            of("tools").icebows.contains("preview_*")
+                && of("tools").icebows.contains("canvas_*")
+                && of("tools").icebows.contains("claim")
+                && of("tools").icebows.contains("release_claim")
+        );
         assert!(of("project").deleted && !of("tidying").deleted);
         assert!(
             of("handing")

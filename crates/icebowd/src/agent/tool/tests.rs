@@ -33,6 +33,11 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
     let greeted = answer(&hello, none).unwrap();
     assert_eq!(greeted["result"]["protocolVersion"], "2024-11-05");
     assert_eq!(greeted["result"]["serverInfo"]["name"], "icebow");
+    let instructions = greeted["result"]["instructions"].as_str().expect("MCP initialize instructions");
+    assert!(instructions.contains("claim") && instructions.contains("release_claim"), "{instructions}");
+    let disabled: std::collections::HashSet<String> = [CLAIM.to_owned()].into_iter().collect();
+    let greeted_without_claim = answer_with_disabled(&hello, &disabled, none).unwrap();
+    assert!(greeted_without_claim["result"].get("instructions").is_none());
     assert!(answer(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }), none).is_none());
     let listed = answer(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), none).unwrap();
     let names: Vec<&str> =
