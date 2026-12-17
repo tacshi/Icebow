@@ -36,9 +36,8 @@ pub(crate) fn plugin_secret_field(
         }
     };
     let dot = when(configured, || view().size(px(7.0)).flex_shrink_0().rounded_full().bg(|| tokens::ink(Ink::Success)));
-    let summary = note(move || SharedString::from(if configured() { "Stored in host Keychain" } else { "Not set" }))
-        .flex_1()
-        .min_w(px(100.0));
+    let summary =
+        note(move || SharedString::from(if configured() { "Saved" } else { "Not set" })).flex_1().min_w(px(100.0));
     let edit_btn = row_toggle_button(
         move || {
             SharedString::from(if open.get() {
@@ -73,8 +72,8 @@ pub(crate) fn plugin_secret_field(
         configured,
         || false,
         SecretDrawerCopy {
-            title: "Keychain secret",
-            saved_hint: "Stored in host Keychain",
+            title: "Secret",
+            saved_hint: "Saved",
             unset_hint: "Not set",
             placeholder_unset: "Paste secret value\u{2026}",
             placeholder_saved: "Paste new secret value\u{2026}",
@@ -127,7 +126,7 @@ pub(crate) fn plugin_scorecard_strip(
     let breaker = when(
         move || scorecard().breaker_open,
         move || {
-            label("Circuit breaker open (5 errors) \u{00b7} Reload to reset", Type::Micro)
+            label("Stopped after 5 errors. Reload the plugin to try again.", Type::Micro)
                 .font_weight(STRONG)
                 .text_color(|| theme().destructive)
         },

@@ -7,7 +7,7 @@ fn settings_change_how_the_app_looks_its_icon_and_what_the_host_is_called() -> R
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
-    app.wait_for("text:/^Saved to Downloads$/")?;
+    app.wait_for("text:/^Downloads$/")?;
     assert_eq!(app.screen().count("text:/^Save$/")?, 0, "Save stays hidden until a field is edited");
     app.clear("label:Computer name")?;
     app.type_text("label:Computer name", "The studio Mac")?;
@@ -44,7 +44,7 @@ fn on_a_computer_settings_stand_over_the_window_and_their_search_finds_a_part_by
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
     app.press("label:Settings")?;
-    app.wait_for("text:/^Saved to Downloads$/")?;
+    app.wait_for("text:/^Downloads$/")?;
     let card = app.screen().layout("id:settings")?.ok_or("Settings are not laid out")?.bounds;
     assert!(card.origin.x.0 >= 32.0 && card.size.width.0 <= PANES - 64.0, "Settings fill the window: {card:?}");
     app.wait_for("id:settings >> text:/^Workspace$/")?;
@@ -152,16 +152,16 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
     app.wait_for("text:/^What agents may do$/")?;
     if cfg!(windows) {
         app.wait_for("text:/^Admin & UAC prompts$/")?;
-        app.wait_for("Every agent Icebow starts on this computer can do these.")?;
+        app.wait_for("These apply to every agent on this computer.")?;
         let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
         assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else if cfg!(target_os = "macos") {
         app.wait_for("text:/^Full Disk Access$/")?;
-        app.wait_for("text:/^The system asks about every agent Icebow starts on this computer/")?;
+        app.wait_for("text:/^These apply to every agent on this computer/")?;
         let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
         assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else {
-        app.wait_for("Icebow knows of nothing this computer has to allow first.")?;
+        app.wait_for("Nothing to allow on this computer.")?;
     }
     close_settings(&mut app)?;
     app.wait_for_gone("text:/^What agents may do$/", GONE)?;

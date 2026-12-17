@@ -471,7 +471,7 @@ fn text_edit_drawer_and_plugin_secret_stay_collapsed_until_edit_and_round_trip()
     app.wait_for("label:API token")?;
     app.type_text("label:API token", "tok_live_123")?;
     app.press("role:button[Save]")?;
-    app.wait_for("text:Stored in host Keychain")?;
+    app.wait_for("text:/^Saved$/")?;
     assert!(app.screen().layout("label:API token")?.is_none());
     app.press("label:Edit API token")?;
     app.wait_for("role:button[Clear]")?;

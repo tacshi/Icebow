@@ -17,6 +17,9 @@ use crate::{
     },
 };
 
+/// The switch for what GitHub adds to Icebow, here for one computer and in Connections for all.
+pub(super) const GITHUB_SHOWN: &str = "Show pull requests, issues, and checks";
+
 pub(crate) type Open = Signal<Option<&'static str>>;
 
 pub(super) fn called(host: Host) -> SharedString {
@@ -97,9 +100,8 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
             .map(|piece| piece.yours.as_ref().unwrap_or(&piece.icebows).split_whitespace().count())
             .sum();
         SharedString::from(format!(
-            "Icebow tells each agent it starts these words, after the agent\u{2019}s own instructions: {words} \
-             words at most, fewer where a piece is not for that session. Instructions sync across your paired \
-             computers; new sessions start with them."
+            "Added to each agent\u{2019}s own instructions when a session starts, up to {words} words. Synced across \
+             your paired computers."
         ))
     };
     let unheard = move || {
@@ -115,18 +117,14 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
     let file = move || {
         if desk.several() {
             return SharedString::from(
-                "Told after all of Icebow\u{2019}s words, followed by AGENTS.md in Icebow\u{2019}s home on each \
-                 computer if you keep one.",
+                "Added after the instructions above, then AGENTS.md in each computer\u{2019}s Icebow folder if there is one.",
             );
         }
         let home = desk.current().settings().map(|settings| settings.home).unwrap_or_default();
         let sep = if home.contains('\\') { '\\' } else { '/' };
-        let file = if home.is_empty() {
-            "AGENTS.md in Icebow\u{2019}s home".to_owned()
-        } else {
-            format!("{home}{sep}AGENTS.md")
-        };
-        SharedString::from(format!("Told after all of Icebow\u{2019}s words, followed by {file} if you keep one."))
+        let file =
+            if home.is_empty() { "AGENTS.md in the Icebow folder".to_owned() } else { format!("{home}{sep}AGENTS.md") };
+        SharedString::from(format!("Added after the instructions above, then {file} if there is one."))
     };
     let all = move || {
         let own_words = kept_words(
@@ -168,12 +166,11 @@ pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance
 pub(super) fn standing(stand: Option<&Permissions>, called: &str) -> String {
     match stand {
         None => format!("Asking {called} what its system allows\u{2026}"),
-        Some(stand) if stand.needed.is_empty() => format!("Icebow knows of nothing {called} has to allow first."),
-        Some(stand) if stand.program.is_empty() => format!("Every agent Icebow starts on {called} can do these."),
-        Some(Permissions { program, .. }) => format!(
-            "The system asks about every agent Icebow starts on {called} as \u{201c}{program}\u{201d}: what it allows \
-             {program}, they all have, in every session. Nobody needs to be at the computer to say yes while one works."
-        ),
+        Some(stand) if stand.needed.is_empty() => format!("Nothing to allow on {called}."),
+        Some(stand) if stand.program.is_empty() => format!("These apply to every agent on {called}."),
+        Some(Permissions { program, .. }) => {
+            format!("These apply to every agent on {called}. macOS lists them all as \u{201c}{program}\u{201d}.")
+        }
     }
 }
 
@@ -230,9 +227,9 @@ fn projects_on(host: Host) -> impl IntoElement {
         };
         let github_on = move || host.github_enabled();
         let github_toggle = setting(
-            "GitHub integration",
-            "Show GitHub pull requests, issues, and CI status for repositories with a GitHub remote.",
-            toggle("GitHub integration", github_on, move |on| host.set("github", if on { "true" } else { "false" })),
+            GITHUB_SHOWN,
+            "",
+            toggle(GITHUB_SHOWN, github_on, move |on| host.set("github", if on { "true" } else { "false" })),
             false,
         );
         view().child(group_of("GitHub", github_toggle)).child(group_of("Folders", spaced(listed.rows())))

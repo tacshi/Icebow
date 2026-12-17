@@ -18,7 +18,7 @@ use nsh_core::prelude::*;
 
 use super::{
     sync,
-    workspace::{Open, offline_sync_note},
+    workspace::{GITHUB_SHOWN, Open, offline_sync_note},
 };
 use crate::{
     desk::Desk,
@@ -75,7 +75,7 @@ const CODE_SERVICES: &[CodeService] = &[
     CodeService {
         kind: ForgeKind::GitLab,
         name: "GitLab on your own server",
-        subtitle: "Self-managed GitLab",
+        subtitle: "Connects with its address and a key",
         icon: Icon::Merged,
         self_hosted: true,
     },
@@ -198,7 +198,6 @@ struct PermissionOption {
     label: &'static str,
     short: &'static str,
     default_on: bool,
-    warning: Option<&'static str>,
 }
 
 const GOOGLE_PERMISSIONS: &[PermissionOption] = &[
@@ -207,111 +206,62 @@ const GOOGLE_PERMISSIONS: &[PermissionOption] = &[
         label: "View your calendars",
         short: "Calendar",
         default_on: true,
-        warning: None,
     },
     PermissionOption {
         scope: "https://www.googleapis.com/auth/calendar.events",
-        label: "Create and edit calendar events",
+        label: "Create, edit, and delete calendar events",
         short: "Edit calendar",
         default_on: false,
-        warning: Some("Can create, modify, and delete events on your calendar."),
     },
     PermissionOption {
         scope: "https://www.googleapis.com/auth/gmail.readonly",
         label: "Read your email",
         short: "Email",
         default_on: false,
-        warning: None,
     },
     PermissionOption {
         scope: "https://www.googleapis.com/auth/gmail.compose",
-        label: "Draft and send email",
+        label: "Draft and send email as you",
         short: "Send email",
         default_on: false,
-        warning: Some("Can create drafts and send email as you."),
     },
 ];
 
 const MICROSOFT_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption {
-        scope: "Calendars.Read",
-        label: "View your calendars",
-        short: "Calendar",
-        default_on: true,
-        warning: None,
-    },
+    PermissionOption { scope: "Calendars.Read", label: "View your calendars", short: "Calendar", default_on: true },
     PermissionOption {
         scope: "Calendars.ReadWrite",
-        label: "Create and edit calendar events",
+        label: "Create, edit, and delete calendar events",
         short: "Edit calendar",
         default_on: false,
-        warning: Some("Can create, edit, and delete calendar events."),
     },
-    PermissionOption { scope: "Mail.Read", label: "Read your email", short: "Email", default_on: false, warning: None },
-    PermissionOption {
-        scope: "Mail.Send",
-        label: "Send email",
-        short: "Send email",
-        default_on: false,
-        warning: Some("Can send email as you."),
-    },
+    PermissionOption { scope: "Mail.Read", label: "Read your email", short: "Email", default_on: false },
+    PermissionOption { scope: "Mail.Send", label: "Send email as you", short: "Send email", default_on: false },
 ];
 
 const LINEAR_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption {
-        scope: "read",
-        label: "View issues and projects",
-        short: "Read",
-        default_on: true,
-        warning: None,
-    },
-    PermissionOption {
-        scope: "write",
-        label: "Create and update issues",
-        short: "Write",
-        default_on: false,
-        warning: Some("Can create and update issues in Linear."),
-    },
+    PermissionOption { scope: "read", label: "View issues and projects", short: "Read", default_on: true },
+    PermissionOption { scope: "write", label: "Create and update issues", short: "Write", default_on: false },
 ];
 
 const SLACK_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption {
-        scope: "channels:read",
-        label: "View public channels",
-        short: "Channels",
-        default_on: true,
-        warning: None,
-    },
-    PermissionOption {
-        scope: "chat:write",
-        label: "Send messages",
-        short: "Send messages",
-        default_on: false,
-        warning: Some("Can send messages in Slack as you."),
-    },
+    PermissionOption { scope: "channels:read", label: "View public channels", short: "Channels", default_on: true },
+    PermissionOption { scope: "chat:write", label: "Send messages as you", short: "Send messages", default_on: false },
 ];
 
 const ATLASSIAN_PERMISSIONS: &[PermissionOption] = &[
-    PermissionOption {
-        scope: "read:jira-work",
-        label: "View Jira issues",
-        short: "Jira",
-        default_on: true,
-        warning: None,
-    },
+    PermissionOption { scope: "read:jira-work", label: "View Jira issues", short: "Jira", default_on: true },
     PermissionOption {
         scope: "write:jira-work",
         label: "Create and edit Jira issues",
         short: "Edit Jira",
         default_on: false,
-        warning: Some("Can create and edit Jira issues."),
     },
     PermissionOption {
         scope: "read:confluence-content.summary",
         label: "Read Confluence pages",
         short: "Confluence",
         default_on: false,
-        warning: None,
     },
 ];
 
@@ -409,6 +359,7 @@ fn forge_approval_url(kind: ForgeKind, raw_host: &str) -> Option<String> {
     }
 }
 
+/// What an account may do, in plain words; empty when it is only a sign-in.
 fn plain_scope_summary(provider: &str, scopes: &[String]) -> String {
     let known = permissions_for_provider(provider);
     let mut names: Vec<&str> = Vec::new();
@@ -444,7 +395,7 @@ fn plain_scope_summary(provider: &str, scopes: &[String]) -> String {
         })
         .count();
     match meaningful {
-        0 => "Signed in".to_owned(),
+        0 => String::new(),
         1 => "1 permission".to_owned(),
         n => format!("{n} permissions"),
     }
@@ -797,20 +748,6 @@ fn nav_row(
         })
     };
     view().mx(px(-6.0)).child(row)
-}
-
-fn warning_strip(text: String) -> View {
-    view()
-        .flex_row()
-        .items_start()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .rounded(|| corner(Corner::Medium))
-        .bg(|| ink(Ink::AttentionWash))
-        .text_color(|| ink(Ink::AttentionText))
-        .child(view().pt(px(1.0)).flex_shrink_0().child(icon(Icon::ShieldBlocked, 14.0)))
-        .child(label(text, Type::Micro).flex_1().min_w(px(0.0)).text_pretty())
 }
 
 fn error_line(err: Signal<Option<String>>) -> impl IntoElement {
@@ -1440,15 +1377,11 @@ fn pending_banner(st: ConnectionsState) -> impl IntoElement {
                 let url_again = started.authorize_url.clone();
                 let url_nav = url_again.clone();
                 let loopback = started.loopback;
-                let mut body = view()
-                    .gap_2p5()
-                    .test_id("connections-pending-auth")
-                    .child(label(format!("Finish signing in to {name}"), Type::Body).font_weight(FontWeight::MEDIUM))
-                    .child(note(if loopback {
-                        format!("Finish in your browser. This page updates by itself when {name} is connected.")
-                    } else {
-                        format!("After approving {name} in your browser, paste the confirmation link or code below.")
-                    }));
+                let mut body = view().gap_2p5().test_id("connections-pending-auth").child(note(if loopback {
+                    "Approve it in your browser. This page updates by itself."
+                } else {
+                    "Approve it in your browser, then paste the confirmation link or code here."
+                }));
                 if !loopback {
                     body = body
                         .child(
@@ -1498,7 +1431,7 @@ fn pending_banner(st: ConnectionsState) -> impl IntoElement {
                             true
                         },
                     ));
-                group_of("Signing in", spaced(body.child(actions))).into_element()
+                group_of(format!("Finish signing in to {name}"), spaced(body.child(actions))).into_element()
             })
         },
     )
@@ -1546,6 +1479,19 @@ fn push_row(rows: View, count: &mut u16, row: View) -> View {
     rows.child(row)
 }
 
+/// Whose connection to a code host it is; the host itself only when it is not the usual one.
+fn forge_who(kind: ForgeKind, host: &str, account: &str) -> String {
+    match (account.is_empty(), default_host_for_forge(kind) == host) {
+        (true, _) => host.to_owned(),
+        (false, true) => format!("@{account}"),
+        (false, false) => format!("@{account} \u{00b7} {host}"),
+    }
+}
+
+fn needs_sign_in(acc: &MergedAccount) -> bool {
+    !acc.syncing && matches!(acc.status, ConnectionStatus::NeedsReauth | ConnectionStatus::Error)
+}
+
 fn connected_group(st: ConnectionsState) -> AnyElement {
     let desk = st.desk;
     let forges = merged_forges(desk);
@@ -1557,12 +1503,11 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
     if let Some(cli) = gh_cli {
         let paused = !github_enabled(desk);
         let who = if cli.account.is_empty() { "Signed in".to_owned() } else { format!("@{}", cli.account) };
-        let sub = if paused { format!("{who} \u{00b7} Turned off") } else { who };
         let row = nav_row(
             Icon::PullRequest,
             "GitHub",
-            sub,
-            paused.then_some((BadgeTone::Muted, "Paused")),
+            who,
+            paused.then_some((BadgeTone::Muted, "Off")),
             "Manage GitHub".to_owned(),
             "connections-manage-github".to_owned(),
             100,
@@ -1572,31 +1517,19 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
         rows = push_row(rows, &mut count, row);
     }
     for f in forges {
-        let title = if default_host_for_forge(f.kind) == f.host {
-            forge_label(f.kind).to_owned()
-        } else {
-            format!("{} \u{00b7} {}", forge_label(f.kind), f.host)
-        };
-        let sub = match (f.syncing, f.account.is_empty()) {
-            (true, _) => waiting_text(desk),
-            (false, false) => format!("@{}", f.account),
-            (false, true) => f.host.clone(),
-        };
-        let badge = if f.syncing {
-            Some((BadgeTone::Muted, "Syncing"))
-        } else if !f.configured_on_primary {
-            Some((BadgeTone::Attention, "Needs key"))
-        } else {
-            None
-        };
+        let title = forge_label(f.kind);
+        let who = forge_who(f.kind, &f.host, &f.account);
+        let spoken = format!("Manage {title} {who}");
+        let sub = if f.syncing { format!("{who} \u{00b7} {}", waiting_text(desk)) } else { who };
+        let badge = (!f.syncing && !f.configured_on_primary).then_some((BadgeTone::Attention, "Needs key"));
         let kind = f.kind;
         let host = f.host.clone();
         let row = nav_row(
             forge_icon(kind),
-            title.clone(),
+            title,
             sub,
             badge,
-            format!("Manage {title}"),
+            spoken,
             format!("connections-manage-forge-{}", f.host),
             100 + count,
             false,
@@ -1609,16 +1542,10 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
         let sub = if acc.syncing {
             format!("{} \u{00b7} {}", acc.label, waiting_text(desk))
         } else {
-            format!("{} \u{00b7} {}", acc.label, plain_scope_summary(&acc.provider, &acc.scopes))
+            let access = plain_scope_summary(&acc.provider, &acc.scopes);
+            if access.is_empty() { acc.label.clone() } else { format!("{} \u{00b7} {access}", acc.label) }
         };
-        let badge = if acc.syncing {
-            Some((BadgeTone::Muted, "Syncing"))
-        } else {
-            match acc.status {
-                ConnectionStatus::NeedsReauth | ConnectionStatus::Error => Some((BadgeTone::Attention, "Reconnect")),
-                ConnectionStatus::Connected | ConnectionStatus::Expiring | ConnectionStatus::Unknown => None,
-            }
-        };
+        let badge = needs_sign_in(&acc).then_some((BadgeTone::Attention, "Reconnect"));
         let id = acc.id.clone();
         let row = nav_row(
             provider_icon(&acc.provider),
@@ -1636,11 +1563,10 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
 
     let empty = count == 0;
     if empty {
-        rows = rows
-            .child(view().py_2().child(note("Nothing connected yet. Add GitHub, GitLab, Google, Slack, and more.")));
+        rows = rows.child(view().py_2().child(note("Nothing yet. Add GitHub, GitLab, Google, Slack, and more.")));
     }
     rows = rows.child(rule_inset()).child(add_row(st, 300));
-    group_of(if empty { "Connections" } else { "Connected" }, rows).into_element()
+    group_of("Connected", rows).into_element()
 }
 
 /// Shortcuts for sign-ins Icebow already found on this computer.
@@ -1683,7 +1609,7 @@ fn add_modal(st: ConnectionsState) -> AnyElement {
         .value(move || st.query.get())
         .on_change(move |v: &str| st.query.set(v.to_owned()));
     let body = view().p_4().gap_4().child(search).child(dynamic(move || picker_list(st)));
-    dialog_frame("Add connection", "Add connection", move || st.close_modal(), body)
+    dialog_frame("Add connection", "", move || st.close_modal(), body)
 }
 
 fn picker_list(st: ConnectionsState) -> AnyElement {
@@ -1772,17 +1698,7 @@ fn picker_list(st: ConnectionsState) -> AnyElement {
         col = col.child(picker_section("Apps", ready_rows));
     }
     if any_setup {
-        col = col.child(picker_section(
-            "Apps that need a one-time setup",
-            view()
-                .gap_1()
-                .child(
-                    note("Register a sign-in app once on the service's developer site. After that, connecting takes one click on all your computers.")
-                        .px_1()
-                        .pb_1(),
-                )
-                .child(setup_rows),
-        ));
+        col = col.child(picker_section("Apps that need a one-time setup", setup_rows));
     }
 
     if !any_code && !any_ready && !any_setup {
@@ -1799,37 +1715,28 @@ fn picker_list(st: ConnectionsState) -> AnyElement {
         true,
         move || st.open_modal(Modal::Custom),
     );
-    col.child(picker_section("Something else", other)).into_element()
+    col.child(other).into_element()
 }
 
 fn github_modal(st: ConnectionsState) -> AnyElement {
     let body = dynamic(move || {
         let cli = st.cli_for(ForgeKind::GitHub, "github.com");
         let installed = cli.as_ref().is_some_and(|c| c.installed);
-        let col = view().p_4().gap_4();
+        let col = view().p_4().gap_3();
 
-        if let Some(c) = cli.as_ref().filter(|c| c.authenticated) {
-            let who = if c.account.is_empty() {
-                "Signed in to GitHub.".to_owned()
-            } else {
-                format!("Signed in to GitHub as @{}.", c.account)
-            };
-            let integration_row = setting(
-                "Show GitHub in Icebow",
-                "Pull requests, issues, and checks for your GitHub repositories.",
-                toggle(
-                    "Show GitHub in Icebow",
-                    move || github_enabled(st.desk),
-                    move |on| set_github_enabled_all(st.desk, on),
-                ),
+        if cli.as_ref().is_some_and(|c| c.authenticated) {
+            let shown_row = setting(
+                GITHUB_SHOWN,
+                "",
+                toggle(GITHUB_SHOWN, move || github_enabled(st.desk), move |on| set_github_enabled_all(st.desk, on)),
                 false,
             );
-            return col
-                .child(note(who))
+            return view()
+                .px_4()
+                .py_1()
+                .child(shown_row)
                 .child(rule())
-                .child(integration_row)
-                .child(rule())
-                .child(github_sign_out(st))
+                .child(view().py_3().child(github_sign_out(st)))
                 .into_element();
         }
 
@@ -1837,7 +1744,7 @@ fn github_modal(st: ConnectionsState) -> AnyElement {
             let url_nav = url.clone();
             let cancel = move || st.gh_code.set(None);
             return col
-                .child(note("Enter this code on the GitHub page that just opened. It is already copied."))
+                .child(note("Enter this code on the page that just opened. It is already copied."))
                 .child(copy_box(st, code, Type::Head, 140))
                 .child(
                     view()
@@ -1881,9 +1788,7 @@ fn github_modal(st: ConnectionsState) -> AnyElement {
         if installed {
             let start = move || st.start_github_login();
             return col
-                .child(note(
-                    "Sign in with your GitHub account in the browser. You will get a short code to confirm it is you.",
-                ))
+                .child(note("You sign in on GitHub\u{2019}s website and enter a short code there."))
                 .child(error_line(st.error))
                 .child(
                     view().flex_row().justify_end().child(
@@ -1906,7 +1811,7 @@ fn github_modal(st: ConnectionsState) -> AnyElement {
             let _ = open_url(GITHUB_CLI_URL.to_owned());
         };
         col.child(note(
-            "Icebow talks to GitHub through GitHub CLI, a free tool from GitHub. Install it on this computer, then check again.",
+            "Icebow signs in through GitHub CLI, a free tool from GitHub. Install it on this computer, then check again.",
         ))
         .child(
             view()
@@ -1933,7 +1838,13 @@ fn github_modal(st: ConnectionsState) -> AnyElement {
         )
         .into_element()
     });
-    dialog_frame("GitHub", "GitHub", move || st.close_modal(), body)
+    let account = move || {
+        st.cli_for(ForgeKind::GitHub, "github.com")
+            .filter(|c| c.authenticated && !c.account.is_empty())
+            .map(|c| SharedString::from(format!("@{}", c.account)))
+            .unwrap_or_default()
+    };
+    dialog_frame("GitHub", account, move || st.close_modal(), body)
 }
 
 /// Selectable text with a Copy button: a one-time code or an address to paste elsewhere.
@@ -1980,31 +1891,12 @@ fn connect_forge_modal(st: ConnectionsState, kind: ForgeKind, self_hosted: bool)
             let submit = move || {
                 st.start_oauth(provider.to_owned(), scopes.iter().map(|s| (*s).to_owned()).collect(), false);
             };
-            body.child(note(format!(
-                "Sign in to {name} in your browser. The connection stays in sync on all your paired computers."
-            )))
-            .child(error_line(st.error))
-            .child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        button(Variant::Default, Size::Md, "Cancel")
-                            .on_press(move || st.close_modal())
-                            .nav_focus_in_trap(0, 200, false, move || {
-                                st.close_modal();
-                                true
-                            }),
-                    )
-                    .child(
+            body.child(note(format!("You sign in on {name}\u{2019}s website, then come back here.")))
+                .child(error_line(st.error))
+                .child(
+                    view().flex_row().justify_end().child(
                         button(Variant::Primary, Size::Md, move || {
-                            if st.busy.get() {
-                                SharedString::from("Opening\u{2026}")
-                            } else {
-                                SharedString::from(format!("Continue with {name}"))
-                            }
+                            if st.busy.get() { "Opening\u{2026}" } else { "Continue in browser" }
                         })
                         .test_id("connections-forge-continue")
                         .disabled(move || st.busy.get())
@@ -2014,11 +1906,11 @@ fn connect_forge_modal(st: ConnectionsState, kind: ForgeKind, self_hosted: bool)
                             true
                         }),
                     ),
-            )
+                )
         }
         None => body.child(forge_setup_fields(st, kind, self_hosted)),
     };
-    dialog_frame("Connect code host", title, move || st.close_modal(), body)
+    dialog_frame(title, "", move || st.close_modal(), body)
 }
 
 /// Key-based setup for code hosts without browser sign-in (self-hosted servers, or public hosts
@@ -2039,8 +1931,9 @@ fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hosted: bool) 
             format!("Continue as @{}", cli.account)
         };
         view()
+            .mb_3()
             .gap_3()
-            .child(note("GitLab CLI is already signed in on this computer. Icebow can use that sign-in."))
+            .child(note("GitLab CLI is already signed in on this computer."))
             .child(
                 view().flex_row().child(
                     button(Variant::Primary, Size::Md, label_text)
@@ -2067,7 +1960,7 @@ fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hosted: bool) 
     let host_field = when(
         move || self_hosted,
         move || {
-            view().gap_1().child(label("Server address", Type::Micro).font_weight(FontWeight::MEDIUM)).child(
+            view().mb_3().gap_1().child(label("Server address", Type::Micro).font_weight(FontWeight::MEDIUM)).child(
                 settings_input("git.company.com", "Server address", false)
                     .test_id("connections-forge-host")
                     .auto_capitalize(AutoCapitalize::None)
@@ -2079,8 +1972,11 @@ fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hosted: bool) 
     );
 
     let how = match kind {
-        ForgeKind::Bitbucket => "Open Bitbucket and create an app password that can read and write repositories and pull requests. Paste it below as your-username:password.".to_owned(),
-        _ => format!("Open {name} to create a key for Icebow (the right options are filled in where possible), then paste it below."),
+        ForgeKind::Bitbucket => {
+            "Create an app password that can read and write repositories and pull requests, then paste it below."
+                .to_owned()
+        }
+        _ => format!("Create a key in {name}, then paste it below."),
     };
 
     let open = move || {
@@ -2104,35 +2000,20 @@ fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hosted: bool) 
     };
     let key_placeholder = if kind == ForgeKind::Bitbucket { "your-username:password" } else { "Paste key" };
 
-    let actions = view()
-        .flex_row()
-        .justify_end()
-        .items_center()
-        .gap_2()
-        .child(button(Variant::Default, Size::Md, "Cancel").on_press(move || st.close_modal()).nav_focus_in_trap(
-            0,
-            200,
-            false,
-            move || {
-                st.close_modal();
+    let actions = view().flex_row().justify_end().items_center().child(
+        button(Variant::Primary, Size::Md, move || if st.busy.get() { "Checking\u{2026}" } else { "Connect" })
+            .test_id("connections-forge-submit")
+            .disabled(move || st.busy.get())
+            .on_press(submit)
+            .nav_focus_in_trap(0, 210, false, move || {
+                submit();
                 true
-            },
-        ))
-        .child(
-            button(Variant::Primary, Size::Md, move || if st.busy.get() { "Checking\u{2026}" } else { "Connect" })
-                .test_id("connections-forge-submit")
-                .disabled(move || st.busy.get())
-                .on_press(submit)
-                .nav_focus_in_trap(0, 210, false, move || {
-                    submit();
-                    true
-                }),
-        );
+            }),
+    );
 
-    view()
+    // The first two can be empty, so they bring their own space instead of sharing the gap.
+    let fields = view()
         .gap_3()
-        .child(cli_section)
-        .child(host_field)
         .child(note(how))
         .child(view().flex_row().child(open_btn))
         .child(
@@ -2145,7 +2026,8 @@ fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hosted: bool) 
             ),
         )
         .child(error_line(st.error))
-        .child(actions)
+        .child(actions);
+    view().child(cli_section).child(host_field).child(fields)
 }
 
 fn labeled<M>(title: &'static str, field: impl nsh_core::element::IntoChild<M>) -> View {
@@ -2175,7 +2057,7 @@ fn own_app_fields(st: ConnectionsState) -> View {
                 .on_change(move |v: &str| st.app_id_draft.set(v.to_owned())),
         ))
         .child(labeled(
-            "Client secret (if your app has one)",
+            "Client secret",
             settings_input("Leave empty if there is none", "Client secret", true)
                 .test_id("connections-oauth-client-secret")
                 .value(move || st.app_secret_draft.get())
@@ -2203,7 +2085,7 @@ fn connect_oauth_modal(st: ConnectionsState, provider: String) -> AnyElement {
                 }
             };
             let mut setup = view().gap_2().child(note(format!(
-                "{name} needs a sign-in app registered once on its developer site, by you or your admin. It is saved for all your paired computers, so you only do this once."
+                "First, you or your admin register a sign-in app on {name}\u{2019}s developer site. You only do this once for all your computers."
             )));
             if console.is_some() {
                 setup = setup.child(
@@ -2243,18 +2125,8 @@ fn connect_oauth_modal(st: ConnectionsState, provider: String) -> AnyElement {
                 list = list.child(check_option(opt.label, checked, on_change));
             }
             col = col.child(list);
-            let selected = st.selected_scopes.get();
-            for opt in perms {
-                if selected.contains(opt.scope)
-                    && let Some(warn) = opt.warning
-                {
-                    col = col.child(warning_strip(warn.to_owned()));
-                }
-            }
         } else if ready {
-            col = col.child(note(format!(
-                "Sign in with {name} in your browser. The connection stays in sync on all your paired computers."
-            )));
+            col = col.child(note(format!("You sign in on {name}\u{2019}s website, then come back here.")));
         }
 
         if ready {
@@ -2283,24 +2155,10 @@ fn connect_oauth_modal(st: ConnectionsState, provider: String) -> AnyElement {
             st.start_oauth(prov_submit.clone(), scopes, save_app);
         };
         let submit_nav = submit.clone();
-        let cta = format!("Continue with {name}");
-        let actions = view()
-            .flex_row()
-            .justify_end()
-            .items_center()
-            .gap_2()
-            .child(button(Variant::Default, Size::Md, "Cancel").on_press(move || st.close_modal()).nav_focus_in_trap(
-                0,
-                200,
-                false,
-                move || {
-                    st.close_modal();
-                    true
-                },
-            ))
-            .child(
+        let actions =
+            view().flex_row().justify_end().items_center().child(
                 button(Variant::Primary, Size::Md, move || {
-                    if st.busy.get() { SharedString::from("Opening\u{2026}") } else { SharedString::from(cta.clone()) }
+                    if st.busy.get() { "Opening\u{2026}" } else { "Continue in browser" }
                 })
                 .test_id("connections-oauth-continue")
                 .disabled(move || st.busy.get())
@@ -2312,7 +2170,7 @@ fn connect_oauth_modal(st: ConnectionsState, provider: String) -> AnyElement {
             );
         col.child(actions).into_element()
     });
-    dialog_frame("Connect service", title, move || st.close_modal(), body)
+    dialog_frame(title, "", move || st.close_modal(), body)
 }
 
 fn custom_modal(st: ConnectionsState) -> AnyElement {
@@ -2345,7 +2203,7 @@ fn custom_modal(st: ConnectionsState) -> AnyElement {
             .p_4()
             .gap_3()
             .child(note(
-                "Connect any service that offers browser sign-in, like your company login. For a Git server, choose GitLab or Gitea from the list instead.",
+                "Works with any browser sign-in, like your company login. For a Git server, choose GitLab or Gitea from the list instead.",
             ))
             .child(labeled(
                 "Name",
@@ -2410,37 +2268,23 @@ fn custom_modal(st: ConnectionsState) -> AnyElement {
         }
         col.child(error_line(st.error))
             .child(
-                view()
-                    .flex_row()
-                    .justify_end()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        button(Variant::Default, Size::Md, "Cancel")
-                            .on_press(move || st.close_modal())
-                            .nav_focus_in_trap(0, 200, false, move || {
-                                st.close_modal();
-                                true
-                            }),
-                    )
-                    .child(
-                        button(Variant::Primary, Size::Md, move || {
-                            if st.busy.get() { "Opening\u{2026}" } else { "Save and continue" }
-                        })
-                        .disabled(move || st.busy.get())
-                        .on_press(submit)
-                        .nav_focus_in_trap(0, 210, false, move || {
-                            submit();
-                            true
-                        }),
-                    ),
+                view().flex_row().justify_end().items_center().child(
+                    button(Variant::Primary, Size::Md, move || {
+                        if st.busy.get() { "Opening\u{2026}" } else { "Save and continue" }
+                    })
+                    .disabled(move || st.busy.get())
+                    .on_press(submit)
+                    .nav_focus_in_trap(0, 210, false, move || {
+                        submit();
+                        true
+                    }),
+                ),
             )
             .into_element()
     });
-    dialog_frame("Add another service", "Another service", move || st.close_modal(), body)
+    dialog_frame("Connect another service", "", move || st.close_modal(), body)
 }
 
-/// Inline confirmation step: disconnecting removes the account from every paired computer.
 /// Sign out of GitHub: one quiet button, then a confirmation that says what else loses access.
 fn github_sign_out(st: ConnectionsState) -> AnyElement {
     dynamic(move || {
@@ -2451,7 +2295,6 @@ fn github_sign_out(st: ConnectionsState) -> AnyElement {
             };
             return view()
                 .flex_row()
-                .justify_end()
                 .child(
                     row_button("Sign out\u{2026}", true)
                         .test_id("connections-github-sign-out")
@@ -2471,7 +2314,7 @@ fn github_sign_out(st: ConnectionsState) -> AnyElement {
         view()
             .gap_3()
             .child(note(
-                "This signs GitHub CLI out on this computer, so Git and other tools here that use it lose access too. You can sign in again anytime.",
+                "This signs GitHub CLI out on this computer, so Git and other tools here that use it lose access too.",
             ))
             .child(error_line(st.error))
             .child(
@@ -2490,7 +2333,7 @@ fn github_sign_out(st: ConnectionsState) -> AnyElement {
                         },
                     ))
                     .child(
-                        row_button(move || if st.busy.get() { "Signing out\u{2026}" } else { "Sign out of GitHub" }, true)
+                        row_button(move || if st.busy.get() { "Signing out\u{2026}" } else { "Sign out" }, true)
                             .test_id("connections-github-confirm-sign-out")
                             .disabled(move || st.busy.get())
                             .on_press(confirm)
@@ -2505,7 +2348,8 @@ fn github_sign_out(st: ConnectionsState) -> AnyElement {
     .into_element()
 }
 
-fn disconnect_confirm(st: ConnectionsState, name: String, on_confirm: impl Fn() + Clone + 'static) -> View {
+/// Inline confirmation step: disconnecting removes the account from every paired computer.
+fn disconnect_confirm(st: ConnectionsState, on_confirm: impl Fn() + Clone + 'static) -> View {
     let confirm_nav = on_confirm.clone();
     let back = move || {
         st.confirming_disconnect.set(false);
@@ -2513,7 +2357,7 @@ fn disconnect_confirm(st: ConnectionsState, name: String, on_confirm: impl Fn() 
     };
     view()
         .gap_3()
-        .child(note(format!("This removes {name} from all your paired computers. You can connect it again anytime.")))
+        .child(note("This removes the connection from all your paired computers."))
         .child(error_line(st.error))
         .child(
             view()
@@ -2546,45 +2390,29 @@ fn disconnect_confirm(st: ConnectionsState, name: String, on_confirm: impl Fn() 
         )
 }
 
-/// One status line for a manage dialog: an exception badge (if any) and plain detail text.
-fn status_line(badge: Option<(BadgeTone, &'static str)>, detail: String) -> View {
-    let mut line = view().flex_row().items_center().gap_2();
-    if let Some((tone, text)) = badge {
-        line = line.child(status_badge(tone, text));
-    }
-    line.child(note(detail).flex_1().min_w(px(0.0)))
-}
-
 fn manage_forge_modal(st: ConnectionsState, kind: ForgeKind, host: String) -> AnyElement {
-    let title = forge_label(kind).to_owned();
-    let title_body = title.clone();
-    let host_for_body = host.clone();
+    let title = forge_label(kind);
+    let entry_now = {
+        let host = host.clone();
+        move || merged_forges(st.desk).into_iter().find(|f| f.kind == kind && f.host == host)
+    };
+    let who = {
+        let entry_now = entry_now.clone();
+        move || SharedString::from(entry_now().map(|f| forge_who(kind, &f.host, &f.account)).unwrap_or_default())
+    };
+    let host_for_body = host;
     let body = dynamic(move || {
-        let title = title_body.clone();
         let host = host_for_body.clone();
-        let Some(entry) = merged_forges(st.desk).into_iter().find(|f| f.kind == kind && f.host == host) else {
+        let Some(entry) = entry_now() else {
             return view().p_4().child(note("This connection has been removed.")).into_element();
         };
-        let badge = if entry.syncing {
-            Some((BadgeTone::Muted, "Syncing"))
-        } else if !entry.configured_on_primary {
-            Some((BadgeTone::Attention, "Needs key"))
-        } else {
-            None
-        };
-        let detail =
-            if entry.account.is_empty() { host.clone() } else { format!("@{} \u{00b7} {host}", entry.account) };
-        let mut col = view().p_4().gap_4().child(status_line(badge, detail));
-        if entry.syncing {
-            col = col.child(note(format!("{}. The latest key arrives when it does.", waiting_text(st.desk))));
-        }
+        let needs_key = !entry.syncing && !entry.configured_on_primary;
+        let mut col = view().p_4().gap_3();
 
         if st.confirming_disconnect.get() {
             let host_remove = host.clone();
-            let name = if default_host_for_forge(kind) == host { title.clone() } else { format!("{title} ({host})") };
             return col
-                .child(rule())
-                .child(disconnect_confirm(st, name, move || st.remove_forge(kind, host_remove.clone())))
+                .child(disconnect_confirm(st, move || st.remove_forge(kind, host_remove.clone())))
                 .into_element();
         }
 
@@ -2605,8 +2433,7 @@ fn manage_forge_modal(st: ConnectionsState, kind: ForgeKind, host: String) -> An
                 st.error.set(None);
             };
             return col
-                .child(rule())
-                .child(note(format!("Create a new key in {title}, then paste it here.")))
+                .child(note(format!("Create a key in {title}, then paste it here.")))
                 .child(
                     view().flex_row().child(
                         icon_text_button(Variant::Default, Size::Sm, Icon::External, format!("Open {title}"))
@@ -2653,6 +2480,11 @@ fn manage_forge_modal(st: ConnectionsState, kind: ForgeKind, host: String) -> An
                 .into_element();
         }
 
+        if entry.syncing {
+            col = col.child(note(format!("{} to sync the key.", waiting_text(st.desk))));
+        } else if needs_key {
+            col = col.child(note("The key is missing here. Add it again to keep using this connection."));
+        }
         let replace = move || {
             st.key_draft.set(String::new());
             st.error.set(None);
@@ -2678,59 +2510,52 @@ fn manage_forge_modal(st: ConnectionsState, kind: ForgeKind, host: String) -> An
                             true
                         },
                     ))
-                    .child(button(Variant::Default, Size::Sm, "Replace key").on_press(replace).nav_focus_in_trap(
-                        0,
-                        190,
-                        false,
-                        move || {
+                    .child(
+                        button(
+                            if needs_key { Variant::Primary } else { Variant::Default },
+                            Size::Sm,
+                            if needs_key { "Add key" } else { "Replace key" },
+                        )
+                        .on_press(replace)
+                        .nav_focus_in_trap(0, 190, false, move || {
                             replace();
                             true
-                        },
-                    )),
+                        }),
+                    ),
             )
             .into_element()
     });
-    dialog_frame("Manage connection", title, move || st.close_modal(), body)
+    dialog_frame(title, who, move || st.close_modal(), body)
 }
 
 fn manage_oauth_modal(st: ConnectionsState, id: String) -> AnyElement {
     let acc_now = untracked(|| merged_accounts(st.desk)).into_iter().find(|a| a.id == id);
-    let title = acc_now.as_ref().map(|a| provider_display_name(&a.provider)).unwrap_or_else(|| "Account".to_owned());
-    let id_for_body = id.clone();
+    let (title, who) = acc_now
+        .map(|a| (provider_display_name(&a.provider), SharedString::from(a.label)))
+        .unwrap_or_else(|| ("Account".to_owned(), SharedString::default()));
+    let id_for_body = id;
     let body = dynamic(move || {
         let id = id_for_body.clone();
         let Some(acc) = merged_accounts(st.desk).into_iter().find(|a| a.id == id) else {
             return view().p_4().child(note("This account has been disconnected.")).into_element();
         };
         let name = provider_display_name(&acc.provider);
-        let badge = if acc.syncing {
-            Some((BadgeTone::Muted, "Syncing"))
-        } else {
-            match acc.status {
-                ConnectionStatus::NeedsReauth | ConnectionStatus::Error => Some((BadgeTone::Attention, "Reconnect")),
-                ConnectionStatus::Connected | ConnectionStatus::Expiring | ConnectionStatus::Unknown => None,
-            }
-        };
-        let mut col = view().p_4().gap_4().child(status_line(badge, acc.label.clone()));
-        if matches!(acc.status, ConnectionStatus::NeedsReauth | ConnectionStatus::Error) && !acc.syncing {
-            col = col.child(note(format!("{name} needs you to sign in again before Icebow can use it.")));
-        }
-        col = col.child(labeled("Access", note(plain_scope_summary(&acc.provider, &acc.scopes))));
-        if acc.syncing {
-            col = col.child(note(format!("{}. The latest sign-in arrives when it does.", waiting_text(st.desk))));
-        }
-        for warn in acc.scope_warnings.clone() {
-            col = col.child(warning_strip(warn));
-        }
-
+        let mut col = view().p_4().gap_3();
         if st.confirming_disconnect.get() {
             let id_remove = acc.id.clone();
-            return col
-                .child(rule())
-                .child(disconnect_confirm(st, format!("{name} ({})", acc.label), move || {
-                    st.remove_account(id_remove.clone())
-                }))
-                .into_element();
+            return col.child(disconnect_confirm(st, move || st.remove_account(id_remove.clone()))).into_element();
+        }
+
+        let needs_reauth = needs_sign_in(&acc);
+        if needs_reauth {
+            col = col.child(note(format!("{name} needs you to sign in again.")));
+        } else if acc.syncing {
+            col = col.child(note(format!("{} to sync the sign-in.", waiting_text(st.desk))));
+        }
+        let summary = Some(plain_scope_summary(&acc.provider, &acc.scopes)).filter(|s| !s.is_empty());
+        let access: Vec<_> = summary.into_iter().chain(acc.scope_warnings.clone()).map(note).collect();
+        if !access.is_empty() {
+            col = col.child(labeled("Access", view().gap_1().children(access)));
         }
 
         let reconnect_to = match forge_for_provider(&acc.provider) {
@@ -2738,7 +2563,6 @@ fn manage_oauth_modal(st: ConnectionsState, id: String) -> AnyElement {
             None => Modal::ConnectOAuth { provider: acc.provider.clone() },
         };
         let reconnect_nav = reconnect_to.clone();
-        let needs_reauth = badge.is_some_and(|(tone, _)| tone == BadgeTone::Attention);
         let ask = move || {
             st.error.set(None);
             st.confirming_disconnect.set(true);
@@ -2774,7 +2598,7 @@ fn manage_oauth_modal(st: ConnectionsState, id: String) -> AnyElement {
             )
             .into_element()
     });
-    dialog_frame("Manage account", title, move || st.close_modal(), body)
+    dialog_frame(title, who, move || st.close_modal(), body)
 }
 
 #[cfg(test)]
@@ -2823,7 +2647,7 @@ mod tests {
         );
         assert_eq!(summary, "Calendar, Email");
         assert!(!summary.contains("googleapis"));
-        assert_eq!(plain_scope_summary("notion", &[]), "Signed in");
+        assert_eq!(plain_scope_summary("notion", &[]), "");
     }
 
     #[test]

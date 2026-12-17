@@ -24,7 +24,7 @@ use crate::{
     host::Host,
     ui::{
         Corner, Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
-        corner, group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
+        corner, group_of, icon, label, note, pick, row_button, rule, setting, spaced, this_device_label, toggle,
     },
 };
 
@@ -124,8 +124,8 @@ fn import_body(host: Host) -> impl IntoElement {
                 None => "No unimported sessions from Claude Code or Codex in that time.".to_owned(),
             },
             Some(all) => format!(
-                "{} sessions in {} folders, from Claude Code and Codex. They stay where they are: Icebow keeps a \
-                 copy, and the same agent picks each up again when you write in it.",
+                "{} sessions in {} folders, from Claude Code and Codex. Icebow copies them, and you \
+                 can continue each one here with the same agent.",
                 all.iter().map(KeptFolder::sessions).sum::<u32>(),
                 all.len()
             ),
@@ -134,7 +134,7 @@ fn import_body(host: Host) -> impl IntoElement {
     let new_ones = move || host.settings().is_some_and(|settings| settings.bring_in_new);
     let keep = setting(
         "Keep bringing in new ones",
-        "Sessions you start in a terminal or in Claude Code or Codex show up here once they go quiet there.",
+        "Sessions you start outside Icebow come in once they go idle.",
         toggle("Keep bringing in new ones", new_ones, move |on| {
             host.set("bring_in_new", if on { "true" } else { "false" })
         }),
@@ -165,8 +165,7 @@ fn import_body(host: Host) -> impl IntoElement {
         }
         match count() {
             0 => SharedString::from("No sessions selected."),
-            1 => SharedString::from("1 session ready to import."),
-            many => SharedString::from(format!("{many} sessions ready to import.")),
+            _ => SharedString::default(),
         }
     };
     let import_label = move || {
@@ -238,7 +237,7 @@ fn import_body(host: Host) -> impl IntoElement {
                     },
                 ),
         );
-    let action_row = setting("Selected sessions", status, controls, true);
+    let action_row = setting("Import", status, controls, true);
     view()
         .child(view().mb_6().child(note(about)))
         .child(group_of("Automatic", keep))
@@ -251,7 +250,7 @@ fn import_body(host: Host) -> impl IntoElement {
 pub(crate) fn role(desk: Desk) -> impl IntoElement {
     let here = role_card(
         art_here(),
-        "On this Mac",
+        this_device_label(),
         "Agents run here. Your phone and other computers can watch and steer them.",
         move || {
             desk.prefs().set_welcomed(ROLE, true);
@@ -261,7 +260,7 @@ pub(crate) fn role(desk: Desk) -> impl IntoElement {
     let there = role_card(
         art_there(),
         "On another computer",
-        "This Mac is a window onto it, like your phone. Nothing runs here.",
+        "This computer only connects to it, like your phone. Nothing runs here.",
         move || {
             desk.prefs().set_welcomed(ROLE, true);
             desk.set_local_host(false);
@@ -545,7 +544,7 @@ fn folder_group(
         let says = move || {
             folder.with(|folder| {
                 let ago = crate::timeline::ago(host.now_ms(), folder.newest_ms).to_lowercase();
-                SharedString::from(format!("{} \u{b7} {} \u{b7} last {ago}", folder.sessions(), kept_by(folder)))
+                SharedString::from(format!("{} \u{b7} last {ago}", kept_by(folder)))
             })
         };
         view().child(when(move || index.get() > 0, rule)).child(setting(
@@ -586,8 +585,8 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
                 "No sessions from Claude Code or Codex in that time. New ones can still come in.".to_owned()
             }
             Some(all) => format!(
-                "{} sessions in {} folders, from Claude Code and Codex. They stay where they are: Icebow keeps a \
-                 copy, and the same agent picks each up again when you write in it.",
+                "{} sessions in {} folders, from Claude Code and Codex. Icebow copies them, and you \
+                 can continue each one here with the same agent.",
                 all.iter().map(KeptFolder::sessions).sum::<u32>(),
                 all.len()
             ),
@@ -596,7 +595,7 @@ fn history(host: Host, counted: Option<SharedString>, done: impl Fn() + Copy + '
     let keep_new = signal(true);
     let keep = setting(
         "Keep bringing in new ones",
-        "Sessions you start in a terminal or in those apps show up here once they go quiet there.",
+        "Sessions you start outside Icebow come in once they go idle.",
         toggle("Keep bringing in new ones", move || keep_new.get(), move |on| keep_new.set(on)),
         false,
     );

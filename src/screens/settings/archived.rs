@@ -107,23 +107,19 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
             if host.elsewhere() { String::new() } else { host.place().home().to_string_lossy().into_owned() }
         })
     };
-    let kept = when(
-        move || !host.elsewhere() && !folder().is_empty(),
-        move || {
-            let show = row_button("Show the folder", false)
-                .on_press(move || drop(open_path(folder())))
-                .nav_focus_in_trap(2, 20, false, move || {
-                    drop(open_path(folder()));
-                    true
-                });
-            view().child(rule()).child(setting(
-                "Where the host keeps its files",
-                move || SharedString::from(folder()),
-                show,
-                false,
-            ))
-        },
-    );
+    let kept =
+        when(
+            move || !host.elsewhere() && !folder().is_empty(),
+            move || {
+                let show = row_button("Show folder", false)
+                    .on_press(move || drop(open_path(folder())))
+                    .nav_focus_in_trap(2, 20, false, move || {
+                        drop(open_path(folder()));
+                        true
+                    });
+                view().child(rule()).child(setting("Files", move || SharedString::from(folder()), show, false))
+            },
+        );
     let diagnostics = when(
         move || !host.elsewhere() && !folder().is_empty(),
         move || {
@@ -240,7 +236,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
             "This device",
             setting("Icebow", SharedString::from(format!("Version {app}.")), copy_info, false),
         ))
-        .child(group_of("The host", view().child(setting("Host", host_says, None::<View>, false)).child(kept)))
+        .child(group_of("Host", view().child(setting("Status", host_says, None::<View>, false)).child(kept)))
         .child(diagnostics)
 }
 

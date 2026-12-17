@@ -66,65 +66,50 @@ pub(super) fn reach_ways(owning: bool, tailscale: &TailscaleStatus) -> Vec<Way> 
     let (ts_about, ts_says) = if let Some(emb) = emb.filter(|e| e.enabled) {
         match emb.state {
             EmbeddedTailscaleState::Running => (
-                "No public relays. Devices on your tailnet reach this computer through Icebow\u{2019}s built-in \
-                 Tailscale node without the Tailscale app.",
+                "No public relays. Devices on your tailnet connect directly, without the Tailscale app.",
                 format_tailscale_endpoints(&["Built-in", "Connected"], &emb.ips, emb.dns_name.as_deref()),
             ),
             EmbeddedTailscaleState::NeedsLogin => (
-                "No public relays. Complete Tailscale sign-in in your browser to connect this computer without the \
-                 Tailscale app.",
+                "No public relays. Finish signing in to Tailscale in your browser.",
                 "Built-in \u{00b7} Sign in required".to_owned(),
             ),
             EmbeddedTailscaleState::NeedsMachineAuth => (
-                "No public relays. Approve this device in your Tailscale admin console to finish connecting.",
+                "No public relays. Approve this computer in the Tailscale admin console.",
                 "Built-in \u{00b7} Approval needed".to_owned(),
             ),
             EmbeddedTailscaleState::Starting => (
-                "No public relays. Starting Icebow\u{2019}s built-in Tailscale node.",
+                "No public relays. Devices on your tailnet connect directly.",
                 "Built-in \u{00b7} Starting\u{2026}".to_owned(),
             ),
             EmbeddedTailscaleState::Error => {
-                ("No public relays. Built-in Tailscale ran into an error.", "Built-in \u{00b7} Error".to_owned())
+                ("No public relays. Devices on your tailnet connect directly.", "Built-in \u{00b7} Error".to_owned())
             }
             EmbeddedTailscaleState::Off | EmbeddedTailscaleState::Stopped => {
-                ("No public relays. Built-in Tailscale is stopped.", "Built-in \u{00b7} Stopped".to_owned())
+                ("No public relays. Devices on your tailnet connect directly.", "Built-in \u{00b7} Stopped".to_owned())
             }
         }
     } else if tailscale.running {
         (
-            "No public relays. Devices on your tailnet reach this computer directly through Tailscale, or on the same \
-             network.",
+            "No public relays. Devices on your tailnet connect directly.",
             format_tailscale_endpoints(&["Connected"], &tailscale.ips, tailscale.dns_name.as_deref()),
         )
     } else if tailscale.installed {
-        (
-            "No public relays. Start Tailscale on this computer, or sign in with built-in Tailscale below.",
-            "Stopped".to_owned(),
-        )
+        ("No public relays. Start Tailscale, or sign in below.", "Stopped".to_owned())
     } else if emb.is_some_and(|e| e.available) {
-        ("No public relays. Sign in with built-in Tailscale below — no separate Tailscale app needed.", String::new())
+        ("No public relays. Sign in to Tailscale below.", String::new())
     } else {
-        (
-            "No public relays. Install and sign in to Tailscale on this computer and your other devices to connect away \
-             from home.",
-            String::new(),
-        )
+        ("No public relays. Needs Tailscale on this computer and your other devices.", String::new())
     };
     vec![
         way(
             "public",
             "Through public relays",
-            "Your devices find this computer from any network, and use your local network directly when available. \
-             Public relays are run by the makers of iroh and carry only encrypted traffic.",
+            "Works from any network, and connects directly when it can. Relays, run by the makers of iroh, carry only \
+             encrypted traffic.",
             String::new(),
         ),
         way("tailscale", "Through Tailscale", ts_about, ts_says),
-        way(
-            "off",
-            "Only on the same network",
-            "Nothing leaves your local network. Devices see this computer at home, and not from anywhere else.",
-            String::new(),
-        ),
+        way("off", "Only on the same network", "Devices can\u{2019}t connect away from this network.", String::new()),
         way("own", "Through a relay of your own", own, String::new()),
     ]
 }
@@ -231,9 +216,9 @@ pub(super) fn proxy_status(
     match mode {
         ProxyMode::System => match system_proxy.primary_display() {
             Some(display) => (true, format!("Using system proxy \u{b7} {display}")),
-            None => (false, "System proxy \u{b7} Direct (none configured).".to_owned()),
+            None => (false, "No system proxy is set.".to_owned()),
         },
-        ProxyMode::None => (false, "Direct connection \u{b7} System proxy ignored.".to_owned()),
+        ProxyMode::None => (false, "Direct connection.".to_owned()),
         ProxyMode::Custom => {
             if saved.mode == ProxyMode::Custom && !saved.url.trim().is_empty() {
                 let base = format!("Routing through {}", ProxySettings::redact_url(&saved.url));
@@ -907,7 +892,7 @@ fn reachability_group(own: Host, owning: Signal<bool>) -> impl IntoElement {
     };
     let built_in_ts = when(show_built_in, move || {
         view().child(rule()).child(embedded_tailscale_panel(
-            "Join your tailnet inside Icebow without installing the Tailscale app or conflicting with other VPNs.",
+            BUILT_IN_TAILSCALE,
             move || tailscale().embedded.unwrap_or_default(),
             move || tailscale().running,
             move |req| {
@@ -941,6 +926,9 @@ fn reachability_group(own: Host, owning: Signal<bool>) -> impl IntoElement {
     )
 }
 
+/// What signing in to Tailscale inside Icebow spares the person.
+const BUILT_IN_TAILSCALE: &str = "Works without the Tailscale app and alongside other VPNs.";
+
 fn client_tailscale_group(desk: Desk) -> impl IntoElement {
     let system_running = signal(false);
     if is_desktop() {
@@ -951,15 +939,10 @@ fn client_tailscale_group(desk: Desk) -> impl IntoElement {
         }));
     }
     let heading = if is_desktop() { "This computer\u{2019}s Tailscale" } else { "This device\u{2019}s Tailscale" };
-    let about = if is_desktop() {
-        "Connect this computer to your tailnet without installing the Tailscale app."
-    } else {
-        "Connect this device to your tailnet inside Icebow without installing the Tailscale app or conflicting with other VPNs."
-    };
     group_of(
         heading,
         embedded_tailscale_panel(
-            about,
+            BUILT_IN_TAILSCALE,
             move || desk.client_tsnet_status(),
             move || system_running.get(),
             move |req| desk.client_tsnet_login(req),
@@ -980,19 +963,17 @@ fn previews_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement> {
         let allow_tunnels = move || own.settings().is_some_and(|settings| settings.allow_tunnels);
         setting(
             "Allow paired computers to preview here",
-            "Share local dev servers running here (like localhost:3000) over Icebow\u{2019}s encrypted link. Ports 1024+ only.",
-            toggle(
-                "Allow localhost previews",
-                allow_tunnels,
-                move |on| own.set("allow_tunnels", if on { "true" } else { "false" }),
-            ),
+            "Dev servers running here, like localhost:3000. Ports 1024 and up.",
+            toggle("Allow localhost previews", allow_tunnels, move |on| {
+                own.set("allow_tunnels", if on { "true" } else { "false" })
+            }),
             false,
         )
     });
     let outgoing = has_outgoing.then(|| {
         setting(
             "Preview remote servers locally",
-            "Tunnel localhost URLs from paired computers over Icebow\u{2019}s link into this browser.",
+            "Opens their localhost links in this computer\u{2019}s browser.",
             toggle(
                 "Preview remote servers locally",
                 move || prefs.preview_tunnels(),
@@ -2012,32 +1993,18 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                 .child(dynamic(move || {
                     icon(if show_advanced.get() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)
                 }))
-                .child(label("Custom label & port (default 443)", Type::Micro).font_weight(FontWeight::MEDIUM));
+                .child(label("Name and port", Type::Micro).font_weight(FontWeight::MEDIUM));
 
             let advanced_fields = when(
                 move || show_advanced.get(),
                 move || {
-                    let label_input = make_input(
-                        draft_label,
-                        "Display label (optional, e.g. Linux Box)".to_owned(),
-                        "Rex display label",
-                    );
-                    let port_input = make_input(draft_port, format!("{DEFAULT_REX_PORT} (default)"), "Rex HTTPS port");
+                    let label_input = make_input(draft_label, "Linux Box".to_owned(), "Rex display label");
+                    let port_input = make_input(draft_port, DEFAULT_REX_PORT.to_string(), "Rex HTTPS port");
                     view()
                         .gap_2()
                         .pt_1()
-                        .child(
-                            view()
-                                .gap_1()
-                                .child(label("Label (optional)", Type::Micro).font_weight(STRONG))
-                                .child(label_input),
-                        )
-                        .child(
-                            view()
-                                .gap_1()
-                                .child(label("Port (optional)", Type::Micro).font_weight(STRONG))
-                                .child(port_input),
-                        )
+                        .child(view().gap_1().child(label("Name", Type::Micro).font_weight(STRONG)).child(label_input))
+                        .child(view().gap_1().child(label("Port", Type::Micro).font_weight(STRONG)).child(port_input))
                 },
             );
 
