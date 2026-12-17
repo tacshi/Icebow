@@ -1109,6 +1109,35 @@ fn keep_awake_setting_persists_and_rejects_invalid_values() {
 }
 
 #[test]
+fn where_sessions_compact_is_a_setting_that_can_be_left_to_the_agent() {
+    let home = home("compact-at");
+    let _host = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::ZERO,
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: Some(icebow_link::Relays::Off),
+    })
+    .unwrap();
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.does(Call::Settings {}));
+    assert_eq!(settings(&updates).compact_at, 200_000);
+    for (value, at) in [("0", 0), ("300000", 300_000), ("200000", 200_000)] {
+        assert!(own.does(set("compact_at", value)));
+        settings_where(&updates, |settings| settings.compact_at == at);
+    }
+    assert!(own.does(set("compact_at", "5")));
+    until(&updates, |update| match update {
+        Update::Refused(why) if why.contains("Compaction must be") => Some(()),
+        _ => None,
+    });
+}
+
+#[test]
 fn auto_failover_hands_over_automatically_and_respects_order() {
     let home = home("auto-failover");
     let signed = home.join("signed-in");

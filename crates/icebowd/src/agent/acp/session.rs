@@ -13,12 +13,16 @@ use icebow_proto::{AgentCommand, AgentOption, ContextUsage, Point, SignIn};
 use serde_json::{Value, json};
 
 use super::{
-    guess::PREDICT,
     now_ms,
     wire::{HELLO, Heard, OPEN, Refused, Wire, refusal, unable},
 };
 use crate::agent::{Browser, Start, out::Out, shape, tool};
 
+/// What Icebow once asked after a turn, to offer what the person may say next. Sessions from then
+/// still hold it, and it is none of the person's own.
+const PREDICT: &str = "This question is from Icebow, not from the person. In one line of at most twelve words, \
+write the request this person is most likely to send you next, in their own words, as they would type it. Write \
+only that line. Use no tools.";
 const READY: &str = "This is Icebow, checking that you can work. Reply with the one word: ready. Use no tools.";
 const LISTEN: Duration = Duration::from_secs(3);
 

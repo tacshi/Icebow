@@ -429,51 +429,23 @@ fn antigravity_hears_what_is_said_while_it_works_as_a_prompt_and_its_words_so_fa
     let (before, said, answer) =
         (at(By::AgentSaid, "Waiting for it"), at(By::Person, "Too soon"), at(By::Answer, "Carried on"));
     assert!(before.is_some() && said.is_some() && before < said && said < answer, "{steps:?}");
-    assert_eq!(done.next, None, "Antigravity aside predictions default off to avoid burning extra-session tokens");
+    assert_eq!(done.next, None);
     device.send("What do you remember?", &[], Some(&session), None);
     let next = answer_of(&updates, &session, "Remembered:");
-    assert!(
-        !next.contains("most likely to send you next"),
-        "Antigravity is not asked to guess the next request in its own conversation: {next}"
-    );
-    assert!(
-        next.contains("turn 2 of a new session"),
-        "main turn count stayed clean without synthetic prediction turns: {next}"
-    );
-    let done = ended(&updates, &session, SessionState::Done);
-    assert_ne!(done.title, "Aside Title", "updates from any side session must not rename the main session");
-    assert_eq!(done.next, None, "Antigravity aside predictions stay off unless opted in");
+    assert!(next.contains("turn 2 of a new session"), "Icebow asked it something of its own: {next}");
 }
 
 #[test]
-fn antigravity_predicts_aside_while_planning_without_leaving_plan_mode() {
-    let home = home("antigravity-plan-predict");
-    let command = [scripted_agent(), vec!["--antigravity".to_owned()]].concat();
-    let profiles = serde_json::json!({
-        "profiles": {
-            "agy-predict": {
-                "label": "Antigravity Predict",
-                "command": command,
-                "env": { "ICEBOW_PREDICT": "on" }
-            }
-        }
-    });
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::write(home.join("profiles.json"), serde_json::to_vec_pretty(&profiles).unwrap()).unwrap();
-    let _host = host(&home, 0);
+fn antigravity_keeps_planning_from_turn_to_turn() {
+    let home = home("antigravity-plan");
+    let _host = host_with(&home, [scripted_agent(), vec!["--antigravity".to_owned()]].concat());
     let (device, updates) = device(&home);
     connected(&updates);
     assert!(device.add_project(folder(&home, "storefront", true).to_str().unwrap()));
     let storefront = projects_when(&updates, |projects| projects.len() == 1).remove(0);
-    assert!(device.does(Call::Send(icebow_proto::Saying {
-        text: "Look around".into(),
-        projects: vec![storefront.id.clone()],
-        agent: Some("agy-predict".into()),
-        ..Default::default()
-    })));
+    device.send("Look around", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     ended(&updates, &session, SessionState::Done);
-    assert_eq!(offered(&updates, &session), "Run the tests again");
     assert!(device.does(Call::Prefer { session: session.clone(), option: "mode".into(), value: "plan".into() }));
     sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && !known.chosen.is_empty()));
     device.send("Check the notes", &[], Some(&session), None);
@@ -483,11 +455,10 @@ fn antigravity_predicts_aside_while_planning_without_leaving_plan_mode() {
         "expected mode=plan, got {:?}",
         done.chosen
     );
-    assert_eq!(offered(&updates, &session), "Run the tests again");
     device.send("What mode are we in?", &[], Some(&session), None);
     let reply = answer_of(&updates, &session, "mode plan");
-    assert!(reply.contains("mode plan"), "the side session's mode update must not touch plan mode: {reply}");
-    assert!(reply.contains("turn 3 of a new session"), "main session turn count stayed clean: {reply}");
+    assert!(reply.contains("mode plan"), "it left plan mode: {reply}");
+    assert!(reply.contains("turn 3 of a new session"), "{reply}");
 }
 
 #[test]
@@ -1125,18 +1096,17 @@ fn a_question_about_selected_words_carries_them_to_the_agent() {
 }
 
 #[test]
-fn an_agent_that_predicts_nothing_is_asked_what_comes_next_and_none_of_it_shows() {
+fn an_agent_that_predicts_nothing_is_asked_nothing_of_icebows_own() {
     let (_home, _host, device, updates, storefront) = bench("fallback");
     device.send("Be quiet about what comes next", std::slice::from_ref(&storefront.id), None, None);
     let session = started(&updates);
     let steps = steps_when(&updates, |steps| steps.len() == 3);
     let done = ended(&updates, &session, SessionState::Done);
     assert_eq!(done.next, None);
-    assert_eq!(offered(&updates, &session), "Run the tests again");
     while let Ok(update) = updates.recv_timeout(std::time::Duration::from_millis(400)) {
         match update {
             Update::Steps { steps: later, .. } => assert_eq!(later, steps),
-            Update::Message { text, .. } => panic!("the hidden answer showed: {text}"),
+            Update::Message { text, .. } => panic!("it was asked something more: {text}"),
             Update::Sessions(sessions) => assert_eq!(sessions[0].state, SessionState::Done),
             _ => {}
         }

@@ -201,9 +201,6 @@ pub(crate) struct Start {
     pub guardian: bool,
     /// When true, Icebow deterministically enforces read-only mode at the ACP permission layer.
     pub read_only: bool,
-    /// When true, Icebow skips synthetic next-prompt predictions (e.g. for sidecars and
-    /// agent-spawned helper sessions where no human is typing follow-up prompts).
-    pub skip_predictions: bool,
     /// Extra environment variables injected into the agent process (e.g. from an Agent Profile).
     pub env: BTreeMap<String, String>,
     /// Icebow MCP tool names hidden and blocked for this session (e.g. from an Agent Profile).

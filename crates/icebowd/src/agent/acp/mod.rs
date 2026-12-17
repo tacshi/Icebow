@@ -2,7 +2,6 @@
 //! and wiring permissions, compaction, and next-prompt predictions over the stdio JSON-RPC wire.
 
 mod compact;
-mod guess;
 mod permissions;
 mod session;
 mod transcript;
@@ -22,7 +21,6 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub(super) use self::session::fork;
 use self::{
     compact::CompactKind,
-    guess::Guess,
     permissions::{Pending, ToolCalls},
     session::{apply_mode_update, open, reconnect},
     wire::{HELLO, Heard, Refused, Wire, refusal, unable},
@@ -589,18 +587,11 @@ enum Doing {
         turn: u64,
         speaking: Speaking,
     },
-    Guessing {
-        turn: u64,
-        state: Guess,
-        seen: shape::Turn,
-    },
 }
 
 struct Session {
     wire: Wire,
     id: String,
-    /// A separate session on the same wire used only for next-prompt predictions (`Guessing::Aside`).
-    guesser: Option<String>,
     /// Whether this agent supports both `additionalDirectories` and `session/load` or
     /// `session/resume`, so Icebow can auto-reconnect after a turn when folders change.
     can_reconnect_for_folders: bool,
@@ -760,15 +751,6 @@ struct Runner<F> {
     /// What came before in the session, told with what the person says first to an agent that
     /// opened its session afresh.
     before: Option<Before>,
-    /// What the person last asked and what the agent last replied, carried into an aside guess.
-    last_said: String,
-    last_replied: String,
-    /// Tokens of context the session last said it holds, 0 while unknown.
-    context_used: u64,
-    /// An in-flight side-session `session/new` whose guess was abandoned before it opened.
-    opening_guesser: Option<u64>,
-    /// An in-flight side-session `session/prompt` cancelled when real work resumed.
-    cancelling_guesser: Option<u64>,
     /// Reason for the latest read-only permission denial in the active turn, used to recover when
     /// an agent (such as Antigravity) cancels the entire turn on permission rejection.
     read_only_denied: Option<String>,
@@ -822,17 +804,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 return Ok(());
             }
             let quiet = matches!(self.doing, Doing::Idle) && !self.tasks.busy() && self.pending.is_empty();
-            let guess = match self.doing {
-                Doing::Guessing { state: Guess::Waiting(at), .. } => Some(at),
-                _ => None,
-            };
             let flush_saying = match &self.doing {
                 Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.saying_at(),
-                Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => None,
+                Doing::Idle | Doing::Compacting { .. } => None,
             };
             let stilled = match &self.doing {
                 Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => speaking.quiet_at(),
-                Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => None,
+                Doing::Idle | Doing::Compacting { .. } => None,
             };
             let choosing_at = self.choosing.as_ref().map(|choosing| choosing.deadline);
             let cancel_at = self.stopping;
@@ -861,9 +839,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     }
                     Next::Quiet => return Ok(()),
                 },
-                () = tokio::time::sleep_until(guess.unwrap_or_else(tokio::time::Instant::now)), if guess.is_some() => {
-                    self.guess().await;
-                }
                 () = tokio::time::sleep_until(flush_saying.unwrap_or_else(tokio::time::Instant::now)), if flush_saying.is_some() => {
                     if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
                         speaking.flush_saying(*turn, &self.did);
@@ -900,9 +875,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             Doing::Prompted { speaking, .. } | Doing::OnItsOwn { speaking, .. } => {
                 speaking.has_running_non_swarm_subagent()
             }
-            Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => {
-                self.running_subagents.has_running_non_swarm()
-            }
+            Doing::Idle | Doing::Compacting { .. } => self.running_subagents.has_running_non_swarm(),
         }
     }
 
@@ -921,7 +894,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     speaking.apply_transcript_event(turn, event, &self.did);
                 }
             }
-            Doing::Idle | Doing::Compacting { .. } | Doing::Guessing { .. } => {
+            Doing::Idle | Doing::Compacting { .. } => {
                 for event in events {
                     match event {
                         transcript::TranscriptEvent::Spawned { agent_id, role } => {
@@ -943,10 +916,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
         }
-    }
-
-    fn is_v2(&self) -> bool {
-        self.session.as_ref().is_some_and(|session| session.wire.dialect.is_v2())
     }
 
     fn working(&self) -> bool {
@@ -999,7 +968,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 );
                 (self.did)(turn, Did::Stopped);
             }
-            Doing::Idle | Doing::Guessing { .. } => {
+            Doing::Idle => {
                 for shown in self.running_subagents.finish_all() {
                     (self.did)(self.last, did_of(shown));
                 }
@@ -1024,8 +993,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.pending.clear();
         self.steering.clear();
         self.follow.clear();
-        self.opening_guesser = None;
-        self.cancelling_guesser = None;
         self.read_only_denied = None;
         self.read_only_continuations = 0;
         self.plan_answered = false;
@@ -1082,7 +1049,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(turn, Did::Commands(opened.commands));
         }
         if let Some(usage) = opened.usage {
-            self.context_used = usage.used;
             (self.did)(turn, Did::ContextUsage(usage));
         }
         if let Some(name) = opened.name {
@@ -1100,7 +1066,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.session = Some(Session {
             wire: opened.wire,
             id: opened.id,
-            guesser: None,
             can_reconnect_for_folders: opened.can_reconnect_for_folders,
         });
         kept
@@ -1115,7 +1080,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn can_reconnect_for_folders_now(&self) -> bool {
-        matches!(self.doing, Doing::Idle | Doing::Guessing { .. })
+        matches!(self.doing, Doing::Idle)
             && self.choosing.is_none()
             && !self.tasks.busy()
             && self.pending.is_empty()
@@ -1124,10 +1089,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn reconnect_for_folders(&mut self) {
         self.needs_folder_reconnect = false;
-        if matches!(self.doing, Doing::Guessing { .. }) {
-            self.abandon_guess().await;
-            self.doing = Doing::Idle;
-        }
         if !self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
             return;
         }
@@ -1136,8 +1097,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.session = None;
         self.choosing = None;
-        self.opening_guesser = None;
-        self.cancelling_guesser = None;
         self.agy_transcript = None;
         self.subagent_poll_at = None;
         for option in &mut self.options {
@@ -1166,7 +1125,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
         if self.working() {
             return Err(refused("busy"));
         }
-        self.abandon_guess().await;
         self.doing = Doing::Idle;
         if !self.opened().await.map_err(|why| format!("{why:#}"))? {
             return Err("The agent could not pick up this session, so it cannot go back in it.".to_owned());
@@ -1360,7 +1318,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.waiting.push_front(said);
             return Ok(());
         }
-        self.last_said = said.text.clone();
         self.prepend_folder_notice(&mut said);
         if let Some(before) = self.before.take() {
             said.text = if said.text.is_empty() { before.text } else { format!("{}\n\n{}", before.text, said.text) };
@@ -1435,17 +1392,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
             self.running_subagents = carried;
             self.subagent_poll_at = None;
             self.active_said = None;
-            self.last_replied = message.clone();
             (self.did)(turn, Did::Finished(message));
-            let waiting_on_plan = if let Some(plan) = plan {
-                let ended = ended_on(plan, &self.options, turn);
-                let waiting = matches!(ended, Did::Planned { .. });
-                (self.did)(turn, ended);
-                waiting
-            } else {
-                false
-            };
-            self.doing = self.after(turn, waiting_on_plan);
+            if let Some(plan) = plan {
+                (self.did)(turn, ended_on(plan, &self.options, turn));
+            }
+            self.doing = Doing::Idle;
         }
         Ok(())
     }
@@ -1491,23 +1442,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn updated(&mut self, session_id: Option<&str>, update: &Value) -> Result<()> {
         let main = self.session.as_ref().map(|session| session.id.as_str());
-        let aside_id = self.session.as_ref().and_then(|session| session.guesser.as_deref());
         match session_id {
-            Some(id) if aside_id == Some(id) => {
-                let finish_aside = update["sessionUpdate"] == "state_update"
-                    && update["state"] == "idle"
-                    && matches!(self.doing, Doing::Guessing { state: Guess::WaitingIdle, .. });
-                if finish_aside {
-                    if let Doing::Guessing { turn, seen, .. } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                        self.finish_guess_asked(turn, &seen, state_update_result(update));
-                    }
-                } else if let Doing::Guessing { state: Guess::Asked(_) | Guess::WaitingIdle, seen, .. } =
-                    &mut self.doing
-                {
-                    drop(seen.shown(update));
-                }
-                return Ok(());
-            }
             Some(id) if main.is_some_and(|main| main != id) => {
                 if matches!(self.tasks.hear_child_session(id, update, now_ms()), Noticed::Listed) {
                     (self.did)(self.last, Did::Tasks(self.tasks.listed()));
@@ -1521,9 +1456,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             _ => {}
         }
         self.tool_calls.record(update);
-        let aside = self.aside();
-        let can_wake = matches!(self.doing, Doing::Idle | Doing::Guessing { state: Guess::Waiting(_), .. })
-            || (aside && matches!(self.doing, Doing::Guessing { .. }));
+        let can_wake = matches!(self.doing, Doing::Idle);
         if let Some(shown) = self.ran.hear(update) {
             (self.did)(self.last, Did::Ran(shown));
         }
@@ -1535,7 +1468,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Noticed::Woke(why) if can_wake => {
-                self.abandon_guess().await;
                 self.start.words.clear();
                 let speaking = Speaking::with_subagents(
                     self.start.words.clone(),
@@ -1567,19 +1499,11 @@ impl<F: Fn(u64, Did)> Runner<F> {
                             (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
                         }
                     } else {
-                        self.last_replied = message.clone();
                         (self.did)(turn, Did::Finished(message));
-                        let waiting_on_plan = if let Some(plan) = plan {
-                            let ended = ended_on(plan, &self.options, turn);
-                            let waiting = matches!(ended, Did::Planned { .. });
-                            (self.did)(turn, ended);
-                            waiting
-                        } else {
-                            false
-                        };
-                        // Autonomous background wakeups (`OnItsOwn`) should not trigger synthetic
-                        // aside prediction turns.
-                        self.doing = if self.aside() { Doing::Idle } else { self.after(turn, waiting_on_plan) };
+                        if let Some(plan) = plan {
+                            (self.did)(turn, ended_on(plan, &self.options, turn));
+                        }
+                        self.doing = Doing::Idle;
                     }
                 }
             }
@@ -1595,12 +1519,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     }
                     Doing::Compacting { wait, .. } if wait.should_finish_on_idle(update) => {
                         return self.finish_compaction(state_update_result(update)).await;
-                    }
-                    Doing::Guessing { state: Guess::WaitingIdle, .. } if !aside => {
-                        if let Doing::Guessing { turn, seen, .. } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                            self.finish_guess_asked(turn, &seen, state_update_result(update));
-                        }
-                        return Ok(());
                     }
                     _ => {}
                 }
@@ -1646,7 +1564,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
             (self.did)(self.last, Did::Commands(cmds));
         }
         if let Some(usage) = shape::context_usage(update, now_ms()) {
-            self.context_used = usage.used;
             (self.did)(self.last, Did::ContextUsage(usage));
         }
         if let Some(name) = shape::session_name(update) {
@@ -1686,26 +1603,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     }
                 }
             }
-            Doing::Guessing { state: Guess::Asked(_) | Guess::WaitingIdle, seen, .. } if !aside => {
-                drop(seen.shown(update));
-                if !self.running_subagents.is_empty() {
-                    for shown in self.running_subagents.update(update) {
-                        (self.did)(self.last, did_of(shown));
-                    }
-                }
-            }
-            Doing::Guessing { turn, .. } => {
-                if !self.running_subagents.is_empty() {
-                    for shown in self.running_subagents.update(update) {
-                        (self.did)(self.last, did_of(shown));
-                    }
-                }
-                if let Some(own) = shape::predicted(update) {
-                    let turn = *turn;
-                    (self.did)(turn, Did::Next(own));
-                    self.abandon_guess().await;
-                }
-            }
             Doing::Idle => {
                 if !self.running_subagents.is_empty() {
                     for shown in self.running_subagents.update(update) {
@@ -1728,33 +1625,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn answered(&mut self, id: u64, result: Result<Value, Refused>) -> Result<()> {
-        if self.opening_guesser.take_if(|open| *open == id).is_some() {
-            if let Ok(opened) = result
-                && let Some(session) = self.session.as_mut()
-                && let Some(guess_id) = opened["sessionId"].as_str().filter(|guess_id| *guess_id != session.id)
-            {
-                session.guesser = Some(guess_id.to_owned());
-            }
-            return Ok(());
-        }
-        if self.cancelling_guesser.take_if(|asked| *asked == id).is_some() {
-            if let Some(session) = self.session.as_mut() {
-                session.guesser = None;
-            }
-            return Ok(());
-        }
         if let Some(choosing) = self.choosing.take_if(|choosing| choosing.asked == id) {
             self.chose(choosing, result).await;
             return Ok(());
         }
         if let Some(said) = self.steering.remove(&id) {
             if result.as_ref().is_ok_and(|said| said["outcome"] == "injected") {
-                if self.last_said.is_empty() {
-                    self.last_said = said.text;
-                } else {
-                    self.last_said.push_str("\n\n");
-                    self.last_said.push_str(&said.text);
-                }
                 return self.go_on().await;
             }
             match self.doing {
@@ -1785,24 +1661,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 return self.finish_compaction(result).await;
             }
-            Doing::Guessing { state: Guess::Opening(asked), .. } if *asked == id => {
-                self.finish_guess_opening(result).await;
-            }
-            Doing::Guessing { state: Guess::Configuring { asked, guess_id }, .. } if *asked == id => {
-                let guess_id = guess_id.clone();
-                self.ask_aside(guess_id).await;
-            }
-            Doing::Guessing { state: Guess::Asked(asked), .. } if *asked == id => {
-                if self.is_v2() && result.as_ref().is_ok_and(|val| val.get("stopReason").is_none()) {
-                    if let Doing::Guessing { state, .. } = &mut self.doing {
-                        *state = Guess::WaitingIdle;
-                    }
-                    return Ok(());
-                }
-                if let Doing::Guessing { turn, seen, .. } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                    self.finish_guess_asked(turn, &seen, result);
-                }
-            }
             _ => {}
         }
         Ok(())
@@ -1816,7 +1674,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let ended = result.map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
         if let Some(usage) = shape::prompt_usage(&ended, now_ms()) {
-            self.context_used = usage.used;
             (self.did)(*turn, Did::ContextUsage(usage));
         }
         *wait = PromptWait::Draining;
@@ -1992,10 +1849,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 self.deferred_chosen.clear();
-                if matches!(self.doing, Doing::Guessing { .. }) {
-                    self.abandon_guess().await;
-                }
-                if matches!(self.doing, Doing::Guessing { .. }) || self.choosing.is_some() {
+                if self.choosing.is_some() {
                     self.pending_compact = Some((turn, compaction_id, instructions, mode));
                     Ok(())
                 } else {
@@ -2029,12 +1883,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         if wait.is_active() && !stopping && self.pending.is_empty() =>
                     {
                         speaking.interrupted(*turn, &self.did);
-                        if self.last_said.is_empty() {
-                            self.last_said = said.text.clone();
-                        } else {
-                            self.last_said.push_str("\n\n");
-                            self.last_said.push_str(&said.text);
-                        }
                         if let Some(notice) = self.folder_deltas.take_notice() {
                             said.text =
                                 if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
@@ -2048,9 +1896,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     (Doing::OnItsOwn { .. }, Some(Steering::Prompt)) if !stopping && self.pending.is_empty() => {
                         self.steer_on_its_own(said).await
                     }
-                    (Doing::Idle | Doing::Guessing { .. }, _)
-                        if !stopping && self.waiting.front().is_some_and(|front| front.turn == turn) =>
-                    {
+                    (Doing::Idle, _) if !stopping && self.waiting.front().is_some_and(|front| front.turn == turn) => {
                         if let Some(front) = self.waiting.front_mut() {
                             if !said.text.is_empty() {
                                 if !front.text.is_empty() {
@@ -2135,12 +1981,6 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return self.queue(said).await;
         };
         speaking.interrupted(turn, &self.did);
-        if self.last_said.is_empty() {
-            self.last_said = said.text.clone();
-        } else {
-            self.last_said.push_str("\n\n");
-            self.last_said.push_str(&said.text);
-        }
         self.prepend_folder_notice(&mut said);
         let session = self.session.as_mut().context("a turn runs in an open agent")?;
         let is_v2 = session.wire.dialect.is_v2();
@@ -2151,18 +1991,12 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn queue(&mut self, said: Said) -> Result<()> {
         self.waiting.push_back(said);
-        if matches!(self.doing, Doing::Guessing { .. }) {
-            self.abandon_guess().await;
-        }
         Ok(())
     }
 
     async fn stop(&mut self) -> Result<()> {
         for said in std::mem::take(&mut self.waiting) {
             (self.did)(said.turn, Did::Stopped);
-        }
-        if matches!(self.doing, Doing::Guessing { .. }) {
-            self.abandon_guess().await;
         }
         let working = self.working();
         let Some(session) = self.session.as_mut() else { return Ok(()) };
@@ -2227,11 +2061,6 @@ pub(super) async fn run(
         stopping: None,
         allowed_while_planning: false,
         before: None,
-        last_said: String::new(),
-        last_replied: String::new(),
-        context_used: 0,
-        opening_guesser: None,
-        cancelling_guesser: None,
         read_only_denied: None,
         read_only_continuations: 0,
         plan_answered: false,
@@ -2591,7 +2420,6 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
-                skip_predictions: false,
                 env: BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -2626,11 +2454,6 @@ mod tests {
             stopping: None,
             allowed_while_planning: false,
             before: None,
-            last_said: String::new(),
-            last_replied: String::new(),
-            context_used: 0,
-            opening_guesser: None,
-            cancelling_guesser: None,
             read_only_denied: None,
             read_only_continuations: 0,
             plan_answered: false,
@@ -2679,7 +2502,6 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
-                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -2722,11 +2544,6 @@ mod tests {
             stopping: None,
             allowed_while_planning: false,
             before: None,
-            last_said: String::new(),
-            last_replied: String::new(),
-            context_used: 0,
-            opening_guesser: None,
-            cancelling_guesser: None,
             read_only_denied: None,
             read_only_continuations: 0,
             plan_answered: false,
@@ -2813,7 +2630,6 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
-                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -2848,11 +2664,6 @@ mod tests {
             stopping: None,
             allowed_while_planning: false,
             before: None,
-            last_said: String::new(),
-            last_replied: String::new(),
-            context_used: 0,
-            opening_guesser: None,
-            cancelling_guesser: None,
             read_only_denied: None,
             read_only_continuations: 0,
             plan_answered: false,
@@ -2961,7 +2772,6 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
-                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -2996,11 +2806,6 @@ mod tests {
             stopping: None,
             allowed_while_planning: false,
             before: None,
-            last_said: String::new(),
-            last_replied: String::new(),
-            context_used: 0,
-            opening_guesser: None,
-            cancelling_guesser: None,
             read_only_denied: None,
             read_only_continuations: 0,
             plan_answered: false,
@@ -3190,7 +2995,6 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
-                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -3225,11 +3029,6 @@ mod tests {
             stopping: None,
             allowed_while_planning: false,
             before: None,
-            last_said: String::new(),
-            last_replied: String::new(),
-            context_used: 0,
-            opening_guesser: None,
-            cancelling_guesser: None,
             read_only_denied: None,
             read_only_continuations: 0,
             plan_answered: false,
@@ -3353,7 +3152,6 @@ mod tests {
                 before: None,
                 guardian: false,
                 read_only: false,
-                skip_predictions: false,
                 env: std::collections::BTreeMap::new(),
                 disabled_tools: Vec::new(),
                 classifier: None,
@@ -3388,11 +3186,6 @@ mod tests {
             stopping: None,
             allowed_while_planning: false,
             before: None,
-            last_said: String::new(),
-            last_replied: String::new(),
-            context_used: 0,
-            opening_guesser: None,
-            cancelling_guesser: None,
             read_only_denied: None,
             read_only_continuations: 0,
             plan_answered: false,
