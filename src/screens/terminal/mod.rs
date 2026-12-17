@@ -161,9 +161,6 @@ pub(crate) fn bar_button(stage: Stage, shells: impl Fn() -> Shells + Copy + 'sta
     };
     BarButton::new(KEY, Icon::Terminal, "terminal", move || name(stage, shells()), toggle)
         .open_while(move || stage.is_surface_open(&SurfaceId::terminal()), "terminal.fill")
-        .badge(move || {
-            if stage.is_surface_open(&SurfaceId::terminal()) { None } else { BarButton::count_badge(shells().count()) }
-        })
 }
 
 pub(crate) const KEY: &str = "terminal-button";

@@ -740,9 +740,7 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
             session_tray_summary(host, &id, summary.as_ref()).0
         })
     };
-    BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open)
-        .shown_when(move || count() > 0)
-        .badge(move || BarButton::count_badge(count()))
+    BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || count() > 0)
 }
 
 /// The list as a sheet (touch screens), which a line pressed closes as its view opens.

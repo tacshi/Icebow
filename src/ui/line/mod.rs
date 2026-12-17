@@ -754,6 +754,7 @@ where
             None => line,
         };
         let about = quotes_going_with(quotes, picture_at);
+        super::layout::register_line_composer();
         if capsule {
             if let Some(sig) = super::layout::line_scope_height_signal() {
                 let _ = sig.try_set(0.0);

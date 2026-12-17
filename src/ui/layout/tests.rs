@@ -894,6 +894,142 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
 }
 
 #[test]
+fn mobile_composer_blur_covers_scope_and_hides_without_line_or_when_aside() -> Result<(), String> {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Line, LineField, Size as ButtonSize, Variant, button, session::steps_aside};
+
+    #[component]
+    fn MobileComposerBlurBench() -> impl IntoElement {
+        leave_room_underneath();
+        let show_line = signal(true);
+        let aside = signal(false);
+        let scope_hits = signal(0_u32);
+        let draft = signal(String::new());
+        let quotes = signal(Vec::new());
+        let field = LineField::default();
+
+        let line = when(
+            move || show_line.get(),
+            move || {
+                let scope = view().flex_row().items_center().gap_2().child(
+                    button(Variant::Ghost, ButtonSize::Sm, "RockyMac · Icebow")
+                        .test_id("mobile-scope-chip")
+                        .on_press(move || scope_hits.update(|n| *n += 1)),
+                );
+                Line {
+                    draft,
+                    quotes,
+                    predicts: || None,
+                    asks: || "Say what you want…",
+                    field,
+                    ready: || true,
+                    on_send: |_| {},
+                    on_talk: None,
+                    talking: None,
+                    voice_level: None,
+                    stop: None,
+                    over: Some(
+                        view()
+                            .test_id("mobile-attachment-chip")
+                            .h(px(36.0))
+                            .child(label("Attachment", Type::Meta))
+                            .into_element(),
+                    ),
+                    has_files: None,
+                    on_files: None,
+                    on_choose_files: None,
+                    takes_return: None,
+                    naming: None,
+                    picture_at: None,
+                    spell_check: None,
+                }
+                .build_capsule(None::<View>, Some(scope))
+            },
+        );
+
+        let foot = steps_aside(move || aside.get(), line);
+        let controls = view()
+            .flex_row()
+            .gap_2()
+            .child(
+                button(Variant::Ghost, ButtonSize::Sm, "Toggle line")
+                    .test_id("toggle-mobile-line")
+                    .on_press(move || show_line.update(|v| *v = !*v)),
+            )
+            .child(
+                button(Variant::Ghost, ButtonSize::Sm, "Toggle aside")
+                    .test_id("toggle-mobile-aside")
+                    .on_press(move || aside.update(|v| *v = !*v)),
+            );
+        let inbox = view().flex_1().child(label(move || format!("hits:{}", scope_hits.get()), Type::Body));
+
+        frame(
+            Top::Own(controls),
+            inbox,
+            view().flex_1(),
+            || false,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<MobileComposerBlurBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.reduce_motion = true;
+    cfg.viewport = Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:mobile-scope-chip")?;
+    app.wait_for("id:mobile-composer-blur")?;
+
+    let blur = app.screen().layout("id:mobile-composer-blur")?.ok_or("missing mobile-composer-blur")?.bounds;
+    let attach = app.screen().layout("id:mobile-attachment-chip")?.ok_or("missing mobile-attachment-chip")?.bounds;
+    let scope = app.screen().layout("id:mobile-scope-chip")?.ok_or("missing mobile-scope-chip")?.bounds;
+
+    assert!(
+        blur.origin.x.0.abs() <= 1.0 && (blur.size.width.0 - 390.0).abs() <= 1.0,
+        "mobile-composer-blur must span edge to edge horizontally: {blur:?}"
+    );
+    assert!(
+        blur.origin.y.0 <= attach.origin.y.0 - MOBILE_BLUR_OVERLAP + 1.0,
+        "mobile-composer-blur ({blur:?}) must start above the attachment/scope area ({attach:?}) for a soft fade"
+    );
+    assert!(
+        blur.origin.y.0 <= scope.origin.y.0 && blur.origin.y.0 + blur.size.height.0 >= 843.5,
+        "mobile-composer-blur ({blur:?}) must cover the scope row ({scope:?}) down to the bottom edge"
+    );
+
+    // Non-interactive blur must not intercept taps on scope controls.
+    app.press("id:mobile-scope-chip")?;
+    app.wait_for("text:hits:1")?;
+
+    // Stepping aside hides the mobile composer blur.
+    app.press("id:toggle-mobile-aside")?;
+    let hidden_aside = app.screen().layout("id:mobile-composer-blur")?.map(|l| l.bounds);
+    assert!(
+        hidden_aside.is_none_or(|b| b.size.width.0 <= 0.0 || b.size.height.0 <= 0.0),
+        "mobile-composer-blur must hide when stepped aside: {hidden_aside:?}"
+    );
+    app.press("id:toggle-mobile-aside")?;
+    app.wait_for("id:mobile-composer-blur")?;
+
+    // Unmounting the Line (such as returning to the phone session list with its floating glass
+    // dock) hides the mobile composer blur.
+    app.press("id:toggle-mobile-line")?;
+    let hidden_unmounted = app.screen().layout("id:mobile-composer-blur")?.map(|l| l.bounds);
+    assert!(
+        hidden_unmounted.is_none_or(|b| b.size.width.0 <= 0.0 || b.size.height.0 <= 0.0),
+        "mobile-composer-blur must hide when no Line composer is mounted: {hidden_unmounted:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn group_and_server_group_share_vertical_spacing_below_search_on_ios_and_desktop() -> Result<(), String> {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
