@@ -44,7 +44,9 @@ use crate::{
     desk::Desk,
     host::Host,
     stage::SurfaceId,
-    ui::{BarTitle, GitHubTone, Icon, Ink, ink},
+    ui::{
+        BarTitle, GitHubTone, Icon, Ink, RexIconBadge, ToolIcon, ink, is_shell_command, looks_like_shell_prompt_title,
+    },
 };
 
 pub(super) const DEFAULT_READ_LINES: usize = 120;
@@ -97,6 +99,8 @@ pub(in crate::screens) struct RexPaneRow {
     pub program_state: Option<String>,
     pub program_kind: Option<String>,
     pub program_detail: Option<String>,
+    pub process: Option<String>,
+    pub process_ancestors: Vec<String>,
 }
 
 impl RexPaneRow {
@@ -106,6 +110,40 @@ impl RexPaneRow {
 
     pub(in crate::screens) fn needs_attention(&self) -> bool {
         matches!(self.program_state.as_deref(), Some("blocked" | "error"))
+    }
+
+    /// Detects the active tool / coding agent running inside this pane.
+    pub(in crate::screens) fn detected_tool(&self) -> Option<ToolIcon> {
+        ToolIcon::detect(
+            self.process.as_deref(),
+            &self.process_ancestors,
+            self.program_kind.as_deref(),
+            self.title.as_deref(),
+            Some(self.target.block_label.as_str()),
+        )
+    }
+
+    /// Monochrome glyph for split pane headers and top-bar window tabs.
+    pub(in crate::screens) fn header_icon(&self) -> Icon {
+        self.detected_tool().map_or(Icon::Terminal, Icon::Tool)
+    }
+
+    /// App-badge tile for the Rex sidebar's stacked icon deck.
+    pub(in crate::screens) fn icon_badge(&self) -> RexIconBadge {
+        self.detected_tool().map_or(RexIconBadge::Terminal, RexIconBadge::Tool)
+    }
+
+    /// Clean program display name derived from the live foreground process (e.g. `"Homebrew"`,
+    /// `"zsh"`) when the terminal's OSC title is absent or a generic `user@host:path` prompt.
+    pub(in crate::screens) fn process_display_name(&self) -> Option<String> {
+        if let Some(tool) = ToolIcon::detect(self.process.as_deref(), &self.process_ancestors, None, None, None) {
+            return Some(tool.display_name().to_owned());
+        }
+        let proc_name = self.process.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+        if is_shell_command(proc_name) || self.title.as_deref().is_none_or(looks_like_shell_prompt_title) {
+            return Some(proc_name.to_owned());
+        }
+        None
     }
 }
 
@@ -1753,6 +1791,8 @@ fn flatten_panes_with(list: &RexListSnapshot, label_of: impl Fn(&RexHostDetail) 
                     program_state: blk.program_state.clone(),
                     program_kind: blk.program_kind.clone(),
                     program_detail: blk.program_detail.clone(),
+                    process: blk.process.clone(),
+                    process_ancestors: blk.process_ancestors.clone(),
                 });
             }
         }
@@ -1793,6 +1833,8 @@ pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessi
                     program_state: blk.program_state.clone(),
                     program_kind: blk.program_kind.clone(),
                     program_detail: blk.program_detail.clone(),
+                    process: blk.process.clone(),
+                    process_ancestors: blk.process_ancestors.clone(),
                 })
                 .collect();
             if panes.is_empty() {
@@ -1852,6 +1894,8 @@ pub(super) fn server_group_from_detail_with(
                 program_state: blk.program_state.clone(),
                 program_kind: blk.program_kind.clone(),
                 program_detail: blk.program_detail.clone(),
+                process: blk.process.clone(),
+                process_ancestors: blk.process_ancestors.clone(),
             })
             .collect();
         let tabs = layout::windows_for_session_labeled(host, host_label, sess)
@@ -1970,6 +2014,8 @@ fn session_panes_with(
                     program_state: blk.program_state.clone(),
                     program_kind: blk.program_kind.clone(),
                     program_detail: blk.program_detail.clone(),
+                    process: blk.process.clone(),
+                    process_ancestors: blk.process_ancestors.clone(),
                 })
                 .collect();
         }

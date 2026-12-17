@@ -978,9 +978,12 @@ impl RexBridge {
             }
             // Verify the target pane is actively running a coding agent / TUI expecting a reply,
             // never an idle interactive shell prompt where submitting text + Enter would run commands.
-            let (title, _pwd, program_state, program_kind, _program_detail) =
-                fetch_terminal_meta(&client, &target_session_id, &target_block_id).await;
-            if !is_safe_reply_back_pane(title.as_deref(), program_state.as_deref(), program_kind.as_deref()) {
+            let meta = fetch_terminal_meta(&client, &target_session_id, &target_block_id).await;
+            if !is_safe_reply_back_pane(
+                meta.title.as_deref(),
+                meta.program_state.as_deref(),
+                meta.program_kind.as_deref(),
+            ) {
                 return;
             }
             let active_label = client.welcome().client_label.clone();

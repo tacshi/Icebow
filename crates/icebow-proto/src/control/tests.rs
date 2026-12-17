@@ -498,6 +498,8 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
         program_state: Some("working".into()),
         program_kind: None,
         program_detail: None,
+        process: Some("cargo".into()),
+        process_ancestors: vec!["zsh".into()],
         output: "running 4 tests\n".into(),
     }));
     let encoded = wire(&pane);

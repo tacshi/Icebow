@@ -1,12 +1,15 @@
 mod files;
+mod tools;
 
 use nsh_core::prelude::*;
 
 use self::files::FileIcon;
+pub use self::tools::{ToolIcon, is_shell_command, looks_like_shell_prompt_title};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Terminal,
+    Tool(ToolIcon),
     Stop,
     Folder,
     Branch,
@@ -168,6 +171,7 @@ impl Icon {
     fn body(self) -> &'static str {
         match self {
             Icon::Terminal => r#"<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>"#,
+            Icon::Tool(tool) => tool.header_body(),
             Icon::Stop => r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#,
             Icon::Folder => {
                 r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
@@ -488,6 +492,10 @@ pub(crate) fn svg_layer(body: &'static str, size: f32) -> Svg {
     svg(svg_source(body)).size(px(size)).flex_shrink_0()
 }
 
+pub fn tool_badge(tool: ToolIcon, size: f32) -> Svg {
+    svg(tool.badge_source()).size(px(size)).flex_shrink_0()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,5 +610,104 @@ mod tests {
             let drawing = nsh_core::svg::drawing(&markup).expect("valid Stage dock vector drawing");
             assert!(!drawing.ops.is_empty(), "{glyph:?} should draw vector ops");
         }
+    }
+
+    #[test]
+    fn all_tool_icons_parse_and_rasterize_cleanly_for_headers_and_badges() {
+        for &tool in ToolIcon::ALL {
+            let header = Icon::Tool(tool).bar_symbol();
+            assert!(
+                !header.contains("<mask") && !header.contains("<filter") && !header.contains("<text"),
+                "{tool:?} header SVG must not use unsupported SVG primitives"
+            );
+            let drawing = nsh_core::svg::drawing(&header).unwrap_or_else(|e| panic!("{tool:?} header drawing: {e}"));
+            assert!(!drawing.ops.is_empty(), "{tool:?} header drawing should have ops");
+            let raster = nsh_core::svg::rasterize_scaled(header.as_bytes(), 1.0)
+                .unwrap_or_else(|e| panic!("{tool:?} header raster: {e}"));
+            assert_eq!((raster.width, raster.height), (24, 24));
+            assert!(
+                raster.pixels.chunks_exact(4).any(|px| px[3] > 180),
+                "{tool:?} header icon should produce visible pixels"
+            );
+
+            let badge_url = tool.badge_source();
+            let decoded = url_decode_svg(&badge_url);
+            assert!(
+                !decoded.contains("<mask") && !decoded.contains("<filter") && !decoded.contains("<text"),
+                "{tool:?} badge SVG must not use unsupported SVG primitives"
+            );
+            let badge_drawing =
+                nsh_core::svg::drawing(&decoded).unwrap_or_else(|e| panic!("{tool:?} badge drawing: {e}"));
+            assert!(!badge_drawing.ops.is_empty(), "{tool:?} badge drawing should have ops");
+            let badge_raster = nsh_core::svg::rasterize_scaled(decoded.as_bytes(), 1.0)
+                .unwrap_or_else(|e| panic!("{tool:?} badge raster: {e}"));
+            assert_eq!((badge_raster.width, badge_raster.height), (24, 24));
+            let corner = &badge_raster.pixels[0..4];
+            assert!(corner[3] > 240, "{tool:?} badge tile should have opaque background: {corner:?}");
+        }
+
+        // Homebrew badge specifically renders warm amber background with bright white mug interior.
+        let brew_svg = url_decode_svg(&ToolIcon::Homebrew.badge_source());
+        let brew_raster = nsh_core::svg::rasterize_scaled(brew_svg.as_bytes(), 1.0).expect("Homebrew raster");
+        let rgba_at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * 24 + x) * 4) as usize;
+            brew_raster.pixels[i..i + 4].try_into().unwrap()
+        };
+        let bg = rgba_at(1, 1);
+        assert!(bg[0] > 210 && bg[1] > 130 && bg[2] < 80, "Homebrew badge should have amber fill: {bg:?}");
+        let mug = rgba_at(11, 14);
+        assert!(mug[0] > 235 && mug[1] > 235 && mug[2] > 235, "Homebrew mug body should be crisp white: {mug:?}");
+    }
+
+    fn url_decode_svg(data_url: &str) -> String {
+        let raw = data_url.strip_prefix("data:image/svg+xml,").expect("svg data url").as_bytes();
+        let mut out = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'%' && i + 2 < raw.len() {
+                let hex = std::str::from_utf8(&raw[i + 1..i + 3]).unwrap();
+                out.push(u8::from_str_radix(hex, 16).unwrap());
+                i += 3;
+            } else {
+                out.push(raw[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn tool_icon_detect_prefers_specific_wrappers_over_runtimes_and_ignores_path_segments() {
+        // Homebrew running curl/ruby child processes detects Homebrew, not Ruby.
+        assert_eq!(
+            ToolIcon::detect(
+                Some("curl"),
+                &["ruby".into(), "brew.rb".into(), "brew".into()],
+                None,
+                Some("shibang@RockyMac:~/Code/personal/rust/Icebow"),
+                Some("shell"),
+            ),
+            Some(ToolIcon::Homebrew)
+        );
+        // Claude running inside Node detects Claude, not Node.
+        assert_eq!(
+            ToolIcon::detect(Some("node"), &["claude".into()], None, None, Some("shell")),
+            Some(ToolIcon::Claude)
+        );
+        // Idle zsh in a `rust` folder MUST stay None (classic terminal icon), never false-matching `rust` in path.
+        assert_eq!(
+            ToolIcon::detect(
+                Some("zsh"),
+                &[],
+                None,
+                Some("shibang@RockyMac:~/Code/personal/rust/Icebow"),
+                Some("shell"),
+            ),
+            None
+        );
+        assert_eq!(ToolIcon::detect(Some("cargo"), &[], None, None, None), Some(ToolIcon::Cargo));
+        assert_eq!(ToolIcon::detect(Some("docker"), &[], None, None, None), Some(ToolIcon::Docker));
+        assert_eq!(ToolIcon::detect(Some("nvim"), &[], None, None, None), Some(ToolIcon::Neovim));
+        assert_eq!(ToolIcon::detect(Some("python3.12"), &[], None, None, None), Some(ToolIcon::Python));
     }
 }

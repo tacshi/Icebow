@@ -901,6 +901,8 @@ impl Host {
                         || blk.program_state != pane.program_state
                         || blk.program_kind != pane.program_kind
                         || blk.program_detail != pane.program_detail
+                        || blk.process != pane.process
+                        || blk.process_ancestors != pane.process_ancestors
                 })
         });
         if metadata_changed {
@@ -916,6 +918,8 @@ impl Host {
                     blk.program_state = pane.program_state.clone();
                     blk.program_kind = pane.program_kind.clone();
                     blk.program_detail = pane.program_detail.clone();
+                    blk.process = pane.process.clone();
+                    blk.process_ancestors = pane.process_ancestors.clone();
                 }
             });
         }

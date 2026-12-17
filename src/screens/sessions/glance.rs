@@ -477,6 +477,8 @@ mod tests {
             program_state: state.map(ToOwned::to_owned),
             program_kind: kind.map(ToOwned::to_owned),
             program_detail: detail.map(ToOwned::to_owned),
+            process: None,
+            process_ancestors: Vec::new(),
         }
     }
 

@@ -705,7 +705,12 @@ fn session_event_affects_list(session_ev: &Value) -> bool {
         Some("block_event") => matches!(
             inner["payload"]["name"].as_str(),
             Some(
-                "program_status_changed" | "program_status_removed" | "child_exited" | "title_changed" | "pwd_changed"
+                "program_status_changed"
+                    | "program_status_removed"
+                    | "child_exited"
+                    | "title_changed"
+                    | "pwd_changed"
+                    | "process_changed"
             )
         ),
         Some(_) => true,
@@ -1085,4 +1090,27 @@ pub(crate) fn icebow_client_actions() -> Value {
             }
         }
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_changed_event_triggers_rex_list_refresh() {
+        let ev = json!({
+            "session_id": "session:1",
+            "event": {
+                "type": "block_event",
+                "payload": {
+                    "creator_name": "com.superlogical.terminal",
+                    "block_id": "block:1",
+                    "name": "process_changed",
+                    "payload": { "generation": 4, "foreground": { "name": "brew" } }
+                }
+            }
+        });
+        assert!(session_event_affects_list(&ev));
+        assert!(matches!(parse_block_event(&ev).map(|e| e.kind), Some(RexBlockEventKind::Activity)));
+    }
 }

@@ -2270,6 +2270,8 @@ mod tests {
                 program_state: Some(state.into()),
                 program_kind: (state == "blocked").then(|| "permission".into()),
                 program_detail: detail.map(str::to_owned),
+                process: None,
+                process_ancestors: Vec::new(),
             },
         };
         let rex_panes = vec![
