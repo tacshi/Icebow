@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use super::connections::describe_scope_warnings;
 use super::{
     intercept::is_valid_manifest_env_key,
+    skills::{ResolvedSkill, load_plugin_skills},
     sources::{valid_plugin_command_name, valid_source_prefix},
     triggers::{ScheduleSpec, min_interval_secs},
 };
@@ -540,6 +541,10 @@ pub(super) struct PluginManifest {
     pub(super) auth: Vec<DeclaredAuth>,
     #[serde(default)]
     pub(super) providers: Vec<DeclaredProvider>,
+    #[serde(default)]
+    pub(super) skills: Option<String>,
+    #[serde(skip)]
+    pub(super) resolved_skills: Vec<ResolvedSkill>,
 }
 
 fn default_version() -> String {
@@ -561,9 +566,12 @@ impl PluginManifest {
         let path = plugin_dir.join(MANIFEST_FILE);
         let raw = std::fs::read_to_string(&path)
             .with_context(|| format!("could not read plugin manifest {}", path.display()))?;
-        let manifest: Self = serde_json::from_str(&raw)
+        let mut manifest: Self = serde_json::from_str(&raw)
             .with_context(|| format!("could not parse plugin manifest {}", path.display()))?;
         manifest.validate(plugin_dir)?;
+        if let Some(skills_rel) = manifest.skills.as_deref() {
+            manifest.resolved_skills = load_plugin_skills(&manifest.id, plugin_dir, skills_rel)?;
+        }
         Ok(manifest)
     }
 
@@ -911,6 +919,10 @@ impl PluginManifest {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn skill_names(&self) -> Vec<String> {
+        self.resolved_skills.iter().map(|s| s.name.clone()).collect()
     }
 
     pub(super) fn declared_tool_specs(&self) -> Vec<PluginToolSpec> {

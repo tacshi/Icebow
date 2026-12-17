@@ -10,7 +10,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 ## Choose the Lightest Tier
 
 1. **`"tier": "declarative"` (Zero Process):**
-   Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), static Right Stage Canvases (`"canvases"`), scheduled Markdown session prompts (`"schedules"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
+   Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), bundled agent skills (`"skills": "skills"` pointing to `<name>/SKILL.md` folders), static Right Stage Canvases (`"canvases"`), scheduled Markdown session prompts (`"schedules"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
 2. **`"tier": "mcp"` (Stdio or Streamable HTTP MCP Bridge + MCP Apps):**
    Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) or a remote Streamable HTTP MCP server (`"runtime": { "transport": "streamable_http", "url": "https://...", "auth": "<auth_id>" }`) into Icebow's `EffectScope`, OS sandbox, Host OAuth / Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host. Supports **MCP Apps (`io.modelcontextprotocol/ui`)**: Icebow advertises `text/html;profile=mcp-app`, fetches `ui://` HTML resources from tools declaring `_meta.ui.resourceUri` (or embedded `ui://` resources), enforces validated `_meta.ui.csp` allowlists, renders them as interactive inline cards with an "Open in side panel" action, and proxies app-initiated `tools/call` and `resources/read` requests.
 3. **`"tier": "subprocess"` (`icebow-plugin/1` JSON-RPC 2.0 over stdio):**
@@ -46,6 +46,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "dock": [{ "id": "panel", "label": "My Panel", "icon": "sparkles", "canvas": "panel" }],
   "openers": [{ "id": "stage-view", "name": "Inspect in My Panel", "canvas": "panel" }],
   "commands": [{ "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" }],
+  "skills": "skills",
   "sources": [{ "prefix": "myitem", "label": "My Items", "placeholder": "Search items..." }],
   "config": [{ "key": "project_key", "label": "Project Key", "kind": "string", "default_value": "ENG" }],
   "secrets": [{ "key": "SERVICE_API_KEY", "label": "Service API Key", "description": "Stored in host OS Keychain" }],
@@ -73,6 +74,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 
 - **`id` / tool / command / opener / schedule slugs:** `1..=40` chars, starts with `a-z`, uses `a-z0-9-_` (`id` cannot contain `__`, end with `_`, or match reserved names `agent`, `icebow`, `host`, `auto`, `custom`, `plugin`, `data`, `secrets`, `installed`).
 - **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `icebow`, `host`. Source item IDs must be `1..=64` ASCII chars (`a-zA-Z0-9-_.:/`).
+- **Bundled skills (`"skills"`):** Optional relative directory (works in all tiers, no `inject` needed) containing `<name>/SKILL.md` subdirectories (plus optional sibling UTF-8 reference files). Each `SKILL.md` starts with YAML frontmatter (`name` matching the folder slug, non-empty `description` ≤ 1 KB). Icebow appends a compact `<plugin_skills>` index (`<plugin>/<skill>: <description>`) to main-session agent spawn instructions (skipped for `@role` sidecars) and exposes a read-only, auto-allowed `read_plugin_skill` MCP tool (`{ plugin, skill, path? }`) only while at least one enabled plugin declares skills. Limits: `SKILL.md` and each reference file ≤ 64 KB, ≤ 16 skills per plugin, no symlinks, no `scripts/` execution.
 - **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or symlinks).
 - **Binary network & sandbox isolation:** `permissions.network` accepts `false`/`[]` (network blocked) or `true`/`["*"]` (unrestricted network); per-host lists are rejected. Plugin subprocesses run with `env_clear()` and cannot access `<ICEBOW_HOME>` (`icebowd.sock`, `state.sqlite*`, `plugins/secrets`), OS Keychain IPC, or user credential dotfiles.
 - **Agent environment allowlist:** `worktree.setup` and `agent.spawn.before` can only inject `PLUGIN_[A-Z0-9_]+` environment keys into host agents.

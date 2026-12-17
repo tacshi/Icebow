@@ -994,7 +994,11 @@ impl Host {
                     self.plugins.call_plugin(&plugin, session.as_ref(), canvas.as_deref(), &method, params).await?;
                 Ok(json!({ "result": result }))
             }
-            Call::ListPluginTools {} => Ok(json!({ "tools": self.plugins.tools() })),
+            Call::ListPluginTools {} => Ok(json!({ "tools": self.plugins.tools(), "has_skills": self.plugins.has_skills() })),
+            Call::ReadPluginSkill { plugin, skill, path } => {
+                let content = self.plugins.read_skill(&plugin, &skill, path.as_deref())?;
+                Ok(json!({ "content": content }))
+            }
             Call::PluginToolCall { session, plugin, tool, arguments } => {
                 let mcp_name = icebow_proto::encode_plugin_tool_name(&plugin, &tool)
                     .unwrap_or_else(|| format!("plugin_{plugin}__{tool}"));

@@ -641,12 +641,13 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     assert_eq!(installed.len(), 1);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));
     assert!(built_ins.iter().any(|p| p.id == "preview-tunnel"));
-    assert!(built_ins.iter().any(|p| p.id == "ios-ota"));
+    assert!(built_ins.iter().any(|p| p.id == "ios-ota" && p.skills == vec!["release"]));
     assert!(built_ins.iter().any(|p| p.id == "tv-remote" && p.name == "Xiaomi / Android TV Remote"));
     assert!(!installed.iter().any(|p| p.id == "linear"), "optional built-ins stay uninstalled until requested");
 
     let tools = icebow_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     assert!(tools["tools"].as_array().unwrap().is_empty(), "seeded disabled plugins expose no MCP tools");
+    assert_eq!(tools["has_skills"], false, "no skills advertised before enabling a skill-bearing plugin");
 
     let enabled =
         icebow_client::ask_once(&home, Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true })
@@ -963,7 +964,29 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
     assert!(summary.built_in);
     assert!(summary.enabled);
     assert_eq!(summary.canvases, vec!["installer"]);
+    assert_eq!(summary.skills, vec!["release"]);
     assert!(summary.tools.contains(&"plugin_ios-ota__serve".to_owned()));
+
+    let listed_tools = icebow_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
+    assert_eq!(listed_tools["has_skills"], true);
+    let skill_ans = icebow_client::ask_once(
+        &home,
+        Call::ReadPluginSkill { plugin: "ios-ota".into(), skill: "release".into(), path: None },
+    )
+    .unwrap();
+    assert!(skill_ans["content"].as_str().unwrap().contains("iOS OTA Release Workflow"));
+    assert!(
+        icebow_client::ask_once(
+            &home,
+            Call::ReadPluginSkill {
+                plugin: "ios-ota".into(),
+                skill: "release".into(),
+                path: Some("../../icebow-plugin.json".into()),
+            },
+        )
+        .is_err(),
+        "read_plugin_skill must reject paths escaping the skill folder"
+    );
 
     // 2. Reject paths outside the workspace and non-.ipa files.
     let outside_err = icebow_client::ask_once(

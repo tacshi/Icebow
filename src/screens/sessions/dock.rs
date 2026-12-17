@@ -284,6 +284,7 @@ mod tests {
             hooks: Vec::new(),
             interceptors: Vec::new(),
             commands: Vec::new(),
+            skills: Vec::new(),
             sources: Vec::new(),
             config_schema: Vec::new(),
             config_values: Default::default(),

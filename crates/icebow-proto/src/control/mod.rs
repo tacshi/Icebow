@@ -750,6 +750,13 @@ pub enum Call {
     },
     #[serde(rename = "plugins.tools")]
     ListPluginTools {},
+    #[serde(rename = "plugins.readSkill")]
+    ReadPluginSkill {
+        plugin: String,
+        skill: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
     #[serde(rename = "plugins.toolCall")]
     PluginToolCall {
         session: SessionId,
