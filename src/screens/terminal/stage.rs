@@ -4,12 +4,17 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
 };
 
 use icebow_proto::{Quote, TerminalId};
 use nsh_base::{TerminalEvent, theme};
-use nsh_core::{element::desktop::MenuItem, keymap::When, prelude::*};
+use nsh_core::{
+    element::{desktop::MenuItem, watch_measure},
+    keymap::When,
+    prelude::*,
+};
 
 use super::{
     keys,
@@ -23,7 +28,10 @@ use crate::{
     host::Host,
     keybindings::NavZone,
     stage::{Stage, SurfaceId},
-    terminal::{Across, Divider, DraftGeometry, DropTarget, PaneId, Rect, Shells, Slot, Start, hit_test_drop_target},
+    terminal::{
+        Across, Divider, DraftGeometry, DropTarget, PaneId, Rect, Shells, Slot, Start, hit_test_drop_target,
+        hit_test_tab_drop_target,
+    },
     ui::{
         Corner, Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type, corner, icon,
         label, pager_edge_translate_x, pager_page_stride, pager_spring,
@@ -41,6 +49,150 @@ use crate::{
 struct DragPaneSession {
     pane: PaneId,
     label: SharedString,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct DragTabSession {
+    pub host: SharedString,
+    pub tab_id: PaneId,
+    pub label: SharedString,
+}
+
+/// Shared coordinator between the Terminal header tab strip (`mod.rs`) and each host's pane stage
+/// (`stage.rs`) so dragging an inactive tab down into a pane shows the GPU drag ghost and 4-zone
+/// directional split preview and merges the tab into the target pane on drop without unmounting.
+#[derive(Clone, Copy)]
+pub(super) struct TabDragBridge {
+    session: Signal<Option<DragTabSession>>,
+    target: Signal<Option<DropTarget>>,
+    ghost_x: AnimatedValue,
+    ghost_y: AnimatedValue,
+    stage_bounds: Stored<HashMap<SharedString, Bounds<Points>>>,
+}
+
+impl TabDragBridge {
+    pub(super) fn new() -> Self {
+        Self {
+            session: signal(Option::<DragTabSession>::None),
+            target: signal(Option::<DropTarget>::None),
+            ghost_x: animated_value(0.0_f32),
+            ghost_y: animated_value(0.0_f32),
+            stage_bounds: stored(HashMap::new()),
+        }
+    }
+
+    pub(super) fn set_stage_bounds(&self, host: SharedString, bounds: Bounds<Points>) {
+        self.stage_bounds.with(|map| {
+            map.insert(host, bounds);
+        });
+    }
+
+    pub(super) fn is_dragging_tab(&self, host: &str, tab_id: PaneId) -> bool {
+        self.session.with(|s| s.as_ref().is_some_and(|d| d.host.as_ref() == host && d.tab_id == tab_id))
+    }
+
+    pub(super) fn is_active_for_host(&self, host: &str) -> bool {
+        self.session.with(|s| s.as_ref().is_some_and(|d| d.host.as_ref() == host))
+    }
+
+    pub(super) fn is_active_untracked(&self) -> bool {
+        self.session.with_untracked(Option::is_some) || self.target.with_untracked(Option::is_some)
+    }
+
+    pub(super) fn active_label_for_host(&self, host: &str) -> Option<SharedString> {
+        self.session.with(|s| s.as_ref().filter(|d| d.host.as_ref() == host).map(|d| d.label.clone()))
+    }
+
+    pub(super) fn target_for_host(&self, host: &str) -> Option<DropTarget> {
+        if !self.is_active_for_host(host) {
+            return None;
+        }
+        self.target.get()
+    }
+
+    fn update_pointer(&self, host: &str, tab_id: PaneId, page: Point<Points>, shells: Shells) {
+        let bounds = self.stage_bounds.with(|map| map.get(host).copied());
+        let Some(bounds) = bounds else {
+            if self.target.with_untracked(Option::is_some) {
+                self.target.set(None);
+            }
+            return;
+        };
+        let w = bounds.size.width.0;
+        let h = bounds.size.height.0;
+        let sx = page.x.0 - bounds.origin.x.0;
+        let sy = page.y.0 - bounds.origin.y.0;
+        let ghost_left = (sx + 12.0).clamp(6.0, (w - 180.0).max(6.0));
+        let ghost_top = (sy - 12.0).clamp(6.0, (h - 32.0).max(6.0));
+        self.ghost_x.set(ghost_left);
+        self.ghost_y.set(ghost_top);
+        let nx = if w > 1.0 { sx / w } else { -1.0 };
+        let ny = if h > 1.0 { sy / h } else { -1.0 };
+        let next_target = untracked(|| {
+            let slots = shells.slots();
+            let heads = shells.heads();
+            hit_test_tab_drop_target(&slots, &heads, tab_id, nx, ny)
+        });
+        if self.target.get_untracked() != next_target {
+            self.target.set(next_target);
+        }
+    }
+
+    pub(super) fn start(
+        &self,
+        host: SharedString,
+        tab_id: PaneId,
+        label: SharedString,
+        page: Point<Points>,
+        shells: Shells,
+    ) {
+        self.update_pointer(host.as_ref(), tab_id, page, shells);
+        self.session.set(Some(DragTabSession { host, tab_id, label }));
+    }
+
+    pub(super) fn move_to(&self, page: Point<Points>, shells: Shells) {
+        let Some(st) = self.session.get_untracked() else {
+            return;
+        };
+        self.update_pointer(st.host.as_ref(), st.tab_id, page, shells);
+    }
+
+    pub(super) fn finish(&self, page: Point<Points>, shells: Shells) -> bool {
+        let Some(st) = self.session.get_untracked() else {
+            self.cancel();
+            return false;
+        };
+        self.update_pointer(st.host.as_ref(), st.tab_id, page, shells);
+        let drop_target = self.target.get_untracked();
+        self.cancel();
+        if let Some(drop_target) = drop_target
+            && let Some((across, before)) = drop_target.split_placement()
+        {
+            return shells.merge_tab_into_pane(st.tab_id, drop_target.anchor_pane, across, before);
+        }
+        false
+    }
+
+    pub(super) fn cancel(&self) {
+        batch(|| {
+            if self.session.with_untracked(Option::is_some) {
+                self.session.set(None);
+            }
+            if self.target.with_untracked(Option::is_some) {
+                self.target.set(None);
+            }
+        });
+    }
+
+    pub(super) fn cancel_if_tab(&self, host: &str, tab_id: PaneId) {
+        let matches = untracked(|| self.session.try_get())
+            .flatten()
+            .is_some_and(|d| d.host.as_ref() == host && d.tab_id == tab_id);
+        if matches {
+            let _ = self.session.try_set(None);
+            let _ = self.target.try_set(None);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -154,6 +306,7 @@ fn shell_view(
     id: TerminalId,
     slot: ReadSignal<Slot>,
     pane_drag: PaneDragChannels,
+    tab_drag: TabDragBridge,
     stage_drag: StageDragLock,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
@@ -267,10 +420,12 @@ fn shell_view(
                     .on_escape(move || {
                         if pane_drag.session.with_untracked(Option::is_some)
                             || pane_drag.target.with_untracked(Option::is_some)
+                            || tab_drag.is_active_untracked()
                         {
                             batch(|| {
                                 pane_drag.session.set(None);
                                 pane_drag.target.set(None);
+                                tab_drag.cancel();
                             });
                         } else {
                             stage.close_surface(&SurfaceId::terminal());
@@ -327,6 +482,7 @@ fn pane(
     draft_geometry: Memo<Option<DraftGeometry>>,
     room: Signal<Size<Points>>,
     pane_drag: PaneDragChannels,
+    tab_drag: TabDragBridge,
     stage_drag: StageDragLock,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
@@ -785,6 +941,7 @@ fn pane(
                             id,
                             slot,
                             pane_drag,
+                            tab_drag,
                             stage_drag,
                             autofocus_allowed,
                             modifiers,
@@ -877,11 +1034,13 @@ pub(super) fn body(
     host: Host,
     stage: Stage,
     shells: Shells,
+    tab_drag: TabDragBridge,
     start: impl Fn() -> Start + Copy + 'static,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
     let use_split_stage = is_desktop() || panes();
+    let host_key = host.key();
     let stage_drag = StageDragLock::new();
     let pane_drag = PaneDragChannels {
         session: signal(Option::<DragPaneSession>::None),
@@ -889,14 +1048,30 @@ pub(super) fn body(
         ghost_x: animated_value(0.0_f32),
         ghost_y: animated_value(0.0_f32),
     };
+    {
+        let lock = stage_drag.handle();
+        let lock_host = host_key.clone();
+        effect(move || {
+            if tab_drag.is_active_for_host(lock_host.as_ref()) {
+                lock.acquire();
+            } else {
+                lock.release();
+            }
+        });
+    }
+    let esc_host = host_key.clone();
     effect(move || {
-        if pane_drag.session.with(Option::is_some) || pane_drag.target.with(Option::is_some) {
+        if pane_drag.session.with(Option::is_some)
+            || pane_drag.target.with(Option::is_some)
+            || tab_drag.is_active_for_host(esc_host.as_ref())
+        {
             untracked(|| {
                 let opts = KeyOptions { over_focused: true.into(), when: When::Always, ..KeyOptions::default() };
                 on_key_with("escape", opts, move |_| {
                     batch(|| {
                         pane_drag.session.set(None);
                         pane_drag.target.set(None);
+                        tab_drag.cancel();
                     });
                 });
             });
@@ -941,6 +1116,17 @@ pub(super) fn body(
     }
 
     let panes_ref = element_ref();
+    {
+        let measure_host = host_key.clone();
+        watch_measure(
+            move || panes_ref.node(),
+            move |m: &Measurement, _root: Size<Points>| {
+                if m.frame.size.width.0 > 0.0 && m.frame.size.height.0 > 0.0 {
+                    tab_drag.set_stage_bounds(measure_host.clone(), Bounds { origin: m.page, size: m.frame.size });
+                }
+            },
+        );
+    }
     let panes_focused = signal(false);
     let autofocus_allowed = signal(true);
     panes_ref.on_focus_in(move || {
@@ -1014,6 +1200,15 @@ pub(super) fn body(
         }
     });
 
+    let tab_preview_target = computed({
+        let preview_host = host_key.clone();
+        move || tab_drag.target_for_host(preview_host.as_ref()).map(|t| t.preview())
+    });
+    let tab_ghost_label = computed({
+        let ghost_host = host_key;
+        move || tab_drag.active_label_for_host(ghost_host.as_ref())
+    });
+
     let panes_stage = view()
         .absolute()
         .inset(px(0.0))
@@ -1033,6 +1228,7 @@ pub(super) fn body(
                     draft_geometry,
                     room,
                     pane_drag,
+                    tab_drag,
                     stage_drag,
                     autofocus_allowed,
                     modifiers,
@@ -1054,7 +1250,7 @@ pub(super) fn body(
             on_close_float,
         ))
         .child(pane_drop_preview_overlay(
-            move || pane_drag.target.with(|t| t.as_ref().map(DropTarget::preview)),
+            move || pane_drag.target.with(|t| t.as_ref().map(DropTarget::preview)).or_else(|| tab_preview_target.get()),
             room,
             "terminal-drop-preview",
         ))
@@ -1062,6 +1258,12 @@ pub(super) fn body(
             move || pane_drag.session.with(|s| s.as_ref().map(|d| d.label.clone())),
             pane_drag.ghost_x,
             pane_drag.ghost_y,
+            "terminal-drag-ghost",
+        ))
+        .child(pane_drag_ghost_pill(
+            move || tab_ghost_label.get(),
+            tab_drag.ghost_x,
+            tab_drag.ghost_y,
             "terminal-drag-ghost",
         ));
 

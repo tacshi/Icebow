@@ -156,6 +156,19 @@ The circular Direction Wheel beside the mobile terminal soft-key pill (`key_dire
 | Active vs. inactive cardinal rim chevrons | Active chevron shifts to `primary` (`1.0`) and scales `1.22`; siblings dim to `muted_foreground` (`0.28`) (`INSTANT`, ease-out) | Instant color emphasis, no scale |
 | Above-thumb floating directional indicator (`engaged && active_dir`) | Persistent non-interactive `30×30pt` `primary` circular badge (`opacity`, `scale`, `translate_y` over `INSTANT`, ease-out; chevron swaps in place without re-entering; subtle `1.12` turbo scale at high pull) | Instant show/hide and in-place chevron swap, no scale/slide |
 
+# Terminal Tab-to-Pane Drag
+
+On desktop, dragging an inactive, unpinned terminal tab from the Stage header tab bar (`terminal-tab-<id>`) down over the active terminal pane stage splits the hovered tiled pane along its nearest directional edge (`Split left`, `Split right`, `Split top`, or `Split bottom`) and moves the dragged tab's pane tree into that split without unmounting any native terminal view. While dragging, the source tab dims (`opacity(0.55)`), the shared GPU-translated drag ghost pill (`terminal-drag-ghost`) tracks the pointer 1:1 inside the pane stage, the shared drop-preview overlay (`terminal-drop-preview`) highlights the target half, and `Escape` or releasing outside the stage cancels cleanly. A desktop context menu on inactive unpinned tabs (`Move to split right`, `Move to split down`) provides an equivalent non-drag path for keyboard and pointer users.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Source tab dimming on drag start & end | Opacity (`1.0` ↔ `0.55`) via `transition_colors` (`INSTANT`, ease-out) | Instant opacity change |
+| Drag ghost pill tracking pointer (`terminal-drag-ghost`) | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`) clamped inside stage bounds | Same 1:1 pointer tracking |
+| Directional split preview overlay (`terminal-drop-preview`) | Immediate target half rect & label update on zone boundary crossing using `theme().ring` border/wash | Same immediate zone switch |
+
+
 
 
 

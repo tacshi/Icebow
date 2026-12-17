@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use icebow_proto::{SessionId, Shell, TerminalId};
 
 pub(crate) use crate::ui::pane_stage::PaneDropZone as DropZone;
-use crate::ui::pane_stage::{FLOAT_MIN_SHARE, PaneDropPreview, hit_test_rect_drop_zone};
+use crate::ui::pane_stage::{FLOAT_MIN_SHARE, PaneDropPreview, hit_test_rect_drop_zone, hit_test_rect_split_zone};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct PaneId(pub u64);
@@ -116,6 +116,31 @@ pub(crate) fn hit_test_drop_target(slots: &[Slot], dragged_pane: PaneId, nx: f32
         slots.iter().find(|s| s.shown && s.floating.is_none() && s.pane != dragged_pane && s.rect.contains(nx, ny))?;
     let r = target.rect;
     let preview = hit_test_rect_drop_zone([r.x, r.y, r.w, r.h], nx, ny)?;
+    let [px, py, pw, ph] = preview.preview_rect;
+    Some(DropTarget { anchor_pane: target.pane, zone: preview.zone, preview_rect: Rect { x: px, y: py, w: pw, h: ph } })
+}
+
+/// Computes the 4-zone directional split drop target (`Left`, `Right`, `Top`, or `Bottom`) when
+/// dragging tab `dragged_tab` over normalized stage coordinates `(nx, ny)` in `0.0..=1.0`.
+/// Returns `None` outside the stage, for pinned tabs, or when `dragged_tab` is already shown.
+pub(crate) fn hit_test_tab_drop_target(
+    slots: &[Slot],
+    heads: &[TabHead],
+    dragged_tab: PaneId,
+    nx: f32,
+    ny: f32,
+) -> Option<DropTarget> {
+    if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+        return None;
+    }
+    let dragged = heads.iter().find(|h| h.first == dragged_tab)?;
+    if dragged.pinned {
+        return None;
+    }
+    let target =
+        slots.iter().find(|s| s.shown && s.floating.is_none() && s.tab != dragged.at && s.rect.contains(nx, ny))?;
+    let r = target.rect;
+    let preview = hit_test_rect_split_zone([r.x, r.y, r.w, r.h], nx, ny)?;
     let [px, py, pw, ph] = preview.preview_rect;
     Some(DropTarget { anchor_pane: target.pane, zone: preview.zone, preview_rect: Rect { x: px, y: py, w: pw, h: ph } })
 }
@@ -367,11 +392,13 @@ impl Tabs {
         id
     }
 
+    pub(crate) fn focused_tiled_pane(&self) -> Option<PaneId> {
+        let tab = self.tabs.get(self.shown)?;
+        Some(if tab.root.contains(tab.focus) { tab.focus } else { tab.root.first_pane() })
+    }
+
     pub(crate) fn split(&mut self, across: Across) -> Option<PaneId> {
-        let target = {
-            let tab = self.tabs.get(self.shown)?;
-            if tab.root.contains(tab.focus) { tab.focus } else { tab.root.first_pane() }
-        };
+        let target = self.focused_tiled_pane()?;
         self.split_pane(target, across)
     }
 
@@ -545,6 +572,41 @@ impl Tabs {
         root.split_at(anchor, Node::Pane { id: pane, shell: moved_shell }, across, before);
         self.tabs.insert(tab_idx, Tab { id: tab.id, root, floating, focus: pane, pinned: tab.pinned, zoomed: None });
         self.shown = tab_idx;
+        true
+    }
+
+    /// Merges all panes from `source_tab` (identified by its stable [`TabHead::first`] id) into
+    /// the tab containing tiled pane `anchor`, splitting `anchor` along `across` (`before` places
+    /// `source_tab`'s panes first). Preserves all [`PaneId`]s and [`TerminalId`]s in place so
+    /// mounted terminal views never unmount.
+    pub(crate) fn merge_tab_into_pane(
+        &mut self,
+        source_tab: PaneId,
+        anchor: PaneId,
+        across: Across,
+        before: bool,
+    ) -> bool {
+        let Some(source_idx) = self.tabs.iter().position(|tab| tab.id == source_tab) else {
+            return false;
+        };
+        if self.tabs[source_idx].pinned {
+            return false;
+        }
+        let Some(target_idx) = self.tabs.iter().position(|tab| tab.root.contains(anchor)) else {
+            return false;
+        };
+        if source_idx == target_idx {
+            return false;
+        }
+        let source = self.tabs.remove(source_idx);
+        let adjusted_target = if source_idx < target_idx { target_idx - 1 } else { target_idx };
+        let target = &mut self.tabs[adjusted_target];
+        let split_ok = target.root.split_at(anchor, source.root, across, before);
+        debug_assert!(split_ok, "verified target.root.contains(anchor)");
+        target.floating.extend(source.floating);
+        target.focus = source.focus;
+        target.zoomed = None;
+        self.shown = adjusted_target;
         true
     }
 
@@ -1243,5 +1305,93 @@ mod tests {
         // Normal shell tabs are always closable.
         let normal = tabs.new_tab();
         assert_eq!(tabs.active_tab_closable_focused(), Some(normal));
+    }
+
+    #[test]
+    fn merging_a_tab_into_a_pane_hits_four_split_zones_and_preserves_pane_ids() {
+        let mut tabs = Tabs::default();
+        let p1 = tabs.new_tab();
+        tabs.opened(p1, TerminalId("t1".into()));
+        let p2 = tabs.new_tab();
+        tabs.opened(p2, TerminalId("t2".into()));
+        let w1 = SessionId("w1".into());
+        tabs.known(&[shell("t1"), shell("t2"), agent_of("w1")], Some(&w1));
+        // Tabs are now: [0: pinned agent, 1: p1 (t1), 2: p2 (t2)]. Show p1.
+        tabs.show(1);
+
+        let slots = tabs.slots();
+        let heads = tabs.heads();
+        let pinned_tab = heads[0].first;
+        // 4-zone hit test covers the entire target pane (including center -> Right) and rejects
+        // pinned tabs, the currently shown tab, and out-of-bounds coordinates.
+        assert_eq!(hit_test_tab_drop_target(&slots, &heads, pinned_tab, 0.8, 0.5), None);
+        assert_eq!(hit_test_tab_drop_target(&slots, &heads, p1, 0.8, 0.5), None);
+        assert_eq!(hit_test_tab_drop_target(&slots, &heads, p2, 0.5, -0.1), None);
+        assert_eq!(
+            hit_test_tab_drop_target(&slots, &heads, p2, 0.85, 0.5).map(|t| (t.anchor_pane, t.zone)),
+            Some((p1, DropZone::Right))
+        );
+        assert_eq!(
+            hit_test_tab_drop_target(&slots, &heads, p2, 0.5, 0.5).map(|t| (t.anchor_pane, t.zone)),
+            Some((p1, DropZone::Right))
+        );
+        assert_eq!(
+            hit_test_tab_drop_target(&slots, &heads, p2, 0.15, 0.5).map(|t| (t.anchor_pane, t.zone)),
+            Some((p1, DropZone::Left))
+        );
+        assert_eq!(
+            hit_test_tab_drop_target(&slots, &heads, p2, 0.5, 0.15).map(|t| (t.anchor_pane, t.zone)),
+            Some((p1, DropZone::Top))
+        );
+        assert_eq!(
+            hit_test_tab_drop_target(&slots, &heads, p2, 0.5, 0.85).map(|t| (t.anchor_pane, t.zone)),
+            Some((p1, DropZone::Bottom))
+        );
+
+        // Cannot merge a pinned tab or a tab into itself.
+        assert!(!tabs.merge_tab_into_pane(pinned_tab, p1, Across::Right, false));
+        assert!(!tabs.merge_tab_into_pane(p1, p1, Across::Right, false));
+
+        // Merging p2 onto the right of p1 removes tab p2, splits p1, keeps exact PaneIds/shells,
+        // and focuses p2.
+        assert!(tabs.merge_tab_into_pane(p2, p1, Across::Right, false));
+        assert_eq!(tabs.heads().len(), 2);
+        assert_eq!(tabs.shown(), 1);
+        assert_eq!(tabs.focused(), Some(p2));
+        assert_eq!(
+            rects(&tabs),
+            [(p1.0, Rect { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }), (p2.0, Rect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 })]
+        );
+        let merged_slots = tabs.slots();
+        assert_eq!(
+            merged_slots.iter().find(|s| s.pane == p2).and_then(|s| s.shell.clone()),
+            Some(TerminalId("t2".into()))
+        );
+
+        // Merging a multi-pane tab located BEFORE the active tab (source_idx < target_idx) into a
+        // zoomed pane unzooms the target, preserves floating panes, and keeps target shown.
+        let p3 = tabs.new_tab();
+        tabs.opened(p3, TerminalId("t3".into()));
+        let p4 = tabs.split(Across::Down).unwrap();
+        tabs.opened(p4, TerminalId("t4".into()));
+        assert!(tabs.float_pane(p4));
+        // Tabs are [0: pinned, 1: p1|p2, 2: p3+float(p4)]. Zoom p2, then switch to tab 2 and
+        // merge tab 1 (before tab 2!) into p3.
+        tabs.show(1);
+        tabs.toggle_zoom(p2);
+        tabs.show(2);
+        assert!(tabs.merge_tab_into_pane(p1, p3, Across::Right, true));
+        assert_eq!(tabs.heads().len(), 2);
+        assert_eq!(tabs.shown(), 1, "target index must adjust after removing an earlier source tab");
+        assert_eq!(tabs.focused(), Some(p2), "focus follows source tab's focused pane");
+        assert_eq!(
+            tabs.slots().iter().filter(|s| s.shown && s.floating.is_none()).count(),
+            3,
+            "all 3 tiled panes (p1, p2, p3) are visible after merge"
+        );
+        assert!(
+            tabs.slots().iter().any(|s| s.pane == p4 && s.floating.is_some() && s.tab == tabs.shown()),
+            "existing floating pane remains attached to target tab"
+        );
     }
 }
