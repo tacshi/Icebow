@@ -1332,6 +1332,7 @@ impl BarButton {
     }
 
     /// Formats a numeric badge count (`None` when zero, `"1"`..`"99"`, or `"99+"`).
+    #[cfg(test)]
     pub fn count_badge(count: usize) -> Option<SharedString> {
         match count {
             0 => None,

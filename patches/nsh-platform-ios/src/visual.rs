@@ -130,12 +130,40 @@ impl BackdropSpec {
     }
 }
 
+/// Corner shape applied to a `UIGlassEffect` view via iOS 26 `UICornerConfiguration`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GlassCornerKey {
+    /// Capsule shape (`rounded-full`): scales automatically with the view's bounds.
+    Capsule,
+    /// All four corners share one fixed radius (`<= 0` for sharp corners).
+    Uniform(f32),
+    /// Independent per-corner radii `[top_left, top_right, bottom_right, bottom_left]`.
+    Independent([f32; 4]),
+}
+
+impl GlassCornerKey {
+    fn from_radii(raw: CornerRadii, fitted: CornerRadii) -> Self {
+        let [rtl, rtr, rbr, rbl] = raw.to_array().map(|r| r.0);
+        if rtl == rtr && rtr == rbr && rbr == rbl {
+            if rtl >= 9000.0 {
+                return Self::Capsule;
+            }
+            return Self::Uniform(rtl.max(0.0));
+        }
+        Self::Independent(fitted.to_array().map(|r| r.0.max(0.0)))
+    }
+}
+
 struct Backdrop {
     view: Retained<UIVisualEffectView>,
     /// Holds the blur at a fraction of the material's strength. Glass is
     /// drawn at its own, so glass keeps no animator.
     animator: Option<Retained<UIViewPropertyAnimator>>,
     spec: BackdropSpec,
+    /// Whether `view` draws a `UIGlassEffect` (iOS 26+).
+    is_glass: bool,
+    /// The last corner configuration applied to a glass `view`.
+    glass_corners: Option<GlassCornerKey>,
     /// The size and radii the effect view's mask view was made for, while
     /// it has one (corners of unequal radii).
     mask: Option<(CGSize, CornerRadii)>,
@@ -246,6 +274,61 @@ fn update_glass_tint(view: &UIVisualEffectView, tint: Option<Color>) {
     if set_glass_tint(&effect, tint) {
         view.setEffect(Some(&effect));
     }
+}
+
+/// Applies `key` to `view` via iOS 26's `UIView.cornerConfiguration` (`UICornerConfiguration`).
+///
+/// `UIGlassEffect` derives its corner geometry from `cornerConfiguration` whenever UIKit
+/// re-runs glass layout (for example, after an interactive touch or `UIContextMenuInteraction`
+/// dismissal) and resets `layer.cornerRadius` back to it. Setting `cornerConfiguration` keeps
+/// rounded glass capsules intact across menu presentations and interactive glass transitions.
+/// Tracked upstream in `longbridge/nsh#6423`.
+fn set_glass_corners(view: &UIVisualEffectView, key: GlassCornerKey) -> bool {
+    if !view.respondsToSelector(objc2::sel!(setCornerConfiguration:)) {
+        return false;
+    }
+    let (Some(cfg_class), Some(rad_class)) = (
+        AnyClass::get(c"UICornerConfiguration"),
+        AnyClass::get(c"UICornerRadius"),
+    ) else {
+        return false;
+    };
+    let fixed = |r: f32| -> Option<Retained<AnyObject>> {
+        if r <= 0.0 {
+            return None;
+        }
+        // SAFETY: `UICornerRadius`'s documented `+fixedRadius:` factory on the main thread.
+        Some(unsafe { msg_send![rad_class, fixedRadius: r as CGFloat] })
+    };
+    // SAFETY: `UICornerConfiguration`'s documented class factories on the main thread.
+    let config: Retained<AnyObject> = unsafe {
+        match key {
+            GlassCornerKey::Capsule => msg_send![cfg_class, capsuleConfiguration],
+            GlassCornerKey::Uniform(r) if r > 0.0 => {
+                msg_send![cfg_class, capsuleConfigurationWithMaximumRadius: r as CGFloat]
+            }
+            GlassCornerKey::Uniform(_) => {
+                let zero: Retained<AnyObject> = msg_send![rad_class, fixedRadius: 0.0 as CGFloat];
+                msg_send![cfg_class, configurationWithUniformRadius: &*zero]
+            }
+            GlassCornerKey::Independent([tl, tr, br, bl]) => {
+                let (tl, tr, bl, br) = (fixed(tl), fixed(tr), fixed(bl), fixed(br));
+                msg_send![
+                    cfg_class,
+                    configurationWithTopLeftRadius: tl.as_deref(),
+                    topRightRadius: tr.as_deref(),
+                    bottomLeftRadius: bl.as_deref(),
+                    bottomRightRadius: br.as_deref()
+                ]
+            }
+        }
+    };
+    // SAFETY: `UIView`'s `setCornerConfiguration:` setter (checked via `respondsToSelector:`
+    // above) takes a non-null `UICornerConfiguration *`, on the main thread.
+    unsafe {
+        let _: () = msg_send![view, setCornerConfiguration: &*config];
+    }
+    true
 }
 
 define_class!(
@@ -501,7 +584,7 @@ impl Visual {
             interactive: glass.is_some(),
             plain: effects.is_some_and(|e| !e.mask_images.is_empty()),
         };
-        self.set_backdrop(view, glass, spec, local, radii, mtm);
+        self.set_backdrop(view, glass, spec, local, style.radii(), radii, mtm);
         // Last: the masks cover everything above, the backdrop's view
         // included.
         self.set_masks(
@@ -841,6 +924,7 @@ impl Visual {
         glass: Option<&UIView>,
         spec: BackdropSpec,
         local: CGRect,
+        raw_radii: CornerRadii,
         radii: CornerRadii,
         mtm: MainThreadMarker,
     ) {
@@ -869,6 +953,7 @@ impl Visual {
             if effect.is_none() && spec.radius <= 0.0 {
                 return;
             }
+            let is_glass = effect.is_some();
             let plain = effect.is_none() && spec.plain;
             let effect_view = if plain {
                 Retained::into_super(PlainBlur::new(spec.radius, mtm))
@@ -904,6 +989,8 @@ impl Visual {
                 view: effect_view,
                 animator,
                 spec,
+                is_glass,
+                glass_corners: None,
                 mask: None,
             });
         }
@@ -923,46 +1010,58 @@ impl Visual {
                 update_glass_tint(&b.view, spec.tint);
                 b.spec.tint = spec.tint;
             }
-            let layer = b.view.layer();
-            match radii.shared().map(|r| r.0) {
-                Some(r) => {
-                    // A shape the corners draw: the mask of another shape
-                    // goes.
+            if b.is_glass {
+                let key = GlassCornerKey::from_radii(raw_radii, radii);
+                if b.glass_corners != Some(key) && set_glass_corners(&b.view, key) {
                     if b.mask.take().is_some() {
                         b.view.setMaskView(None);
                     }
-                    crate::decor::set_corners(
-                        &layer,
-                        r as CGFloat,
-                        crate::decor::corner_mask(&radii),
-                        radii.continuous,
-                    );
-                    b.view.setClipsToBounds(true);
-                }
-                None => {
                     b.view.setClipsToBounds(false);
-                    layer.setCornerRadius(0.0);
-                    // Through `maskView`, the only mask an effect view
-                    // supports: one on its layer (or a superview's) makes
-                    // the system leave the backdrop out. UIKit copies the
-                    // mask view when it is set, so a mask view changed
-                    // afterwards does not reshape the effect: a new size or
-                    // shape takes a new mask view, made whole before it is
-                    // set.
-                    let shape = (local.size, radii);
-                    if b.mask != Some(shape) {
-                        let bounds = CGRect::new(CGPoint::new(0.0, 0.0), local.size);
-                        let mask = UIView::initWithFrame(UIView::alloc(mtm), bounds);
-                        mask.setBackgroundColor(Some(&UIColor::blackColor()));
-                        mask.setUserInteractionEnabled(false);
-                        let path = CAShapeLayer::new();
-                        path.setPath(Some(&rounded(bounds, radii)));
-                        // SAFETY: a fresh mask layer owned by the mask view,
-                        // which is no effect view.
-                        unsafe { mask.layer().setMask(Some(&path)) };
-                        b.view.setMaskView(None);
-                        b.view.setMaskView(Some(&mask));
-                        b.mask = Some(shape);
+                    b.glass_corners = Some(key);
+                }
+            }
+            if b.glass_corners.is_none() {
+                let layer = b.view.layer();
+                match radii.shared().map(|r| r.0) {
+                    Some(r) => {
+                        // A shape the corners draw: the mask of another shape
+                        // goes.
+                        if b.mask.take().is_some() {
+                            b.view.setMaskView(None);
+                        }
+                        crate::decor::set_corners(
+                            &layer,
+                            r as CGFloat,
+                            crate::decor::corner_mask(&radii),
+                            radii.continuous,
+                        );
+                        b.view.setClipsToBounds(true);
+                    }
+                    None => {
+                        b.view.setClipsToBounds(false);
+                        layer.setCornerRadius(0.0);
+                        // Through `maskView`, the only mask an effect view
+                        // supports: one on its layer (or a superview's) makes
+                        // the system leave the backdrop out. UIKit copies the
+                        // mask view when it is set, so a mask view changed
+                        // afterwards does not reshape the effect: a new size or
+                        // shape takes a new mask view, made whole before it is
+                        // set.
+                        let shape = (local.size, radii);
+                        if b.mask != Some(shape) {
+                            let bounds = CGRect::new(CGPoint::new(0.0, 0.0), local.size);
+                            let mask = UIView::initWithFrame(UIView::alloc(mtm), bounds);
+                            mask.setBackgroundColor(Some(&UIColor::blackColor()));
+                            mask.setUserInteractionEnabled(false);
+                            let path = CAShapeLayer::new();
+                            path.setPath(Some(&rounded(bounds, radii)));
+                            // SAFETY: a fresh mask layer owned by the mask view,
+                            // which is no effect view.
+                            unsafe { mask.layer().setMask(Some(&path)) };
+                            b.view.setMaskView(None);
+                            b.view.setMaskView(Some(&mask));
+                            b.mask = Some(shape);
+                        }
                     }
                 }
             }
@@ -1250,5 +1349,39 @@ mod tests {
         assert!(hosts_glass_with(&glass(clear, true), yes));
         // Before iOS 26 the blur stands in: nothing to hold the children.
         assert!(!hosts_glass_with(&glass(regular, true), no));
+    }
+
+    #[test]
+    fn glass_corner_key_maps_capsule_uniform_and_independent_radii() {
+        let uniform = |r: f32| CornerRadii {
+            top_left: px(r),
+            top_right: px(r),
+            bottom_right: px(r),
+            bottom_left: px(r),
+            continuous: true,
+        };
+        assert_eq!(
+            GlassCornerKey::from_radii(uniform(9999.0), uniform(22.0)),
+            GlassCornerKey::Capsule
+        );
+        assert_eq!(
+            GlassCornerKey::from_radii(uniform(16.0), uniform(16.0)),
+            GlassCornerKey::Uniform(16.0)
+        );
+        assert_eq!(
+            GlassCornerKey::from_radii(uniform(0.0), uniform(0.0)),
+            GlassCornerKey::Uniform(0.0)
+        );
+        let mixed = CornerRadii {
+            top_left: px(14.0),
+            top_right: px(14.0),
+            bottom_right: px(0.0),
+            bottom_left: px(0.0),
+            continuous: true,
+        };
+        assert_eq!(
+            GlassCornerKey::from_radii(mixed, mixed),
+            GlassCornerKey::Independent([14.0, 14.0, 0.0, 0.0])
+        );
     }
 }

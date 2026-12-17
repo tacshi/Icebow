@@ -330,6 +330,8 @@ fn said(title: impl IntoReactive<SharedString>, words: impl IntoReactive<SharedS
 fn middle(content: View) -> View {
     let arrives = motion().entering(motion::line_arrives());
     let room = room_below();
+    let scrolled = element_ref();
+    runs_underneath(scrolled);
     let middle = view()
         .min_h(relative(1.0))
         .items_center()
@@ -338,7 +340,7 @@ fn middle(content: View) -> View {
         .pt_8()
         .style_with(move |s| s.pb(px(32.0 + room())))
         .child(content.bind_motion(&arrives));
-    view().flex_1().child(scrolling().fading_edge_length(touch_bottom_fade).child(middle))
+    view().flex_1().child(scrolling().element_ref(&scrolled).fading_edge_length(touch_bottom_fade).child(middle))
 }
 
 pub fn home<M>(title: impl IntoReactive<SharedString>, recent: impl IntoChild<M>) -> View {

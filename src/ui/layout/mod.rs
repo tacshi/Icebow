@@ -51,6 +51,9 @@ struct Underneath {
     aside: Signal<bool>,
     /// Measured height of the scope row under the Line (0 when no Line with a scope row is shown).
     scope_height: Signal<f32>,
+    /// Number of mounted bottom `Line` composers (`> 0` while composing or in a session, `0` when
+    /// only the floating glass dock is shown on the phone session list).
+    composer_count: Signal<usize>,
 }
 
 /// How far down the system's bar reaches over the pages (phones, tablets): where the content of a
@@ -102,6 +105,7 @@ pub fn leave_room_underneath() {
         lift: signal(0.0),
         aside: signal(false),
         scope_height: signal(0.0),
+        composer_count: signal(0),
     });
     provide_context(Overhead(signal(0.0)));
 }
@@ -116,6 +120,20 @@ pub(crate) fn foot_aside_signal() -> Option<Signal<bool>> {
 /// blurred backdrop behind it.
 pub(crate) fn line_scope_height_signal() -> Option<Signal<f32>> {
     use_context::<Underneath>().map(|room| room.scope_height)
+}
+
+/// Registers a mounted bottom `Line` composer for the current reactive owner so touch layouts
+/// paint a blurred backdrop behind the composer, its scope chips, and any attachments above it.
+pub(crate) fn register_line_composer() {
+    let Some(count) = use_context::<Underneath>().map(|room| room.composer_count) else {
+        return;
+    };
+    count.update(|n| *n = n.saturating_add(1));
+    cleanup(move || {
+        if let Some(n) = untracked(|| count.try_get()) {
+            let _ = count.try_set(n.saturating_sub(1));
+        }
+    });
 }
 
 pub fn room_below() -> impl Fn() -> f32 + Copy {
@@ -728,6 +746,9 @@ const SCOPE_BLUR_OVERLAP: f32 = 20.0;
 const SCOPE_BLUR_RADIUS: f32 = 12.0;
 const SCOPE_BLUR_TINT: f32 = 0.72;
 const SCOPE_BLUR_SIDE_FADE: f32 = 16.0;
+const MOBILE_BLUR_OVERLAP: f32 = 24.0;
+const MOBILE_BLUR_RADIUS: f32 = 16.0;
+const MOBILE_BLUR_TINT: f32 = 0.80;
 
 /// What a bar names at its middle: a title, and optionally the project it belongs to, whose
 /// prefix (`Icebow/`) wears that project's colour (or a Rex server prefix with a Rex mark).
@@ -963,6 +984,30 @@ pub fn frame_with_sub<B: IntoChild<T>, T, I, P, S, O, F, C>(
 
 fn touch_bottom_fade() -> FadingEdge {
     if is_desktop() { FadingEdge::default() } else { FadingEdge { start: px(0.0), end: px(FADE) } }
+}
+
+fn mobile_composer_blur(hidden: impl Fn() -> bool + Copy + 'static) -> Option<View> {
+    (!is_desktop()).then(|| {
+        let vertical_mask = || {
+            vec![
+                ColorStop::from((transparent_black(), px(0.0))),
+                ColorStop::from((black(), px(MOBILE_BLUR_OVERLAP))),
+                ColorStop::from((black(), percentage(1.0))),
+            ]
+        };
+        view()
+            .test_id("mobile-composer-blur")
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(-MOBILE_BLUR_OVERLAP))
+            .bottom_0()
+            .style_when(hidden, |s| s.hidden())
+            .pointer_events(PointerEvents::None)
+            .bg(|| theme().background.opacity(MOBILE_BLUR_TINT))
+            .backdrop_blur(px(MOBILE_BLUR_RADIUS))
+            .mask_linear(deg(180.0), vertical_mask())
+    })
 }
 
 fn desktop_scope_blur(
@@ -1395,6 +1440,9 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
     let hide_scope_blur =
         move || foot_aside() || room.is_some_and(|room| room.lift.get() > 0.0) || scope_height() <= 0.0;
     let scope_blur = desktop_scope_blur(scope_height, hide_scope_blur, inset);
+    let hide_mobile_blur =
+        move || foot_aside() || room.is_none_or(|room| room.composer_count.get() == 0 || room.lift.get() > 0.0);
+    let mobile_blur = mobile_composer_blur(hide_mobile_blur);
     let lifted = element_ref();
     if let Some(room) = room {
         let was = std::cell::Cell::new(false);
@@ -1413,6 +1461,7 @@ fn frame_inner<B: IntoChild<T>, T, I, P, S, O, F, C>(
         .pointer_events(PointerEvents::BoxNone)
         .element_ref(&lifted)
         .child(scope_blur)
+        .child(mobile_blur)
         .child(over)
         .child(foot);
     let all = match top {
