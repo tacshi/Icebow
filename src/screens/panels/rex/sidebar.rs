@@ -183,7 +183,7 @@ pub(in crate::screens) fn sidebar_server_block(
 ) -> impl IntoElement {
     let initial = group.get_untracked();
     let server_id = initial.host_id;
-    let glyph = host_icon(initial.host_icon.as_deref());
+    let glyph = move || group.with(|g| host_icon(g.host_icon.as_deref()));
     let name = computed(move || group.with(|g| SharedString::from(g.display_name().to_owned())));
     let connected = move || group.with(|g| g.connected);
 

@@ -14,8 +14,8 @@ use super::super::{
 use super::{
     bars::Bars,
     chrome::{
-        Showing, WhereListed, agents_quota, any_rex_shown, link_note, offline_peers_banner, on_computer, showing,
-        sidebar_tab_bar,
+        Showing, WhereListed, agents_quota, any_rex_shown, link_note, offline_peers_banner, on_computer,
+        rex_filter_control, showing, sidebar_tab_bar,
     },
     feed::{opened, page_session_id},
     inbox::inbox,
@@ -309,8 +309,18 @@ pub(super) fn column(
                     column_list_with_pull(head, groups, folds, move || palette_open.set(Some(palette::Mode::All)))
                         .into_element()
                 } else {
-                    let tabs =
-                        when(move || any_rex_shown(desk), move || view().mt_1().child(sidebar_tab_bar(desk, rex_open)));
+                    let tabs = when(
+                        move || any_rex_shown(desk),
+                        move || {
+                            view()
+                                .mt_1()
+                                .flex_row()
+                                .items_center()
+                                .gap_1p5()
+                                .child(view().flex_1().min_w(px(0.0)).child(sidebar_tab_bar(desk, rex_open)))
+                                .child(rex_filter_control(desk, rex_open, || false))
+                        },
+                    );
                     let search = search_head(desk, finder);
                     let peers =
                         when(move || desk.searching().is_none(), move || offline_peers_banner(desk, settings_open));

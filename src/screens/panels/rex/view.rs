@@ -19,7 +19,6 @@ use super::{
     default_float_bounds, disambiguate_pane_titles, disambiguate_window_titles, fallback_after_pane_close,
     fallback_after_window_close,
     prompt::{BlockedBannerState, BlockedMode, BlockedPromptStabilizer, PromptAction, encode_prompt_action},
-    session_panes, session_windows,
     split::{
         SPLIT_GUTTER, StageDragLock, bind_terminal_autofocus as bind_autofocus, empty_state_with_action,
         pane_head_height, rex_fit_chip, rex_split_stage,
@@ -124,7 +123,9 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let session_tabs_memo = computed(move || {
         let listed = host.rex_list().with(|list| {
             list.as_ref()
-                .map(|list| session_panes(list, &tabs_host_id, &tabs_host_label, &tabs_session_id))
+                .map(|list| {
+                    super::session_panes_for_host(host, list, &tabs_host_id, &tabs_host_label, &tabs_session_id)
+                })
                 .unwrap_or_default()
         });
         if !listed.is_empty() {
@@ -148,7 +149,9 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
     let session_windows_memo = computed(move || {
         let listed = host.rex_list().with(|list| {
             list.as_ref()
-                .map(|list| session_windows(list, &win_host_id, &win_host_label, &win_session_id))
+                .map(|list| {
+                    super::layout::session_windows_for_host(host, list, &win_host_id, &win_host_label, &win_session_id)
+                })
                 .unwrap_or_default()
         });
         if !listed.is_empty() {
@@ -1483,7 +1486,15 @@ pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElem
         let (host, target) = open.picked()?;
         let listed = host.rex_list().with(|list| {
             list.as_ref()
-                .map(|list| session_windows(list, &target.host_id, &target.host_label, &target.session_id))
+                .map(|list| {
+                    super::layout::session_windows_for_host(
+                        host,
+                        list,
+                        &target.host_id,
+                        &target.host_label,
+                        &target.session_id,
+                    )
+                })
                 .unwrap_or_default()
         });
         let windows = if !listed.is_empty() {

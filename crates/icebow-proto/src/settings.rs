@@ -971,6 +971,228 @@ pub struct RexHostStatus {
     /// deduplicate the same Rex server reached through multiple paired Icebow computers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_host_id: Option<String>,
+    /// True when this Rex server runs on the same physical machine as this Icebow host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_local: bool,
+}
+
+/// True when `raw_host` points to a machine-local Rex transport (`unix://` socket or loopback TCP).
+pub fn rex_endpoint_is_local(raw_host: &str) -> bool {
+    let s = raw_host.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if s.starts_with('/') || strip_scheme_ci(s, "unix://").is_some() {
+        return true;
+    }
+    let host_part = if let Some(rest) = strip_scheme_ci(s, "http://")
+        .or_else(|| strip_scheme_ci(s, "https://"))
+        .or_else(|| strip_scheme_ci(s, "ws://"))
+        .or_else(|| strip_scheme_ci(s, "wss://"))
+    {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        split_authority_host(authority)
+    } else if let Some(rest) = strip_scheme_ci(s, "ssh://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        split_authority_host(host_port)
+    } else {
+        let authority = s.split(['/', '?', '#']).next().unwrap_or("");
+        split_authority_host(authority)
+    };
+    is_loopback_host_name(host_part)
+}
+
+/// True when `raw_host` refers to a Rex server running on the same physical computer described by
+/// `machine_names` (its computer name, Settings name, system Tailscale DNS name, or built-in
+/// `icebow-<slug>` hostname), either via a machine-local transport or a matching Tailscale/DNS node
+/// such as `<machine>-rex.tail1234.ts.net`.
+pub fn rex_endpoint_matches_machine(raw_host: &str, machine_names: &[&str]) -> bool {
+    if rex_endpoint_is_local(raw_host) {
+        return true;
+    }
+    let Some(short_host) = rex_endpoint_short_host(raw_host) else {
+        return false;
+    };
+    let slugs = machine_slugs(machine_names);
+    slugs.iter().any(|slug| rex_short_host_matches_slug(&short_host, slug))
+}
+
+/// True when `label` is an automatic/default or Tailscale/machine label for a local Rex server
+/// (rather than an explicit custom nickname set by the user), so the UI should render `"This Mac"`
+/// (desktop) or the real computer name like `"RockyMac"` (mobile).
+pub fn rex_label_is_default_for_local_machine(label: &str, raw_host: &str, machine_names: &[&str]) -> bool {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "server" | "localhost" | "127.0.0.1" | "::1" | "rex" | "local" | "this mac" | "this pc" | "this computer"
+    ) {
+        return true;
+    }
+    let host_trimmed = raw_host.trim().trim_end_matches('.');
+    if !host_trimmed.is_empty() && lower == host_trimmed.to_ascii_lowercase() {
+        return true;
+    }
+    if let Some(short_host) = rex_endpoint_short_host(raw_host)
+        && lower == short_host
+    {
+        return true;
+    }
+    let label_slugs = raw_name_slugs(trimmed);
+    let computer_slugs = machine_slugs(machine_names);
+    label_slugs.iter().any(|ls| computer_slugs.iter().any(|cs| rex_short_host_matches_slug(ls, cs)))
+}
+
+fn strip_scheme_ci<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
+    (s.len() >= scheme.len() && s[..scheme.len()].eq_ignore_ascii_case(scheme)).then(|| &s[scheme.len()..])
+}
+
+fn split_authority_host(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[')
+        && let Some((host, _)) = rest.split_once(']')
+    {
+        return host;
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':')
+        && !host.contains(':')
+        && port_str.parse::<u16>().is_ok()
+    {
+        return host;
+    }
+    authority
+}
+
+fn is_loopback_host_name(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.to_ascii_lowercase().ends_with(".localhost")
+        || trimmed == "::1"
+        || trimmed == "::"
+        || trimmed == "0.0.0.0"
+        || trimmed.starts_with("127.")
+}
+
+fn rex_endpoint_short_host(raw_host: &str) -> Option<String> {
+    let s = raw_host.trim();
+    if s.is_empty()
+        || s.starts_with('/')
+        || strip_scheme_ci(s, "unix://").is_some()
+        || strip_scheme_ci(s, "ssh://").is_some()
+    {
+        return None;
+    }
+    let rest = strip_scheme_ci(s, "https://")
+        .or_else(|| strip_scheme_ci(s, "http://"))
+        .or_else(|| strip_scheme_ci(s, "wss://"))
+        .or_else(|| strip_scheme_ci(s, "ws://"))
+        .unwrap_or(s);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = split_authority_host(authority).trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() || is_loopback_host_name(&host) {
+        return None;
+    }
+    let short = host.split('.').next().unwrap_or("").trim();
+    (!short.is_empty()).then(|| short.to_owned())
+}
+
+fn slugify(raw: &str, drop_apostrophes: bool) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in raw.trim().chars() {
+        if drop_apostrophes && matches!(ch, '\'' | '\u{2019}') {
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+fn raw_name_slugs(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut push = |s: String| {
+        if !s.is_empty() && !out.iter().any(|existing| existing == &s) {
+            out.push(s);
+        }
+    };
+    let head = if trimmed.contains('.') && !trimmed.contains(' ') {
+        trimmed.split('.').next().unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    push(slugify(head, true));
+    push(slugify(head, false));
+    out
+}
+
+fn machine_slugs(machine_names: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |slug: String| {
+        if slug.is_empty()
+            || matches!(
+                slug.as_str(),
+                "rex"
+                    | "localhost"
+                    | "local"
+                    | "server"
+                    | "this-mac"
+                    | "this-pc"
+                    | "this-computer"
+                    | "your-host"
+                    | "another-computer"
+            )
+        {
+            return;
+        }
+        if !out.iter().any(|existing| existing == &slug) {
+            out.push(slug);
+        }
+    };
+    for &name in machine_names {
+        for slug in raw_name_slugs(name) {
+            if let Some(stripped) = slug.strip_prefix("icebow-").filter(|s| !s.is_empty()) {
+                push(stripped.to_owned());
+            }
+            push(slug);
+        }
+    }
+    out
+}
+
+fn rex_short_host_matches_slug(short_host: &str, slug: &str) -> bool {
+    if short_host == slug {
+        return true;
+    }
+    if let Some(after) = short_host.strip_prefix(slug) {
+        if after == "-rex" {
+            return true;
+        }
+        if let Some(suffix) = after.strip_prefix("-rex-")
+            && !suffix.is_empty()
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+    }
+    if let Some(after) = short_host.strip_prefix("rex-")
+        && after == slug
+    {
+        return true;
+    }
+    false
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -1169,6 +1391,9 @@ pub struct RexHostDetail {
     /// deduplicate the same Rex server reached through multiple paired Icebow computers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_host_id: Option<String>,
+    /// True when this Rex server runs on the same physical machine as this Icebow host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_local: bool,
 }
 
 /// Snapshot returned by `Call::RexList`.
@@ -2110,5 +2335,38 @@ mod tests {
         // Errored agents can be handed off in the UI, but must not receive automated reply_back input.
         assert!(is_rex_agent_pane(Some("agent"), None, Some("error"), None));
         assert!(!is_rex_safe_reply_back_pane(Some("agent"), Some("error"), None));
+    }
+
+    #[test]
+    fn rex_local_machine_matching_handles_tailscale_unix_loopback_and_custom_labels() {
+        assert!(rex_endpoint_is_local("unix:///Users/shibang/Library/Application Support/rex/server.sock"));
+        assert!(rex_endpoint_is_local("http://127.0.0.1:7297"));
+        assert!(rex_endpoint_is_local("localhost:7297"));
+        assert!(!rex_endpoint_is_local("rockymac-rex.taild4099.ts.net"));
+        assert!(!rex_endpoint_is_local("ssh://shibang@66.112.219.194"));
+
+        let names = ["RockyMac", "icebow-rockymac.taild4099.ts.net"];
+        assert!(rex_endpoint_matches_machine("rockymac-rex.taild4099.ts.net", &names));
+        assert!(rex_endpoint_matches_machine("rockymac-rex-1.taild4099.ts.net", &names));
+        assert!(rex_endpoint_matches_machine("rockymac.taild4099.ts.net", &names));
+        assert!(rex_endpoint_matches_machine("rex-rockymac.taild4099.ts.net", &names));
+        assert!(rex_endpoint_matches_machine("unix:///tmp/server.sock", &names));
+        assert!(!rex_endpoint_matches_machine("rockypc-rex.taild4099.ts.net", &names));
+        assert!(!rex_endpoint_matches_machine("studio-rex.taild4099.ts.net", &names));
+        assert!(!rex_endpoint_matches_machine("ssh://shibang@66.112.219.194", &names));
+        assert!(!rex_endpoint_matches_machine("rockymac-2-rex.taild4099.ts.net", &names));
+
+        let apostrophe = ["Rocky's MacBook Pro"];
+        assert!(rex_endpoint_matches_machine("rockys-macbook-pro-rex.tail123.ts.net", &apostrophe));
+        assert!(rex_endpoint_matches_machine("rocky-s-macbook-pro-rex.tail123.ts.net", &apostrophe));
+
+        // Default Tailscale/local labels are eligible for "This Mac" / real computer name replacement.
+        assert!(rex_label_is_default_for_local_machine("rockymac-rex", "rockymac-rex.taild4099.ts.net", &names));
+        assert!(rex_label_is_default_for_local_machine("RockyMac", "rockymac-rex.taild4099.ts.net", &names));
+        assert!(rex_label_is_default_for_local_machine("server", "unix:///tmp/server.sock", &names));
+        assert!(rex_label_is_default_for_local_machine("127.0.0.1", "http://127.0.0.1:7297", &names));
+        // Explicit custom nicknames set by the user are preserved.
+        assert!(!rex_label_is_default_for_local_machine("Work Rig", "rockymac-rex.taild4099.ts.net", &names));
+        assert!(!rex_label_is_default_for_local_machine("HomeMac", "http://127.0.0.1:7297", &names));
     }
 }

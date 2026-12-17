@@ -105,7 +105,7 @@ pub(crate) use widgets::quota::{
     quota_subtitle,
 };
 pub(crate) use widgets::rex::{
-    RexTabFace, RexTabTone, rex_empty_pill, rex_filter_bar, rex_pill_card, rex_pill_divider, rex_server_header,
+    RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card, rex_pill_divider, rex_server_header,
     rex_session_add_button, rex_session_header, rex_tab_row,
 };
 #[cfg(test)]

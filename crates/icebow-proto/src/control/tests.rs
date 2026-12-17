@@ -725,6 +725,7 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             icon: Some("cloud".into()),
             discovered_from: Some("rockymac-rex".into()),
             server_host_id: Some("host-studio".into()),
+            is_local: false,
         }],
         rex_reply_hint: String::new(),
     }));

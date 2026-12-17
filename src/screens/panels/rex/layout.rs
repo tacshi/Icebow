@@ -205,8 +205,33 @@ pub fn session_windows(
     windows_for_session(host, sess)
 }
 
+pub(super) fn session_windows_for_host(
+    icebow_host: crate::host::Host,
+    list: &RexListSnapshot,
+    host_id: &str,
+    host_label: &str,
+    session_id: &str,
+) -> Vec<RexWindowView> {
+    let Some(host) = list.hosts.iter().find(|h| h.id == host_id || h.label.eq_ignore_ascii_case(host_label)) else {
+        return Vec::new();
+    };
+    let Some(sess) = host.sessions.iter().find(|s| s.session_id == session_id) else {
+        return Vec::new();
+    };
+    let resolved_label = super::rex_detail_display_label(icebow_host, host, false);
+    windows_for_session_labeled(host, &resolved_label, sess)
+}
+
 /// Builds the ordered list of windows (tabs) for a resolved `(host, session)` pair.
 pub(super) fn windows_for_session(host: &RexHostDetail, sess: &RexSessionInfo) -> Vec<RexWindowView> {
+    windows_for_session_labeled(host, &host.label, sess)
+}
+
+pub(super) fn windows_for_session_labeled(
+    host: &RexHostDetail,
+    host_label: &str,
+    sess: &RexSessionInfo,
+) -> Vec<RexWindowView> {
     let mut block_map: HashMap<&str, RexPaneRow> = HashMap::new();
     let mut flat_panes: Vec<RexPaneRow> = Vec::new();
     for blk in &sess.blocks {
@@ -216,7 +241,7 @@ pub(super) fn windows_for_session(host: &RexHostDetail, sess: &RexSessionInfo) -
         let row = RexPaneRow {
             target: RexTarget {
                 host_id: host.id.clone(),
-                host_label: host.label.clone(),
+                host_label: host_label.to_owned(),
                 session_id: sess.session_id.clone(),
                 session_label: sess.label.clone(),
                 block_id: blk.block_id.clone(),

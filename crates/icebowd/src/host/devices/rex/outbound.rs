@@ -65,6 +65,7 @@ impl RexBridge {
                 icon: status.icon,
                 discovered_from: status.discovered_from,
                 server_host_id: status.server_host_id,
+                is_local: status.is_local,
             });
         }
 

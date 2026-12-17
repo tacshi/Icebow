@@ -1935,6 +1935,20 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         let ts_on = tsnet_running();
         let stacked = crate::ui::compact();
         let mut col = view();
+        let resolved_titles: std::collections::HashMap<String, String> = hosts
+            .iter()
+            .map(|h| {
+                let (title, _, _) = crate::screens::panels::rex::rex_host_presentation(
+                    own,
+                    &h.host,
+                    &h.label,
+                    h.icon.as_deref(),
+                    h.discovered_from.as_deref(),
+                    h.is_local,
+                );
+                (h.label.to_ascii_lowercase(), title)
+            })
+            .collect();
         for host_item in hosts {
             let id_toggle = stored(host_item.id.clone());
             let id_notify = stored(host_item.id.clone());
@@ -1948,11 +1962,23 @@ fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                 format!("{}:{}", host_item.host, host_item.port)
             };
             let endpoint = match host_item.discovered_from.as_deref() {
-                Some(parent) => format!("{base_endpoint} \u{00b7} via {parent}"),
+                Some(parent) => {
+                    let parent_display =
+                        resolved_titles.get(&parent.to_ascii_lowercase()).map(String::as_str).unwrap_or(parent);
+                    format!("{base_endpoint} \u{00b7} via {parent_display}")
+                }
                 None => base_endpoint,
             };
             let can_remove = host_item.discovered_from.is_none();
-            let title = host_item.label.clone();
+            let title = crate::screens::panels::rex::rex_host_presentation(
+                own,
+                &host_item.host,
+                &host_item.label,
+                host_item.icon.as_deref(),
+                host_item.discovered_from.as_deref(),
+                host_item.is_local,
+            )
+            .0;
             let notify_toggle_label = format!("Phone alerts for {title}");
             let connected_label = (enabled && host_item.state == RexHostState::Connected)
                 .then(|| host_item.client_label.clone().unwrap_or_else(|| "icebow".to_owned()));

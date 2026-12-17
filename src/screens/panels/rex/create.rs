@@ -40,7 +40,17 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
                     l.hosts
                         .iter()
                         .filter(|h| h.state == RexHostState::Connected)
-                        .map(|h| (h.id.clone(), h.label.clone(), h.icon.clone()))
+                        .map(|h| {
+                            let (display_label, effective_icon, _) = super::rex_host_presentation(
+                                host,
+                                &h.host,
+                                &h.label,
+                                h.icon.as_deref(),
+                                h.discovered_from.as_deref(),
+                                h.is_local,
+                            );
+                            (h.id.clone(), display_label, effective_icon)
+                        })
                         .collect()
                 })
                 .unwrap_or_default()

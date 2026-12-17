@@ -60,7 +60,8 @@ pub use settings::{
     RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot, RexPaneSnapshot, RexSendOutcome,
     RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome, RexWindowInfo, SignIn, TailscaleLoginRequest,
     TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd, is_rex_agent_pane, is_rex_safe_reply_back_pane,
-    match_option_choice, rex_host_requires_tailscale,
+    match_option_choice, rex_endpoint_is_local, rex_endpoint_matches_machine, rex_host_requires_tailscale,
+    rex_label_is_default_for_local_machine,
 };
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,

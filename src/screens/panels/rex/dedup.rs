@@ -8,7 +8,10 @@
 
 use icebow_proto::{RexHostDetail, RexHostState, RexHostStatus, RexListSnapshot};
 
-use super::{RexServerGroup, server_group_from_detail, sort_server_groups};
+use super::{
+    RexServerGroup, rex_host_presentation, rex_host_presentation_untracked, server_group_from_detail_with,
+    sort_server_groups,
+};
 use crate::{desk::Desk, host::Host};
 
 /// Identity attributes used to determine whether two Rex server entries (potentially reported by
@@ -276,6 +279,7 @@ fn collect_list_candidates(
     host_connected: bool,
     suffix: Option<String>,
     list: &RexListSnapshot,
+    untracked_read: bool,
     out: &mut Vec<DedupCandidate<(Host, RexServerGroup)>>,
 ) {
     let host_elsewhere = host.elsewhere();
@@ -292,7 +296,27 @@ fn collect_list_candidates(
             host_idx,
             detail_idx,
         );
-        out.push(DedupCandidate { priority, identity, value: (host, server_group_from_detail(detail)) });
+        let (display_label, effective_icon, is_local) = if untracked_read {
+            rex_host_presentation_untracked(
+                host,
+                &detail.host,
+                &detail.label,
+                detail.icon.as_deref(),
+                detail.discovered_from.as_deref(),
+                detail.is_local,
+            )
+        } else {
+            rex_host_presentation(
+                host,
+                &detail.host,
+                &detail.label,
+                detail.icon.as_deref(),
+                detail.discovered_from.as_deref(),
+                detail.is_local,
+            )
+        };
+        let group = server_group_from_detail_with(detail, &display_label, effective_icon, is_local);
+        out.push(DedupCandidate { priority, identity, value: (host, group) });
     }
 }
 
@@ -305,7 +329,7 @@ pub(in crate::screens) fn collect_rex_servers(desk: Desk) -> Vec<(Host, RexServe
         let suffix = host.rex_magic_dns_suffix();
         host.rex_list().with(|list| {
             if let Some(l) = list.as_ref() {
-                collect_list_candidates(host, host_idx, host_connected, suffix, l, &mut candidates);
+                collect_list_candidates(host, host_idx, host_connected, suffix, l, false, &mut candidates);
             }
         });
     }
@@ -323,7 +347,7 @@ pub(in crate::screens) fn collect_rex_servers_untracked(desk: Desk) -> Vec<(Host
         let suffix = host.rex_magic_dns_suffix_untracked();
         host.rex_list().with_untracked(|list| {
             if let Some(l) = list.as_ref() {
-                collect_list_candidates(host, host_idx, host_connected, suffix, l, &mut candidates);
+                collect_list_candidates(host, host_idx, host_connected, suffix, l, true, &mut candidates);
             }
         });
     }
@@ -345,7 +369,7 @@ pub(in crate::screens) fn collect_rex_servers_with_fallback(desk: Desk) -> (Vec<
         host.rex_list().with(|list| {
             if let Some(l) = list.as_ref() {
                 had_list = true;
-                collect_list_candidates(host, host_idx, host_connected, suffix.clone(), l, &mut list_candidates);
+                collect_list_candidates(host, host_idx, host_connected, suffix.clone(), l, false, &mut list_candidates);
             }
         });
         if !had_list {
