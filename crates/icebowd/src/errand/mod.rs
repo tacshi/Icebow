@@ -284,6 +284,7 @@ fn request(errand: &str, aim: &Aim, text: &str, offer: Option<ErrandOffer>, incl
         questions: Vec::new(),
         details,
         errand: offer,
+        url: None,
     }
 }
 

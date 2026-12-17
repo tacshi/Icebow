@@ -24,6 +24,7 @@ async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
             turn: 2,
             steers: false,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,
@@ -122,6 +123,7 @@ async fn ending_a_turn_while_waiting_on_a_question_still_releases_claims() {
         choices: vec![icebow_proto::Choice { id: "yes".into(), name: "Yes".into(), kind: ChoiceKind::AllowOnce }],
         questions: Vec::new(),
         errand: None,
+        url: None,
     };
     let _answered = sessions.raise(&session, request).unwrap();
     let ended = sessions.asking.end(&session, SessionState::Done, "Done.").unwrap();
@@ -152,6 +154,7 @@ async fn steering_ignores_live_agents_whose_channel_is_closed() {
             turn: 1,
             steers: true,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,
@@ -190,6 +193,7 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
             turn: 1,
             steers: true,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,
@@ -223,6 +227,7 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
         choices: vec![icebow_proto::Choice { id: "yes".into(), name: "Approve".into(), kind: ChoiceKind::AllowOnce }],
         questions: Vec::new(),
         errand: None,
+        url: None,
     };
     let _answered = sessions.raise(&waiting_session, request).unwrap();
     let (asks2, _rx2) = mpsc::unbounded_channel();
@@ -235,6 +240,7 @@ async fn agent_exit_settles_stuck_running_session_and_guard_recovers_from_panic(
             turn: 1,
             steers: true,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,
@@ -274,6 +280,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
             turn: 1,
             steers: false,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,
@@ -330,6 +337,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
             turn: 1,
             steers: false,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,
@@ -346,6 +354,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
         choices: vec![icebow_proto::Choice { id: "yes".into(), name: "Allow".into(), kind: ChoiceKind::AllowOnce }],
         questions: Vec::new(),
         errand: None,
+        url: None,
     };
     let _ = sessions.asking.put(&waiting, request, super::Answer::Agent).unwrap();
     let held_waiting = sessions
@@ -411,6 +420,7 @@ fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_a
                 turn: 1,
                 steers: false,
                 outputs: HashMap::new(),
+                agent_tasks: Vec::new(),
                 busy: Busy::default(),
                 words: agent::Words::default(),
                 compaction: None,
@@ -448,6 +458,7 @@ fn stalled_auto_failover_stops_old_runner_keeps_new_agent_alive_preserves_hops_a
                 turn: 1,
                 steers: false,
                 outputs: HashMap::new(),
+                agent_tasks: Vec::new(),
                 busy: Busy::default(),
                 words: agent::Words::default(),
                 compaction: None,
@@ -508,6 +519,7 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
             turn: 1,
             steers: true,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,
@@ -562,6 +574,7 @@ async fn recover_now_and_host_sweep_rescue_hung_and_orphaned_running_sessions() 
             turn: 1,
             steers: false,
             outputs: HashMap::new(),
+            agent_tasks: Vec::new(),
             busy: Busy::default(),
             words: agent::Words::default(),
             compaction: None,

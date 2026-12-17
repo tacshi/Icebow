@@ -225,7 +225,7 @@ fn hello() -> Value {
     json!({
         "protocolVersion": 2,
         "capabilities": {
-            "elicitation": { "form": {} },
+            "elicitation": { "form": {}, "url": {} },
             "auth": { "terminal": {} },
             "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
             "_meta": meta
@@ -235,7 +235,7 @@ fn hello() -> Value {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "plan": {},
-            "elicitation": { "form": {} },
+            "elicitation": { "form": {}, "url": {} },
             "auth": { "terminal": true },
             "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
             "_meta": meta
@@ -251,7 +251,7 @@ fn hello_v1() -> Value {
             "fs": { "readTextFile": false, "writeTextFile": false },
             "terminal": false,
             "plan": {},
-            "elicitation": { "form": {} },
+            "elicitation": { "form": {}, "url": {} },
             "auth": { "terminal": true },
             "session": { "promptSuggestions": {}, "compaction": {}, "cursors": {}, "notices": {} },
             "_meta": {

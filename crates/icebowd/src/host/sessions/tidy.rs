@@ -85,9 +85,11 @@ impl Sessions {
         if !self.store().is_settled_or_archived(session).unwrap_or(false) {
             return false;
         }
+        let stopped_watches = self.watches.stop_all(session) > 0;
         let retired = live.remove(session).is_some();
-        if retired {
-            let _ = self.keep_tasks(session, &[]);
+        drop(live);
+        if retired || stopped_watches {
+            let _ = self.sync_tasks(session);
         }
         retired
     }

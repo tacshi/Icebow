@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use icebow_proto::{AgentOption, StepDetail, StepKind, StepStatus};
+use icebow_proto::{AgentOption, RequestDetail, StepDetail, StepKind, StepStatus};
 use serde_json::{Value, json};
 
 use super::{Doing, Runner, compact::CompactKind, guess::Guess, wire};
@@ -122,6 +122,10 @@ impl ToolCalls {
         Cow::Owned(enriched)
     }
 
+    pub(super) fn get(&self, id: &str) -> Option<&Value> {
+        self.by_id.get(id)
+    }
+
     pub(super) fn clear(&mut self) {
         self.by_id.clear();
         self.order.clear();
@@ -199,19 +203,22 @@ impl Pending {
         if self.always.is_some() && choice == "icebow-always" {
             return true;
         }
+        if self.form.as_ref().is_some_and(|form| form.is_accept_choice(choice)) {
+            return true;
+        }
         self.allows.as_ref().and_then(Value::as_str) == Some(choice)
     }
 
     /// What the agent hears of the person's choice: the option itself, its own "this once" for
-    /// Icebow's "always", or the form skipped.
+    /// Icebow's "always", or the elicitation response (accept / decline).
     pub(super) fn chose(&self, choice: &str) -> Value {
         let option = match &self.allows {
             Some(allows) if choice == shape::ALLOW_WHILE_PLANNING => allows.clone(),
             _ => json!(self.always.as_ref().map_or(choice, |always| always.option(choice))),
         };
-        match self.form {
+        match &self.form {
             None => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
-            Some(_) => json!({ "action": "decline" }),
+            Some(form) => form.chose(choice),
         }
     }
 
@@ -406,10 +413,27 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return wire(&mut self.session)?.send(declined).await;
         }
         self.asked_for += 1;
-        let Some((request, form)) = form::asked(line, self.asked_for) else {
+        let Some((mut request, form)) = form::asked(line, self.asked_for) else {
             let declined = json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "decline" } });
             return wire(&mut self.session)?.send(declined).await;
         };
+        if let Some(call_id) = params["toolCallId"].as_str()
+            && let Some(cached) = self.tool_calls.get(call_id)
+        {
+            if request.what.is_none()
+                && let Some(title) = shape::call_title(cached, None)
+            {
+                request.what = Some(title);
+            }
+            if request.details.is_empty()
+                && let Some(args) = cached.get("rawInput").or_else(|| cached.get("args"))
+                && args.as_object().is_some_and(|map| !map.is_empty())
+                && let Ok(pretty) = serde_json::to_string_pretty(args)
+            {
+                let (capped, _) = shape::cap_step_output(&pretty);
+                request.details.push(RequestDetail { label: "Arguments".to_owned(), text: capped });
+            }
+        }
         self.pending.push(Pending {
             request: request.id.clone(),
             asked: id,

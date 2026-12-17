@@ -1462,6 +1462,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 Ok(())
             }
+            Heard::Told { method, params }
+                if matches!(method.as_str(), "notifications/elicitation/complete" | "elicitation/complete") =>
+            {
+                if let Some(el_id) = params["elicitationId"].as_str() {
+                    self.pending.retain(|pending| {
+                        pending.form.as_ref().and_then(crate::agent::form::Form::elicitation_id) != Some(el_id)
+                    });
+                }
+                Ok(())
+            }
             Heard::Asked { id, method, params, .. } if method == "session/request_permission" => {
                 self.permission(id, &params).await
             }
@@ -1498,7 +1508,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
                 return Ok(());
             }
-            Some(id) if main.is_some_and(|main| main != id) => return Ok(()),
+            Some(id) if main.is_some_and(|main| main != id) => {
+                if matches!(self.tasks.hear_child_session(id, update, now_ms()), Noticed::Listed) {
+                    (self.did)(self.last, Did::Tasks(self.tasks.listed()));
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } =
+                        &mut self.doing
+                    {
+                        speaking.tasks_changed(*turn, self.tasks.waiting_label(), &self.did);
+                    }
+                }
+                return Ok(());
+            }
             _ => {}
         }
         self.tool_calls.record(update);

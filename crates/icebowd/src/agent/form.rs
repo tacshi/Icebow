@@ -12,8 +12,12 @@ use serde::{
 };
 use serde_json::{Map, Value, json};
 
-/// The choice that skips the form: the agent hears that the person did not answer.
+/// The choice that skips a multi-question form: the agent hears that the person did not answer.
 pub(super) const SKIP: &str = "skip";
+/// The choice that accepts a confirmation or URL-mode elicitation.
+pub(super) const ACCEPT: &str = "accept";
+/// The choice that declines a confirmation or URL-mode elicitation.
+pub(super) const DECLINE: &str = "decline";
 
 /// A form's fields in the order the agent wrote them, which `Value` does not keep.
 #[derive(Default)]
@@ -41,7 +45,7 @@ impl<'de> Deserialize<'de> for Fields {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Schema {
     #[serde(default)]
     required: Vec<String>,
@@ -58,6 +62,11 @@ struct Asked {
     message: String,
     #[serde(default)]
     tool_call_id: Option<String>,
+    #[serde(default)]
+    elicitation_id: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
     requested_schema: Schema,
 }
 
@@ -85,11 +94,33 @@ struct Field {
     own: Option<String>,
 }
 
-/// How the answers to a form go back into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FormKind {
+    Fields { fields: Vec<Field>, required: Vec<String> },
+    Confirm,
+    Url { elicitation_id: Option<String> },
+}
+
+/// How the answers to an elicitation (form, confirmation, or URL-mode OAuth) go back into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Form {
-    fields: Vec<Field>,
-    required: Vec<String>,
+    kind: FormKind,
+}
+
+fn safe_elicitation_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let rest = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (!host.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn url_display_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next().map(str::trim).filter(|h| !h.is_empty())?;
+    Some(host.to_owned())
 }
 
 /// The question whose answer the field `key` holds the person's own words for, beside or instead of
@@ -185,17 +216,68 @@ fn names_only(words: &str) -> bool {
     !words.ends_with('?') && words.chars().count() <= 24
 }
 
-/// The questions of the form `line` asks with, as a request of the person, and how its answers go
-/// back; none when it is no form, or asks nothing Icebow can show.
+/// The questions, confirmation, or URL sign-in prompt `line` asks with, as a request of the person,
+/// and how its answers go back; none when unsupported or unrenderable.
 pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
     let Message { params: asked } = serde_json::from_str(line).ok()?;
-    if asked.mode.as_deref().is_some_and(|mode| mode != "form") {
+    let mode = asked.mode.as_deref();
+    if mode == Some("url") {
+        let url = safe_elicitation_url(asked.url.as_deref()?)?;
+        let message = asked.message.trim().to_owned();
+        let title = if message.is_empty() { "Sign in to continue".to_owned() } else { message };
+        let what = url_display_host(&url);
+        let id = asked
+            .tool_call_id
+            .or_else(|| asked.elicitation_id.clone())
+            .unwrap_or_else(|| format!("q{nth}"));
+        let request = Request {
+            id,
+            title,
+            what,
+            choices: vec![
+                Choice { id: ACCEPT.to_owned(), name: "Continue".to_owned(), kind: ChoiceKind::AllowOnce },
+                Choice { id: DECLINE.to_owned(), name: "Decline".to_owned(), kind: ChoiceKind::RejectOnce },
+            ],
+            plan: None,
+            questions: Vec::new(),
+            details: Vec::new(),
+            errand: None,
+            url: Some(url),
+        };
+        return Some((request, Form { kind: FormKind::Url { elicitation_id: asked.elicitation_id } }));
+    }
+    if mode.is_some_and(|mode| !matches!(mode, "form" | "openai/form")) {
         return None;
     }
     let fields = &asked.requested_schema.properties.0;
     let keys: Vec<&str> = fields.iter().map(|(key, _)| key.as_str()).collect();
     if asked.requested_schema.required.iter().any(|key| !keys.contains(&key.as_str())) {
         return None;
+    }
+    if fields.is_empty() {
+        let message = asked.message.trim().to_owned();
+        if message.is_empty() {
+            return None;
+        }
+        let id = asked
+            .tool_call_id
+            .or_else(|| asked.elicitation_id.clone())
+            .unwrap_or_else(|| format!("q{nth}"));
+        let request = Request {
+            id,
+            title: message,
+            what: None,
+            choices: vec![
+                Choice { id: ACCEPT.to_owned(), name: "Approve".to_owned(), kind: ChoiceKind::AllowOnce },
+                Choice { id: DECLINE.to_owned(), name: "Decline".to_owned(), kind: ChoiceKind::RejectOnce },
+            ],
+            plan: None,
+            questions: Vec::new(),
+            details: Vec::new(),
+            errand: None,
+            url: None,
+        };
+        return Some((request, Form { kind: FormKind::Confirm }));
     }
     let owners: Vec<Option<String>> = fields.iter().map(|(key, field)| owner_of(key, field, &keys)).collect();
     let mut questions = Vec::new();
@@ -266,16 +348,43 @@ pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
         questions,
         details: Vec::new(),
         errand: None,
+        url: None,
     };
-    Some((request, Form { fields: form, required: asked.requested_schema.required }))
+    Some((request, Form { kind: FormKind::Fields { fields: form, required: asked.requested_schema.required } }))
 }
 
 impl Form {
+    pub(super) fn is_accept_choice(&self, choice: &str) -> bool {
+        matches!(self.kind, FormKind::Confirm | FormKind::Url { .. }) && choice == ACCEPT
+    }
+
+    pub(super) fn elicitation_id(&self) -> Option<&str> {
+        match &self.kind {
+            FormKind::Url { elicitation_id } => elicitation_id.as_deref(),
+            FormKind::Fields { .. } | FormKind::Confirm => None,
+        }
+    }
+
+    /// What the agent hears when the person picks a button choice on an elicitation card.
+    pub(super) fn chose(&self, choice: &str) -> Value {
+        if choice == ACCEPT {
+            return match self.kind {
+                FormKind::Confirm => json!({ "action": "accept", "content": {} }),
+                FormKind::Url { .. } => json!({ "action": "accept" }),
+                FormKind::Fields { .. } => json!({ "action": "decline" }),
+            };
+        }
+        json!({ "action": "decline" })
+    }
+
     /// The form filled in with `answers`, as the agent reads it: each pick in its field, and the
     /// person's own words in the field beside it.
     pub(super) fn filled(&self, answers: &[QuestionAnswer]) -> Option<Value> {
+        let FormKind::Fields { fields, required } = &self.kind else {
+            return None;
+        };
         let mut content = Map::new();
-        for field in &self.fields {
+        for field in fields {
             let Some(answer) = answers.iter().find(|answer| answer.question == field.key) else { continue };
             let written = answer.written.trim();
             let picked: Vec<&str> = answer.picked.iter().map(String::as_str).filter(|pick| !pick.is_empty()).collect();
@@ -297,7 +406,7 @@ impl Form {
                 content.insert(own.clone(), json!(written));
             }
         }
-        self.required
+        required
             .iter()
             .all(|key| content.contains_key(key))
             .then(|| json!({ "action": "accept", "content": content }))
@@ -457,9 +566,32 @@ mod tests {
         let (consent, _) = consent.unwrap();
         let [retry] = consent.questions.as_slice() else { panic!("one question") };
         assert_eq!((retry.header.as_str(), retry.text.as_str()), ("", "Fable declined this request. Retry with Opus?"));
-        assert!(asked_with(json!({ "mode": "url", "message": "Sign in", "url": "https://example.com" })).is_none());
+        let (url_req, url_form) =
+            asked_with(json!({ "mode": "url", "elicitationId": "el_1", "message": "Sign in to GitHub", "url": "https://github.com/login/oauth/authorize" })).unwrap();
+        assert_eq!(url_req.title, "Sign in to GitHub");
+        assert_eq!(url_req.url.as_deref(), Some("https://github.com/login/oauth/authorize"));
+        assert_eq!(url_req.what.as_deref(), Some("github.com"));
+        assert_eq!(url_form.elicitation_id(), Some("el_1"));
+        assert_eq!(url_form.chose(ACCEPT), json!({ "action": "accept" }));
+        assert_eq!(url_form.chose(DECLINE), json!({ "action": "decline" }));
+        assert!(asked_with(json!({ "mode": "url", "message": "Bad", "url": "javascript:alert(1)" })).is_none());
+
+        let (confirm_req, confirm_form) = asked_with(json!({
+            "mode": "openai/form",
+            "toolCallId": "call_gh_1",
+            "message": "Allow GitHub to create a pull request?",
+            "requestedSchema": { "type": "object", "properties": {} }
+        }))
+        .unwrap();
+        assert_eq!(confirm_req.id, "call_gh_1");
+        assert_eq!(confirm_req.title, "Allow GitHub to create a pull request?");
+        assert!(confirm_req.questions.is_empty());
+        assert_eq!(confirm_form.chose(ACCEPT), json!({ "action": "accept", "content": {} }));
+        assert_eq!(confirm_form.chose(DECLINE), json!({ "action": "decline" }));
+
+        assert!(asked_with(json!({ "message": "", "requestedSchema": { "type": "object", "properties": {} } })).is_none());
         assert!(
-            asked_with(json!({ "message": "Nothing", "requestedSchema": { "type": "object", "properties": {} } }))
+            asked_with(json!({ "message": "Unrenderable", "requestedSchema": { "type": "object", "properties": { "shape": { "type": "object" } } } }))
                 .is_none()
         );
     }

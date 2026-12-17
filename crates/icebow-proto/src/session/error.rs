@@ -99,13 +99,19 @@ pub fn parse_stopped_error(why: &str) -> Option<AgentError> {
         return Some(parsed);
     }
     let lower = trimmed.to_ascii_lowercase();
-    // Raw transport / Go HTTP errors (e.g. from older hosts or JSON-RPC failures).
+    // Raw transport / Go HTTP / reqwest stream errors (e.g. from older hosts or JSON-RPC failures).
     if extract_http_request_error(trimmed).is_some()
         || lower.starts_with("agent executor error:")
         || lower.starts_with("failed to construct executor:")
         || lower.starts_with("the agent could not go on:")
     {
-        return Some(classify_raw_error(trimmed));
+        let (base, retry_note) = split_trailing_retry_note(trimmed);
+        let mut parsed = classify_raw_error(base);
+        if let Some(note) = retry_note {
+            parsed.guidance = format!("{} {note}", parsed.guidance);
+            parsed.summary = format!("{} {note}", parsed.summary);
+        }
+        return Some(parsed);
     }
 
     // Already human-formatted failure strings from `icebowd` (e.g. `Did::Failed` or
@@ -363,6 +369,10 @@ fn classify_network_error(core_lower: &str, full_lower: &str) -> Option<(&'stati
         || core_lower.ends_with(": eof")
         || core_lower.contains("broken pipe")
         || core_lower.contains("stream error")
+        || core_lower.contains("stream disconnected")
+        || core_lower.contains("error decoding response body")
+        || core_lower.contains("transport error")
+        || core_lower.contains("network error")
         || core_lower.contains("http2:")
         || core_lower.contains("goaway")
     {
@@ -420,6 +430,18 @@ fn strip_redundant_leading_title(visible: &str, title: &str) -> String {
         return String::new();
     }
     trimmed.to_owned()
+}
+
+fn split_trailing_retry_note(text: &str) -> (&str, Option<&str>) {
+    let trimmed = text.trim();
+    if let Some(at) = trimmed.rfind("Icebow retries in ") {
+        let base = trimmed[..at].trim_end();
+        let note = trimmed[at..].trim();
+        if !base.is_empty() && !note.is_empty() {
+            return (base, Some(note));
+        }
+    }
+    (trimmed, None)
 }
 
 fn split_trailing_technical_detail(text: &str) -> (&str, Option<&str>) {
@@ -716,6 +738,25 @@ mod tests {
         assert_eq!(
             friendly.guidance,
             "Check your VPN or network connection, then try again. Icebow retries in a moment (1 of 2)."
+        );
+
+        let stream_drop = parse_stopped_error(
+            "The agent could not go on: stream disconnected before completion: Transport error: network error: error decoding response body. Icebow retries in a moment (2 of 2).",
+        )
+        .expect("stream disconnect error should parse");
+        assert_eq!(stream_drop.kind, AgentErrorKind::Network);
+        assert_eq!(stream_drop.title, "Connection interrupted");
+        assert_eq!(stream_drop.badge.as_deref(), Some("Connection dropped"));
+        assert!(stream_drop.retryable);
+        assert_eq!(
+            stream_drop.guidance,
+            "Check your VPN or network connection, then try again. Icebow retries in a moment (2 of 2)."
+        );
+        assert_eq!(
+            stream_drop.detail.as_deref(),
+            Some(
+                "The agent could not go on: stream disconnected before completion: Transport error: network error: error decoding response body."
+            )
         );
     }
 }

@@ -14,7 +14,7 @@ use crate::{
         current_keybindings,
     },
     ui::{
-        Answers, ErrandSelection, NavFocusable, Size, Variant, action_button, asking_card, bindable,
+        Answers, ErrandSelection, NavFocusable, Size, Variant, action_button, asking_card, bindable, button,
         errand_request_body, plan_tile_bound, questions_form, request_card,
     },
 };
@@ -405,49 +405,62 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
     let active = move || active_sig.get();
     let mut handlers = CardHandlers::default();
     let mut secondary_assigned = false;
-    let choices: Vec<AnyElement> = request
-        .choices
-        .iter()
-        .zip(named)
-        .enumerate()
-        .map(|(idx, (offered, (name, _)))| {
-            let variant = match offered.kind {
-                ChoiceKind::RejectOnce | ChoiceKind::RejectAlways => Variant::Danger,
-                _ if leads.as_deref() == Some(offered.id.as_str()) => Variant::Primary,
-                _ => Variant::Default,
-            };
-            let slot = choice_action_slot(offered, leads.as_deref(), idx, secondary_assigned);
-            if slot == ActionId::CardSecondary {
-                secondary_assigned = true;
-            }
-            let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
-            let invoke = Rc::new(move || {
-                host.choose(&session, &asked, &chosen);
+    let mut choices: Vec<AnyElement> = Vec::with_capacity(request.choices.len() + usize::from(request.url.is_some()));
+    if let Some(url) = request.url.as_deref().map(str::trim).filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+        let open_btn_url = url.to_owned();
+        let open_nav_url = url.to_owned();
+        let open_btn = button(Variant::Default, Size::Sm, "Open in browser")
+            .on_press(move || drop(open_url(open_btn_url.clone())))
+            .nav_focus_scoped(NavZone::Session, 10, 10, false, move || {
+                drop(open_url(open_nav_url.clone()));
                 true
             });
-            handlers.choices.push(invoke.clone());
-            match slot {
-                ActionId::CardPrimary if handlers.primary.is_none() => handlers.primary = Some(invoke.clone()),
-                ActionId::CardSecondary if handlers.secondary.is_none() => handlers.secondary = Some(invoke.clone()),
-                ActionId::CardReject if handlers.reject.is_none() => handlers.reject = Some(invoke.clone()),
-                ActionId::CardRejectAlways if handlers.reject_always.is_none() => {
-                    handlers.reject_always = Some(invoke.clone());
+        choices.push(open_btn.into_element());
+    }
+    choices.extend(
+        request
+            .choices
+            .iter()
+            .zip(named)
+            .enumerate()
+            .map(|(idx, (offered, (name, _)))| {
+                let variant = match offered.kind {
+                    ChoiceKind::RejectOnce | ChoiceKind::RejectAlways => Variant::Danger,
+                    _ if leads.as_deref() == Some(offered.id.as_str()) => Variant::Primary,
+                    _ => Variant::Default,
+                };
+                let slot = choice_action_slot(offered, leads.as_deref(), idx, secondary_assigned);
+                if slot == ActionId::CardSecondary {
+                    secondary_assigned = true;
                 }
-                _ => {}
-            }
-            let invoke_nav = invoke.clone();
-            let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
-            let btn = action_button(variant, Size::Sm, name, slot, active).on_press(move || {
-                let _ = invoke();
-            });
-            let btn = if variant == Variant::Primary {
-                btn.nav_focus_ring_scoped_when(NavZone::Session, 10, order, false, || true, move || invoke_nav())
-            } else {
-                btn.nav_focus_scoped(NavZone::Session, 10, order, false, move || invoke_nav())
-            };
-            bindable(slot, btn)
-        })
-        .collect();
+                let (session, asked, chosen) = (session.clone(), request.id.clone(), offered.id.clone());
+                let invoke = Rc::new(move || {
+                    host.choose(&session, &asked, &chosen);
+                    true
+                });
+                handlers.choices.push(invoke.clone());
+                match slot {
+                    ActionId::CardPrimary if handlers.primary.is_none() => handlers.primary = Some(invoke.clone()),
+                    ActionId::CardSecondary if handlers.secondary.is_none() => handlers.secondary = Some(invoke.clone()),
+                    ActionId::CardReject if handlers.reject.is_none() => handlers.reject = Some(invoke.clone()),
+                    ActionId::CardRejectAlways if handlers.reject_always.is_none() => {
+                        handlers.reject_always = Some(invoke.clone());
+                    }
+                    _ => {}
+                }
+                let invoke_nav = invoke.clone();
+                let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
+                let btn = action_button(variant, Size::Sm, name, slot, active).on_press(move || {
+                    let _ = invoke();
+                });
+                let btn = if variant == Variant::Primary {
+                    btn.nav_focus_ring_scoped_when(NavZone::Session, 10, order, false, || true, move || invoke_nav())
+                } else {
+                    btn.nav_focus_scoped(NavZone::Session, 10, order, false, move || invoke_nav())
+                };
+                bindable(slot, btn).into_element()
+            }),
+    );
     let is_active = register_card_and_active(CardPriority::Request, handlers);
     effect(move || active_sig.set(is_active()));
     request_card(
@@ -527,6 +540,7 @@ mod tests {
             questions: Vec::new(),
             details: Vec::new(),
             errand: None,
+            url: None,
         };
         let plan = asked(vec![
             offered("No, keep planning", ChoiceKind::RejectOnce),

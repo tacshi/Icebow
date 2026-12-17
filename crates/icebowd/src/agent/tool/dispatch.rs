@@ -14,7 +14,8 @@ use super::{
     ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
     LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
     PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_PR, call_id,
+    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND,
+    WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -423,6 +424,25 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 let mode = if auto_wake == Some(true) { " (auto-wake on)" } else { "" };
                 Ok((format!("Watching pull request{mode}."), None))
             }
+        }
+        WATCH_BACKGROUND => {
+            let call = Call::WatchBackground {
+                session: session.clone(),
+                name: maybe("name").unwrap_or_default(),
+                kind: maybe("kind").unwrap_or_default(),
+                run_id: given["run_id"].as_u64(),
+                workflow: maybe("workflow"),
+                branch: maybe("branch"),
+                repo: maybe("repo"),
+                command: maybe("command"),
+                cwd: maybe("cwd"),
+                on_done: maybe("on_done"),
+                wake_on_done: given["wake_on_done"].as_bool().unwrap_or(true),
+                timeout_seconds: given["timeout_seconds"].as_u64(),
+                stop: given["stop"].as_bool().unwrap_or(false),
+                task: maybe("task"),
+            };
+            Ok((words(icebow_client::ask_once(home, call)?), None))
         }
         CI_LOGS => {
             let call = Call::GitHubCiLogs {
