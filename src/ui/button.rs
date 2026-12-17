@@ -233,7 +233,31 @@ pub(crate) trait NavFocusable: Sized {
     }
 }
 
-macro_rules! impl_nav_focus_method {
+trait NavFocusDyn: Sized {
+    #[allow(clippy::too_many_arguments)]
+    fn nav_focus_scoped_when_dyn(
+        self,
+        fallback_zone: crate::keybindings::NavZone,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        enabled: Box<dyn Fn() -> bool>,
+        on_activate: Rc<dyn Fn() -> bool>,
+    ) -> Self;
+
+    #[allow(clippy::too_many_arguments)]
+    fn nav_focus_ring_scoped_when_dyn(
+        self,
+        fallback_zone: crate::keybindings::NavZone,
+        row: u8,
+        order: u16,
+        preferred: bool,
+        enabled: Box<dyn Fn() -> bool>,
+        on_activate: Rc<dyn Fn() -> bool>,
+    ) -> Self;
+}
+
+macro_rules! impl_nav_focus_dyn_method {
     ($name:ident, $style:ident) => {
         fn $name(
             self,
@@ -241,8 +265,8 @@ macro_rules! impl_nav_focus_method {
             row: u8,
             order: u16,
             preferred: bool,
-            enabled: impl Fn() -> bool + 'static,
-            on_activate: impl Fn() -> bool + 'static,
+            enabled: Box<dyn Fn() -> bool>,
+            on_activate: Rc<dyn Fn() -> bool>,
         ) -> Self {
             if !is_desktop() {
                 return self;
@@ -271,9 +295,49 @@ macro_rules! impl_nav_focus_method {
 macro_rules! impl_nav_focusable {
     ($($elem:ty),+ $(,)?) => {
         $(
+            impl NavFocusDyn for $elem {
+                impl_nav_focus_dyn_method!(nav_focus_scoped_when_dyn, nav_focus_surface);
+                impl_nav_focus_dyn_method!(nav_focus_ring_scoped_when_dyn, nav_focus_ring);
+            }
+
             impl NavFocusable for $elem {
-                impl_nav_focus_method!(nav_focus_scoped_when, nav_focus_surface);
-                impl_nav_focus_method!(nav_focus_ring_scoped_when, nav_focus_ring);
+                fn nav_focus_scoped_when(
+                    self,
+                    fallback_zone: crate::keybindings::NavZone,
+                    row: u8,
+                    order: u16,
+                    preferred: bool,
+                    enabled: impl Fn() -> bool + 'static,
+                    on_activate: impl Fn() -> bool + 'static,
+                ) -> Self {
+                    self.nav_focus_scoped_when_dyn(
+                        fallback_zone,
+                        row,
+                        order,
+                        preferred,
+                        Box::new(enabled),
+                        Rc::new(on_activate),
+                    )
+                }
+
+                fn nav_focus_ring_scoped_when(
+                    self,
+                    fallback_zone: crate::keybindings::NavZone,
+                    row: u8,
+                    order: u16,
+                    preferred: bool,
+                    enabled: impl Fn() -> bool + 'static,
+                    on_activate: impl Fn() -> bool + 'static,
+                ) -> Self {
+                    self.nav_focus_ring_scoped_when_dyn(
+                        fallback_zone,
+                        row,
+                        order,
+                        preferred,
+                        Box::new(enabled),
+                        Rc::new(on_activate),
+                    )
+                }
             }
         )+
     };
@@ -825,6 +889,126 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
                 .text_color(|| theme().foreground)
         })
         .child(icon(glyph, 16.0))
+}
+
+fn dock_badge_bg(tone: icebow_proto::PluginDockBadgeTone) -> AdaptiveColor {
+    match tone {
+        icebow_proto::PluginDockBadgeTone::Live => tokens::ink(Ink::Live),
+        icebow_proto::PluginDockBadgeTone::Attention => tokens::ink(Ink::Attention),
+        icebow_proto::PluginDockBadgeTone::Danger => AdaptiveColor::from(theme().destructive),
+        icebow_proto::PluginDockBadgeTone::Neutral | icebow_proto::PluginDockBadgeTone::Unknown => {
+            AdaptiveColor::from(theme().primary)
+        }
+    }
+}
+
+fn dock_badge_overlay(badge: impl Fn() -> Option<icebow_proto::PluginDockBadge> + Copy + 'static) -> impl IntoElement {
+    let badge = computed(badge);
+    when(
+        move || badge.with(|b| b.as_ref().is_some_and(|b| !b.is_empty())),
+        move || {
+            dynamic(move || {
+                let Some(current) = badge.get() else {
+                    return view().into_element();
+                };
+                let Some(text) = current.label() else {
+                    return view().into_element();
+                };
+                let tone = current.tone;
+                if text.is_empty() {
+                    view()
+                        .absolute()
+                        .top(px(4.0))
+                        .right(px(4.0))
+                        .size(px(8.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(|| theme().background)
+                        .bg(move || dock_badge_bg(tone))
+                        .pointer_events(PointerEvents::None)
+                        .accessibility_elements_hidden(true)
+                        .into_element()
+                } else {
+                    let text: SharedString = text.into();
+                    view()
+                        .absolute()
+                        .top(px(1.0))
+                        .right(px(1.0))
+                        .min_w(px(14.0))
+                        .h(px(14.0))
+                        .px_1()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(move || dock_badge_bg(tone))
+                        .pointer_events(PointerEvents::None)
+                        .accessibility_elements_hidden(true)
+                        .child(
+                            label(text, Type::Micro)
+                                .tabular_nums()
+                                .font_weight(STRONG)
+                                .text_color(|| theme().primary_foreground),
+                        )
+                        .into_element()
+                }
+            })
+        },
+    )
+}
+
+/// Sidebar-footer icon button for a pinned plugin `dock` app: carries an active/open highlight and
+/// an optional live badge dot/count overlay.
+pub fn foot_dock_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    badge: impl Fn() -> Option<icebow_proto::PluginDockBadge> + Copy + 'static,
+) -> ButtonElement {
+    foot_icon_button(glyph, name)
+        .selected(open)
+        .style_when(open, |s| {
+            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+                .text_color(|| theme().foreground)
+        })
+        .child(dock_badge_overlay(badge))
+}
+
+/// Sidebar/corner-footer menu button for plugin `dock` overflow or collapsed mode: opens an
+/// upward anchored popover menu (or native sheet on mobile), or runs directly when `press_single`
+/// is true and only one app is listed.
+pub fn foot_menu_button(
+    key: &'static str,
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    badge: impl Fn() -> Option<icebow_proto::PluginDockBadge> + Copy + 'static,
+    actions: impl Fn() -> Vec<BarAction> + 'static,
+    press_single: bool,
+) -> AnyElement {
+    let menu: BarMenu = Rc::new(actions);
+    if press_single {
+        let count_menu = menu.clone();
+        let many = computed(move || count_menu().len() > 1);
+        return dynamic(move || {
+            let trigger = foot_dock_button(glyph, name, open, badge);
+            if many.get() {
+                bar_menu_trigger(key, name, menu.clone(), trigger, Placement::Top, Align::Start)
+            } else {
+                let menu = menu.clone();
+                trigger
+                    .test_id(key)
+                    .on_press(move || {
+                        if let Some(action) = untracked(|| menu()).into_iter().next() {
+                            (action.press)();
+                        }
+                    })
+                    .into_element()
+            }
+        })
+        .into_element();
+    }
+    let trigger = foot_dock_button(glyph, name, open, badge);
+    bar_menu_trigger(key, name, menu, trigger, Placement::Top, Align::Start)
 }
 
 pub fn corner_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {

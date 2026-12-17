@@ -573,4 +573,69 @@ impl Sessions {
             }
         }
     }
+
+    /// Raises a native human approval card on `session` (used by host-enforced `approval: "always"`
+    /// plugin tools and by the `sessions.request_approval` plugin RPC) and returns `true` only if
+    /// the person explicitly approves before `wait_secs` expires.
+    pub(in crate::host) async fn request_plugin_approval(
+        self: &Arc<Self>,
+        prompt: crate::host::plugins::PluginApprovalPrompt,
+    ) -> Result<bool> {
+        static APPROVAL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let req_id = format!("plugin-approval-{}", APPROVAL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let request = icebow_proto::Request {
+            id: req_id.clone(),
+            title: prompt.title,
+            what: (!prompt.summary.is_empty()).then_some(prompt.summary),
+            choices: vec![
+                icebow_proto::Choice {
+                    id: "allow".to_owned(),
+                    name: prompt.confirm_label,
+                    kind: icebow_proto::ChoiceKind::AllowOnce,
+                },
+                icebow_proto::Choice {
+                    id: "decline".to_owned(),
+                    name: prompt.cancel_label,
+                    kind: icebow_proto::ChoiceKind::RejectOnce,
+                },
+            ],
+            plan: None,
+            questions: Vec::new(),
+            details: prompt.details,
+            errand: None,
+            url: None,
+        };
+
+        struct OnDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for OnDrop<F> {
+            fn drop(&mut self) {
+                if let Some(f) = self.0.take() {
+                    f();
+                }
+            }
+        }
+        let sessions_ref = self.clone();
+        let session_ref = prompt.session.clone();
+        let req_for_drop = req_id.clone();
+        let _pending = OnDrop(Some(move || {
+            let _ = sessions_ref.expire_approval(&session_ref, &req_for_drop);
+        }));
+
+        let mut answered = self.raise(&prompt.session, request)?;
+        let secs = if prompt.wait_secs == 0 { 120 } else { prompt.wait_secs.min(300) };
+        let choice = match tokio::time::timeout(Duration::from_secs(secs), &mut answered).await {
+            Ok(Ok(choice)) => choice,
+            Ok(Err(_)) => return Ok(false),
+            Err(_) => {
+                if self.expire_approval(&prompt.session, &req_id)? {
+                    return Ok(false);
+                }
+                match answered.try_recv() {
+                    Ok(choice) => choice,
+                    Err(_) => return Ok(false),
+                }
+            }
+        };
+        Ok(choice == "allow")
+    }
 }

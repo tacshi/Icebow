@@ -184,7 +184,7 @@ fn merge_conflicts_wake_the_agent_automatically_without_an_offer_card() -> Resul
     assert!(watched, "the host never watched #12");
 
     // Even with auto_wake disabled, conflicts wake the agent directly without showing an offer card.
-    app.wait_for_within("text:/PR #12 now has merge conflicts with main/", Duration::from_secs(20))?;
+    app.wait_for_within("text:/PR #12 has merge conflicts with main/", Duration::from_secs(20))?;
     assert_eq!(app.screen().count("text:/^Resolve conflicts$/")?, 0, "no conflict question card should appear");
     let _ = std::fs::remove_file(&conflicting);
     Ok(())
@@ -288,6 +288,7 @@ fn the_pull_request_chip_under_the_line_opens_the_built_in_github_view() -> Resu
             repo: "ada/tide-tables".into(),
             head_sha: None,
             draft: false,
+            ..icebow_proto::GitHubLink::default()
         },
     };
     let linked = (0..200).any(|_| {
@@ -337,6 +338,7 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
             repo: "ada/tide-tables".into(),
             head_sha: None,
             draft: false,
+            ..icebow_proto::GitHubLink::default()
         },
     };
     for (number, title) in [(12, "Fix the Tuesday times"), (13, "Revert \"Fix the Tuesday times\"")] {

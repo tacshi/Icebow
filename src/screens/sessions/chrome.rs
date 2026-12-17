@@ -10,6 +10,7 @@ use super::super::{
     panels::rex,
     settings::{self, Open},
 };
+use super::dock;
 use crate::{
     desk::Desk,
     host::Host,
@@ -547,8 +548,13 @@ fn active_tunnels(desk: Desk) -> impl IntoElement {
 }
 
 pub(super) fn side_foot(desk: Desk, open: Open, gh: github::Open) -> impl IntoElement {
-    let lead =
-        view().flex_row().items_center().gap_1().child(settings_button(desk, open)).child(github_button(desk, gh));
+    let lead = view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(settings_button(desk, open))
+        .child(github_button(desk, gh))
+        .child(dock::side_foot_dock(desk));
     let bar = view().flex_row().items_center().justify_between().child(lead).child(agents_update(desk));
     view()
         .flex_1()
@@ -573,5 +579,6 @@ pub(super) fn corner_foot(desk: Desk, open: Open, gh: github::Open) -> impl Into
         .gap_1()
         .child(settings_button(desk, open))
         .child(github_button(desk, gh))
+        .child(dock::corner_foot_dock(desk))
         .child(agents_update(desk))
 }

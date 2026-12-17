@@ -15,18 +15,21 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrOffer, PrWatchState, ReviewDecision, SessionId, SessionState,
+    Ci, CiState, ForgeRemote, GitHubKind, GitHubLink, Mergeability, PrOffer, PrWatchState, ReviewDecision, SessionId,
+    SessionState,
 };
 use tokio::sync::Notify;
 
 use super::pr_links::{
-    link_from_meta, link_matches_pr, project_repo_hints, resolve_repo_folder, same_repo, should_link_mentioned_pr,
+    ProjectRepoHint, link_from_meta, link_matches_pr, place_link, project_repo_hints, remote_of, resolve_repo_folder,
+    should_link_mentioned_pr,
 };
 use crate::host::shared::{Change, Shared};
 use crate::{
+    files::forge::{ForgeCtx, ForgeProvider, ForgeRegistry, PullRef, same_remote},
     files::{
         self, Branch, BranchPr, ci,
-        github::{PrRemark, PrSnapshot},
+        github::{PrRemark, PrSnapshot, same_commit},
     },
     store::{Failed, PrWatchRecord, Store},
 };
@@ -95,7 +98,7 @@ pub(crate) fn evaluate_pr_watch(prev: &PrWatchRecord, snap: &PrSnapshot) -> (PrW
     }
 
     let first_poll = prev.state.head_sha.is_empty();
-    let head_moved = !first_poll && !snap.head_sha.is_empty() && prev.state.head_sha != snap.head_sha;
+    let head_moved = !first_poll && !snap.head_sha.is_empty() && !same_commit(&prev.state.head_sha, &snap.head_sha);
     if !snap.head_sha.is_empty() {
         next.state.head_sha = snap.head_sha.clone();
     }
@@ -335,6 +338,7 @@ fn offer_from_events(pr: u64, events: &[PrWatchEvent]) -> Option<(PrOffer, Strin
 
 pub(in crate::host) struct CiWatch {
     shared: Arc<Shared>,
+    forge: Arc<ForgeRegistry>,
     remotes: Mutex<HashMap<(SessionId, PathBuf), files::Remotes>>,
     following: Mutex<HashMap<SessionId, String>>,
     wake: Arc<Notify>,
@@ -342,9 +346,10 @@ pub(in crate::host) struct CiWatch {
 }
 
 impl CiWatch {
-    pub(in crate::host) fn new(shared: Arc<Shared>) -> Arc<Self> {
+    pub(in crate::host) fn new(shared: Arc<Shared>, forge: Arc<ForgeRegistry>) -> Arc<Self> {
         Arc::new(Self {
             shared,
+            forge,
             remotes: Mutex::new(HashMap::new()),
             following: Mutex::new(HashMap::new()),
             wake: Arc::new(Notify::new()),
@@ -410,7 +415,7 @@ impl CiWatch {
         self: &Arc<Self>,
         session: &SessionId,
         pushes: Vec<(PathBuf, files::Pushed)>,
-        mentioned_prs: Vec<(String, u64)>,
+        mentioned_prs: Vec<PullRef>,
         step_cwds: Vec<PathBuf>,
         turn_started_ms: u64,
     ) {
@@ -432,12 +437,11 @@ impl CiWatch {
     }
 
     /// Immediately links a pull request confirmed created by a command step (e.g. `gh pr create`)
-    /// during an active turn, hydrating its metadata from GitHub and attaching PR Watch when open.
+    /// during an active turn, hydrating its metadata from its forge and attaching PR Watch when open.
     pub(in crate::host) fn link_created_pr(
         self: &Arc<Self>,
         session: &SessionId,
-        repo: String,
-        number: u64,
+        pull: PullRef,
         cwd_hint: Option<PathBuf>,
         turn_started_ms: u64,
         strict_age: bool,
@@ -445,34 +449,22 @@ impl CiWatch {
         if !crate::host::setup::github_enabled(&self.shared) {
             return;
         }
-        let (folders, projects, already_linked) = {
-            let store = self.store();
-            let folders = store.folders(session).unwrap_or_default();
-            let projects = project_repo_hints(&store);
-            let linked = store
-                .summary(session)
-                .ok()
-                .flatten()
-                .is_some_and(|s| s.links.iter().any(|l| link_matches_pr(l, &repo, number)));
-            (folders, projects, linked)
-        };
-        if already_linked {
+        let (folders, projects, links) = self.known_of(session);
+        if links.iter().any(|l| link_matches_pr(&self.forge, l, &pull)) {
             return;
         }
         let (watch, session) = (self.clone(), session.clone());
         let extra_cwds: Vec<PathBuf> = cwd_hint.into_iter().collect();
         tokio::spawn(async move {
-            let url_fallback = format!("https://github.com/{repo}/pull/{number}");
-            let repo_for_find = repo.clone();
-            let url_for_find = url_fallback.clone();
+            let (registry, remote) = (watch.forge.clone(), pull.remote.clone());
             let local_folder = tokio::task::spawn_blocking(move || {
-                resolve_repo_folder(&folders, &extra_cwds, &projects, &repo_for_find, &url_for_find)
+                resolve_repo_folder(&registry, &folders, &extra_cwds, &projects, &remote)
             })
             .await
             .ok()
             .flatten();
             let run_dir = local_folder.as_deref().unwrap_or_else(|| watch.shared.home());
-            let meta = files::github::pull_link_meta(run_dir, &repo, number).await;
+            let meta = watch.forge.pull_link_meta(ForgeCtx::at(run_dir, &pull.remote), pull.number).await;
             if strict_age
                 && turn_started_ms > 0
                 && let Some(ref meta) = meta
@@ -485,37 +477,37 @@ impl CiWatch {
                 Some(meta) => link_from_meta(&meta),
                 None => GitHubLink {
                     kind: GitHubKind::PullRequest,
-                    number,
-                    title: String::new(),
-                    url: url_fallback,
+                    number: pull.number,
+                    url: pull.url,
                     state: "open".to_owned(),
-                    repo,
-                    head_sha: None,
-                    draft: false,
+                    ..GitHubLink::default()
                 },
             };
             watch.link_pr_for_session(&session, &link, local_folder.as_deref(), None);
         });
     }
 
+    /// The session's folders, the host's projects, and the session's links.
+    fn known_of(&self, session: &SessionId) -> (Vec<PathBuf>, Vec<ProjectRepoHint>, Vec<GitHubLink>) {
+        let store = self.store();
+        let folders = store.folders(session).unwrap_or_default();
+        let links = store.summary(session).ok().flatten().map(|s| s.links).unwrap_or_default();
+        (folders, project_repo_hints(&store), links)
+    }
+
     fn check_mentioned_prs(
         self: &Arc<Self>,
         session: &SessionId,
-        mentioned_prs: Vec<(String, u64)>,
+        mentioned_prs: Vec<PullRef>,
         step_cwds: Vec<PathBuf>,
         turn_started_ms: u64,
         follow_new: bool,
     ) {
-        let (folders, projects, existing_links) = {
-            let store = self.store();
-            let folders = store.folders(session).unwrap_or_default();
-            let projects = project_repo_hints(&store);
-            let links = store.summary(session).ok().flatten().map(|s| s.links).unwrap_or_default();
-            (folders, projects, links)
-        };
-        let unlinked: Vec<(String, u64)> = mentioned_prs
+        let (folders, projects, existing_links) = self.known_of(session);
+        let registry = self.forge.clone();
+        let unlinked: Vec<PullRef> = mentioned_prs
             .into_iter()
-            .filter(|(repo, number)| !existing_links.iter().any(|l| link_matches_pr(l, repo, *number)))
+            .filter(|pull| !existing_links.iter().any(|l| link_matches_pr(&registry, l, pull)))
             .take(16)
             .collect();
         if unlinked.is_empty() {
@@ -525,28 +517,27 @@ impl CiWatch {
         tokio::spawn(async move {
             let resolved = tokio::task::spawn_blocking(move || {
                 let mut out = Vec::with_capacity(unlinked.len());
-                for (repo, number) in unlinked {
-                    let url = format!("https://github.com/{repo}/pull/{number}");
-                    let local_folder = resolve_repo_folder(&folders, &step_cwds, &projects, &repo, &url);
+                for pull in unlinked {
+                    let local_folder = resolve_repo_folder(&registry, &folders, &step_cwds, &projects, &pull.remote);
                     let checked_out_branch = local_folder.as_deref().and_then(|f| {
                         let branch = files::on_branch(f)?;
                         (!files::is_trunk(f, &branch)).then_some(branch)
                     });
                     let other_wt_branches =
                         local_folder.as_deref().map(files::other_worktree_branches).unwrap_or_default();
-                    out.push((repo, number, local_folder, checked_out_branch, other_wt_branches));
+                    out.push((pull, local_folder, checked_out_branch, other_wt_branches));
                 }
                 out
             })
             .await
             .unwrap_or_default();
-            for (repo, number, local_folder, checked_out_branch, other_wt_branches) in resolved {
+            for (pull, local_folder, checked_out_branch, other_wt_branches) in resolved {
                 let run_dir = local_folder.as_deref().unwrap_or_else(|| watch.shared.home());
-                let Some(meta) = files::github::pull_link_meta(run_dir, &repo, number).await else {
-                    continue;
-                };
+                let ctx = ForgeCtx::at(run_dir, &pull.remote);
+                let Some(meta) = watch.forge.pull_link_meta(ctx, pull.number).await else { continue };
                 let owned_by_other_worktree = !meta.head_ref.is_empty() && other_wt_branches.contains(&meta.head_ref);
-                let linked_to_other_session = watch.store().pr_linked_to_other_session(&session, &repo, number);
+                let linked_to_other_session =
+                    watch.store().pr_linked_to_other_session(&session, &pull.remote, pull.number);
                 if !should_link_mentioned_pr(
                     &meta,
                     local_folder.is_some(),
@@ -579,26 +570,21 @@ impl CiWatch {
         let (watch, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
             let branch = Branch { name: pushed.branch.clone(), head: pushed.commit.clone() };
-            match BranchPr::of(&folder, &pushed.branch).await {
+            let forge = &watch.forge;
+            match forge.branch_pr(&folder, &pushed.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
                     watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
                     watch.follow_pr(&session, ci::following(&pushed.branch, pr, head), folder)
                 }
                 Some(ref merged @ BranchPr::Merged { ref pr, ref head }) if branch.merged_in(&folder, merged).await => {
                     if let Some(pr) = pr {
-                        let repo = files::parse_github_item_url(&pr.url)
-                            .map(|(r, _, _)| r)
-                            .or_else(|| files::repo_slug(&folder))
-                            .unwrap_or_default();
                         let link = GitHubLink {
                             kind: GitHubKind::PullRequest,
                             number: pr.number,
-                            title: String::new(),
                             url: pr.url.clone(),
                             state: "merged".to_owned(),
-                            repo,
                             head_sha: (!head.is_empty()).then(|| head.clone()),
-                            draft: false,
+                            ..GitHubLink::default()
                         };
                         watch.link_pr_for_session(&session, &link, Some(&folder), None);
                     }
@@ -616,7 +602,7 @@ impl CiWatch {
         let Some((opening, folder)) = pending.filter(|(ci, _)| ci.state == CiState::PrOpening) else { return };
         let (watch, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
-            match BranchPr::of(&folder, &opening.branch).await {
+            match watch.forge.branch_pr(&folder, &opening.branch).await {
                 Some(BranchPr::Open { pr, head }) => {
                     watch.attach_pr_for_session(&session, pr.number, &pr.url, &head, &folder, None);
                     watch.follow_pr(&session, ci::following(&opening.branch, pr, head), folder)
@@ -636,21 +622,25 @@ impl CiWatch {
         folder: &Path,
         auto_wake: Option<bool>,
     ) {
-        let repo = files::parse_github_item_url(url)
-            .map(|(r, _, _)| r)
-            .or_else(|| files::repo_slug(folder))
-            .unwrap_or_default();
         let link = GitHubLink {
             kind: GitHubKind::PullRequest,
             number,
-            title: String::new(),
             url: url.to_owned(),
             state: "open".to_owned(),
-            repo,
             head_sha: (!head_sha.is_empty()).then(|| head_sha.to_owned()),
-            draft: false,
+            ..GitHubLink::default()
         };
         self.link_pr_for_session(session, &link, Some(folder), auto_wake);
+    }
+
+    /// Attaches PR watch for a pull request the person linked, when the session has its repository.
+    pub(in crate::host) fn watch_linked(&self, session: &SessionId, link: &GitHubLink) {
+        let registry = &self.forge;
+        let folders = self.store().folders(session).unwrap_or_default();
+        if let Some(folder) = resolve_repo_folder(registry, &folders, &[], &[], &remote_of(registry, link)) {
+            let head = link.head_sha.as_deref().unwrap_or_default();
+            self.attach_pr_for_session(session, link.number, &link.url, head, &folder, None);
+        }
     }
 
     /// Links `link` to `session` and, when open, attaches PR Watch for it (falling back to
@@ -663,18 +653,17 @@ impl CiWatch {
         auto_wake: Option<bool>,
     ) {
         let watch_folder = folder.filter(|f| f.is_dir()).unwrap_or_else(|| self.shared.home());
-        let repo = if !link.repo.trim().is_empty() {
-            link.repo.trim().to_owned()
-        } else {
-            files::parse_github_item_url(&link.url)
-                .map(|(r, _, _)| r)
-                .or_else(|| files::repo_slug(watch_folder))
-                .unwrap_or_default()
-        };
+        let registry = &self.forge;
+        let mut remote = remote_of(registry, link);
+        if remote.repo.is_empty()
+            && let Some(here) = registry.detect_remote(watch_folder)
+        {
+            remote = here;
+        }
         let mut normalized = link.clone();
-        normalized.repo.clone_from(&repo);
-        if normalized.url.is_empty() && !repo.is_empty() {
-            normalized.url = format!("https://github.com/{repo}/pull/{}", normalized.number);
+        place_link(&mut normalized, &remote);
+        if normalized.url.is_empty() && remote.kind.is_github() && !remote.repo.is_empty() {
+            normalized.url = format!("https://github.com/{}/pull/{}", remote.repo, normalized.number);
         }
         let linked = self.store().link_github_item(session, &normalized).ok();
         if let Some(ev) = linked {
@@ -685,7 +674,7 @@ impl CiWatch {
         }
         let existing = self.store().pr_watch(session).ok().flatten();
         let mut record = match existing {
-            Some(rec) if rec.state.number == normalized.number && same_repo(&rec.repo, &repo) => rec,
+            Some(rec) if rec.state.number == normalized.number && same_remote(&rec.remote(), &remote) => rec,
             _ => PrWatchRecord {
                 state: PrWatchState {
                     number: normalized.number,
@@ -695,14 +684,16 @@ impl CiWatch {
                     wake_limit: PR_WATCH_WAKE_LIMIT,
                     ..PrWatchState::default()
                 },
-                repo: repo.clone(),
+                repo: remote.repo.clone(),
                 folder: watch_folder.to_path_buf(),
                 since_ms: now_ms(),
                 ..PrWatchRecord::default()
             },
         };
+        record.state.forge = normalized.forge;
+        record.state.forge_host.clone_from(&normalized.forge_host);
         if record.repo.is_empty() {
-            record.repo = repo;
+            record.repo = remote.repo;
         }
         if record.folder.as_os_str().is_empty() || folder.is_some_and(|f| f.is_dir()) {
             record.folder = watch_folder.to_path_buf();
@@ -762,12 +753,11 @@ impl CiWatch {
             };
             let folders = store.folders(session)?;
             let projects = project_repo_hints(&store);
-            let link_repo = from_link.as_ref().map(|l| l.repo.as_str()).unwrap_or_default();
-            let link_url = from_link.as_ref().map(|l| l.url.as_str()).unwrap_or_default();
-            let has_slug = !link_repo.trim().is_empty() || files::parse_github_item_url(link_url).is_some();
-            let folder = resolve_repo_folder(&folders, &[], &projects, link_repo, link_url)
+            let registry = &self.forge;
+            let remote = from_link.as_ref().map(|link| remote_of(registry, link)).unwrap_or_default();
+            let folder = resolve_repo_folder(registry, &folders, &[], &projects, &remote)
                 .or_else(|| files::repositories_in(&folders).into_iter().next())
-                .or_else(|| has_slug.then(|| self.shared.home().to_path_buf()))
+                .or_else(|| (!remote.repo.is_empty()).then(|| self.shared.home().to_path_buf()))
                 .ok_or_else(|| anyhow::anyhow!("This session has no git repository."))?;
             let url = from_link
                 .as_ref()
@@ -945,6 +935,7 @@ impl CiWatch {
                     Vec::new()
                 };
                 let mut starved = false;
+                let mut unmetered = false;
                 let mut any_fresh = false;
                 let mut any_unknown = false;
                 let now = now_ms();
@@ -954,17 +945,21 @@ impl CiWatch {
                         any_fresh = true;
                     }
                     let run_dir = if record.folder.is_dir() { record.folder.as_path() } else { watch.shared.home() };
-                    if let Some(q) = files::github::check_quota(watch.shared.home(), run_dir).await
-                        && q.starved()
-                    {
-                        starved = true;
-                        break;
+                    let forge = &watch.forge;
+                    let remote = record.remote();
+                    // Only GitHub is metered here; what is watched elsewhere goes on while it recovers.
+                    if remote.kind.is_github() {
+                        if let Some(q) = forge.check_quota(watch.shared.home(), run_dir).await
+                            && q.starved()
+                        {
+                            starved = true;
+                            continue;
+                        }
+                    } else {
+                        unmetered = true;
                     }
-                    let Some(snap) =
-                        files::github::pr_watch_snapshot_for_repo(run_dir, &record.repo, record.state.number).await
-                    else {
-                        continue;
-                    };
+                    let ctx = ForgeCtx::at(run_dir, &remote);
+                    let Some(snap) = forge.pr_watch_snapshot(ctx, record.state.number).await else { continue };
                     let open = !snap.state.eq_ignore_ascii_case("MERGED") && !snap.state.eq_ignore_ascii_case("CLOSED");
                     if open && snap.mergeable == Mergeability::Unknown {
                         let entry = unknown_polls.entry(session.clone()).or_insert_with(|| (snap.head_sha.clone(), 0));
@@ -982,14 +977,14 @@ impl CiWatch {
                     // offer dismissal, `auto_wake` toggle, or PR switch is never overwritten.
                     let Some(fresh) =
                         watch.store().pr_watch(&session).ok().flatten().filter(|cur| {
-                            cur.state.number == record.state.number && same_repo(&cur.repo, &record.repo)
+                            cur.state.number == record.state.number && same_remote(&cur.remote(), &remote)
                         })
                     else {
                         continue;
                     };
                     watch.apply_pr_snapshot(&session, &fresh, &snap, &on_wake, &on_merged, &|hook| on_ci_hook(hook));
                 }
-                let sleep_for = if starved {
+                let sleep_for = if starved && !unmetered {
                     PR_POLL_STARVED
                 } else if any_unknown {
                     PR_POLL_UNKNOWN
@@ -1017,13 +1012,10 @@ impl CiWatch {
         on_ci_hook: &impl Fn(CiHook),
     ) {
         let (mut next, events) = evaluate_pr_watch(previous, snap);
+        let remote = previous.remote();
         if events.iter().any(|e| matches!(e, PrWatchEvent::Merged)) {
-            let matching_ci = self
-                .store()
-                .ci(session)
-                .ok()
-                .flatten()
-                .is_some_and(|ci| ci_matches_pr(&ci, snap.number, &previous.repo));
+            let matching_ci =
+                self.store().ci(session).ok().flatten().is_some_and(|ci| self.ci_is_of(&ci, snap.number, &remote));
             if matching_ci {
                 self.following().remove(session);
                 match self.store().ci_landed(session) {
@@ -1035,7 +1027,7 @@ impl CiWatch {
             let head_opt = (!snap.head_sha.is_empty()).then_some(snap.head_sha.as_str());
             let (linked_sessions, link_events) = self
                 .store()
-                .update_github_link_state(&previous.repo, GitHubKind::PullRequest, snap.number, "merged", head_opt)
+                .update_github_link_state(&remote, GitHubKind::PullRequest, snap.number, "merged", head_opt)
                 .unwrap_or_default();
             for ev in link_events {
                 self.tell(Change::Shell(ev));
@@ -1044,7 +1036,7 @@ impl CiWatch {
             if let Ok(ev) = cleared {
                 self.tell(Change::Shell(ev));
             }
-            self.handoff_pr_watch(session, &previous.repo, snap.number);
+            self.handoff_pr_watch(session, &remote, snap.number);
             on_ci_hook(CiHook::PrMerged { session: session.clone(), pr: snap.number, head_sha: snap.head_sha.clone() });
             if linked_sessions.contains(session) || self.store().open_pull_links(session).is_empty() {
                 on_merged(session.clone());
@@ -1063,14 +1055,14 @@ impl CiWatch {
             let ci = self.store().ci(session);
             if let Ok(Some(ci)) = ci
                 && ci.state == CiState::Running
-                && ci_matches_pr(&ci, snap.number, &previous.repo)
+                && self.ci_is_of(&ci, snap.number, &remote)
             {
                 self.following().remove(session);
                 self.heard(session, &ci.commit, None);
             }
             let (_, link_events) = self
                 .store()
-                .update_github_link_state(&previous.repo, GitHubKind::PullRequest, snap.number, "closed", None)
+                .update_github_link_state(&remote, GitHubKind::PullRequest, snap.number, "closed", None)
                 .unwrap_or_default();
             for ev in link_events {
                 self.tell(Change::Shell(ev));
@@ -1079,7 +1071,7 @@ impl CiWatch {
             if let Ok(ev) = cleared {
                 self.tell(Change::Shell(ev));
             }
-            self.handoff_pr_watch(session, &previous.repo, snap.number);
+            self.handoff_pr_watch(session, &remote, snap.number);
             on_ci_hook(CiHook::PrClosed { session: session.clone(), pr: snap.number });
             return;
         }
@@ -1090,12 +1082,12 @@ impl CiWatch {
         let ci = self.store().ci(session);
         if let Ok(Some(ci)) = ci
             && ci.state != CiState::Merged
-            && ci_matches_pr(&ci, snap.number, &previous.repo)
+            && self.ci_is_of(&ci, snap.number, &remote)
         {
             if !previous.state.head_sha.is_empty()
                 && !snap.head_sha.is_empty()
-                && previous.state.head_sha != snap.head_sha
-                && ci.commit != snap.head_sha
+                && !same_commit(&previous.state.head_sha, &snap.head_sha)
+                && !same_commit(&ci.commit, &snap.head_sha)
             {
                 self.heard(session, &ci.commit, None);
             } else if let Some(reconciled) = reconcile_running_ci(&ci, snap) {
@@ -1217,29 +1209,20 @@ impl CiWatch {
         }
     }
 
-    /// If `session` still has another open linked pull request after `(finished_repo, finished_pr)`
+    /// If `session` still has another open linked pull request after `finished_pr` of `finished`
     /// merged or closed, shifts PR Watch onto that remaining open pull request.
-    fn handoff_pr_watch(&self, session: &SessionId, finished_repo: &str, finished_pr: u64) {
-        let next = {
-            let store = self.store();
-            let summary = store.summary(session).ok().flatten();
-            let folders = store.folders(session).unwrap_or_default();
-            let projects = project_repo_hints(&store);
-            summary.and_then(|s| {
-                s.links
-                    .into_iter()
-                    .rev()
-                    .find(|l| {
-                        l.kind == GitHubKind::PullRequest
-                            && l.state.eq_ignore_ascii_case("open")
-                            && !(l.number == finished_pr && same_repo(&l.repo, finished_repo))
-                    })
-                    .map(|link| (link, folders, projects))
-            })
-        };
-        let Some((link, folders, projects)) = next else { return };
-        let folder = resolve_repo_folder(&folders, &[], &projects, &link.repo, &link.url);
-        if folder.is_some() || !link.repo.trim().is_empty() || files::parse_github_item_url(&link.url).is_some() {
+    fn handoff_pr_watch(&self, session: &SessionId, finished: &ForgeRemote, finished_pr: u64) {
+        let registry = &self.forge;
+        let (folders, projects, links) = self.known_of(session);
+        let next = links.into_iter().rev().find(|l| {
+            l.kind == GitHubKind::PullRequest
+                && l.state.eq_ignore_ascii_case("open")
+                && !(l.number == finished_pr && same_remote(&remote_of(registry, l), finished))
+        });
+        let Some(link) = next else { return };
+        let remote = remote_of(registry, &link);
+        let folder = resolve_repo_folder(registry, &folders, &[], &projects, &remote);
+        if folder.is_some() || !remote.repo.is_empty() {
             self.link_pr_for_session(session, &link, folder.as_deref(), None);
         }
     }
@@ -1258,6 +1241,14 @@ impl CiWatch {
         if let Ok(event) = cleared {
             self.tell(Change::Shell(event));
         }
+    }
+
+    /// Whether `ci` follows pull request `number` of `remote`.
+    fn ci_is_of(&self, ci: &Ci, number: u64, remote: &ForgeRemote) -> bool {
+        ci.pr.as_ref().is_some_and(|pr| {
+            let told = self.forge.parse_item_url_remote(&pr.url);
+            pr.number == number && told.is_none_or(|(of, _, _)| same_remote(&of, remote))
+        })
     }
 
     fn follow(self: &Arc<Self>, session: SessionId, mut watch: ci::Watch) {
@@ -1328,23 +1319,13 @@ impl CiWatch {
     }
 }
 
-fn ci_matches_pr(ci: &Ci, number: u64, repo: &str) -> bool {
-    ci.pr.as_ref().is_some_and(|pr| {
-        if pr.number != number {
-            return false;
-        }
-        let pr_repo = files::parse_github_item_url(&pr.url).map(|(r, _, _)| r).unwrap_or_default();
-        same_repo(&pr_repo, repo)
-    })
-}
-
 /// Reconciles `session.ci` against the PR head snapshot `snap`: settles an orphaned `Running`
 /// badge once all checks finish, and reflects in-place GitHub re-runs on the same `head_sha`
 /// (e.g. `Failed` -> `Running` or `Passed`, or `Passed` -> `Failed`).
 fn reconcile_running_ci(ci: &Ci, snap: &PrSnapshot) -> Option<Option<Ci>> {
     if !matches!(ci.state, CiState::Running | CiState::Failed | CiState::Passed)
         || snap.checks.is_empty()
-        || (!snap.head_sha.is_empty() && !ci.commit.is_empty() && ci.commit != snap.head_sha)
+        || (!snap.head_sha.is_empty() && !ci.commit.is_empty() && !same_commit(&ci.commit, &snap.head_sha))
     {
         return None;
     }
@@ -1459,7 +1440,6 @@ mod tests {
         s.remarks.push(PrRemark {
             id: "c4".into(),
             author: "bob".into(),
-            author_association: None,
             body: "Please add a test".into(),
             path: Some("src/lib.rs".into()),
             line: Some(10),
@@ -1615,7 +1595,7 @@ mod tests {
             store.keep_ci(&session.id, &running, &home).unwrap();
             session.id
         };
-        let watch = CiWatch::new(shared);
+        let watch = CiWatch::new(shared, ForgeRegistry::open(&home));
         let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("c1"));
         let (done, finished) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1669,7 +1649,7 @@ mod tests {
             };
             session.id
         };
-        let watch = CiWatch::new(shared);
+        let watch = CiWatch::new(shared, ForgeRegistry::open(&home));
         let hooks: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let record_hook = |h: CiHook| {
             let tag = match h {
@@ -1813,6 +1793,9 @@ mod tests {
                 repository: false,
                 github: false,
                 github_repo: None,
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
                 branch: None,
                 added_ms: 0,
             };
@@ -1823,6 +1806,9 @@ mod tests {
                 repository: true,
                 github: true,
                 github_repo: Some("tacshi/Portkey".into()),
+                forge: Some(icebow_proto::ForgeKind::GitHub),
+                forge_host: None,
+                forge_repo: Some("tacshi/Portkey".into()),
                 branch: None,
                 added_ms: 0,
             };
@@ -1833,7 +1819,7 @@ mod tests {
             };
             session.id
         };
-        let watch = CiWatch::new(shared.clone());
+        let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
 
         // Attach PR #3 in 115Lab (nested under non-git folder `115`), then PR #3 in Portkey.
         watch.attach_pr_for_session(&session, 3, "https://github.com/tacshi/115Lab/pull/3", "shaA", &repo_a, None);
@@ -1901,6 +1887,9 @@ mod tests {
                 repository: false,
                 github: false,
                 github_repo: None,
+                forge: None,
+                forge_host: None,
+                forge_repo: None,
                 branch: None,
                 added_ms: 0,
             };
@@ -1911,7 +1900,7 @@ mod tests {
             };
             session.id
         };
-        let watch = CiWatch::new(shared.clone());
+        let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
 
         watch.attach_pr_for_session(
             &session,
@@ -1932,6 +1921,7 @@ mod tests {
                 repo: "tacshi/Portkey".into(),
                 head_sha: Some("e8daac9".into()),
                 draft: false,
+                ..GitHubLink::default()
             },
             None,
             None,
@@ -1994,7 +1984,7 @@ mod tests {
             };
             session.id
         };
-        let watch = CiWatch::new(shared.clone());
+        let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
 
         // Seed PR #5 at sha1 and save to store.
         let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
@@ -2084,7 +2074,7 @@ mod tests {
             };
             session.id
         };
-        let watch = CiWatch::new(shared.clone());
+        let watch = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
 
         let (seeded, _) = evaluate_pr_watch(&PrWatchRecord::default(), &snap("sha1"));
         shared.store().save_pr_watch(&session, Some(&seeded), None).unwrap();

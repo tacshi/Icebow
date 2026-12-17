@@ -386,17 +386,10 @@ mod tests {
 
         let pr_watch = |offer| icebow_proto::PrWatchState {
             number: 10,
-            url: String::new(),
-            auto_wake: false,
             head_sha: "abc".into(),
-            wake_count: 0,
             wake_limit: 5,
-            conflicts: false,
-            mergeable: icebow_proto::Mergeability::Unknown,
-            unaddressed_comments: 0,
-            awaiting_approval: Vec::new(),
-            ready_to_merge: false,
             pending_offer: offer,
+            ..Default::default()
         };
         assert!(!is_pure_resting_helper(
             &SessionSummary {

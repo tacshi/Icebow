@@ -31,21 +31,24 @@ pub use files::{
     ShownFile, change_pictures, shows_kept_pictures,
 };
 pub use git::{
-    Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, GitHubApproval, GitHubComment, GitHubDetail,
-    GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull,
-    PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeCapabilities, ForgeConnectionSummary,
+    ForgeKind, ForgeRemote, GitHubApproval, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, GitHubList,
+    IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull, PrOffer, PrWatchState, PullDetail,
+    PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use id::{
     DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_generated_session_id,
     is_legacy_session_id, is_session_id_char, parse_legacy_session_id, valid_session_id,
 };
 pub use plugin::{
-    BuiltInPlugin, MAX_PLUGIN_CARD_ACTIONS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, PluginCardAction,
-    PluginCardTone, PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginLink,
-    PluginOpenerSpec, PluginProposal, PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus,
-    PluginSourceInfo, PluginSourceItem, PluginSourceKind, PluginSourceSpec, PluginSummary, PluginTier, PluginToolSpec,
-    PluginUpdatePreview, PluginUpdateStatus, decode_plugin_tool_name, encode_plugin_tool_name, valid_plugin_id,
-    valid_plugin_tool_name, valid_source_item_id,
+    BuiltInPlugin, ConnectionAccountSummary, ConnectionStatus, MAX_PINNED_DOCK_ITEMS, MAX_PLUGIN_CARD_ACTIONS,
+    MAX_PLUGIN_DOCK_ITEMS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, OAuthAppSummary, PluginAuthSpec,
+    PluginCardAction, PluginCardTone, PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind,
+    PluginDockBadge, PluginDockBadgeTone, PluginDockIcon, PluginDockItem, PluginLink, PluginOpenerSpec, PluginProposal,
+    PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretStatus, PluginSourceInfo,
+    PluginSourceItem, PluginSourceKind, PluginSourceSpec, PluginSummary, PluginTier, PluginToolApproval,
+    PluginToolSpec, PluginUpdatePreview, PluginUpdateStatus, StartedConnectionAuth, decode_plugin_tool_name,
+    encode_plugin_tool_name, valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use session::error as session_error;
 pub use session::notice;

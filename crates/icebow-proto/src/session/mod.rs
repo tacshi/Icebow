@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    git::{GitHubLink, PrWatchState},
+    git::{ForgeKind, GitHubLink, PrWatchState},
     id::{DeviceId, ProjectId, Seq, SessionId},
     settings::Chosen,
 };
@@ -618,6 +618,12 @@ pub struct Project {
     pub github: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<ForgeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_repo: Option<String>,
     /// When its host added it: 0 for one added before hosts kept that.
     #[serde(default)]
     pub added_ms: u64,

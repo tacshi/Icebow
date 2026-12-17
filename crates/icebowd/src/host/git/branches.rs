@@ -4,18 +4,19 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
-use crate::files;
+use crate::files::{self, forge::ForgeRegistry};
 use crate::host::shared::{Change, Shared};
 
 const EVERY: Duration = Duration::from_secs(2);
 
-pub(in crate::host) fn watch(shared: &Arc<Shared>) {
+pub(in crate::host) fn watch(shared: &Arc<Shared>, forge: Arc<ForgeRegistry>) {
     let shared = Arc::downgrade(shared);
     tokio::spawn(async move {
         loop {
             let Some(now) = shared.upgrade() else { return };
+            let forge = forge.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                look(&now);
+                look(&now, &forge);
                 follow_worktrees(&now);
             })
             .await;
@@ -24,13 +25,17 @@ pub(in crate::host) fn watch(shared: &Arc<Shared>) {
     });
 }
 
-fn look(shared: &Shared) {
+fn look(shared: &Shared, forge: &ForgeRegistry) {
     let Ok(projects) = shared.store().projects() else { return };
     let repositories = projects.into_iter().filter(|project| project.repository);
     let on_branch = |project: icebow_proto::Project| {
-        let branch = files::checked_out(Path::new(&project.path));
-        let slug = files::repo_slug(Path::new(&project.path));
-        (project.path, crate::store::Repository { branch, slug })
+        let path = Path::new(&project.path);
+        let branch = files::checked_out(path);
+        let remote = forge.detect_remote(path);
+        let slug = remote.as_ref().map(|r| r.repo.clone());
+        let forge = remote.as_ref().map(|r| r.kind);
+        let forge_host = remote.map(|r| r.host);
+        (project.path, crate::store::Repository { branch, slug, forge, forge_host })
     };
     let seen: HashMap<_, _> = repositories.map(on_branch).collect();
     match shared.store().branches_seen(seen) {

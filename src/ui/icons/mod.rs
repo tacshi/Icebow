@@ -128,6 +128,15 @@ pub enum Icon {
     WifiOff,
     More,
     Move,
+    Mail,
+    Calendar,
+    Inbox,
+    Board,
+    People,
+    Bolt,
+    Chart,
+    Code,
+    Sparkles,
 }
 
 nsh_core::static_reactive!(Icon: Icon);
@@ -136,6 +145,52 @@ impl Icon {
     /// Maps a file path or filename to a colorful file-type icon, falling back to [`Icon::File`].
     pub fn of_file(path: &str) -> Icon {
         FileIcon::from_path(path).map_or(Icon::File, Icon::FileKind)
+    }
+
+    /// Maps a curated plugin `dock` icon name to a native Icebow vector glyph.
+    pub fn of_dock(kind: icebow_proto::PluginDockIcon) -> Icon {
+        use icebow_proto::PluginDockIcon as D;
+        match kind {
+            D::Mail => Icon::Mail,
+            D::Calendar => Icon::Calendar,
+            D::Inbox => Icon::Inbox,
+            D::Board => Icon::Board,
+            D::Chat => Icon::Chat,
+            D::Globe => Icon::Globe,
+            D::Doc => Icon::File,
+            D::People => Icon::People,
+            D::Bell => Icon::Bell,
+            D::Bolt => Icon::Bolt,
+            D::Chart => Icon::Chart,
+            D::Code => Icon::Code,
+            D::Folder => Icon::Folder,
+            D::Terminal => Icon::Terminal,
+            D::Sparkles => Icon::Sparkles,
+            D::Plug => Icon::Plug,
+        }
+    }
+
+    /// Maps a curated plugin `dock` icon name to its native iOS SF Symbol.
+    pub fn dock_symbol(kind: icebow_proto::PluginDockIcon) -> &'static str {
+        use icebow_proto::PluginDockIcon as D;
+        match kind {
+            D::Mail => "envelope",
+            D::Calendar => "calendar",
+            D::Inbox => "tray",
+            D::Board => "rectangle.3.group",
+            D::Chat => "bubble.left",
+            D::Globe => "globe",
+            D::Doc => "doc.text",
+            D::People => "person.2",
+            D::Bell => "bell",
+            D::Bolt => "bolt",
+            D::Chart => "chart.bar",
+            D::Code => "chevron.left.forwardslash.chevron.right",
+            D::Folder => "folder",
+            D::Terminal => "terminal",
+            D::Sparkles => "sparkles",
+            D::Plug => "powerplug",
+        }
     }
 
     pub fn of_agent(called: &str) -> Icon {
@@ -446,6 +501,31 @@ impl Icon {
             Icon::Move => {
                 r#"<path d="M12 2v20"/><path d="m15 19-3 3-3-3"/><path d="m19 9 3 3-3 3"/><path d="M2 12h20"/><path d="m5 9-3 3 3 3"/><path d="m9 5 3-3 3 3"/>"#
             }
+            Icon::Mail => {
+                r#"<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>"#
+            }
+            Icon::Calendar => {
+                r#"<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>"#
+            }
+            Icon::Inbox => {
+                r#"<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>"#
+            }
+            Icon::Board => {
+                r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 7v7"/><path d="M12 7v4"/><path d="M16 7v9"/>"#
+            }
+            Icon::People => {
+                r#"<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>"#
+            }
+            Icon::Bolt => {
+                r#"<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>"#
+            }
+            Icon::Chart => {
+                r#"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>"#
+            }
+            Icon::Code => r#"<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>"#,
+            Icon::Sparkles => {
+                r#"<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/>"#
+            }
         }
     }
 
@@ -609,6 +689,35 @@ mod tests {
             let markup = glyph.bar_symbol();
             let drawing = nsh_core::svg::drawing(&markup).expect("valid Stage dock vector drawing");
             assert!(!drawing.ops.is_empty(), "{glyph:?} should draw vector ops");
+        }
+    }
+
+    #[test]
+    fn every_plugin_dock_icon_parses_as_a_valid_vector_drawing() {
+        use icebow_proto::PluginDockIcon as D;
+        for kind in [
+            D::Mail,
+            D::Calendar,
+            D::Inbox,
+            D::Board,
+            D::Chat,
+            D::Globe,
+            D::Doc,
+            D::People,
+            D::Bell,
+            D::Bolt,
+            D::Chart,
+            D::Code,
+            D::Folder,
+            D::Terminal,
+            D::Sparkles,
+            D::Plug,
+        ] {
+            let glyph = Icon::of_dock(kind);
+            let markup = glyph.bar_symbol();
+            let drawing = nsh_core::svg::drawing(&markup).expect("valid plugin dock vector drawing");
+            assert!(!drawing.ops.is_empty(), "{kind:?} -> {glyph:?} should draw vector ops");
+            assert!(!Icon::dock_symbol(kind).is_empty());
         }
     }
 

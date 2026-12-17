@@ -1607,6 +1607,7 @@ mod tests {
             repo: repo.into(),
             head_sha: None,
             draft: false,
+            ..GitHubLink::default()
         }
     }
 

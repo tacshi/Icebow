@@ -6,6 +6,7 @@
 //! breaker, executes durable schedules, and drains `Seq` post-hooks from `state.sqlite`.
 
 mod builtin;
+mod connections;
 mod extensions;
 mod intercept;
 mod manifest;
@@ -13,7 +14,6 @@ mod mcp_bridge;
 mod outbox;
 mod sandbox;
 mod scope;
-mod secrets;
 mod sources;
 mod subprocess;
 #[cfg(test)]
@@ -42,7 +42,14 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::shared::Shared;
+use crate::machine::vault::SecretVault;
 
+pub(crate) use self::{
+    connections::HostConnections,
+    extensions::{PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
+    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
+    subprocess::{BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt},
+};
 use self::{
     extensions::ProviderQuotaStore,
     intercept::{
@@ -50,25 +57,19 @@ use self::{
         TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
     },
     manifest::{
-        CachedUpdateCheck, MANIFEST_FILE, PluginManifest, PluginSource, PluginsState, ResolvedSeedCanvas,
+        CachedUpdateCheck, MANIFEST_FILE, McpTransport, PluginManifest, PluginSource, PluginsState, ResolvedSeedCanvas,
         read_plugin_asset,
     },
-    mcp_bridge::McpBridgeProcess,
+    mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
     outbox::Outbox,
     scope::{BreakerToken, EffectScope, PluginStorage},
-    secrets::SecretVault,
     sources::{expand_spell_template, extract_source_refs, parse_leading_spell},
     subprocess::{
-        CALL_TIMEOUT, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess, RpcCallError, is_plugin_peer,
-        sanitize_plugin_link,
+        CALL_TIMEOUT, DeclaredToolPolicy, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess, RpcCallError,
+        is_plugin_peer, sanitize_plugin_link,
     },
     triggers::{Schedules, StoredSchedule, now_unix_ms},
     updates::{copy_plugin_source_to_staging, hash_plugin_dir},
-};
-pub(crate) use self::{
-    extensions::{PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
-    intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
-    subprocess::{CanvasMutation, CanvasUpsert, HostBridge},
 };
 
 const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -90,6 +91,9 @@ enum SlotBackend {
         secret_gen: u64,
         roots: Vec<PathBuf>,
     },
+    McpHttp {
+        client: Arc<StreamableHttpMcpClient>,
+    },
 }
 
 impl SlotBackend {
@@ -98,6 +102,7 @@ impl SlotBackend {
             SlotBackend::None => (false, false),
             SlotBackend::Subprocess { proc: p, .. } => (p.is_alive(), p.is_sandboxed()),
             SlotBackend::Mcp { proc: m, .. } => (m.is_alive(), m.is_sandboxed()),
+            SlotBackend::McpHttp { client } => (client.is_alive(), true),
         }
     }
 }
@@ -148,6 +153,7 @@ struct PluginSlot {
     scope: Arc<Mutex<EffectScope>>,
     storage: Arc<PluginStorage>,
     secrets: Arc<SecretVault>,
+    connections: Arc<HostConnections>,
     pgids: PgidRegistry,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
 }
@@ -216,6 +222,8 @@ impl PluginSlot {
             secrets,
             schedules: if self.enabled { schedules } else { Vec::new() },
             openers: if self.enabled { self.manifest.declared_opener_specs() } else { Vec::new() },
+            dock: if self.enabled { self.manifest.declared_dock_items(|id| scope.dock_badge(id)) } else { Vec::new() },
+            auth: self.manifest.declared_auth_specs(),
             providers: if self.enabled {
                 self.manifest.providers.iter().map(|p| p.id.clone()).collect()
             } else {
@@ -237,19 +245,36 @@ impl PluginSlot {
             .manifest
             .tools
             .iter()
-            .map(|t| (t.name.clone(), (t.auto_allow, t.read_only)))
+            .map(|t| {
+                (
+                    t.name.clone(),
+                    DeclaredToolPolicy {
+                        auto_allow: t.auto_allow,
+                        read_only: t.read_only,
+                        approval: t.approval,
+                        untrusted_output: t.untrusted_output,
+                    },
+                )
+            })
             .collect::<HashMap<_, _>>();
+        let declared_auth =
+            self.manifest.declared_auth_specs().into_iter().map(|spec| (spec.id.clone(), spec)).collect();
         let declared_providers = self.manifest.providers.iter().map(|p| p.id.clone()).collect::<HashSet<_>>();
+        let declared_dock_ids = self.manifest.dock.iter().map(|d| d.id.clone()).collect::<HashSet<_>>();
         Arc::new(HostContext {
             plugin_id: self.manifest.id.clone(),
             inject: self.manifest.inject.iter().cloned().collect::<HashSet<_>>(),
             allowed_secrets: self.manifest.permissions.secrets.iter().cloned().collect::<HashSet<_>>(),
+            allowed_auth: self.manifest.permissions.auth.iter().cloned().collect::<HashSet<_>>(),
+            declared_auth,
             declared_tool_policies,
             declared_providers,
+            declared_dock_ids,
             config_schema: self.manifest.config.clone(),
             scope: self.scope.clone(),
             storage: self.storage.clone(),
             secrets: self.secrets.clone(),
+            connections: self.connections.clone(),
             bridge: bridge.clone(),
             schedules: triggers.clone(),
             pgids: self.pgids.clone(),
@@ -346,6 +371,37 @@ impl PluginSlot {
         Ok(spawned)
     }
 
+    async fn ensure_mcp_http(
+        &self,
+        bridge: &Arc<dyn HostBridge>,
+        triggers: &Arc<Schedules>,
+    ) -> std::result::Result<Arc<StreamableHttpMcpClient>, RpcCallError> {
+        if !self.enabled || self.decommissioned.load(Ordering::SeqCst) {
+            return Err(RpcCallError::App(format!("Plugin `{}` is disabled.", self.manifest.id)));
+        }
+        if self.manifest.tier != PluginTier::Mcp || self.manifest.runtime.transport != McpTransport::StreamableHttp {
+            return Err(RpcCallError::App(format!(
+                "Plugin `{}` is not a Streamable HTTP MCP plugin.",
+                self.manifest.id
+            )));
+        }
+        let mut guard = self.backend.lock().await;
+        if self.decommissioned.load(Ordering::SeqCst) {
+            return Err(RpcCallError::App(format!("Plugin `{}` was reloaded or disabled.", self.manifest.id)));
+        }
+        if let SlotBackend::McpHttp { client } = &*guard
+            && client.is_alive()
+        {
+            return Ok(client.clone());
+        }
+        let ctx = self.build_host_context(bridge, triggers);
+        let url = self.manifest.runtime.url.clone().unwrap_or_default();
+        let auth = self.manifest.runtime.auth.as_deref().and_then(|id| ctx.declared_auth.get(id).cloned());
+        let client = StreamableHttpMcpClient::connect(url, auth, ctx).await?;
+        *guard = SlotBackend::McpHttp { client: client.clone() };
+        Ok(client)
+    }
+
     /// Executes a single deadline-bounded subprocess call (including spawn + handshake), enforcing
     /// the 5-strike transport circuit breaker and single-flight half-open recovery.
     async fn call_subprocess_bounded(
@@ -407,7 +463,11 @@ impl PluginSlot {
                 Ok(())
             }
             PluginTier::Mcp => {
-                let _ = self.ensure_mcp_process(icebow_home, bridge, triggers).await.map_err(|e| anyhow!("{e}"))?;
+                if self.manifest.runtime.transport == McpTransport::StreamableHttp {
+                    let _ = self.ensure_mcp_http(bridge, triggers).await.map_err(|e| anyhow!("{e}"))?;
+                } else {
+                    let _ = self.ensure_mcp_process(icebow_home, bridge, triggers).await.map_err(|e| anyhow!("{e}"))?;
+                }
                 Ok(())
             }
             PluginTier::Declarative | PluginTier::Unknown => Ok(()),
@@ -426,6 +486,9 @@ impl PluginSlot {
             }
             SlotBackend::Mcp { proc: mcp, .. } => {
                 mcp.terminate_and_wait(Duration::from_secs(2)).await;
+            }
+            SlotBackend::McpHttp { client } => {
+                client.terminate();
             }
         }
         guard
@@ -482,6 +545,7 @@ pub(crate) struct PluginManager {
     plugins_root: PathBuf,
     data_root: PathBuf,
     secrets: Arc<SecretVault>,
+    connections: Arc<HostConnections>,
     quotas: Arc<ProviderQuotaStore>,
     pgids: PgidRegistry,
     bridge: Arc<dyn HostBridge>,
@@ -496,16 +560,22 @@ pub(crate) struct PluginManager {
 }
 
 impl PluginManager {
-    pub(crate) fn open(home: &Path, bridge: Arc<dyn HostBridge>, shared: Arc<Shared>) -> Result<Arc<Self>> {
+    pub(in crate::host) fn open(
+        home: &Path,
+        bridge: Arc<dyn HostBridge>,
+        shared: Arc<Shared>,
+        connections: Arc<HostConnections>,
+    ) -> Result<Arc<Self>> {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
-        let secrets = Arc::new(SecretVault::open_with_sealer(&plugins_root, sandbox::private_dir_sealer())?);
+        let secrets = Arc::new(SecretVault::open(&plugins_root)?);
         let state = PluginsState::load(&plugins_root);
         let mgr = Arc::new(Self {
             icebow_home: home.to_path_buf(),
             plugins_root,
             data_root,
             secrets,
+            connections,
             quotas: Arc::new(ProviderQuotaStore::default()),
             pgids: Arc::new(Mutex::new(HashSet::new())),
             bridge,
@@ -619,6 +689,7 @@ impl PluginManager {
             scope: Arc::new(Mutex::new(scope_inner)),
             storage,
             secrets: self.secrets.clone(),
+            connections: self.connections.clone(),
             pgids: self.pgids.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
         });
@@ -808,14 +879,20 @@ impl PluginManager {
             .collect()
     }
 
-    pub(crate) fn tool_policy(&self, mcp_name: &str) -> Option<(bool, bool)> {
+    pub(crate) fn tool_policy_detail(&self, mcp_name: &str) -> Option<PluginToolSpec> {
         let (plugin_id, tool_name) = icebow_proto::decode_plugin_tool_name(mcp_name)?;
         let slot = self.slots.read().unwrap_or_else(|p| p.into_inner()).get(plugin_id)?.clone();
         if !slot.enabled {
             return None;
         }
-        let guard = slot.scope.lock().unwrap_or_else(|p| p.into_inner());
-        let spec = guard.tool(tool_name)?;
+        let registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool_name).cloned();
+        // A plugin registers its tools once it runs, which the call being judged may make it do.
+        registered.or_else(|| slot.manifest.declared_tool_specs().into_iter().find(|spec| spec.name == tool_name))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tool_policy(&self, mcp_name: &str) -> Option<(bool, bool)> {
+        let spec = self.tool_policy_detail(mcp_name)?;
         Some((spec.auto_allow, spec.read_only))
     }
 
@@ -1046,6 +1123,7 @@ impl PluginManager {
                 SlotBackend::None => {}
                 SlotBackend::Subprocess { proc, .. } => proc.terminate(),
                 SlotBackend::Mcp { proc: mcp, .. } => mcp.terminate(),
+                SlotBackend::McpHttp { client } => client.terminate(),
             }
         }
         Ok(self.slot_summary(&slot))
@@ -1443,18 +1521,34 @@ impl PluginManager {
             let started = Instant::now();
             let call_args = arguments.clone();
             let fut = async {
-                let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
-                let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
-                if !is_registered {
-                    return Err(RpcCallError::App(format!("MCP plugin `{id}` does not expose a tool named `{tool}`.")));
+                if slot.manifest.runtime.transport == McpTransport::StreamableHttp {
+                    let mcp = slot.ensure_mcp_http(&self.bridge, &self.triggers).await?;
+                    let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
+                    if !is_registered {
+                        return Err(RpcCallError::App(format!(
+                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
+                        )));
+                    }
+                    let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
+                    Ok((None, res))
+                } else {
+                    let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
+                    let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
+                    if !is_registered {
+                        return Err(RpcCallError::App(format!(
+                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
+                        )));
+                    }
+                    let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
+                    Ok((Some(mcp), res))
                 }
-                let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
-                Ok((mcp, res))
             };
             return match tokio::time::timeout(CALL_TIMEOUT, fut).await {
-                Ok(Ok((mcp, res))) => {
+                Ok(Ok((mcp_opt, res))) => {
                     guard.finish_ok(started.elapsed().as_millis() as u64);
-                    self.maybe_open_mcp_app_canvas(&slot, &mcp, session, tool, &arguments, &res).await;
+                    if let Some(mcp) = mcp_opt {
+                        self.maybe_open_mcp_app_canvas(&slot, &mcp, session, tool, &arguments, &res).await;
+                    }
                     Ok(res)
                 }
                 Ok(Err(rpc_err)) => {
@@ -2094,6 +2188,7 @@ impl Drop for PluginManager {
                         SlotBackend::None => {}
                         SlotBackend::Subprocess { proc, .. } => proc.terminate(),
                         SlotBackend::Mcp { proc: mcp, .. } => mcp.terminate(),
+                        SlotBackend::McpHttp { client } => client.terminate(),
                     }
                 }
             }

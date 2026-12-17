@@ -78,6 +78,9 @@ fn resolves_project_for_github_url_and_ignores_foreign_repos() {
         branch: None,
         github: true,
         github_repo: Some(slug.into()),
+        forge: Some(icebow_proto::ForgeKind::GitHub),
+        forge_host: None,
+        forge_repo: Some(slug.into()),
         added_ms: 0,
     };
     let projects = [project("p1", "ada/icebow"), project("p2", "studio/icebow")];
@@ -95,6 +98,9 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         branch: None,
         github: true,
         github_repo: slug.map(str::to_owned),
+        forge: Some(icebow_proto::ForgeKind::GitHub),
+        forge_host: None,
+        forge_repo: slug.map(str::to_owned),
         added_ms: 0,
     };
     let link = |url: &str, repo: &str| GitHubLink {
@@ -106,6 +112,7 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         repo: repo.into(),
         head_sha: None,
         draft: false,
+        ..GitHubLink::default()
     };
 
     // Repo renamed on GitHub (URL has new slug, local remote & link.repo still have old slug).
@@ -174,6 +181,9 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         repository: false,
         github: false,
         github_repo: None,
+        forge: None,
+        forge_host: None,
+        forge_repo: None,
         branch: None,
         added_ms: 0,
     };

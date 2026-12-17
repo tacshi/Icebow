@@ -103,7 +103,11 @@ mod tests {
 
         use crate::{
             agent::{Agents, KnownAgent},
-            host::{devices::Pairing, git::ci_watch::CiWatch, results::Results, setup::Setup, shared::Shared},
+            files::forge::{ForgeConnections, ForgeRegistry},
+            host::{
+                devices::Pairing, git::ci_watch::CiWatch, plugins::HostConnections, results::Results, setup::Setup,
+                shared::Shared,
+            },
             machine::terminals::Terminals,
             store::Taken,
         };
@@ -123,13 +127,22 @@ mod tests {
         };
         let agents = Agents::open(&home, vec![known("quill-acp", "Quill"), known("ink-acp", "Ink")]);
         let terminals = Arc::new(Terminals::default());
-        let setup = Setup::new(shared.clone(), pairing, None, agents, terminals.clone());
+        let setup = Setup::new(
+            shared.clone(),
+            ForgeConnections::open(&home).unwrap(),
+            HostConnections::open(&home).unwrap(),
+            pairing,
+            None,
+            agents,
+            terminals.clone(),
+        );
         let results = Results::new(shared.clone(), Vec::new());
-        let ci = CiWatch::new(shared.clone());
+        let ci = CiWatch::new(shared.clone(), ForgeRegistry::open(&home));
         let plugins = crate::host::open_plugins(&home, &shared).unwrap();
         let activity = crate::host::activity::Activity::new(shared.clone());
         let sessions = Sessions::open(
             shared.clone(),
+            ForgeRegistry::open(&home),
             setup.clone(),
             results,
             ci,

@@ -1015,7 +1015,7 @@ impl SpatialNav {
         enabled: impl Fn() -> bool + 'static,
         on_activate: impl Fn() -> bool + 'static,
     ) -> FocusHandle {
-        self.register_focus_in_scope(zone, None, row, order, preferred, None, enabled, on_activate)
+        self.register_focus_in_scope(zone, None, row, order, preferred, None, Box::new(enabled), Rc::new(on_activate))
     }
 
     /// Registers a focusable control using the nearest enclosing [`FocusScope`] (falling back
@@ -1029,23 +1029,18 @@ impl SpatialNav {
         order: u16,
         preferred: bool,
         element_ref: Option<ElementRef>,
-        enabled: impl Fn() -> bool + 'static,
-        on_activate: impl Fn() -> bool + 'static,
+        enabled: Box<dyn Fn() -> bool>,
+        on_activate: Rc<dyn Fn() -> bool>,
     ) -> FocusHandle {
         let scope = current_focus_scope();
         let zone = scope.as_ref().map_or(fallback_zone, |s| s.zone);
         let scope_id = scope.as_ref().map(|s| s.id);
         let scope_enabled = scope.map(|s| s.enabled);
-        self.register_focus_in_scope(
-            zone,
-            scope_id,
-            row,
-            order,
-            preferred,
-            element_ref,
-            move || scope_enabled.as_ref().is_none_or(|f| f()) && enabled(),
-            on_activate,
-        )
+        let combined: Box<dyn Fn() -> bool> = match scope_enabled {
+            Some(scope_fn) => Box::new(move || scope_fn() && enabled()),
+            None => enabled,
+        };
+        self.register_focus_in_scope(zone, scope_id, row, order, preferred, element_ref, combined, on_activate)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1057,14 +1052,13 @@ impl SpatialNav {
         order: u16,
         preferred: bool,
         element_ref: Option<ElementRef>,
-        enabled: impl Fn() -> bool + 'static,
-        on_activate: impl Fn() -> bool + 'static,
+        enabled: Box<dyn Fn() -> bool>,
+        on_activate: Rc<dyn Fn() -> bool>,
     ) -> FocusHandle {
         let id = next_id();
-        let on_activate: Rc<dyn Fn() -> bool> = Rc::new(on_activate);
         let saved_ref: Stored<Option<ElementRef>> = stored(element_ref);
         let saved_bounds: Stored<Option<FocusRect>> = stored(None);
-        if untracked(&enabled) {
+        if untracked(|| enabled()) {
             self.add_focus_entry(id, zone, scope_id, row, order, preferred, Rc::clone(&on_activate));
             if let Some(el) = element_ref {
                 self.update_focus_element_ref(id, el);

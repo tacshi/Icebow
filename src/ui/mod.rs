@@ -16,11 +16,11 @@ mod widgets;
 pub(crate) use button::{
     BarAction, BarButton, NavFocusable, Size, TILE, Updates, Updating, Variant, WheelDirection, action_badge,
     action_button, action_tooltip, away_glyph, bindable, button, capsule, capsule_button, corner_icon_button_of,
-    foot_icon_button, glyph_tile, hint_on, icon_action_button, icon_button, icon_text_button, key_bar_divider,
-    key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button, key_direction_wheel, key_toggle_button,
-    picked_tile_row, picker_button, pressable, sidebar_icon_button, sized_icon_button, small_icon_button,
-    small_icon_button_of, small_icon_button_sized, system_menu, tile_row, tool_button, update_button,
-    waiting_icon_button, way_button,
+    foot_dock_button, foot_icon_button, foot_menu_button, glyph_tile, hint_on, icon_action_button, icon_button,
+    icon_text_button, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button,
+    key_direction_wheel, key_toggle_button, picked_tile_row, picker_button, pressable, sidebar_icon_button,
+    sized_icon_button, small_icon_button, small_icon_button_of, small_icon_button_sized, system_menu, tile_row,
+    tool_button, update_button, waiting_icon_button, way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
@@ -78,7 +78,7 @@ pub(crate) use settings::{
     HostStatus, Part,
     choices::{Pick, PickStyle, SegmentedStyle, Way, pick, scope_pick, segmented, swatches, ways},
     fields::{
-        SecretDrawerCopy, TextDrawerCopy, kept_field, kept_words, quiet_kept_field, secret_edit_drawer,
+        SecretDrawerCopy, TextDrawerCopy, kept_field, kept_words, quiet_kept_field, secret_edit_drawer, settings_input,
         text_edit_drawer,
     },
     grouped_page,

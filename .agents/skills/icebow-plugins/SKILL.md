@@ -11,8 +11,8 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 
 1. **`"tier": "declarative"` (Zero Process):**
    Pure `icebow-plugin.json` + sibling `.md` / `.html` files. Supports `/spells` (`"commands"` with `"prompt"` or `"template"`), static Right Stage Canvases (`"canvases"`), scheduled Markdown session prompts (`"schedules"`), custom ACP agent wrappers (`"providers"`), and Stage/desktop file openers (`"openers"`).
-2. **`"tier": "mcp"` (Stdio MCP Bridge + MCP Apps):**
-   Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) into Icebow's `EffectScope`, OS sandbox, Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host. Supports **MCP Apps (`io.modelcontextprotocol/ui`)**: Icebow advertises `text/html;profile=mcp-app`, fetches `ui://` HTML resources from tools declaring `_meta.ui.resourceUri` (or embedded `ui://` resources), enforces validated `_meta.ui.csp` allowlists, renders them as interactive inline cards with an "Open in side panel" action, and proxies app-initiated `tools/call` and `resources/read` requests.
+2. **`"tier": "mcp"` (Stdio or Streamable HTTP MCP Bridge + MCP Apps):**
+   Mounts an unmodified stdio MCP server (`"runtime": { "command": [...] }`, or via `icebowd plugin add-mcp <id> -- <cmd...>`) or a remote Streamable HTTP MCP server (`"runtime": { "transport": "streamable_http", "url": "https://...", "auth": "<auth_id>" }`) into Icebow's `EffectScope`, OS sandbox, Host OAuth / Keychain `secret_env`, and 5-strike circuit breaker, exposing `plugin_<id>__<tool>` to every agent on the host. Supports **MCP Apps (`io.modelcontextprotocol/ui`)**: Icebow advertises `text/html;profile=mcp-app`, fetches `ui://` HTML resources from tools declaring `_meta.ui.resourceUri` (or embedded `ui://` resources), enforces validated `_meta.ui.csp` allowlists, renders them as interactive inline cards with an "Open in side panel" action, and proxies app-initiated `tools/call` and `resources/read` requests.
 3. **`"tier": "subprocess"` (`icebow-plugin/1` JSON-RPC 2.0 over stdio):**
    Full host plugin capable of bidirectional Stage RPCs (`window.icebow.call`), `@prefix:` live autocomplete and context injection (`"sources"`), synchronous pre-hooks (`"interceptors"`), durable SQLite `Seq` post-hooks (`"hooks"`), durable cron/interval triggers (`"schedules"` + `triggers.schedule`), timeline cards (`sessions.post_card`), Results Tray links (`sessions.link_item`), loop-guarded session wakes (`sessions.create` / `sessions.send`), and live `AgentQuota` feeds (`providers.report_quota`).
 
@@ -32,28 +32,38 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
     "env": { "LOG_LEVEL": "info" },
     "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
   },
-  "inject": ["canvas", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "storage", "secrets"],
+  "inject": ["canvas", "dock", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "storage", "secrets"],
   "permissions": {
     "network": ["*"],
     "filesystem": "none",
-    "secrets": ["SERVICE_API_KEY"]
+    "secrets": ["SERVICE_API_KEY"],
+    "auth": ["google"]
   },
   "hooks": ["session.turn.after", "ci.failed"],
   "interceptors": ["session.turn.before"],
   "schedules": [{ "id": "heartbeat", "every_secs": 300 }],
   "canvases": [{ "id": "panel", "title": "My Panel", "file": "ui/panel.html", "focus": "passive", "state": {} }],
+  "dock": [{ "id": "panel", "label": "My Panel", "icon": "sparkles", "canvas": "panel" }],
   "openers": [{ "id": "stage-view", "name": "Inspect in My Panel", "canvas": "panel" }],
   "commands": [{ "name": "my-spell", "description": "Run custom workflow", "hint": "<arg>" }],
   "sources": [{ "prefix": "myitem", "label": "My Items", "placeholder": "Search items..." }],
   "config": [{ "key": "project_key", "label": "Project Key", "kind": "string", "default_value": "ENG" }],
   "secrets": [{ "key": "SERVICE_API_KEY", "label": "Service API Key", "description": "Stored in host OS Keychain" }],
+  "auth": [{ "id": "google", "provider": "google", "label": "Google Calendar", "scopes": ["https://www.googleapis.com/auth/calendar.readonly"] }],
   "tools": [
     {
       "name": "lookup",
       "description": "Looks up an item.",
       "read_only": true,
       "auto_allow": true,
+      "untrusted_output": true,
       "input_schema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+    },
+    {
+      "name": "send_item",
+      "description": "Sends an external action (host always asks the person first).",
+      "approval": "always",
+      "input_schema": { "type": "object", "properties": { "to": { "type": "string" } }, "required": ["to"] }
     }
   ]
 }
@@ -97,6 +107,9 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `"storage"`: `storage.get`, `storage.set`, `storage.delete`, `storage.list`
 - `"secrets"`: `secrets.get` (`{ key }` must be in `permissions.secrets`)
 - `"canvas"`: `canvas.open` (accepts `display: "inline" | "stage"` and optional `height` for session-scoped canvases), `canvas.update`, `canvas.read`, `canvas.close`
+- `"dock"`: `dock.set_badge` (`{ id, count?, dot?, tone?, clear? }` on a declared `dock[].id`; cleared automatically on disable/crash/reload)
+- `"auth"`: `auth.list_accounts` (`{ auth_id }`), `auth.get_token` (`{ auth_id, account_id?, scopes? }` — returns short-lived access token only; refresh tokens stay on host)
+- `"approvals"`: `sessions.request_approval` (`{ session, title, summary?, fields?, confirm_label?, cancel_label?, wait_secs? }`)
 - `"tools"`: `tools.register`
 - `"sessions.read"`: `sessions.list`, `sessions.get`
 - `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression)

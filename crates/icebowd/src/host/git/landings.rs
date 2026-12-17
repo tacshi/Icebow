@@ -13,12 +13,14 @@ use std::{
     time::Duration,
 };
 
-use icebow_proto::{GitHubKind, SessionId};
+use icebow_proto::{ForgeRemote, GitHubKind, SessionId};
 use tokio::{sync::Notify, time::Instant};
 
+use super::pr_links::{project_repo_hints, resolve_repo_folder};
 use crate::{
     agent,
-    files::{self, Branch, BranchPr},
+    files::forge::{ForgeCtx, ForgeProvider, ForgeRegistry, same_remote},
+    files::{Branch, BranchPr},
     host::shared::{Change, Shared},
     store::Landing,
 };
@@ -33,13 +35,14 @@ const LOOKED_EVERY: Duration = Duration::from_secs(10);
 /// landed; settling the session is its host's.
 pub(in crate::host) struct Landings {
     shared: Arc<Shared>,
+    forge: Arc<ForgeRegistry>,
     wake: Arc<Notify>,
     looked: AtomicBool,
 }
 
 impl Landings {
-    pub(in crate::host) fn new(shared: Arc<Shared>) -> Arc<Self> {
-        Arc::new(Self { shared, wake: Arc::new(Notify::new()), looked: AtomicBool::new(false) })
+    pub(in crate::host) fn new(shared: Arc<Shared>, forge: Arc<ForgeRegistry>) -> Arc<Self> {
+        Arc::new(Self { shared, forge, wake: Arc::new(Notify::new()), looked: AtomicBool::new(false) })
     }
 
     /// A turn ended: what it left may have landed already, merged by its agent.
@@ -67,11 +70,11 @@ impl Landings {
             let mut last_local_tidy: Option<Instant> = None;
             let mut last_github_tidy: Option<Instant> = None;
             loop {
-                let (looked, settled_now, waiting, shared) = {
+                let (looked, settled_now, waiting, shared, forge) = {
                     let Some(landings) = landings.upgrade() else { return };
                     let looked = landings.looked.swap(false, Ordering::AcqRel);
                     let (settled_now, waiting) = landings.waiting();
-                    (looked, settled_now, waiting, landings.shared.clone())
+                    (looked, settled_now, waiting, landings.shared.clone(), landings.forge.clone())
                 };
                 for session in settled_now {
                     watched.remove(&session);
@@ -86,7 +89,7 @@ impl Landings {
                         continue;
                     };
                     let open_pulls = if github_allowed { item.open_pulls.as_slice() } else { &[] };
-                    match look(&shared, &item.left, open_pulls, &item.folders, github && github_allowed).await {
+                    match look(&shared, &forge, &item.left, open_pulls, &item.folders, github && github_allowed).await {
                         Looked::Landed => {
                             watched.remove(&item.session);
                             settle(&item.session);
@@ -158,7 +161,7 @@ impl Landings {
 struct PendingLanding {
     session: SessionId,
     left: Vec<Landing>,
-    open_pulls: Vec<(String, u64)>,
+    open_pulls: Vec<(ForgeRemote, u64)>,
     folders: Vec<PathBuf>,
 }
 
@@ -171,31 +174,29 @@ enum Looked {
 
 async fn look(
     shared: &Shared,
+    forge: &ForgeRegistry,
     left: &[Landing],
-    open_pulls: &[(String, u64)],
+    open_pulls: &[(ForgeRemote, u64)],
     folders: &[PathBuf],
     github: bool,
 ) -> Looked {
-    let mut just_merged: Vec<(String, u64)> = Vec::new();
+    let mut just_merged: Vec<(ForgeRemote, u64)> = Vec::new();
     for landing in left {
         let branch = Branch { name: landing.branch.clone(), head: landing.head.clone() };
         if branch.landed_here(&landing.path).await {
             continue;
         }
-        let pr = if github { BranchPr::of(&landing.path, &landing.branch).await } else { None };
+        let pr = if github { forge.branch_pr(&landing.path, &landing.branch).await } else { None };
         match pr {
             Some(ref merged @ BranchPr::Merged { pr: ref merged_pr, ref head })
                 if branch.merged_in(&landing.path, merged).await =>
             {
                 if let Some(merged_pr) = merged_pr {
-                    let repo = files::parse_github_item_url(&merged_pr.url)
-                        .map(|(r, _, _)| r)
-                        .or_else(|| files::repo_slug(&landing.path))
-                        .unwrap_or_default();
-                    if !repo.is_empty() {
+                    let told = forge.parse_item_url_remote(&merged_pr.url).map(|(remote, _, _)| remote);
+                    if let Some(remote) = told.or_else(|| forge.detect_remote(&landing.path)) {
                         let sha = (!head.is_empty()).then_some(head.as_str());
                         let updated = shared.store().update_github_link_state(
-                            &repo,
+                            &remote,
                             GitHubKind::PullRequest,
                             merged_pr.number,
                             "merged",
@@ -206,7 +207,7 @@ async fn look(
                                 shared.tell(Change::Shell(ev));
                             }
                         }
-                        just_merged.push((repo, merged_pr.number));
+                        just_merged.push((remote, merged_pr.number));
                     }
                 }
             }
@@ -215,13 +216,9 @@ async fn look(
             None => return Looked::Waiting { open: None },
         }
     }
-    let remaining_pulls: Vec<&(String, u64)> = open_pulls
+    let remaining_pulls: Vec<&(ForgeRemote, u64)> = open_pulls
         .iter()
-        .filter(|(repo, number)| {
-            !just_merged
-                .iter()
-                .any(|(r, n)| n == number && (r.is_empty() || repo.is_empty() || r.eq_ignore_ascii_case(repo)))
-        })
+        .filter(|(remote, number)| !just_merged.iter().any(|(r, n)| n == number && same_remote(r, remote)))
         .collect();
     if left.is_empty() && remaining_pulls.is_empty() {
         return Looked::Waiting { open: None };
@@ -230,41 +227,19 @@ async fn look(
         if !github {
             return Looked::Waiting { open: None };
         }
-        let repos = files::repositories_in(folders);
-        let projects = shared.store().projects().unwrap_or_default();
-        for (repo, number) in remaining_pulls {
-            let folder = repos
-                .iter()
-                .find(|f| {
-                    repo.is_empty()
-                        || files::repo_slug(f).as_deref().is_some_and(|slug| slug.eq_ignore_ascii_case(repo))
-                })
-                .cloned()
-                .or_else(|| {
-                    (!repo.trim().is_empty()).then(|| {
-                        projects
-                            .iter()
-                            .find(|p| {
-                                p.repository
-                                    && (p.github_repo.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(repo))
-                                        || files::repo_slug(std::path::Path::new(&p.path))
-                                            .as_deref()
-                                            .is_some_and(|s| s.eq_ignore_ascii_case(repo)))
-                            })
-                            .map(|p| PathBuf::from(&p.path))
-                            .unwrap_or_else(|| shared.home().to_path_buf())
-                    })
-                });
+        let projects = project_repo_hints(&shared.store());
+        for (remote, number) in remaining_pulls {
+            let folder = resolve_repo_folder(forge, folders, &[], &projects, remote)
+                .or_else(|| (!remote.repo.trim().is_empty()).then(|| shared.home().to_path_buf()));
             let Some(folder) = folder else { return Looked::Waiting { open: None } };
-            let Some(meta) = files::github::pull_link_meta(&folder, repo, *number).await else {
+            let Some(meta) = forge.pull_link_meta(ForgeCtx::at(&folder, remote), *number).await else {
                 return Looked::Waiting { open: None };
             };
-            let target_repo = if !repo.is_empty() { repo.as_str() } else { meta.repo.as_str() };
             match meta.state.as_str() {
                 "merged" => {
                     let sha = (!meta.head_sha.is_empty()).then_some(meta.head_sha.as_str());
                     let updated = shared.store().update_github_link_state(
-                        target_repo,
+                        remote,
                         GitHubKind::PullRequest,
                         *number,
                         "merged",
@@ -278,7 +253,7 @@ async fn look(
                 }
                 "closed" => {
                     let updated = shared.store().update_github_link_state(
-                        target_repo,
+                        remote,
                         GitHubKind::PullRequest,
                         *number,
                         "closed",
@@ -387,7 +362,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let shared = Shared::open(&home).unwrap();
-        let landings = Landings::new(shared.clone());
+        let landings = Landings::new(shared.clone(), ForgeRegistry::open(&home));
 
         let taken = Taken { agent: "claude", choice: "auto", hops: 0 };
         let Event::Session { session, .. } =
@@ -427,6 +402,7 @@ mod tests {
                         state: "merged".into(),
                         head_sha: Some("c1".into()),
                         draft: false,
+                        ..GitHubLink::default()
                     },
                 )
                 .unwrap();
@@ -454,6 +430,7 @@ mod tests {
         assert!(settled_now.is_empty(), "continued settled session must stay Done, not re-settle");
         assert!(waiting.is_empty(), "trunk follow-up has no new branch or PR waiting to land");
 
+        let web = ForgeRemote { repo: "ada/web".into(), ..ForgeRemote::default() };
         // Linking a brand-new PR on this follow-up turn waits until that new PR merges.
         shared
             .store()
@@ -468,15 +445,16 @@ mod tests {
                     state: "open".into(),
                     head_sha: Some("c2".into()),
                     draft: false,
+                    ..GitHubLink::default()
                 },
             )
             .unwrap();
         let (settled_now, waiting) = landings.waiting();
         assert!(settled_now.is_empty());
         assert_eq!(waiting.len(), 1);
-        assert_eq!(waiting[0].open_pulls, vec![("ada/web".to_owned(), 2)]);
+        assert_eq!(waiting[0].open_pulls, vec![(web.clone(), 2)]);
 
-        shared.store().update_github_link_state("ada/web", GitHubKind::PullRequest, 2, "merged", Some("c2")).unwrap();
+        shared.store().update_github_link_state(&web, GitHubKind::PullRequest, 2, "merged", Some("c2")).unwrap();
         let (settled_now, waiting) = landings.waiting();
         assert_eq!(settled_now, vec![id]);
         assert!(waiting.is_empty());

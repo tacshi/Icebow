@@ -22,9 +22,9 @@ use super::{
     CanvasUpsert, INSTALL_SEQ, PluginManager, PluginSlot,
     intercept::is_valid_manifest_env_key,
     manifest::{DeclaredOpener, DeclaredProvider, MANIFEST_FILE, PluginManifest, PluginSource, is_safe_relative},
-    secrets::SecretVault,
     triggers::now_unix_ms,
 };
+use crate::machine::vault::SecretVault;
 
 const MAX_PATCH_PREVIEW_BYTES: usize = 64 * 1024;
 const MAX_PROPOSAL_FILES: usize = 32;
@@ -358,6 +358,8 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         secrets: Vec::new(),
         schedules: Vec::new(),
         openers: Vec::new(),
+        dock: Vec::new(),
+        auth: Vec::new(),
         providers: Vec::new(),
     }
 }
@@ -570,6 +572,9 @@ pub(crate) fn build_plugin_save_request(
     let tier_label = match m.tier {
         PluginTier::Declarative => "Declarative (zero-process)",
         PluginTier::Subprocess => "Subprocess (`icebow-plugin/1`)",
+        PluginTier::Mcp if m.runtime.transport == super::manifest::McpTransport::StreamableHttp => {
+            "MCP Bridge (Streamable HTTP)"
+        }
         PluginTier::Mcp => "MCP Bridge (stdio)",
         PluginTier::Unknown => "Unknown tier",
     };
@@ -581,6 +586,9 @@ pub(crate) fn build_plugin_save_request(
     if !m.runtime.command.is_empty() {
         lines.push(format!("Command: `{}`", m.runtime.command.join(" ")));
     }
+    if let Some(url) = m.runtime.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("Remote MCP endpoint: `{url}`"));
+    }
     if !m.inject.is_empty() {
         lines.push(format!("Capabilities (`inject`): {}", m.inject.join(", ")));
     }
@@ -591,6 +599,24 @@ pub(crate) fn build_plugin_save_request(
     ));
     if !m.permissions.secrets.is_empty() {
         lines.push(format!("Secrets requested: {}", m.permissions.secrets.join(", ")));
+    }
+    let auth_specs = m.declared_auth_specs();
+    if !auth_specs.is_empty() {
+        for spec in &auth_specs {
+            let scopes_str =
+                if spec.scopes.is_empty() { "(default scopes)".to_owned() } else { spec.scopes.join(", ") };
+            lines.push(format!("OAuth connection `{}` ({}): {scopes_str}", spec.id, spec.provider));
+            for warn in &spec.scope_warnings {
+                lines.push(format!("\u{26a0} Scope capability (`{}`): {warn}", spec.id));
+            }
+        }
+        if m.inject.iter().any(|c| c == "auth") {
+            lines.push(
+                "\u{26a0} A token the plugin gets can do all that its account was allowed when you signed in, even \
+                 beyond these scopes."
+                    .to_owned(),
+            );
+        }
     }
     if !m.tools.is_empty() {
         let regular: Vec<&str> = m.tools.iter().map(|t| t.name.as_str()).collect();

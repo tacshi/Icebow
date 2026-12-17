@@ -6,6 +6,10 @@ fn said(text: &str) -> (u64, Item) {
     (1, Item::Said { delivery: None, text: text.into(), about: Vec::new(), from: None, files: Vec::new() })
 }
 
+fn github_repo(repo: &str) -> icebow_proto::ForgeRemote {
+    icebow_proto::ForgeRemote { repo: repo.into(), ..Default::default() }
+}
+
 fn reply(text: &str) -> (u64, Item) {
     (2, Item::Message { text: text.into(), turn: 1 })
 }
@@ -320,13 +324,23 @@ fn a_session_says_when_it_began_and_what_runs_in_its_background_until_the_host_r
 #[test]
 fn a_project_carries_when_it_was_added_and_the_branch_last_seen_and_a_switch_is_told_once() {
     let (folder, mut store) = fresh("branches");
-    let tide = Folder { path: "/code/tide-tables".into(), repository: true, branch: Some("main".into()), slug: None };
+    let tide = Folder {
+        path: "/code/tide-tables".into(),
+        repository: true,
+        branch: Some("main".into()),
+        slug: None,
+        forge: None,
+        forge_host: None,
+    };
     let Some(Event::Projects { projects, .. }) = store.add_project("tide-tables", &tide).unwrap() else {
         panic!("a project added is told")
     };
     assert_eq!((projects[0].branch.as_deref(), projects[0].added_ms > 0), (Some("main"), true));
     let seen = |branch: Option<&str>| {
-        HashMap::from([("/code/tide-tables".to_owned(), Repository { branch: branch.map(str::to_owned), slug: None })])
+        HashMap::from([(
+            "/code/tide-tables".to_owned(),
+            Repository { branch: branch.map(str::to_owned), slug: None, forge: None, forge_host: None },
+        )])
     };
     assert!(store.branches_seen(seen(Some("main"))).unwrap().is_none(), "the same branch tells nothing");
     let Some(Event::Projects { projects, .. }) = store.branches_seen(seen(Some("tide-fix"))).unwrap() else {
@@ -481,6 +495,9 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
         branch: None,
         github: false,
         github_repo: None,
+        forge: None,
+        forge_host: None,
+        forge_repo: None,
         added_ms: 0,
     };
     let Event::Session { session, .. } =
@@ -723,6 +740,7 @@ fn continuing_a_settled_session_ignores_pre_settle_branches_and_pull_requests() 
                 state: "merged".into(),
                 head_sha: Some("c1".into()),
                 draft: false,
+                ..icebow_proto::GitHubLink::default()
             },
         )
         .unwrap();
@@ -782,6 +800,7 @@ fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
         state: state.into(),
         head_sha: Some(sha.into()),
         draft: false,
+        ..icebow_proto::GitHubLink::default()
     };
 
     // Turn 1: open PR #10 linked, then manually settled before PR #10 merged.
@@ -809,7 +828,13 @@ fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
     // When old PR #10 later merges, the badge updates (event emitted), but this reopened session
     // is NOT returned for auto-settling by link or by head commit.
     let (settleable, events) = store
-        .update_github_link_state("ada/storefront", icebow_proto::GitHubKind::PullRequest, 10, "merged", Some("sha10"))
+        .update_github_link_state(
+            &github_repo("ada/storefront"),
+            icebow_proto::GitHubKind::PullRequest,
+            10,
+            "merged",
+            Some("sha10"),
+        )
         .unwrap();
     assert!(settleable.is_empty(), "pre-settle PR merge must not auto-settle reopened session");
     assert_eq!(events.len(), 1, "reopened session still receives updated PR state event");
@@ -821,11 +846,17 @@ fn reopened_settled_session_only_settles_on_post_settle_pull_request_merges() {
     // Linking a brand-new PR #11 on Turn 2 DOES opt the reopened session into watching PR #11.
     store.link_github_item(&session, &pr(11, "open", "sha11")).unwrap();
     assert_eq!(store.unsettled().unwrap(), std::slice::from_ref(&session));
-    assert_eq!(store.open_pull_links(&session), vec![("ada/storefront".to_owned(), 11)]);
+    assert_eq!(store.open_pull_links(&session), vec![(github_repo("ada/storefront"), 11)]);
     assert!(!store.unsettled_pull_links_merged(&session));
 
     let (settleable, _) = store
-        .update_github_link_state("ada/storefront", icebow_proto::GitHubKind::PullRequest, 11, "merged", Some("sha11"))
+        .update_github_link_state(
+            &github_repo("ada/storefront"),
+            icebow_proto::GitHubKind::PullRequest,
+            11,
+            "merged",
+            Some("sha11"),
+        )
         .unwrap();
     assert_eq!(settleable, std::slice::from_ref(&session), "post-settle PR merge settles the session");
     assert!(store.unsettled_pull_links_merged(&session));
@@ -875,6 +906,9 @@ fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_b
         branch: Some("main".into()),
         github: false,
         github_repo: None,
+        forge: None,
+        forge_host: None,
+        forge_repo: None,
         added_ms: 0,
     };
     let Event::Session { session, .. } =
@@ -921,6 +955,7 @@ fn multi_pr_session_waits_for_all_open_prs_before_auto_settling() {
         state: "open".into(),
         head_sha: Some(sha.into()),
         draft: false,
+        ..icebow_proto::GitHubLink::default()
     };
     store.link_github_item(&session, &pr(388, "sha388")).unwrap();
     store.link_github_item(&session, &pr(391, "sha391")).unwrap();
@@ -928,15 +963,27 @@ fn multi_pr_session_waits_for_all_open_prs_before_auto_settling() {
 
     // Merging PR #388 updates its state, but does not auto-settle while PR #391 is still open.
     let (settleable, events) = store
-        .update_github_link_state("ada/icebow", icebow_proto::GitHubKind::PullRequest, 388, "merged", Some("sha388"))
+        .update_github_link_state(
+            &github_repo("ada/icebow"),
+            icebow_proto::GitHubKind::PullRequest,
+            388,
+            "merged",
+            Some("sha388"),
+        )
         .unwrap();
     assert!(settleable.is_empty(), "session must not settle while PR #391 is still open");
     assert_eq!(events.len(), 1);
-    assert_eq!(store.open_pull_links(&session), vec![("ada/icebow".to_owned(), 391)]);
+    assert_eq!(store.open_pull_links(&session), vec![(github_repo("ada/icebow"), 391)]);
 
     // Once PR #391 also merges, the session becomes settleable.
     let (settleable, events) = store
-        .update_github_link_state("ada/icebow", icebow_proto::GitHubKind::PullRequest, 391, "merged", Some("sha391"))
+        .update_github_link_state(
+            &github_repo("ada/icebow"),
+            icebow_proto::GitHubKind::PullRequest,
+            391,
+            "merged",
+            Some("sha391"),
+        )
         .unwrap();
     assert_eq!(settleable, std::slice::from_ref(&session));
     assert_eq!(events.len(), 1);
@@ -958,6 +1005,7 @@ fn completion_review_file_totals_keep_the_original_turn_until_changed() {
     file.bytes = 3;
     store.handed(&id, &[file]).unwrap();
     assert_eq!(store.summary(&id).unwrap().unwrap().handed.unwrap().changed_turn, Some(2));
+    drop(store);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -977,7 +1025,8 @@ fn shared_worktree_links_worker_without_taking_ownership() {
     );
     let wt_dir = folder.join("worktree");
     std::fs::create_dir_all(&wt_dir).unwrap();
-    let repo = Folder { path: repo_dir.clone(), repository: true, branch: None, slug: None };
+    let repo =
+        Folder { path: repo_dir.clone(), repository: true, branch: None, slug: None, forge: None, forge_host: None };
     store.add_project("app", &repo).unwrap();
     let projects = store.projects().unwrap();
     let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
@@ -1003,6 +1052,7 @@ fn shared_worktree_links_worker_without_taking_ownership() {
     assert_eq!(store.folders(&worker).unwrap(), std::slice::from_ref(&tree.at));
     assert!(!store.worktrees(&worker).unwrap()[0].made);
     assert!(store.worktrees(&parent).unwrap()[0].made);
+    drop(store);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -1021,13 +1071,43 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
 
     let mut store = Store::open(&folder.join("state.sqlite")).unwrap();
     store
-        .add_project("primary", &Folder { path: primary_dir.clone(), repository: true, branch: None, slug: None })
+        .add_project(
+            "primary",
+            &Folder {
+                path: primary_dir.clone(),
+                repository: true,
+                branch: None,
+                slug: None,
+                forge: None,
+                forge_host: None,
+            },
+        )
         .unwrap();
     store
-        .add_project("extra", &Folder { path: extra_dir.clone(), repository: true, branch: None, slug: None })
+        .add_project(
+            "extra",
+            &Folder {
+                path: extra_dir.clone(),
+                repository: true,
+                branch: None,
+                slug: None,
+                forge: None,
+                forge_host: None,
+            },
+        )
         .unwrap();
     store
-        .add_project("other", &Folder { path: other_dir.clone(), repository: false, branch: None, slug: None })
+        .add_project(
+            "other",
+            &Folder {
+                path: other_dir.clone(),
+                repository: false,
+                branch: None,
+                slug: None,
+                forge: None,
+                forge_host: None,
+            },
+        )
         .unwrap();
     let all = store.projects().unwrap();
     let p_primary = all[0].clone();
@@ -1095,6 +1175,7 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     store.remove_session_project(&s3, &p_other.id).unwrap().expect("removed from folderless");
     assert!(store.summary(&s3).unwrap().unwrap().projects.is_empty());
 
+    drop(store);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -1172,5 +1253,128 @@ fn migrates_legacy_sessions_table_and_allocates_generated_public_ids() {
     assert_eq!(store.summary(&created.id).unwrap().unwrap().title, "Fresh session");
     assert_eq!(store.summary(&SessionId("w-000000".into())).unwrap(), None);
 
+    drop(store);
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn schema_v1_migration_upgrades_legacy_links_and_reviews_and_scopes_unlink() {
+    let folder = std::env::temp_dir().join(format!("icebow-store-migrate-v1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let db_path = folder.join("state.sqlite");
+
+    // Seed a legacy pre-v1 database without `forge` / `forge_host` columns or `schema_version`.
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+             CREATE TABLE sessions (
+                 id INTEGER PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, says TEXT NOT NULL,
+                 updated_ms INTEGER NOT NULL, items INTEGER NOT NULL DEFAULT 0, agent_session TEXT,
+                 settled INTEGER NOT NULL DEFAULT 0, next TEXT, request TEXT, turns INTEGER NOT NULL DEFAULT 0,
+                 changes TEXT, handed TEXT, attached TEXT, chosen TEXT, held TEXT, agent TEXT,
+                 since_ms INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, agent_choice TEXT,
+                 hops INTEGER NOT NULL DEFAULT 0, created_ms INTEGER NOT NULL DEFAULT 0, tasks TEXT,
+                 ci TEXT, ci_folder TEXT, ci_told INTEGER NOT NULL DEFAULT 0, asked TEXT,
+                 forks INTEGER NOT NULL DEFAULT 0, pr_watch TEXT, allowed TEXT, paused TEXT, agents TEXT,
+                 asked_by TEXT, settled_turns INTEGER, role_meta TEXT, role_hooks_muted INTEGER,
+                 pinned INTEGER NOT NULL DEFAULT 0, context_usage TEXT, draft TEXT, recovery TEXT, stall_warning TEXT
+             );
+             CREATE TABLE session_github_links (
+                 session_id INTEGER NOT NULL, kind TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
+                 title TEXT NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL, head_sha TEXT,
+                 draft INTEGER NOT NULL DEFAULT 0, linked_ms INTEGER NOT NULL, linked_turn INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (session_id, kind, repo, number)
+             );
+             CREATE INDEX session_github_links_by_item ON session_github_links (repo, kind, number);
+             CREATE TABLE pr_reviews (
+                 repo TEXT NOT NULL, number INTEGER NOT NULL, head_sha TEXT NOT NULL,
+                 session_id INTEGER NOT NULL, reviewed_ms INTEGER NOT NULL,
+                 PRIMARY KEY (repo, number)
+             );
+             INSERT INTO sessions (id, title, state, says, updated_ms) VALUES (1, 'Legacy', 'done', 'Done', 1000);
+             INSERT INTO session_github_links
+                 (session_id, kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn)
+             VALUES (1, 'pull_request', 'ada/icebow', 42, 'Old PR', 'https://github.com/ada/icebow/pull/42', 'open', 'sha1', 0, 1000, 1);
+             INSERT INTO pr_reviews (repo, number, head_sha, session_id, reviewed_ms)
+             VALUES ('ada/icebow', 42, 'sha1', 1, 1000);",
+        )
+        .unwrap();
+    }
+
+    // Opening with Store::open must migrate atomically and preserve legacy rows as GitHub.
+    let mut store = Store::open(&db_path).unwrap();
+    let version: i64 = store
+        .read(|db| Ok(db.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(version, CURRENT_SCHEMA_VERSION);
+
+    let session = SessionId("w1".into());
+    let summary = store.summary(&session).unwrap().unwrap();
+    assert_eq!(summary.links.len(), 1);
+    assert_eq!(summary.links[0].forge, icebow_proto::ForgeKind::GitHub);
+    assert_eq!(summary.links[0].forge_host, "");
+    assert_eq!(summary.links[0].number, 42);
+
+    // Same PR #42 on Codeberg and in another GitHub repo must coexist without PK collisions.
+    let codeberg_link = icebow_proto::GitHubLink {
+        forge: icebow_proto::ForgeKind::Codeberg,
+        forge_host: "codeberg.org".into(),
+        kind: icebow_proto::GitHubKind::PullRequest,
+        repo: "ada/icebow".into(),
+        number: 42,
+        title: "Mirror PR".into(),
+        url: "https://codeberg.org/ada/icebow/pulls/42".into(),
+        state: "open".into(),
+        head_sha: Some("sha2".into()),
+        draft: false,
+    };
+    let other_gh = icebow_proto::GitHubLink {
+        repo: "ada/other".into(),
+        url: "https://github.com/ada/other/pull/42".into(),
+        ..codeberg_link.clone()
+    };
+    let other_gh =
+        icebow_proto::GitHubLink { forge: icebow_proto::ForgeKind::GitHub, forge_host: String::new(), ..other_gh };
+    store.link_github_item(&session, &codeberg_link).unwrap();
+    store.link_github_item(&session, &other_gh).unwrap();
+    assert_eq!(store.summary(&session).unwrap().unwrap().links.len(), 3);
+
+    // Scoped unlink removes ONLY the matching repo/forge link and keeps the other two #42 links.
+    store
+        .unlink_github_item(
+            &session,
+            icebow_proto::GitHubKind::PullRequest,
+            42,
+            Some("ada/icebow"),
+            Some(icebow_proto::ForgeKind::Codeberg),
+            Some("codeberg.org"),
+        )
+        .unwrap();
+    let remaining = store.summary(&session).unwrap().unwrap().links;
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining.iter().all(|l| l.forge == icebow_proto::ForgeKind::GitHub));
+
+    store
+        .unlink_github_item(&session, icebow_proto::GitHubKind::PullRequest, 42, Some("ada/other"), None, None)
+        .unwrap();
+    let remaining = store.summary(&session).unwrap().unwrap().links;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].repo, "ada/icebow");
+
+    // Migrated pr_reviews row is preserved with forge='github', forge_host=''.
+    let review_row: (String, String, String) = store
+        .read(|db| {
+            Ok(db.query_row(
+                "SELECT forge, forge_host, head_sha FROM pr_reviews WHERE repo = 'ada/icebow' AND number = 42",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(review_row, ("github".into(), String::new(), "sha1".into()));
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
 }

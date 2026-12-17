@@ -10,9 +10,9 @@ use std::{
 };
 
 use icebow_proto::{
-    Base, BranchLeft, Branching, Call, CheckItem, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, IssueDetail,
-    IssueSummary, MergeMethod, Mergeability, ProjectId, PullDetail, PullSummary, ReviewDecision, ReviewThread, Saying,
-    SessionId,
+    Base, BranchLeft, Branching, Call, CheckItem, ForgeCapabilities, GitHubComment, GitHubDetail, GitHubKind,
+    GitHubLink, IssueDetail, IssueSummary, MergeMethod, Mergeability, ProjectId, PullDetail, PullSummary,
+    ReviewDecision, ReviewThread, Saying, SessionId,
 };
 use nsh_base::{DiffDecoration, DiffSide, EditorPosition, EditorRange, theme};
 use nsh_core::{
@@ -230,6 +230,8 @@ fn asked(host: Host) -> impl Fn() -> Option<GitHubAct> + Copy {
 
 fn pr_link(summary: &PullSummary) -> GitHubLink {
     GitHubLink {
+        forge: summary.forge,
+        forge_host: summary.forge_host.clone(),
         kind: GitHubKind::PullRequest,
         number: summary.number,
         title: summary.title.clone(),
@@ -243,6 +245,8 @@ fn pr_link(summary: &PullSummary) -> GitHubLink {
 
 fn issue_link(summary: &IssueSummary) -> GitHubLink {
     GitHubLink {
+        forge: summary.forge,
+        forge_host: summary.forge_host.clone(),
         kind: GitHubKind::Issue,
         number: summary.number,
         title: summary.title.clone(),
@@ -959,12 +963,12 @@ fn pull_detail_view(
             let d = p.as_ref()?;
             let mut sorted = d.checks.clone();
             sorted.sort_by_key(check_sort_rank);
-            Some((d.summary.head_sha.clone(), sorted))
+            Some((d.summary.head_sha.clone(), sorted, forge_can(d, |can| can.check_logs)))
         })
     });
     let checks_body = focus_scope(zone, checks_active, false, None, move || {
         dynamic(move || {
-            let Some((head_sha, sorted_checks)) = checks_state.get() else {
+            let Some((head_sha, sorted_checks, has_logs)) = checks_state.get() else {
                 return view().into_element();
             };
             if sorted_checks.is_empty() {
@@ -975,7 +979,7 @@ fn pull_detail_view(
                     .iter()
                     .map(|c| {
                         let (glyph, tone, state) = check_presentation(c);
-                        if tone == GitHubTone::Danger {
+                        if has_logs && tone == GitHubTone::Danger {
                             let expand_key = stored((head_sha.clone(), c.name.clone()));
                             let key = stored((head_sha.clone(), c.name.clone(), c.url.clone()));
                             let is_expanded =
@@ -1550,6 +1554,12 @@ fn conflicts(s: &PullSummary) -> View {
     }
 }
 
+/// Whether the forge of `detail` does what `can` names. A host too old to tell only has GitHub's, which
+/// does it all.
+fn forge_can(detail: &PullDetail, can: fn(&ForgeCapabilities) -> bool) -> bool {
+    detail.capabilities.is_empty() || can(&detail.capabilities)
+}
+
 /// What the foot of a merged pull request says and offers, as GitHub's does: where it merged and
 /// what is left of its branch, deleting that branch while some is left, and reverting it.
 fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
@@ -1592,21 +1602,23 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
                 },
             )
     });
-    let revert_proj = project.clone();
-    let says = move || if asked() == Some(GitHubAct::Revert) { "Reverting\u{2026}" } else { "Revert" };
-    let revert = button(Variant::Default, Size::Sm, says)
-        .disabled(move || asked().is_some())
-        .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }))
-        .nav_focus_in_scope_when(
-            3,
-            20,
-            false,
-            move || asked().is_none(),
-            move || {
-                act(host, GitHubAct::Revert, Call::GitHubRevert { project: revert_proj.clone(), number });
-                true
-            },
-        );
+    let revert = forge_can(detail, |can| can.revert_pr).then(|| {
+        let revert_proj = project.clone();
+        let says = move || if asked() == Some(GitHubAct::Revert) { "Reverting\u{2026}" } else { "Revert" };
+        button(Variant::Default, Size::Sm, says)
+            .disabled(move || asked().is_some())
+            .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }))
+            .nav_focus_in_scope_when(
+                3,
+                20,
+                false,
+                move || asked().is_none(),
+                move || {
+                    act(host, GitHubAct::Revert, Call::GitHubRevert { project: revert_proj.clone(), number });
+                    true
+                },
+            )
+    });
     view().gap_2p5().child(merged).child(view().flex_row().flex_wrap().gap_2().child(delete).child(revert))
 }
 

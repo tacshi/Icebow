@@ -287,6 +287,8 @@ pub(crate) struct Folder {
     pub repository: bool,
     pub branch: Option<String>,
     pub slug: Option<String>,
+    pub forge: Option<icebow_proto::ForgeKind>,
+    pub forge_host: Option<String>,
 }
 
 /// A worktree path can retain the host's spelling of a symlinked home (e.g. /var on macOS).
@@ -312,7 +314,9 @@ pub(crate) fn look(path: &str) -> Result<Folder> {
     let repository = path.join(".git").exists();
     let branch = if repository { files::checked_out(&path) } else { None };
     let slug = repository.then(|| files::repo_slug(&path)).flatten();
-    Ok(Folder { path, repository, branch, slug })
+    let forge = slug.as_ref().map(|_| icebow_proto::ForgeKind::GitHub);
+    let forge_host = slug.as_ref().map(|_| "github.com".to_owned());
+    Ok(Folder { path, repository, branch, slug, forge, forge_host })
 }
 
 /// Resolves `path` and validates that it is allowed to be registered as an Icebow project.

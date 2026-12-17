@@ -719,10 +719,22 @@ pub struct HostSettings {
     /// First-party plugins bundled with this host that can be installed in one tap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub built_in_plugins: Vec<crate::BuiltInPlugin>,
-    /// Whether GitHub integration (sidebar entry, PR/CI chips, background polling, and GitHub agent prompts)
+    /// Ordered `"<plugin>:<dock_id>"` keys pinned directly into the desktop sidebar footer (max 3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_dock: Vec<String>,
+    /// Whether GitHub/Forge integration (sidebar entry, PR/CI chips, background polling, and agent prompts)
     /// is turned off on this host.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_disabled: bool,
+    /// Configured forge hosts and write-only token status (GitLab, self-hosted instances, etc.).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forge_connections: Vec<crate::ForgeConnectionSummary>,
+    /// Host-owned OAuth connection accounts (Google, Linear, Slack, etc.) with write-only status.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<crate::ConnectionAccountSummary>,
+    /// User-supplied (BYO) OAuth client app configurations on this host (client secrets never leave Keychain).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oauth_apps: Vec<crate::OAuthAppSummary>,
     /// Cross-device LWW sync snapshot for portable user configuration (roles + instructions).
     /// `None` when talking to an older host that does not support config sync yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]

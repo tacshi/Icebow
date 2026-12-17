@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    CanvasScope, PluginConfigField, PluginConfigKind, PluginScorecard, PluginToolSpec, encode_plugin_tool_name,
-    valid_plugin_tool_name,
+    CanvasScope, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginScorecard, PluginToolApproval,
+    PluginToolSpec, encode_plugin_tool_name, valid_plugin_tool_name,
 };
 use serde_json::{Value, json};
 
@@ -34,6 +34,7 @@ pub(super) struct EffectScope {
     declared_tools: Vec<PluginToolSpec>,
     tools: BTreeMap<String, PluginToolSpec>,
     canvases: HashSet<(CanvasScope, String)>,
+    dock_badges: BTreeMap<String, PluginDockBadge>,
     hooks: BTreeSet<String>,
     interceptors: BTreeSet<String>,
     scorecard: PluginScorecard,
@@ -59,10 +60,12 @@ impl EffectScope {
         }
         self.hooks = hooks.iter().map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).collect();
         self.interceptors = interceptors.iter().map(|i| i.trim().to_owned()).filter(|i| !i.is_empty()).collect();
+        self.dock_badges.clear();
         self.reset_breaker();
         self.trouble.clear();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn register_dynamic_tool(
         &mut self,
         plugin_id: &str,
@@ -71,6 +74,8 @@ impl EffectScope {
         input_schema: Value,
         read_only: bool,
         auto_allow: bool,
+        approval: PluginToolApproval,
+        untrusted_output: bool,
     ) -> Result<PluginToolSpec> {
         let name = name.trim();
         if !valid_plugin_tool_name(name) {
@@ -86,7 +91,9 @@ impl EffectScope {
             description,
             input_schema,
             read_only,
-            auto_allow,
+            auto_allow: auto_allow && approval != PluginToolApproval::Always,
+            approval,
+            untrusted_output,
         };
         self.tools.insert(name.to_owned(), spec.clone());
         Ok(spec)
@@ -110,6 +117,27 @@ impl EffectScope {
 
     pub(super) fn untrack_canvas(&mut self, scope: &CanvasScope, id: &str) {
         self.canvases.remove(&(scope.clone(), id.to_owned()));
+    }
+
+    pub(super) fn set_dock_badge(&mut self, id: &str, badge: Option<PluginDockBadge>) {
+        match badge {
+            Some(b) if !b.is_empty() => {
+                self.dock_badges.insert(id.to_owned(), b);
+            }
+            _ => {
+                self.dock_badges.remove(id);
+            }
+        }
+    }
+
+    pub(super) fn clear_dock_badges(&mut self) -> bool {
+        let had = !self.dock_badges.is_empty();
+        self.dock_badges.clear();
+        had
+    }
+
+    pub(super) fn dock_badge(&self, id: &str) -> Option<PluginDockBadge> {
+        self.dock_badges.get(id).cloned()
     }
 
     pub(super) fn listens_to(&self, hook: &str) -> bool {
@@ -307,6 +335,7 @@ impl EffectScope {
         self.tools.clear();
         self.hooks.clear();
         self.interceptors.clear();
+        self.dock_badges.clear();
         self.wake_timestamps.clear();
         self.reset_breaker();
         let canvases = std::mem::take(&mut self.canvases).into_iter().collect();

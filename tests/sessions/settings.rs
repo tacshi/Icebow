@@ -572,9 +572,12 @@ fn command_palette_surfaces_repos_switches_scopes_with_tab_and_runs_cmd_1_to_4()
     app.press_key("mod+2")?;
     app.wait_for_gone("id:command-palette", GONE)?;
 
-    // Back on the Start page (which also binds ⌘1), ⌘K -> ⌘1 runs the palette's first session row.
+    // Back on the Start page (which also binds ⌘1), ⌘K lands in Repos; from All, ⌘1 runs the palette's
+    // first session row.
     app.press_key("mod+k")?;
-    app.wait_for("id:command-palette")?;
+    app.wait_for("id:palette-list >> text:/^New session in$/")?;
+    assert_eq!(app.screen().count("id:palette-list >> text:/^Sessions$/")?, 0, "the Start page opens Repos");
+    app.press_key("shift+tab")?;
     app.wait_for("id:palette-list >> text:/^Sessions$/")?;
     app.press_key("mod+1")?;
     app.wait_for_gone("id:command-palette", GONE)?;

@@ -349,6 +349,7 @@ fn browsing_linking_expected_head_sha_merge_and_approval_gate_work_end_to_end() 
         repo: "ada/storefront".into(),
         head_sha: Some(head.clone()),
         draft: false,
+        ..GitHubLink::default()
     };
     assert!(device.does(Call::Send(Saying {
         text: "Review PR #12".into(),
@@ -515,6 +516,7 @@ fn an_in_place_session_whose_pull_request_merges_returns_the_repo_to_main_and_de
             repo: String::new(),
             head_sha: Some(head.clone()),
             draft: false,
+            ..GitHubLink::default()
         },
     }));
     when(&updates, &session, |s| s.links.iter().any(|l| l.number == 12));

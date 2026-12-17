@@ -1,3 +1,5 @@
+mod remote;
+
 use std::collections::HashMap;
 
 use icebow_proto::{Canvas, PluginLink, PluginProposalAction};
@@ -18,6 +20,8 @@ pub(super) struct FakeBridge {
     pub(super) links: Mutex<Vec<(SessionId, PluginLink)>>,
     pub(super) wakes: Mutex<Vec<(String, String, String)>>,
     pub(super) quotas: Mutex<HashMap<String, icebow_proto::AgentQuota>>,
+    pub(super) approval_answer: Mutex<bool>,
+    pub(super) approval_prompts: Mutex<Vec<PluginApprovalPrompt>>,
 }
 
 impl HostBridge for FakeBridge {
@@ -154,6 +158,12 @@ impl HostBridge for FakeBridge {
         self.quotas.lock().unwrap().insert(agent_id.to_owned(), quota);
         Ok(())
     }
+
+    fn request_approval<'a>(&'a self, prompt: PluginApprovalPrompt) -> BridgeFuture<'a, Result<bool>> {
+        self.approval_prompts.lock().unwrap().push(prompt);
+        let ans = *self.approval_answer.lock().unwrap();
+        Box::pin(async move { Ok(ans) })
+    }
 }
 
 /// A manager over a real store in `tmp/home`, with `bridge` standing in for the rest of the host.
@@ -161,7 +171,7 @@ fn open_manager(tmp: &Path, bridge: Arc<FakeBridge>) -> (Arc<PluginManager>, Arc
     let home = tmp.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let shared = Shared::open(&home).unwrap();
-    (PluginManager::open(&home, bridge, shared.clone()).unwrap(), shared)
+    (PluginManager::open(&home, bridge, shared.clone(), HostConnections::open(&home).unwrap()).unwrap(), shared)
 }
 
 use super::allow_unsandboxed_plugins_on_unsupported_os;
@@ -990,7 +1000,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     std::fs::create_dir_all(&tmp).unwrap();
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
 
     let catalog = mgr.built_in_catalog();
     assert_eq!(catalog.len(), 4);
@@ -1036,7 +1046,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     assert!(!mgr.list().iter().any(|p| p.id == "preview-tunnel"));
     mgr.shutdown().await;
 
-    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared).unwrap();
+    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared, HostConnections::open(&tmp).unwrap()).unwrap();
     assert!(mgr2.list().is_empty());
     assert!(!mgr2.list().iter().any(|p| p.id == "preview-tunnel"), "deleted built-in must not reappear on restart");
 
@@ -1074,7 +1084,7 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
 
     // Initial boot seeds preview-tunnel; enable it, save custom data in data/preview-tunnel, and
     // install `linear` disabled so we cover both enabled and disabled auto-updates.
-    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
     let _ = mgr.set_enabled("preview-tunnel", true).await.unwrap();
     let _ = mgr.install_built_in("linear").await.unwrap();
     let _ = mgr.set_enabled("linear", false).await.unwrap();
@@ -1103,7 +1113,7 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
     st.save(&tmp.join("plugins")).unwrap();
 
     // Reopening icebowd auto-updates BOTH unmodified built-ins while preserving enabled/disabled and data/.
-    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
     let tun_after = mgr2.summary_of("preview-tunnel").unwrap();
     assert_eq!(tun_after.version, builtin::version("preview-tunnel").unwrap());
     assert!(tun_after.enabled, "enabled state must be preserved across auto-update");
@@ -1122,7 +1132,7 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
         .replace("\"Preview Tunnel\"", "\"My Custom Tunnel\"");
     std::fs::write(tun_dir.join(MANIFEST_FILE), &edited_manifest).unwrap();
 
-    let mgr3 = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let mgr3 = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
     let tun_mod = mgr3.summary_of("preview-tunnel").unwrap();
     assert_eq!(tun_mod.name, "My Custom Tunnel", "locally edited built-in must not be clobbered on startup");
     let upd = tun_mod.update.as_ref().expect("modified built-in should surface a bundled reset update");
@@ -1165,7 +1175,7 @@ async fn third_party_local_folder_update_checks_previews_diffs_and_enforces_hash
     std::fs::create_dir_all(&home).unwrap();
     let shared = Shared::open(&home).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&home, bridge, shared).unwrap();
+    let mgr = PluginManager::open(&home, bridge, shared, HostConnections::open(&home).unwrap()).unwrap();
 
     let installed = mgr.add_from_dir(&src).await.unwrap();
     assert_eq!(installed.version, "0.1.0");
@@ -1288,7 +1298,7 @@ async fn third_party_remote_install_and_update_over_http() {
     std::fs::create_dir_all(&tmp).unwrap();
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp, bridge, shared).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge, shared, HostConnections::open(&tmp).unwrap()).unwrap();
 
     // 1. Direct remote install of v0.1.0.
     let release_url = format!("http://{addr}/release.json");
@@ -1360,7 +1370,7 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
 
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone()).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
 
     let ota = mgr.summary_of("ios-ota").expect("ios-ota should be installed");
     assert!(ota.enabled, "enabled built-in must stay enabled");
@@ -1386,7 +1396,7 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
     );
     mgr.shutdown().await;
 
-    let mgr2 = PluginManager::open(&tmp, bridge, shared).unwrap();
+    let mgr2 = PluginManager::open(&tmp, bridge, shared, HostConnections::open(&tmp).unwrap()).unwrap();
     assert!(mgr2.summary_of("ios-ota").unwrap().enabled);
     assert!(!mgr2.summary_of("tv-remote").unwrap().enabled);
     assert!(!mgr2.summary_of("linear").unwrap().enabled);
@@ -1455,7 +1465,7 @@ async fn seeding_existing_plugin_canvas_preserves_state_and_rev_across_restarts_
 
     mgr.shutdown().await;
     let home = tmp.join("home");
-    let mgr2 = PluginManager::open(&home, bridge.clone(), shared).unwrap();
+    let mgr2 = PluginManager::open(&home, bridge.clone(), shared, HostConnections::open(&home).unwrap()).unwrap();
     {
         let map = bridge.canvases.lock().unwrap();
         let cur = map.get(&key).unwrap();
@@ -1554,7 +1564,7 @@ async fn retired_built_in_plugins_are_removed_when_unmodified_and_detached_when_
     .unwrap();
 
     // Open PluginManager: unmodified retired built-ins must be removed; locally edited ones stay as Custom.
-    let mgr = PluginManager::open(&home, bridge.clone(), shared).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnections::open(&home).unwrap()).unwrap();
 
     assert!(mgr.summary_of("ops-pulse").is_none(), "unmodified retired built-in `ops-pulse` must be removed");
     assert!(!ops_dst.exists(), "`ops-pulse` directory must be deleted");
@@ -1809,6 +1819,122 @@ rl.on('line', (line) => {
     assert!(
         mgr.call_plugin("open-artifacts", Some(&session), Some(&canvas.id), "prompts/get", json!({})).await.is_err()
     );
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn manifest_validates_dock_items_and_badges_unwind_on_disable() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plug-dock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    let src = tmp.join("src");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(src.join("ui")).unwrap();
+    std::fs::write(src.join("ui/inbox.html"), "<html><body>inbox</body></html>").unwrap();
+
+    // Reject undeclared canvas reference.
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+  "id": "mail-demo",
+  "name": "Mail Demo",
+  "tier": "declarative",
+  "canvases": [{ "id": "inbox", "title": "Inbox", "file": "ui/inbox.html" }],
+  "dock": [{ "id": "inbox", "label": "Mail", "icon": "mail", "canvas": "missing" }]
+}"#,
+    )
+    .unwrap();
+    assert!(PluginManifest::load(&src).is_err(), "dock referencing undeclared canvas must fail");
+
+    // Reject more than MAX_PLUGIN_DOCK_ITEMS (2).
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+  "id": "mail-demo",
+  "name": "Mail Demo",
+  "tier": "declarative",
+  "canvases": [{ "id": "inbox", "title": "Inbox", "file": "ui/inbox.html" }],
+  "dock": [
+    { "id": "a", "label": "A", "icon": "mail", "canvas": "inbox" },
+    { "id": "b", "label": "B", "icon": "calendar", "canvas": "inbox" },
+    { "id": "c", "label": "C", "icon": "bell", "canvas": "inbox" }
+  ]
+}"#,
+    )
+    .unwrap();
+    assert!(PluginManifest::load(&src).is_err(), "more than 2 dock items per plugin must fail");
+
+    // Valid manifest with `dock` item + `"dock"` inject capability.
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+  "id": "mail-demo",
+  "name": "Mail Demo",
+  "tier": "declarative",
+  "inject": ["dock"],
+  "canvases": [{ "id": "inbox", "title": "Inbox", "file": "ui/inbox.html" }],
+  "dock": [
+    { "id": "inbox", "label": "Gmail", "icon": "mail", "canvas": "inbox" }
+  ]
+}"#,
+    )
+    .unwrap();
+
+    let shared = Shared::open(&home).unwrap();
+    let bridge = Arc::new(FakeBridge::default());
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnections::open(&home).unwrap()).unwrap();
+    let installed = mgr.add_from_dir(&src).await.unwrap();
+    assert_eq!(installed.dock.len(), 1);
+    assert_eq!(installed.dock[0].id, "inbox");
+    assert_eq!(installed.dock[0].label, "Gmail");
+    assert_eq!(installed.dock[0].icon, icebow_proto::PluginDockIcon::Mail);
+    assert_eq!(installed.dock[0].canvas, "inbox");
+    assert!(installed.dock[0].badge.is_none());
+
+    // Exercise `dock.set_badge` directly through the JSON-RPC host request gate.
+    let slot = mgr.slots.read().unwrap().get("mail-demo").unwrap().clone();
+    let ctx = slot.build_host_context(&mgr.bridge, &mgr.triggers);
+
+    // Reject undeclared dock id.
+    let bad = super::subprocess::handle_host_request(
+        &ctx,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "dock.set_badge", "params": { "id": "unknown", "count": 3 } }),
+    )
+    .unwrap();
+    assert!(bad.get("error").is_some(), "undeclared dock id must be rejected");
+
+    // Set badge -> appears in `summary_of`.
+    let ok = super::subprocess::handle_host_request(
+        &ctx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "dock.set_badge",
+            "params": { "id": "inbox", "count": 4, "tone": "attention" }
+        }),
+    )
+    .unwrap();
+    assert!(ok.get("result").is_some(), "valid dock.set_badge must succeed: {ok}");
+    let sum = mgr.summary_of("mail-demo").unwrap();
+    assert_eq!(
+        sum.dock[0].badge,
+        Some(icebow_proto::PluginDockBadge {
+            count: Some(4),
+            dot: false,
+            tone: icebow_proto::PluginDockBadgeTone::Attention,
+        })
+    );
+
+    // Disabling unwinds EffectScope and clears dock items + badges.
+    mgr.set_enabled("mail-demo", false).await.unwrap();
+    let disabled = mgr.summary_of("mail-demo").unwrap();
+    assert!(disabled.dock.is_empty(), "disabled plugin should not expose dock items");
+    mgr.set_enabled("mail-demo", true).await.unwrap();
+    let reenabled = mgr.summary_of("mail-demo").unwrap();
+    assert_eq!(reenabled.dock.len(), 1);
+    assert!(reenabled.dock[0].badge.is_none(), "badges must unwind on disable/reload");
 
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);

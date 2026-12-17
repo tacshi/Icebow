@@ -31,6 +31,8 @@ use schema::SCHEMA;
 pub(crate) struct Repository {
     pub branch: Option<String>,
     pub slug: Option<String>,
+    pub forge: Option<icebow_proto::ForgeKind>,
+    pub forge_host: Option<String>,
 }
 
 pub(crate) struct Store {
@@ -343,10 +345,11 @@ pub(super) const SUMMARY: &str = "SELECT COALESCE(public_id, 'w' || id), title, 
     (SELECT json_group_array(json_object('what', what, 'why', why, 'since_ms', since_ms))
         FROM (SELECT what, why, since_ms FROM claims WHERE session_id = sessions.id ORDER BY since_ms)),
     (SELECT json_group_array(json_object(
+            'forge', forge, 'forge_host', forge_host,
             'kind', kind, 'number', number, 'title', title, 'url', url,
             'state', state, 'repo', repo, 'head_sha', head_sha,
             'draft', json(CASE WHEN draft != 0 THEN 'true' ELSE 'false' END)))
-        FROM (SELECT kind, number, title, url, state, repo, head_sha, draft
+        FROM (SELECT forge, forge_host, kind, number, title, url, state, repo, head_sha, draft
               FROM session_github_links WHERE session_id = sessions.id ORDER BY linked_ms)),
     pr_watch, paused, agents, asked_by, role_meta, pinned,
     (SELECT json_group_array(json_object(
@@ -507,6 +510,9 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         branch: None,
         github,
         github_repo: None,
+        forge: github.then_some(icebow_proto::ForgeKind::GitHub),
+        forge_host: None,
+        forge_repo: None,
         added_ms: row.get::<_, i64>(5)? as u64,
     })
 }
@@ -519,6 +525,10 @@ fn projects(db: &Connection, branches: &HashMap<String, Repository>) -> rusqlite
             project.branch.clone_from(&repository.branch);
             project.github_repo.clone_from(&repository.slug);
             project.github = repository.slug.is_some();
+            project.forge =
+                repository.forge.or_else(|| repository.slug.as_ref().map(|_| icebow_proto::ForgeKind::GitHub));
+            project.forge_host.clone_from(&repository.forge_host);
+            project.forge_repo.clone_from(&repository.slug);
         }
         project
     };
@@ -543,6 +553,89 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
+const CURRENT_SCHEMA_VERSION: i64 = 1;
+
+fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let pragma = match table {
+        "session_github_links" => "PRAGMA table_info(session_github_links)",
+        "pr_reviews" => "PRAGMA table_info(pr_reviews)",
+        _ => return Ok(false),
+    };
+    let mut stmt = tx.prepare(pragma)?;
+    let names = stmt.query_map([], |row| row.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(names.iter().any(|name| name.eq_ignore_ascii_case(column)))
+}
+
+/// Runs versioned, idempotent schema migrations inside `Store::open`'s immediate transaction.
+fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let version: i64 = tx
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
+        .optional()?
+        .unwrap_or(0);
+
+    if version < 1 {
+        if !table_has_column(tx, "session_github_links", "forge")? {
+            tx.execute_batch(
+                "CREATE TABLE session_github_links_v1 (
+                    session_id INTEGER NOT NULL,
+                    forge TEXT NOT NULL DEFAULT 'github',
+                    forge_host TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL,
+                    repo TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    url TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    head_sha TEXT,
+                    draft INTEGER NOT NULL DEFAULT 0,
+                    linked_ms INTEGER NOT NULL,
+                    linked_turn INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (session_id, forge, forge_host, kind, repo, number)
+                );
+                INSERT INTO session_github_links_v1
+                    (session_id, forge, forge_host, kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn)
+                SELECT session_id, 'github', '', kind, repo, number, title, url, state, head_sha, draft, linked_ms, linked_turn
+                FROM session_github_links;
+                DROP TABLE session_github_links;
+                ALTER TABLE session_github_links_v1 RENAME TO session_github_links;",
+            )?;
+        }
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS session_github_links_by_item;
+             CREATE INDEX IF NOT EXISTS session_github_links_by_item
+                 ON session_github_links (forge, forge_host, repo, kind, number);",
+        )?;
+
+        if !table_has_column(tx, "pr_reviews", "forge")? {
+            tx.execute_batch(
+                "CREATE TABLE pr_reviews_v1 (
+                    forge TEXT NOT NULL DEFAULT 'github',
+                    forge_host TEXT NOT NULL DEFAULT '',
+                    repo TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    head_sha TEXT NOT NULL,
+                    session_id INTEGER NOT NULL,
+                    reviewed_ms INTEGER NOT NULL,
+                    PRIMARY KEY (forge, forge_host, repo, number)
+                );
+                INSERT INTO pr_reviews_v1 (forge, forge_host, repo, number, head_sha, session_id, reviewed_ms)
+                SELECT 'github', '', repo, number, head_sha, session_id, reviewed_ms
+                FROM pr_reviews;
+                DROP TABLE pr_reviews;
+                ALTER TABLE pr_reviews_v1 RENAME TO pr_reviews;",
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [CURRENT_SCHEMA_VERSION],
+        )?;
+    }
+
+    Ok(())
+}
+
 impl Store {
     pub(crate) fn open(path: &Path) -> Result<Self> {
         let mut db = Connection::open(path).with_context(|| format!("could not open {}", path.display()))?;
@@ -554,6 +647,7 @@ impl Store {
             tx.execute_batch(SCHEMA)?;
             migrate_sessions_public_id(&tx)?;
             migrate_canvases_inline_and_mcp_app(&tx)?;
+            migrate(&tx)?;
             tx.commit()?;
         }
         Ok(Self { db, branches: HashMap::new() })
@@ -635,8 +729,15 @@ impl Store {
         if added == 0 {
             return Ok(None);
         }
-        self.branches
-            .insert(path.into_owned(), Repository { branch: folder.branch.clone(), slug: folder.slug.clone() });
+        self.branches.insert(
+            path.into_owned(),
+            Repository {
+                branch: folder.branch.clone(),
+                slug: folder.slug.clone(),
+                forge: folder.forge,
+                forge_host: folder.forge_host.clone(),
+            },
+        );
         let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))

@@ -1,21 +1,12 @@
-//! Shell command inspection for GitHub PR creation (`gh pr create` and `gh api` POSTs to
-//! `repos/<owner>/<repo>/pulls`) used to link newly created PRs to the active session immediately.
+//! Shell command inspection for forge PR/MR creation (`gh pr create`, `glab mr create`,
+//! `tea pr create`, and mutating REST API POSTs) used to link newly created pull/merge requests
+//! to the active session immediately.
 
-use super::github::extract_github_pull_urls;
-
-/// Whether `command` contains a GitHub PR-creating invocation (`gh pr create`, or `gh api`
-/// creating a pull request at `repos/<owner>/<repo>/pulls`).
+/// Whether `command` contains a forge PR/MR-creating invocation (`gh pr create`, `glab mr create`,
+/// `tea pr|pulls create`, or an API POST to GitHub `repos/<owner>/<repo>/pulls` / GitLab
+/// `projects/<id>/merge_requests`).
 pub(crate) fn is_pr_create_command(command: &str) -> bool {
     split_shell_segments(command).into_iter().any(|words| segment_creates_pr(&words))
-}
-
-/// Extracts GitHub pull request `(owner/repo, number)` pairs created by a shell command step.
-/// Returns empty when `command` is not a PR-creating command.
-pub(crate) fn extract_created_pull_urls(command: &str, output: &str) -> Vec<(String, u64)> {
-    if !is_pr_create_command(command) {
-        return Vec::new();
-    }
-    extract_github_pull_urls(output)
 }
 
 fn split_shell_segments(command: &str) -> Vec<Vec<String>> {
@@ -93,9 +84,24 @@ fn is_env_assignment(word: &str) -> bool {
         && !name.as_bytes()[0].is_ascii_digit()
 }
 
-fn is_gh_program(word: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForgeCli {
+    Gh,
+    Glab,
+    Tea,
+}
+
+fn forge_cli_program(word: &str) -> Option<ForgeCli> {
     let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
-    base.eq_ignore_ascii_case("gh") || base.eq_ignore_ascii_case("gh.exe")
+    if base.eq_ignore_ascii_case("gh") || base.eq_ignore_ascii_case("gh.exe") {
+        Some(ForgeCli::Gh)
+    } else if base.eq_ignore_ascii_case("glab") || base.eq_ignore_ascii_case("glab.exe") {
+        Some(ForgeCli::Glab)
+    } else if base.eq_ignore_ascii_case("tea") || base.eq_ignore_ascii_case("tea.exe") {
+        Some(ForgeCli::Tea)
+    } else {
+        None
+    }
 }
 
 fn is_repos_pulls_endpoint(raw: &str) -> bool {
@@ -104,6 +110,15 @@ fn is_repos_pulls_endpoint(raw: &str) -> bool {
     matches!(
         (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
         (Some("repos"), Some(owner), Some(repo), Some("pulls"), None) if !owner.is_empty() && !repo.is_empty()
+    )
+}
+
+fn is_gitlab_mrs_endpoint(raw: &str) -> bool {
+    let path = raw.trim_start_matches('/').split(['?', '#']).next().unwrap_or("");
+    let mut parts = path.split('/');
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("projects"), Some(project), Some("merge_requests"), None) if !project.is_empty()
     )
 }
 
@@ -118,9 +133,9 @@ fn segment_creates_pr(words: &[String]) -> bool {
         break;
     }
     let Some(prog) = words.get(i) else { return false };
-    if !is_gh_program(prog) {
+    let Some(cli) = forge_cli_program(prog) else {
         return false;
-    }
+    };
     let mut args = words[i + 1..].iter().peekable();
     let mut positionals: Vec<&str> = Vec::new();
     let mut has_post_or_field = false;
@@ -162,7 +177,7 @@ fn segment_creates_pr(words: &[String]) -> bool {
             has_post_or_field = true;
             continue;
         }
-        if matches!(s, "-R" | "--repo" | "--hostname") {
+        if matches!(s, "-R" | "--repo" | "--hostname" | "-l" | "--login" | "-r") {
             let _ = args.next();
             continue;
         }
@@ -171,11 +186,16 @@ fn segment_creates_pr(words: &[String]) -> bool {
         }
         positionals.push(s);
     }
-    match positionals.as_slice() {
-        ["pr", "create", ..] => true,
-        ["api", rest @ ..] => {
+    match (cli, positionals.as_slice()) {
+        (ForgeCli::Gh, ["pr", "create", ..]) => true,
+        (ForgeCli::Gh, ["api", rest @ ..]) => {
             !explicit_non_post && has_post_or_field && rest.iter().any(|p| is_repos_pulls_endpoint(p))
         }
+        (ForgeCli::Glab, ["mr", "create" | "new", ..]) => true,
+        (ForgeCli::Glab, ["api", rest @ ..]) => {
+            !explicit_non_post && has_post_or_field && rest.iter().any(|p| is_gitlab_mrs_endpoint(p))
+        }
+        (ForgeCli::Tea, ["pr" | "pulls", "create", ..]) => true,
         _ => false,
     }
 }
@@ -201,14 +221,14 @@ mod tests {
         assert!(!is_pr_create_command("gh api repos/tacshi/Portkey/pulls/4/comments -f body='hi'"));
         assert!(!is_pr_create_command("gh api -X GET repos/tacshi/Portkey/pulls"));
 
-        let urls = extract_created_pull_urls(
-            "cd ../Portkey && gh pr create --title 'Sign' --body 'Done'",
-            "Creating pull request for feat/jdesire-v2-signing into main in tacshi/Portkey\n\nhttps://github.com/tacshi/Portkey/pull/4\n",
-        );
-        assert_eq!(urls, vec![("tacshi/Portkey".into(), 4)]);
-        assert!(
-            extract_created_pull_urls("gh pr view 4", "https://github.com/tacshi/Portkey/pull/4").is_empty(),
-            "read-only gh pr view must not be treated as PR creation"
-        );
+        // GitLab (`glab`) and Gitea/Codeberg (`tea`) PR/MR creation.
+        assert!(is_pr_create_command("glab mr create --fill --yes"));
+        assert!(is_pr_create_command("glab -R org/sub/repo mr new --title 'Fix'"));
+        assert!(is_pr_create_command("glab api projects/42/merge_requests -X POST -f title=Fix"));
+        assert!(!is_pr_create_command("glab mr view 12"));
+        assert!(!is_pr_create_command("glab mr merge 12"));
+        assert!(is_pr_create_command("tea pr create --title 'Fix'"));
+        assert!(is_pr_create_command("tea -l codeberg pulls create --title 'Fix'"));
+        assert!(!is_pr_create_command("tea pr list"));
     }
 }

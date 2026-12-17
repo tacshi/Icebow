@@ -10,9 +10,10 @@ use icebow_proto::{BranchLeft, Branches, KnownBranch, ProjectId};
 
 use super::{
     git,
-    github::{self, BranchPr, MergedBranch, open_pulls},
+    github::{BranchPr, MergedBranch, same_commit},
     out, word,
 };
+use crate::files::forge::ForgeProvider;
 
 const SHORT_COMMIT: usize = 7;
 
@@ -79,8 +80,8 @@ impl RepoRefs {
             return false;
         }
         let not_trunk = |name: &String| self.trunk.as_deref() != Some(name.as_str());
-        self.heads.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
-            || self.remotes.iter().any(|(name, sha)| not_trunk(name) && sha == head_sha)
+        self.heads.iter().any(|(name, sha)| not_trunk(name) && same_commit(sha, head_sha))
+            || self.remotes.iter().any(|(name, sha)| not_trunk(name) && same_commit(sha, head_sha))
     }
 
     /// Non-trunk local branch names currently pointing at `head_sha`.
@@ -91,7 +92,7 @@ impl RepoRefs {
         }
         self.heads
             .iter()
-            .filter(|(name, sha)| self.trunk.as_deref() != Some(name.as_str()) && sha.as_str() == head_sha)
+            .filter(|(name, sha)| self.trunk.as_deref() != Some(name.as_str()) && same_commit(sha, head_sha))
             .map(|(name, _)| name.clone())
             .collect()
     }
@@ -163,17 +164,17 @@ impl Branch {
     }
 
     /// Whether the work on this branch landed: in its trunk here, merged or rebased, or else in a
-    /// pull request merged on GitHub, as one squashed into the trunk is.
-    pub(crate) async fn landed(&self, folder: &Path) -> bool {
+    /// pull request merged on its forge, as one squashed into the trunk is.
+    pub(crate) async fn landed(&self, folder: &Path, forge: &dyn ForgeProvider) -> bool {
         if self.landed_here(folder).await {
             return true;
         }
-        let Some(pr) = BranchPr::of(folder, &self.name).await else { return false };
+        let Some(pr) = forge.branch_pr(folder, &self.name).await else { return false };
         self.merged_in(folder, &pr).await
     }
 }
 
-/// What is left of the branch a pull request was merged from, on GitHub and here.
+/// What is left of the branch a pull request was merged from, on its forge and here.
 pub(crate) fn left_of(folder: &Path, merged: &MergedBranch) -> BranchLeft {
     let here = if merged.fork { Leftover::Gone } else { Leftover::of(folder, &merged.name, &merged.head) };
     match here {
@@ -184,11 +185,11 @@ pub(crate) fn left_of(folder: &Path, merged: &MergedBranch) -> BranchLeft {
     }
 }
 
-/// Deletes what is left of the branch a pull request was merged from: on GitHub when the viewer
+/// Deletes what is left of the branch a pull request was merged from: on its forge when the viewer
 /// may, and here when it holds nothing the pull request lacks and no worktree has it checked out.
-pub(crate) async fn delete_left(folder: &Path, merged: &MergedBranch) -> Result<()> {
+pub(crate) async fn delete_left(folder: &Path, merged: &MergedBranch, forge: &dyn ForgeProvider) -> Result<()> {
     if let Some(id) = &merged.deletable_there {
-        github::delete_ref(folder, id).await?;
+        forge.delete_ref(folder, id).await?;
     }
     if merged.fork {
         return Ok(());
@@ -547,8 +548,13 @@ const LOOKS_FOR: Duration = Duration::from_secs(10);
 /// the branch checked out, the trunk, the branches to carry on and the open pull requests. The
 /// remote is fetched first, so a new branch from the trunk starts from what the remote has now; one
 /// that does not answer in time is left as it was.
-pub(crate) async fn branches(project: ProjectId, folder: &Path, busy: Vec<std::path::PathBuf>) -> Result<Branches> {
-    let ((), pulls) = tokio::join!(fetch(folder), open_pulls(folder));
+pub(crate) async fn branches(
+    project: ProjectId,
+    folder: &Path,
+    busy: Vec<std::path::PathBuf>,
+    forge: &dyn ForgeProvider,
+) -> Result<Branches> {
+    let ((), pulls) = tokio::join!(fetch(folder), forge.open_pulls(folder));
     let folder = folder.to_path_buf();
     let looked = tokio::task::spawn_blocking(move || {
         fast_forward_trunk(&folder, None, &busy);

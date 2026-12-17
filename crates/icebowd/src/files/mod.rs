@@ -10,6 +10,7 @@ mod branch;
 pub(crate) mod bundle;
 pub(crate) mod ci;
 mod find;
+pub(crate) mod forge;
 pub(crate) mod github;
 mod hooks;
 mod pr_detect;
@@ -21,8 +22,8 @@ pub(crate) use branch::{
     is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
 };
 pub(crate) use find::find;
-pub(crate) use github::{BranchPr, PrLinkMeta, extract_github_pull_urls, parse_github_item_url, repo_slug};
-pub(crate) use pr_detect::extract_created_pull_urls;
+pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
+pub(crate) use pr_detect::is_pr_create_command;
 pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
 pub(crate) use worktree::Worktree;
 
@@ -72,21 +73,6 @@ pub(crate) fn repositories_in(folders: &[PathBuf]) -> Vec<PathBuf> {
         scan_nested_repos(root, 0, &mut visited, &mut found, &mut repos);
     }
     repos
-}
-
-/// Finds the repository in `folders` (including nested repos) matching `repo` or `url`'s GitHub
-/// slug, falling back to the first repository when neither specifies a repository slug.
-pub(crate) fn find_repository_for(folders: &[PathBuf], repo: &str, url: &str) -> Option<PathBuf> {
-    let repos = repositories_in(folders);
-    let wanted = if !repo.trim().is_empty() {
-        Some(repo.trim().to_owned())
-    } else {
-        parse_github_item_url(url).map(|(slug, _, _)| slug)
-    };
-    match wanted.as_deref() {
-        Some(slug) => repos.into_iter().find(|f| repo_slug(f).as_deref().is_some_and(|s| s.eq_ignore_ascii_case(slug))),
-        None => repos.into_iter().next(),
-    }
 }
 
 fn scan_nested_repos(dir: &Path, depth: usize, visited: &mut usize, found: &mut usize, repos: &mut Vec<PathBuf>) {

@@ -182,6 +182,9 @@ mod tests {
             branch: None,
             github: false,
             github_repo: None,
+            forge: None,
+            forge_host: None,
+            forge_repo: None,
             added_ms: 0,
         };
         let all = Event::Snapshot { seq: Seq(3), sessions: vec![session("a", "one")], projects: vec![project("p1")] };

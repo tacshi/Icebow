@@ -16,6 +16,7 @@ use super::chrome::{
     list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, other_computer, quota_entries, showing,
     start_new_rex,
 };
+use super::dock;
 use crate::{
     desk::Desk,
     host::Host,
@@ -216,6 +217,10 @@ impl Bars {
         .shown_when(move || desk.current().github_shown())
     }
 
+    fn apps(self) -> BarButton {
+        dock::mobile_dock_button(self.desk)
+    }
+
     fn quota(self) -> BarButton {
         let Self { desk, quota, .. } = self;
         BarButton::new(
@@ -355,7 +360,7 @@ impl Bars {
                     .justify_between()
                     .gap_2()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(capsule([self.settings(), self.github(), self.computer(), self.quota()]))
+                    .child(capsule([self.settings(), self.github(), self.apps(), self.computer(), self.quota()]))
                     .child(self.primary_fab())
             },
         )
@@ -388,7 +393,7 @@ impl Bars {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(capsule([self.settings(), self.github()]))
+            .child(capsule([self.settings(), self.github(), self.apps()]))
             .child(self.primary_fab())
     }
 
@@ -432,6 +437,7 @@ impl Bars {
         let trail = [
             self.settings().shown_when(hidden),
             self.github().shown_when(hidden),
+            self.apps().shown_when(hidden),
             results,
             self.screen(),
             simulator,

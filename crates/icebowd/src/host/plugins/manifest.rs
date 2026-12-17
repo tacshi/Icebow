@@ -6,20 +6,22 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    CanvasFocus, MAX_CANVAS_HTML, PluginCommandSpec, PluginConfigField, PluginConfigKind, PluginOpenerSpec,
-    PluginSourceInfo, PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolSpec, PluginUpdateStatus,
+    CanvasFocus, MAX_CANVAS_HTML, MAX_PLUGIN_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigField,
+    PluginConfigKind, PluginDockBadge, PluginDockIcon, PluginDockItem, PluginOpenerSpec, PluginSourceInfo,
+    PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval, PluginToolSpec, PluginUpdateStatus,
     encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id, valid_plugin_tool_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::connections::describe_scope_warnings;
 use super::{
     intercept::is_valid_manifest_env_key,
-    secrets::{SecretVault, valid_secret_key},
     sources::{valid_plugin_command_name, valid_source_prefix},
     triggers::{ScheduleSpec, min_interval_secs},
 };
+use crate::machine::vault::{SecretVault, valid_secret_key};
 
 pub(super) const MANIFEST_FILE: &str = "icebow-plugin.json";
 const STATE_FILE: &str = "state.json";
@@ -36,6 +38,9 @@ const KNOWN_INTERCEPTORS: &[&str] = &[
 const KNOWN_FS_MODES: &[&str] = &["none", "worktree_read", "worktree_write", "host"];
 const KNOWN_CAPABILITIES: &[&str] = &[
     "canvas",
+    "dock",
+    "auth",
+    "approvals",
     "tools",
     "sources",
     "sessions.read",
@@ -232,8 +237,24 @@ impl PluginsState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum McpTransport {
+    #[default]
+    Stdio,
+    StreamableHttp,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct RuntimeSpec {
+    #[serde(default)]
+    pub(super) transport: McpTransport,
+    #[serde(default)]
+    pub(super) url: Option<String>,
+    #[serde(default)]
+    pub(super) auth: Option<String>,
     #[serde(default)]
     pub(super) command: Vec<String>,
     #[serde(default)]
@@ -317,11 +338,18 @@ pub(super) struct PermissionsSpec {
     pub(super) filesystem: String,
     #[serde(default)]
     pub(super) secrets: Vec<String>,
+    #[serde(default)]
+    pub(super) auth: Vec<String>,
 }
 
 impl Default for PermissionsSpec {
     fn default() -> Self {
-        Self { network: NetworkPermission::Blocked, filesystem: default_fs_permission(), secrets: Vec::new() }
+        Self {
+            network: NetworkPermission::Blocked,
+            filesystem: default_fs_permission(),
+            secrets: Vec::new(),
+            auth: Vec::new(),
+        }
     }
 }
 
@@ -354,6 +382,20 @@ pub(super) struct DeclaredTool {
     pub(super) read_only: bool,
     #[serde(default)]
     pub(super) auto_allow: bool,
+    #[serde(default)]
+    pub(super) approval: PluginToolApproval,
+    #[serde(default)]
+    pub(super) untrusted_output: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredAuth {
+    pub(super) id: String,
+    pub(super) provider: String,
+    #[serde(default)]
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -393,6 +435,15 @@ pub(super) struct DeclaredOpener {
     pub(super) canvas: Option<String>,
     #[serde(default)]
     pub(super) command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredDockItem {
+    pub(super) id: String,
+    pub(super) label: String,
+    #[serde(default)]
+    pub(super) icon: PluginDockIcon,
+    pub(super) canvas: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -484,6 +535,10 @@ pub(super) struct PluginManifest {
     #[serde(default)]
     pub(super) openers: Vec<DeclaredOpener>,
     #[serde(default)]
+    pub(super) dock: Vec<DeclaredDockItem>,
+    #[serde(default)]
+    pub(super) auth: Vec<DeclaredAuth>,
+    #[serde(default)]
     pub(super) providers: Vec<DeclaredProvider>,
 }
 
@@ -542,15 +597,44 @@ impl PluginManifest {
         }
         match self.tier {
             PluginTier::Declarative => {
-                if !self.runtime.command.is_empty() {
-                    bail!("Declarative plugin `{}` cannot specify `runtime.command`.", self.id);
+                if !self.runtime.command.is_empty() || self.runtime.url.is_some() {
+                    bail!("Declarative plugin `{}` cannot specify `runtime.command` or `runtime.url`.", self.id);
                 }
             }
-            PluginTier::Subprocess | PluginTier::Mcp => {
+            PluginTier::Subprocess => {
+                if self.runtime.transport != McpTransport::Stdio {
+                    bail!("Subprocess plugin `{}` only supports stdio transport.", self.id);
+                }
                 if self.runtime.command.is_empty() || self.runtime.command[0].trim().is_empty() {
                     bail!("Plugin `{}` (`{:?}`) must specify a non-empty `runtime.command`.", self.id, self.tier);
                 }
             }
+            PluginTier::Mcp => match self.runtime.transport {
+                McpTransport::Stdio => {
+                    if self.runtime.command.is_empty() || self.runtime.command[0].trim().is_empty() {
+                        bail!("Stdio MCP plugin `{}` must specify a non-empty `runtime.command`.", self.id);
+                    }
+                }
+                McpTransport::StreamableHttp => {
+                    let url =
+                        self.runtime.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).with_context(|| {
+                            format!("Streamable HTTP MCP plugin `{}` requires `runtime.url`.", self.id)
+                        })?;
+                    let lower = url.to_ascii_lowercase();
+                    if !lower.starts_with("https://")
+                        && !lower.starts_with("http://127.0.0.1:")
+                        && !lower.starts_with("http://localhost:")
+                    {
+                        bail!(
+                            "Streamable HTTP MCP plugin `{}` `runtime.url` must use `https://` (or loopback `http://127.0.0.1`).",
+                            self.id
+                        );
+                    }
+                }
+                McpTransport::Unknown => {
+                    bail!("MCP plugin `{}` specifies an unsupported `runtime.transport`.", self.id);
+                }
+            },
             PluginTier::Unknown => {
                 bail!("Plugin `{}` specifies an unsupported `tier` for this host version.", self.id);
             }
@@ -590,6 +674,38 @@ impl PluginManifest {
             }
             if !seen_tools.insert(&tool.name) {
                 bail!("Plugin `{}` declares duplicate tool `{}`.", self.id, tool.name);
+            }
+            if tool.approval == PluginToolApproval::Unknown {
+                bail!("Plugin `{}` tool `{}` specifies an unsupported `approval` mode.", self.id, tool.name);
+            }
+            if tool.approval == PluginToolApproval::Always && tool.auto_allow {
+                bail!(
+                    "Plugin `{}` tool `{}` cannot combine `approval: \"always\"` with `auto_allow: true`.",
+                    self.id,
+                    tool.name
+                );
+            }
+        }
+        let mut seen_auth = BTreeSet::new();
+        for auth in &self.auth {
+            if !valid_plugin_tool_name(&auth.id) || !valid_plugin_id(&auth.provider.trim().to_ascii_lowercase()) {
+                bail!("Plugin `{}` declares invalid `auth` entry `{}`.", self.id, auth.id);
+            }
+            if !seen_auth.insert(auth.id.as_str()) {
+                bail!("Plugin `{}` declares duplicate `auth` id `{}`.", self.id, auth.id);
+            }
+        }
+        for perm_auth in &self.permissions.auth {
+            if !seen_auth.contains(perm_auth.as_str()) {
+                bail!("Plugin `{}` lists `{perm_auth}` in `permissions.auth` without declaring it in `auth`.", self.id);
+            }
+        }
+        if let Some(rt_auth) = self.runtime.auth.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !seen_auth.contains(rt_auth) || !self.permissions.auth.iter().any(|a| a == rt_auth) {
+                bail!(
+                    "Plugin `{}` `runtime.auth` references `{rt_auth}` without declaring it in `auth` and `permissions.auth`.",
+                    self.id
+                );
             }
         }
         let mut seen_canvases = BTreeSet::new();
@@ -720,6 +836,30 @@ impl PluginManifest {
                 }
             }
         }
+        if self.dock.len() > MAX_PLUGIN_DOCK_ITEMS {
+            bail!(
+                "Plugin `{}` declares {} `dock` items (maximum {MAX_PLUGIN_DOCK_ITEMS} per plugin).",
+                self.id,
+                self.dock.len()
+            );
+        }
+        let mut seen_dock = BTreeSet::new();
+        for item in &self.dock {
+            let label = item.label.trim();
+            if !valid_plugin_tool_name(&item.id) || label.is_empty() || label.chars().count() > 40 {
+                bail!(
+                    "Plugin `{}` declares invalid `dock` item `{}` (needs valid slug `id` and 1..=40 char `label`).",
+                    self.id,
+                    item.id
+                );
+            }
+            if !seen_dock.insert(&item.id) {
+                bail!("Plugin `{}` declares duplicate `dock` item `{}`.", self.id, item.id);
+            }
+            if !seen_canvases.contains(&item.canvas) {
+                bail!("Plugin `{}` `dock` item `{}` references undeclared canvas `{}`.", self.id, item.id, item.canvas);
+            }
+        }
         let mut seen_providers = BTreeSet::new();
         for prov in &self.providers {
             if !valid_plugin_id(&prov.id) || prov.name.trim().is_empty() {
@@ -785,7 +925,9 @@ impl PluginManifest {
                     description: t.description.clone(),
                     input_schema: t.input_schema.clone(),
                     read_only: t.read_only,
-                    auto_allow: t.auto_allow,
+                    auto_allow: t.auto_allow && t.approval != PluginToolApproval::Always,
+                    approval: t.approval,
+                    untrusted_output: t.untrusted_output,
                 })
             })
             .collect()
@@ -833,6 +975,36 @@ impl PluginManifest {
                 id: o.id.clone(),
                 name: o.name.clone(),
                 canvas: o.canvas.clone().unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    pub(super) fn declared_dock_items(
+        &self,
+        badge_of: impl Fn(&str) -> Option<PluginDockBadge>,
+    ) -> Vec<PluginDockItem> {
+        self.dock
+            .iter()
+            .map(|item| PluginDockItem {
+                plugin: self.id.clone(),
+                id: item.id.clone(),
+                label: item.label.trim().to_owned(),
+                icon: item.icon,
+                canvas: item.canvas.clone(),
+                badge: badge_of(&item.id),
+            })
+            .collect()
+    }
+
+    pub(super) fn declared_auth_specs(&self) -> Vec<PluginAuthSpec> {
+        self.auth
+            .iter()
+            .map(|a| {
+                let provider = a.provider.trim().to_ascii_lowercase();
+                let scopes: Vec<String> =
+                    a.scopes.iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+                let scope_warnings = describe_scope_warnings(&provider, &scopes);
+                PluginAuthSpec { id: a.id.clone(), provider, label: a.label.trim().to_owned(), scopes, scope_warnings }
             })
             .collect()
     }

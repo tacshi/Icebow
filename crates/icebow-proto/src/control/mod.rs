@@ -9,7 +9,7 @@ use crate::{
     device::{Area, HostActivity, Key, KeyModifiers, MouseButton, PointerPhase, Simulator, SimulatorId, Touch},
     errand::{JobId, JobShell, JobSync},
     files::HandedFile,
-    git::{Branching, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
+    git::{Branching, ForgeKind, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     plugin::PluginProposal,
     session::{Asker, Event},
@@ -255,7 +255,17 @@ pub enum Call {
     #[serde(rename = "github.link")]
     GitHubLink { session: SessionId, link: GitHubLink },
     #[serde(rename = "github.unlink")]
-    GitHubUnlink { session: SessionId, kind: GitHubKind, number: u64 },
+    GitHubUnlink {
+        session: SessionId,
+        kind: GitHubKind,
+        number: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forge: Option<ForgeKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forge_host: Option<String>,
+    },
     #[serde(rename = "github.merge")]
     GitHubMerge {
         project: ProjectId,
@@ -332,6 +342,18 @@ pub enum Call {
         #[serde(default)]
         wait: u64,
     },
+    /// Registers a forge host (e.g. `gitlab.com` or self-hosted GitLab/Gitea) and stores or
+    /// clears its Personal Access Token in the host OS Keychain.
+    #[serde(rename = "forge.setConnection")]
+    SetForgeConnection {
+        kind: ForgeKind,
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    /// Removes a forge connection and deletes its stored token from the host OS Keychain.
+    #[serde(rename = "forge.removeConnection")]
+    RemoveForgeConnection { kind: ForgeKind, host: String },
     /// Icebow came to the front on a device: the host looks at once for work that landed.
     #[serde(rename = "app.inFront")]
     InFront {},
@@ -737,6 +759,42 @@ pub enum Call {
         #[serde(default)]
         payload: Value,
     },
+    /// Lists host-owned OAuth connection accounts and configured BYO OAuth apps.
+    #[serde(rename = "connections.list")]
+    ListConnections {},
+    /// Configures or clears a user-supplied (BYO) OAuth 2.0 client app for `provider` (e.g. `google`).
+    #[serde(rename = "connections.configureApp")]
+    ConfigureOAuthApp {
+        provider: String,
+        client_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_secret: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authorize_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token_url: Option<String>,
+    },
+    /// Starts a PKCE OAuth 2.0 flow on the host (loopback on desktop, or `icebow://oauth/callback`
+    /// for remote mobile clients that forward only `(code, state)` back via `connections.finishAuth`).
+    #[serde(rename = "connections.startAuth")]
+    StartConnectionAuth {
+        provider: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        scopes: Vec<String>,
+        #[serde(default)]
+        mobile_callback: bool,
+    },
+    /// Completes a pending PKCE OAuth flow on the host after receiving `(code, state)`.
+    #[serde(rename = "connections.finishAuth")]
+    FinishConnectionAuth {
+        state: String,
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Removes a host-owned OAuth connection and deletes its Keychain tokens.
+    #[serde(rename = "connections.remove")]
+    RemoveConnection { id: String },
     #[serde(rename = "sessions.busy")]
     Busy {
         session: SessionId,

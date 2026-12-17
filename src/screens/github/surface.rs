@@ -13,7 +13,10 @@ use crate::{
 
 use super::{
     detail::{format_state, issue_tone, item_detail_view, pr_glyph_tone, quiet},
-    state::{DetailMode, Open, fetch_detail, lookup_detail, project_name, project_repo_slug, refresh_detail_quietly},
+    state::{
+        DetailMode, Open, fetch_detail, is_on_github, lookup_detail, project_name, project_repo_slug,
+        refresh_detail_quietly,
+    },
 };
 
 pub(super) fn stage_surface_title(kind: GitHubKind, number: u64) -> SharedString {
@@ -151,7 +154,7 @@ impl Surface for GitHubSurface {
                     return Some(url);
                 }
             }
-            if !repo.is_empty() {
+            if !repo.is_empty() && is_on_github(item.host, &item.project) {
                 let seg = if item.kind == GitHubKind::Issue { "issues" } else { "pull" };
                 return Some(format!("https://github.com/{repo}/{seg}/{}", item.number));
             }

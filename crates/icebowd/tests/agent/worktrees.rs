@@ -584,6 +584,7 @@ fn switching_branches_in_a_worktree_to_create_new_prs_cleans_up_worktree_and_bra
             repo: String::new(),
             head_sha: Some(head_first.clone()),
             draft: false,
+            ..icebow_proto::GitHubLink::default()
         },
     }));
 
@@ -607,6 +608,7 @@ fn switching_branches_in_a_worktree_to_create_new_prs_cleans_up_worktree_and_bra
             repo: String::new(),
             head_sha: Some(head_second.clone()),
             draft: false,
+            ..icebow_proto::GitHubLink::default()
         },
     }));
     sessions_when(&updates, |sessions| {
