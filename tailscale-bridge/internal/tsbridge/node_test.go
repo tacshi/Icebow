@@ -3,7 +3,9 @@ package tsbridge
 import (
 	"context"
 	"io"
+	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -281,83 +283,85 @@ func TestWatchLoopSkipsInteractiveLoginWhenAuthURLPresentOrAuthKeySet(t *testing
 	}
 }
 
-func TestRunNetworkChangeSequenceOrdersNetMonBeforeRebindAndStatus(t *testing.T) {
+func TestRunNetworkChangeSequenceOrdersNetMonRebindDERPControlReSTUNAndStatus(t *testing.T) {
 	var order []string
 	runNetworkChangeSequence(
 		context.Background(),
-		func(context.Context) bool {
-			order = append(order, "netmon")
-			return false
-		},
+		func(context.Context) { order = append(order, "netmon") },
 		func() { order = append(order, "rebind") },
+		func() { order = append(order, "break-derp") },
+		func(context.Context) { order = append(order, "reset-control") },
 		func() { order = append(order, "restun") },
 		func(context.Context) { order = append(order, "status") },
 	)
-	want := []string{"netmon", "rebind", "restun", "status"}
-	if len(order) != len(want) {
-		t.Fatalf("unexpected step count: got %v, want %v", order, want)
-	}
-	for i := range want {
-		if order[i] != want[i] {
-			t.Fatalf("unexpected order at %d: got %v, want %v", i, order, want)
-		}
-	}
-}
-
-func TestRunNetworkChangeSequenceSkipsDuplicateRebindWhenNetMonHandledMajorChange(t *testing.T) {
-	var order []string
-	runNetworkChangeSequence(
-		context.Background(),
-		func(context.Context) bool {
-			order = append(order, "netmon-major")
-			return true
-		},
-		func() { order = append(order, "rebind") },
-		func() { order = append(order, "restun") },
-		func(context.Context) { order = append(order, "status") },
-	)
-	want := []string{"netmon-major", "status"}
-	if len(order) != len(want) {
-		t.Fatalf("unexpected step count: got %v, want %v", order, want)
-	}
-	for i := range want {
-		if order[i] != want[i] {
-			t.Fatalf("unexpected order at %d: got %v, want %v", i, order, want)
-		}
+	want := []string{"netmon", "rebind", "break-derp", "reset-control", "restun", "status"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("unexpected order: got %v, want %v", order, want)
 	}
 }
 
 func TestRunNetworkChangeSequenceStopsWhenCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	var rebindCalled, statusCalled bool
+	var rebindCalled, breakCalled, resetCalled, statusCalled bool
 	runNetworkChangeSequence(
 		ctx,
-		func(context.Context) bool {
-			cancel()
-			return false
-		},
+		func(context.Context) { cancel() },
 		func() { rebindCalled = true },
+		func() { breakCalled = true },
+		func(context.Context) { resetCalled = true },
 		func() {},
 		func(context.Context) { statusCalled = true },
 	)
-	if rebindCalled || statusCalled {
-		t.Fatalf("cancelled context must skip rebind (%v) and status (%v)", rebindCalled, statusCalled)
+	if rebindCalled || breakCalled || resetCalled || statusCalled {
+		t.Fatalf("cancelled context must skip rebind (%v), break (%v), reset (%v), and status (%v)",
+			rebindCalled, breakCalled, resetCalled, statusCalled)
 	}
 }
 
 func TestShouldSkipDebouncedNetworkChange(t *testing.T) {
 	t0 := time.Now()
-	if !shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "pdp_ip0", t0, t0.Add(500*time.Millisecond)) {
-		t.Fatal("duplicate same-interface NetworkChange within debounce window must be skipped")
+	if !shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "pdp_ip0", t0, t0.Add(500*time.Millisecond), false) {
+		t.Fatal("duplicate automatic same-interface NetworkChange within debounce window must be skipped")
 	}
-	if shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "en0", t0, t0.Add(500*time.Millisecond)) {
+	if shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "pdp_ip0", t0, t0.Add(500*time.Millisecond), true) {
+		t.Fatal("explicit foreground/recovery NetworkChange must never be skipped by automatic debounce")
+	}
+	if shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "en0", t0, t0.Add(500*time.Millisecond), false) {
 		t.Fatal("interface switch within debounce window must still run NetworkChange")
 	}
-	if shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "pdp_ip0", t0, t0.Add(networkChangeDebounce)) {
+	if shouldSkipDebouncedNetworkChange(1, 1, "pdp_ip0", "pdp_ip0", t0, t0.Add(networkChangeDebounce), false) {
 		t.Fatal("NetworkChange after debounce window must run")
 	}
-	if shouldSkipDebouncedNetworkChange(1, 2, "pdp_ip0", "pdp_ip0", t0, t0.Add(100*time.Millisecond)) {
+	if shouldSkipDebouncedNetworkChange(1, 2, "pdp_ip0", "pdp_ip0", t0, t0.Add(100*time.Millisecond), false) {
 		t.Fatal("new node generation must not be debounced by prior generation")
+	}
+}
+
+func TestShouldResetControlClient(t *testing.T) {
+	// Stalled startup states always reset controlclient regardless of explicit flag.
+	for _, state := range []string{"Starting", "NoState", ""} {
+		if !shouldResetControlClient(state, false, false) {
+			t.Fatalf("state %q must reset controlclient", state)
+		}
+		if !shouldResetControlClient(state, true, false) {
+			t.Fatalf("state %q must reset controlclient even if inMapPoll was stale", state)
+		}
+	}
+	// Running resets when control long-poll is down or on explicit foreground/recovery NetworkChange.
+	if !shouldResetControlClient("Running", false, false) {
+		t.Fatal("Running without active map poll must reset controlclient")
+	}
+	if !shouldResetControlClient("Running", true, true) {
+		t.Fatal("explicit NetworkChange on Running must reset potentially frozen controlclient")
+	}
+	if shouldResetControlClient("Running", true, false) {
+		t.Fatal("automatic path change with healthy Running map poll should not force unnecessary controlclient reset")
+	}
+	// Logged-out / stopped states must never force controlclient reset.
+	for _, state := range []string{"NeedsLogin", "NeedsMachineAuth", "Stopped"} {
+		if shouldResetControlClient(state, false, true) {
+			t.Fatalf("state %q must not reset controlclient", state)
+		}
 	}
 }
 
@@ -441,6 +445,59 @@ func TestPathMonitorStateClassifiesInitialSameInterfaceAndRouteSwitches(t *testi
 	}
 	if chosen, got := offlineFirst.updateAt([]string{"pdp_ip0"}, true, t0.Add(500*time.Millisecond)); chosen != "pdp_ip0" || got != pathActionNetworkChange {
 		t.Fatalf("cold offline -> online: got (%q, %v), want (pdp_ip0, pathActionNetworkChange)", chosen, got)
+	}
+
+	// Wi-Fi Assist handoff: leaving home with Wi-Fi switch on promotes pdp_ip0 ahead of en0,
+	// and returning home promotes en0 ahead of pdp_ip0. Both must switch and trigger NetworkChange.
+	var wifiAssist pathMonitorState
+	if chosen, got := wifiAssist.updateAt([]string{"en0", "pdp_ip0"}, true, t0); chosen != "en0" || got != pathActionPoll {
+		t.Fatalf("home Wi-Fi + standby cellular: got (%q, %v), want (en0, pathActionPoll)", chosen, got)
+	}
+	if chosen, got := wifiAssist.updateAt([]string{"pdp_ip0", "en0"}, true, t0.Add(time.Second)); chosen != "pdp_ip0" || got != pathActionNetworkChange {
+		t.Fatalf("Wi-Fi Assist to cellular: got (%q, %v), want (pdp_ip0, pathActionNetworkChange)", chosen, got)
+	}
+	if chosen, got := wifiAssist.updateAt([]string{"en0", "pdp_ip0"}, true, t0.Add(2*time.Second)); chosen != "en0" || got != pathActionNetworkChange {
+		t.Fatalf("return to home Wi-Fi: got (%q, %v), want (en0, pathActionNetworkChange)", chosen, got)
+	}
+}
+
+func TestParseAndFilterPathInterfacesExcludesNonInternetAndLinkLocalOnly(t *testing.T) {
+	parsed := parsePathInterfaces("lo0,awdl0,llw0,ipsec0,ap1,anpi0,bridge0,en0,pdp_ip0,utun4,en0")
+	wantParsed := []string{"en0", "pdp_ip0", "utun4"}
+	if !slices.Equal(parsed, wantParsed) {
+		t.Fatalf("parsePathInterfaces: got %v, want %v", parsed, wantParsed)
+	}
+
+	// Link-local-only en0 (Wi-Fi switch ON, unassociated) must be skipped in favor of routable pdp_ip0.
+	if hasUsableInterfaceAddr([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("fe80::1234:5678"), Mask: net.CIDRMask(64, 128)},
+		&net.IPNet{IP: net.ParseIP("127.0.0.1"), Mask: net.CIDRMask(8, 32)},
+	}) {
+		t.Fatal("link-local and loopback addresses must not count as usable routable IPs")
+	}
+	if !hasUsableInterfaceAddr([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("fe80::1234:5678"), Mask: net.CIDRMask(64, 128)},
+		&net.IPNet{IP: net.ParseIP("100.64.10.20"), Mask: net.CIDRMask(10, 32)},
+	}) {
+		t.Fatal("cellular CGNAT IPv4 must count as usable routable IP")
+	}
+	if !hasUsableInterfaceAddr([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("2408:8207::1"), Mask: net.CIDRMask(64, 128)},
+	}) {
+		t.Fatal("global IPv6 must count as usable routable IP")
+	}
+
+	usable := filterUsablePathInterfaces([]string{"en0", "pdp_ip0"}, func(name string) bool {
+		return name == "pdp_ip0"
+	})
+	if !slices.Equal(usable, []string{"pdp_ip0"}) {
+		t.Fatalf("filterUsablePathInterfaces: got %v, want [pdp_ip0]", usable)
+	}
+
+	// If no interface reports a usable IP yet, fall back to the filtered candidate list.
+	fallback := filterUsablePathInterfaces([]string{"en0", "pdp_ip0"}, func(string) bool { return false })
+	if !slices.Equal(fallback, []string{"en0", "pdp_ip0"}) {
+		t.Fatalf("filterUsablePathInterfaces fallback: got %v, want [en0 pdp_ip0]", fallback)
 	}
 }
 

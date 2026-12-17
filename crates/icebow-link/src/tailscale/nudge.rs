@@ -18,13 +18,15 @@ pub(crate) const INITIAL_NUDGE_COOLDOWN: Duration = Duration::from_secs(15);
 pub(crate) const MAX_NUDGE_COOLDOWN: Duration = Duration::from_secs(120);
 
 /// Returns `true` when an embedded `tsnet` dial error could plausibly be caused by a stale local
-/// mobile socket or DERP route (such as a timeout or transport I/O error), and `false` when the
-/// error proves either that the node isn't started, the target isn't in the tailnet, or the
-/// remote peer actively replied over the tailnet.
+/// mobile socket, DERP route, or stalled startup (`Starting`/`NoState`), and `false` when the
+/// error proves either that the node isn't started/logged in, the target isn't in the tailnet, or
+/// the remote peer actively replied over the tailnet.
 pub(crate) fn is_nudgeable_embedded_dial_error(err: &anyhow::Error) -> bool {
     let msg = format!("{err:#}").to_ascii_lowercase();
+    if msg.contains("built-in tailscale is not running") {
+        return msg.contains("(state: starting)") || msg.contains("(state: nostate)");
+    }
     !(msg.contains("tsnet node is not started")
-        || msg.contains("built-in tailscale is not running")
         || msg.contains("is not linked into this mobile build")
         || msg.contains("is not a peer in this tailnet")
         || msg.contains("is not a tailnet address")
@@ -33,13 +35,13 @@ pub(crate) fn is_nudgeable_embedded_dial_error(err: &anyhow::Error) -> bool {
 }
 
 /// Pure state machine deciding whether a failed `tsnet:` dial may trigger `NetworkChange()`
-/// (`ms.Rebind()`) on mobile's single shared in-process `tsnet` node.
+/// (`ms.Rebind()` + control-client recovery) on mobile's single shared in-process `tsnet` node.
 #[derive(Debug, Default)]
 pub(crate) struct DialFailureNudgePolicy {
-    running: bool,
+    state: EmbeddedTailscaleState,
     active_streams: usize,
-    /// Anchor timestamp for the current cooldown window (node entered `Running`, explicit
-    /// `NetworkChange`, last active stream closed, or last speculative dial-failure nudge).
+    /// Anchor timestamp for the current cooldown window (node entered `Starting`/`Running`,
+    /// explicit `NetworkChange`, last active stream closed, or last speculative dial-failure nudge).
     cooldown_anchor: Option<Instant>,
     consecutive_nudges: u32,
 }
@@ -50,15 +52,20 @@ impl DialFailureNudgePolicy {
         Self::default()
     }
 
-    /// Updates whether the embedded `tsnet` node is currently in [`EmbeddedTailscaleState::Running`].
+    fn is_nudgeable_state(state: EmbeddedTailscaleState) -> bool {
+        matches!(state, EmbeddedTailscaleState::Starting | EmbeddedTailscaleState::Running)
+    }
+
+    /// Updates the embedded `tsnet` node's lifecycle state.
     pub(crate) fn set_state(&mut self, state: EmbeddedTailscaleState, now: Instant) {
-        let now_running = state == EmbeddedTailscaleState::Running;
-        if now_running && !self.running {
-            self.running = true;
+        if state == self.state {
+            return;
+        }
+        self.state = state;
+        if Self::is_nudgeable_state(state) {
             self.cooldown_anchor = Some(now);
             self.consecutive_nudges = 0;
-        } else if !now_running {
-            self.running = false;
+        } else {
             self.cooldown_anchor = None;
             self.consecutive_nudges = 0;
         }
@@ -94,7 +101,7 @@ impl DialFailureNudgePolicy {
     /// Returns `true` and advances the backoff state if a speculative `NetworkChange()` is safe
     /// and due right now.
     pub(crate) fn should_nudge(&mut self, now: Instant) -> bool {
-        if !self.running || self.active_streams > 0 {
+        if !Self::is_nudgeable_state(self.state) || self.active_streams > 0 {
             return false;
         }
         let cooldown = self.current_cooldown();
@@ -127,18 +134,25 @@ mod tests {
     }
 
     #[test]
-    fn never_nudges_before_node_is_running_or_during_startup_grace() {
+    fn respects_startup_grace_nudges_stalled_starting_and_ignores_non_nudgeable_states() {
         let mut policy = DialFailureNudgePolicy::new();
         let t0 = Instant::now();
 
         assert!(!policy.should_nudge(t0));
-        policy.set_state(EmbeddedTailscaleState::Starting, t0);
-        assert!(!policy.should_nudge(t0 + Duration::from_secs(60)));
-        policy.set_state(EmbeddedTailscaleState::NeedsLogin, t0 + Duration::from_secs(60));
+        policy.set_state(EmbeddedTailscaleState::NeedsLogin, t0);
         assert!(!policy.should_nudge(t0 + Duration::from_secs(120)));
+        policy.set_state(EmbeddedTailscaleState::Stopped, t0 + Duration::from_secs(120));
+        assert!(!policy.should_nudge(t0 + Duration::from_secs(240)));
 
-        // Transitioning to Running starts an initial grace window so fresh sockets aren't rebound.
-        let t_run = t0 + Duration::from_secs(120);
+        // Starting gets a full startup grace window before nudging if control startup stalls.
+        let t_start = t0 + Duration::from_secs(240);
+        policy.set_state(EmbeddedTailscaleState::Starting, t_start);
+        assert!(!policy.should_nudge(t_start + Duration::from_secs(5)));
+        assert!(!policy.should_nudge(t_start + INITIAL_NUDGE_COOLDOWN - Duration::from_secs(1)));
+        assert!(policy.should_nudge(t_start + INITIAL_NUDGE_COOLDOWN));
+
+        // Transitioning to Running resets the grace window so fresh sockets aren't rebound.
+        let t_run = t_start + Duration::from_secs(30);
         policy.set_state(EmbeddedTailscaleState::Running, t_run);
         assert!(!policy.should_nudge(t_run + Duration::from_secs(5)));
         assert!(!policy.should_nudge(t_run + INITIAL_NUDGE_COOLDOWN - Duration::from_secs(1)));
@@ -199,6 +213,12 @@ mod tests {
     fn classifies_non_network_embedded_dial_errors_as_non_nudgeable() {
         assert!(!is_nudgeable_embedded_dial_error(&anyhow::anyhow!("tsnet node is not started")));
         assert!(!is_nudgeable_embedded_dial_error(&anyhow::anyhow!(
+            "built-in Tailscale is not running (state: NeedsLogin)"
+        )));
+        assert!(!is_nudgeable_embedded_dial_error(&anyhow::anyhow!(
+            "built-in Tailscale is not running (state: Stopped)"
+        )));
+        assert!(!is_nudgeable_embedded_dial_error(&anyhow::anyhow!(
             "built-in Tailscale FFI library is not linked into this mobile build"
         )));
         assert!(!is_nudgeable_embedded_dial_error(&anyhow::anyhow!(
@@ -208,6 +228,12 @@ mod tests {
             "dial tcp 100.64.0.9:44330: connect: connection refused"
         )));
 
+        assert!(is_nudgeable_embedded_dial_error(&anyhow::anyhow!(
+            "built-in Tailscale is not running (state: Starting)"
+        )));
+        assert!(is_nudgeable_embedded_dial_error(&anyhow::anyhow!(
+            "built-in Tailscale is not running (state: NoState)"
+        )));
         assert!(is_nudgeable_embedded_dial_error(&anyhow::anyhow!("dial tcp 100.64.0.9:44330: i/o timeout")));
         assert!(is_nudgeable_embedded_dial_error(&anyhow::anyhow!("context deadline exceeded")));
     }

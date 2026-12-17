@@ -13,12 +13,13 @@ use std::{
     cell::Cell,
     ffi::{c_int, c_void},
     ptr,
+    rc::Rc,
 };
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use nsh_core::platform::{Network, NetworkKind};
-use objc2::MainThreadMarker;
+use objc2::{MainThreadMarker, runtime::Bool};
 use objc2_foundation::{NSNotificationCenter, NSString};
 
 /// The notification posted on the default center, on the main thread,
@@ -52,6 +53,11 @@ unsafe extern "C" {
     fn nw_path_monitor_start(monitor: NwObject);
     fn nw_path_get_status(path: NwObject) -> c_int;
     fn nw_path_uses_interface_type(path: NwObject, interface_type: c_int) -> bool;
+    fn nw_path_enumerate_interfaces(
+        path: NwObject,
+        enumerate_block: &block2::Block<dyn Fn(NwObject) -> Bool>,
+    );
+    fn nw_interface_get_type(interface: NwObject) -> c_int;
     fn nw_path_is_expensive(path: NwObject) -> bool;
     fn nw_path_is_constrained(path: NwObject) -> bool;
 }
@@ -115,23 +121,52 @@ unsafe fn route(path: NwObject, network: &mut Network) {
     // SAFETY: guaranteed by the caller, for each call.
     unsafe {
         let status = nw_path_get_status(path);
-        network.kind = kind(status, |t| nw_path_uses_interface_type(path, t));
+        let primary = Rc::new(Cell::new(None));
+        if status != STATUS_INVALID && status != STATUS_UNSATISFIED {
+            let slot = Rc::clone(&primary);
+            let block = RcBlock::new(move |iface: NwObject| -> Bool {
+                if iface.is_null() {
+                    return Bool::YES;
+                }
+                if let Some(found) = physical_kind(nw_interface_get_type(iface)) {
+                    slot.set(Some(found));
+                    return Bool::NO;
+                }
+                Bool::YES
+            });
+            nw_path_enumerate_interfaces(path, &block);
+        }
+        network.kind = kind(status, primary.get(), |t| nw_path_uses_interface_type(path, t));
         network.expensive = nw_path_is_expensive(path);
         network.constrained = nw_path_is_constrained(path);
     }
 }
 
-/// The kind of link of a path of `status` that uses the interface types
-/// `uses` says. A satisfiable path (one a connection may bring up, as a
-/// VPN on demand) is online: a request would bring it up.
-fn kind(status: c_int, uses: impl Fn(c_int) -> bool) -> NetworkKind {
+fn physical_kind(interface_type: c_int) -> Option<NetworkKind> {
+    match interface_type {
+        INTERFACE_WIFI => Some(NetworkKind::Wifi),
+        INTERFACE_CELLULAR => Some(NetworkKind::Cellular),
+        INTERFACE_WIRED => Some(NetworkKind::Wired),
+        _ => None,
+    }
+}
+
+/// The kind of link of a path of `status`, preferring the primary physical
+/// interface reported by `nw_path_enumerate_interfaces` (e.g. cellular promoted
+/// ahead of failing Wi-Fi during Wi-Fi Assist) before falling back to `uses`.
+/// A satisfiable path (one a connection may bring up, as a VPN on demand) is
+/// online: a request would bring it up.
+fn kind(status: c_int, primary: Option<NetworkKind>, uses: impl Fn(c_int) -> bool) -> NetworkKind {
     match status {
         STATUS_INVALID => NetworkKind::Unknown,
         STATUS_UNSATISFIED => NetworkKind::None,
-        _ if uses(INTERFACE_WIFI) => NetworkKind::Wifi,
-        _ if uses(INTERFACE_CELLULAR) => NetworkKind::Cellular,
-        _ if uses(INTERFACE_WIRED) => NetworkKind::Wired,
-        _ => NetworkKind::Other,
+        _ => match primary {
+            Some(kind) => kind,
+            None if uses(INTERFACE_WIFI) => NetworkKind::Wifi,
+            None if uses(INTERFACE_CELLULAR) => NetworkKind::Cellular,
+            None if uses(INTERFACE_WIRED) => NetworkKind::Wired,
+            None => NetworkKind::Other,
+        },
     }
 }
 
@@ -215,17 +250,22 @@ mod tests {
     #[test]
     fn a_path_s_status_and_interfaces_name_its_kind() {
         let uses = |types: &'static [c_int]| move |t| types.contains(&t);
-        assert_eq!(kind(STATUS_INVALID, uses(&[])), NetworkKind::Unknown);
+        assert_eq!(kind(STATUS_INVALID, None, uses(&[])), NetworkKind::Unknown);
         assert_eq!(
-            kind(STATUS_UNSATISFIED, uses(&[INTERFACE_WIFI])),
+            kind(STATUS_UNSATISFIED, Some(NetworkKind::Wifi), uses(&[INTERFACE_WIFI])),
             NetworkKind::None
         );
         // Satisfied (1) or satisfiable (3): the link it uses.
-        assert_eq!(kind(1, uses(&[INTERFACE_WIFI])), NetworkKind::Wifi);
-        assert_eq!(kind(3, uses(&[INTERFACE_CELLULAR])), NetworkKind::Cellular);
-        assert_eq!(kind(1, uses(&[INTERFACE_WIRED])), NetworkKind::Wired);
+        assert_eq!(kind(1, None, uses(&[INTERFACE_WIFI])), NetworkKind::Wifi);
+        assert_eq!(kind(3, None, uses(&[INTERFACE_CELLULAR])), NetworkKind::Cellular);
+        assert_eq!(kind(1, None, uses(&[INTERFACE_WIRED])), NetworkKind::Wired);
         // A VPN over Wi-Fi uses both: the link beneath names it.
-        assert_eq!(kind(1, uses(&[0, INTERFACE_WIFI])), NetworkKind::Wifi);
-        assert_eq!(kind(1, uses(&[0])), NetworkKind::Other);
+        assert_eq!(kind(1, None, uses(&[0, INTERFACE_WIFI])), NetworkKind::Wifi);
+        assert_eq!(kind(1, None, uses(&[0])), NetworkKind::Other);
+        // Wi-Fi Assist promotes cellular ahead of lingering Wi-Fi: primary wins over `uses(WIFI)`.
+        assert_eq!(
+            kind(1, Some(NetworkKind::Cellular), uses(&[INTERFACE_WIFI, INTERFACE_CELLULAR])),
+            NetworkKind::Cellular
+        );
     }
 }
