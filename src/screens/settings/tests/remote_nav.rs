@@ -1415,7 +1415,7 @@ fn tv_remote_navigate_drives_settings_plugins_right_pane_and_nested_scopes() {
                                         last_action.set(format!("scope:{v}").into());
                                     },
                                 ))
-                                .child(button(Variant::Primary, BtnSize::Md, "+ New plugin chat").nav_focus_in_scope(
+                                .child(button(Variant::Primary, BtnSize::Md, "New plugin chat").nav_focus_in_scope(
                                     1,
                                     100,
                                     false,
@@ -1514,7 +1514,7 @@ fn tv_remote_navigate_drives_settings_plugins_right_pane_and_nested_scopes() {
     app.press("id:r-ok").unwrap();
     app.wait_for("text:open:true scope:remote enabled:true act:scope:remote trap:true").unwrap();
 
-    // Down -> OK hits `+ New plugin chat`.
+    // Down -> OK hits `New plugin chat`.
     app.press("id:r-down").unwrap();
     app.press("id:r-ok").unwrap();
     app.wait_for("text:open:true scope:remote enabled:true act:new-chat trap:true").unwrap();

@@ -63,26 +63,17 @@ mod system {
         };
         let uac_allowed = crate::machine::screen::helper_ready();
         let needed = vec![
-            allowed("screen", "Screen", "See the screen: take screenshots of it. Windows asks nothing for this."),
-            allowed(
-                "input",
-                "Mouse and keyboard",
-                "Use the mouse and keyboard as a person at this computer does. Windows asks nothing for normal \
-                 windows.",
-            ),
+            allowed("screen", "Screen", "Take screenshots."),
+            allowed("input", "Mouse and keyboard", "Click and type in other apps."),
             Permission {
                 id: UAC.to_owned(),
                 name: "Admin & UAC prompts".to_owned(),
-                about: "See and answer Windows User Account Control (UAC) prompts, windows run as administrator, and \
-                        the lock screen from another device."
-                    .to_owned(),
+                about: "Control UAC prompts, apps run as administrator, and the lock screen.".to_owned(),
                 allowed: Some(uac_allowed),
                 how: if uac_allowed {
                     String::new()
                 } else {
-                    "Click Allow to install Icebow\u{2019}s background screen service (Windows asks for administrator \
-                     confirmation once)."
-                        .to_owned()
+                    "This installs a background service. Windows asks you to confirm once.".to_owned()
                 },
                 askable: true,
             },

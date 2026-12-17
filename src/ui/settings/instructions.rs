@@ -102,8 +102,7 @@ fn habit(
                 .style_when(off, |s| s.text_color(|| theme().muted_foreground)),
         )
         .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours", false)))
-        .child(when(move || !off() && piece.with(|piece| piece.moved), || pill("Updated", false)))
-        .child(when(off, || pill("Off", true)));
+        .child(when(move || !off() && piece.with(|piece| piece.moved), || pill("Updated", false)));
     let meta =
         label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
     let fold = nsh_base::button()

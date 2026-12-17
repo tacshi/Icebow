@@ -373,11 +373,8 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                         .child(label("SSH URI template", Type::Micro).font_weight(STRONG))
                         .child(uri_input)
                         .child(
-                            label(
-                                "Tokens: {host}, {path}, {line} \u{2014} or enter a URI scheme like vscodium.",
-                                Type::Micro,
-                            )
-                            .text_color(|| theme().muted_foreground),
+                            label("Tokens: {host}, {path}, {line}. Or enter a URI scheme like vscodium.", Type::Micro)
+                                .text_color(|| theme().muted_foreground),
                         ),
                 )
                 .child(preview)
@@ -443,7 +440,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
 
     let where_ssh = if own.is_some() { "Devices" } else { "Computers" };
     let about = SharedString::from(format!(
-        "Opens files from paired computers over SSH (configure SSH host under {where_ssh}), or as a local copy."
+        "Files on paired computers open over SSH if an SSH host is set in {where_ssh}, or as a local copy."
     ));
 
     view()
@@ -495,7 +492,7 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
         push_row(
             setting(
                 "Check spelling and grammar",
-                "Underline spelling and grammar issues while typing in the composer.",
+                "While you type a message.",
                 toggle("Check spelling and grammar", move || prefs.spell_check(), move |on| prefs.set_spell_check(on)),
                 false,
             )
@@ -513,7 +510,15 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
             drop(open_path(crate::host::downloads()));
             true
         });
-    push_row(setting("Downloads", "Saved to Downloads", downloads, false).into_element());
+    push_row(
+        setting(
+            "Downloads",
+            SharedString::from(crate::host::downloads().to_string_lossy().into_owned()),
+            downloads,
+            false,
+        )
+        .into_element(),
+    );
 
     view().child(this_computer_group(desk, own)).child(group_of("App", view().children(app_rows)))
 }
@@ -548,7 +553,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         move || {
             view().child(rule()).child(setting(
                 "Use system accent color",
-                "Match focus rings, highlights, and links to your system accent.",
+                "For focus rings, highlights, and links.",
                 toggle("Use system accent color", move || prefs.system_accent(), move |on| prefs.set_system_accent(on)),
                 false,
             ))
@@ -558,7 +563,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         TextSize::ALL.into_iter().map(|size| (size.key(), None, size.name())).collect();
     let text_size_row = view().child(rule()).child(setting(
         "Text size",
-        "Override the system text size across Icebow.",
+        "",
         segmented(
             "Text size",
             SegmentedStyle::Standard,
@@ -596,7 +601,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     });
     let cursor_blink_row = view().child(rule()).child(setting(
         "Blink terminal cursor",
-        "Blink the active cursor in Terminal and Rex panes.",
+        "In Terminal and Rex panes.",
         toggle(
             "Blink terminal cursor",
             move || prefs.terminal_cursor_blink(),

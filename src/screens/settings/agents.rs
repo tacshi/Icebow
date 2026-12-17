@@ -198,7 +198,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
         move || {
             note(move || {
                 SharedString::from(format!(
-                    "No agent would start on {} now. Until one is installed, Icebow only says back what it heard.",
+                    "No agent is installed on {} yet. Install one below to start working.",
                     called(host)
                 ))
             })
@@ -235,18 +235,18 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
             Pick {
                 key: "true".into(),
                 name: "Auto-review".into(),
-                about: "Auto-approve safe local builds, tests, reads and workspace edits; always ask on destructive or outward actions.".into(),
+                about: "Approves safe local builds, tests, reads, and edits. Asks for everything else.".into(),
             },
             Pick {
                 key: "false".into(),
                 name: "Ask".into(),
-                about: "Ask on your devices for commands the agent has not allowed.".into(),
+                about: "Asks for every command the agent has not allowed.".into(),
             },
         ]
     };
     let guardian = setting(
         "Guardian",
-        "Auto-approve low-risk local dev commands on new sessions so mobile runs stay unblocked, while keeping hard gates on merges, force-pushes, and deletions.",
+        "Which commands new sessions run without asking. Merges, force-pushes, and deletions always ask.",
         pick(
             PickStyle::Standard,
             || "Guardian".into(),
@@ -262,18 +262,14 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
             Pick {
                 key: "false".into(),
                 name: "Ask".into(),
-                about: "Pause and offer a one-tap continue button on the session.".into(),
+                about: "Pauses and offers to continue on another agent.".into(),
             },
-            Pick {
-                key: "true".into(),
-                name: "Automatic".into(),
-                about: "Hand over automatically to the next healthy agent in order.".into(),
-            },
+            Pick { key: "true".into(), name: "Automatic".into(), about: "Continues on the next working agent.".into() },
         ]
     };
     let failover = setting(
         "Quota failover",
-        "Automatically continue on another installed agent when the current one hits a usage limit or stops working. Short resets under 5 minutes wait instead.",
+        "When an agent hits a usage limit or stops working. Resets under 5 minutes are waited out.",
         pick(
             PickStyle::Standard,
             || "Quota failover".into(),
@@ -296,7 +292,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
     };
     let compaction = setting(
         "Compact sessions at",
-        "Each agent summarizes a long session when it needs room. Set a limit to make Claude Code, Codex and Antigravity do it sooner. Claude Code compacts a little before the limit. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
+        "Long Claude Code, Codex, and Antigravity sessions use up quota fast. A limit set in the agent itself or in a profile comes first. Applies when an agent next starts.",
         pick(
             PickStyle::Standard,
             || "Compact sessions at".into(),
@@ -365,9 +361,8 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                                         true
                                     })
                             }));
-                        let under = if index == 0 { "First choice" } else { "Fallback" };
-                        listed(Icon::Agent, format!("{}. {}", index + 1, agent.name), under, || false, controls)
-                            .into_element()
+                        let under = if index == 0 { "First choice".to_owned() } else { format!("Fallback {index}") };
+                        listed(Icon::Agent, agent.name, under, || false, controls).into_element()
                     })
                     .collect();
                 let add_back = (!excluded.is_empty()).then(|| {
@@ -389,7 +384,7 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                         .collect();
                     view().flex_row().flex_wrap().gap_2().pt_1().children(add_buttons)
                 });
-                group_of("Fallback order", view().gap_1().children(rows).child(add_back)).into_element()
+                group_of("Failover order", view().gap_1().children(rows).child(add_back)).into_element()
             })
         },
     );
@@ -401,19 +396,18 @@ fn agent_on(host: Host, open: Open) -> impl IntoElement {
                     Pick {
                         key: "true".into(),
                         name: "Your own install".into(),
-                        about: "Use your globally installed agent on PATH first, falling back to Icebow\u{2019}s copy."
-                            .into(),
+                        about: "Icebow\u{2019}s copy is used if there is none.".into(),
                     },
                     Pick {
                         key: "false".into(),
                         name: "Icebow\u{2019}s copy".into(),
-                        about: "Use Icebow\u{2019}s managed copy first, falling back to your global install.".into(),
+                        about: "Your own install is used if there is none.".into(),
                     },
                 ]
             };
             setting(
                 "Install priority",
-                "When an agent is installed both globally on PATH and by Icebow, choose which copy Automatic uses first.",
+                "Which one Automatic uses when an agent has both.",
                 pick(
                     PickStyle::Standard,
                     || "Install priority".into(),
@@ -602,8 +596,8 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                 false,
             )
             .into_element(),
-            _ if custom => note("Give the command that starts it, and new sessions can start with it.").into_element(),
-            _ => note("Once it is installed, new sessions can start with it.").into_element(),
+            _ if custom => note("Enter a command above to use it in new sessions.").into_element(),
+            _ => view().into_element(),
         }
             })
         });
@@ -748,7 +742,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             } else if agent.source == AgentSource::Managed {
                 SharedString::from("Icebow\u{2019}s copy is not installed yet.")
             } else {
-                SharedString::from("Choose whether Icebow runs your global install, its own copy, or a custom path.")
+                SharedString::from("Your own install, Icebow\u{2019}s copy, or a path you choose.")
             }
         };
         let picker = when(

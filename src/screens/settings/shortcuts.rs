@@ -118,8 +118,8 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                 },
             );
             view().test_id("shortcuts-controller-glyphs").child(rule()).child(setting(
-                "Controller button glyphs",
-                "Choose how gamepad buttons appear on cards and tooltips.",
+                "Controller buttons",
+                "How they are drawn on cards and tooltips.",
                 glyph_control,
                 false,
             ))
@@ -130,8 +130,8 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
         move || kb.has_any_overrides(),
         move || {
             view().child(rule()).child(setting(
-                "Custom overrides",
-                "Restore every action in this profile back to its default bindings.",
+                "Reset shortcuts",
+                "Puts every action in this profile back to its default.",
                 row_button("Reset all", false)
                     .test_id("shortcuts-reset-all")
                     .on_press(move || {

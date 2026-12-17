@@ -56,8 +56,7 @@ pub(super) fn stand() -> Permissions {
         Permission {
             id: ACCESSIBILITY.to_owned(),
             name: control.to_owned(),
-            about: "Use the mouse and keyboard, and read what other apps show, as a person at this Mac does."
-                .to_owned(),
+            about: "Click and type in other apps, and read what they show.".to_owned(),
             allowed: Some(unsafe { AXIsProcessTrusted() } != 0),
             how: turn_on(control),
             askable: true,
@@ -65,20 +64,15 @@ pub(super) fn stand() -> Permissions {
         Permission {
             id: SCREEN.to_owned(),
             name: screen.to_owned(),
-            about: "See the screen: take screenshots and recordings of it.".to_owned(),
+            about: "Take screenshots and recordings.".to_owned(),
             allowed: Some(unsafe { CGPreflightScreenCaptureAccess() } != 0),
-            how: format!(
-                "{} If macOS offers to quit and reopen it, choose Later: what an agent starts from then on sees the \
-                 screen.",
-                turn_on(screen)
-            ),
+            how: format!("{} If macOS offers to quit and reopen it, choose Later.", turn_on(screen)),
             askable: true,
         },
         Permission {
             id: FILES.to_owned(),
             name: FULL_DISK_ACCESS.to_owned(),
-            about: "Open every folder, Documents, Desktop and Downloads among them, without a command stopped until \
-                    you say yes at this Mac."
+            about: "Open every folder, including Documents, Desktop, and Downloads, without asking each time."
                 .to_owned(),
             allowed: opens_everything(),
             how: turn_on(FULL_DISK_ACCESS),

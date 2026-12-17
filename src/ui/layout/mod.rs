@@ -1770,8 +1770,10 @@ pub fn result_sheet_stack<O>(
 
 const DIALOG: f32 = 520.0;
 
+/// A dialog titled `name`. `of` is a quiet second line for what the title does not say (an account,
+/// a session); empty, it is not shown.
 pub fn dialog_frame<B>(
-    name: &'static str,
+    name: impl Into<SharedString>,
     of: impl IntoReactive<SharedString>,
     on_close: impl Fn() + Copy + 'static,
     body: impl IntoChild<B>,
@@ -1780,14 +1782,15 @@ pub fn dialog_frame<B>(
 }
 
 pub fn dialog_frame_with<T, B>(
-    name: &'static str,
+    name: impl Into<SharedString>,
     of: impl IntoReactive<SharedString>,
     on_close: impl Fn() + Copy + 'static,
     tools: impl IntoChild<T>,
     body: impl IntoChild<B>,
 ) -> AnyElement {
+    let name: SharedString = name.into();
     if !is_desktop() {
-        let body = scroll().flex_1().label(name).child(body);
+        let body = scroll().flex_1().label(name.clone()).child(body);
         let rests = vec![SheetDetent::Medium, SheetDetent::Large];
         return result_sheet(name, of, on_close, tools, body, rests).into_element();
     }
@@ -1811,8 +1814,8 @@ pub fn dialog_frame_with<T, B>(
         .bg(|| theme().card)
         .shadow_xl()
         .test_id("dialog")
-        .child(result_bar(None::<View>, None, name, of, None::<View>, actions).pl(px(tokens::inset())))
-        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name).child(body));
+        .child(result_bar(None::<View>, None, name.clone(), of, None::<View>, actions).pl(px(tokens::inset())))
+        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name.clone()).child(body));
     let backdrop = overlay()
         .inset_0()
         .focusable(false)

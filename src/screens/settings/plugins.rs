@@ -1,6 +1,5 @@
-//! Settings → Plugins: visual plugin capability overview, one-tap agent plugin creator with starter
-//! recipes, stdio MCP server quick-connect (`Call::AddMcpPlugin`), local folder installer, and
-//! installed plugin management (health scorecards, Stage shortcuts, config fields, Keychain secrets).
+//! Settings → Plugins: making one with an agent, adding an MCP server, folder, or URL, and managing the
+//! installed ones (health, Stage shortcuts, config fields, Keychain secrets).
 
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -19,9 +18,9 @@ use crate::{
     stage::SurfaceId,
     ui::{
         Corner, Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner,
-        fingers, group_of, ink, label, mono, note, pick, plugin_install_bar, plugin_scorecard_strip,
-        plugin_secret_field, plugin_source_card, plugin_update_box, pressable, quiet_kept_field, row_button, rule,
-        segmented, setting, spaced, toggle,
+        fingers, group_of, ink, label, note, pick, plugin_install_bar, plugin_scorecard_strip, plugin_secret_field,
+        plugin_source_card, plugin_update_box, pressable, quiet_kept_field, row_button, rule, segmented, setting,
+        spaced, toggle,
     },
 };
 
@@ -44,22 +43,22 @@ fn toggle_pin_key(current: &[String], key: &str) -> Option<Vec<String>> {
 
 const STARTERS: &[(&str, &str)] = &[
     (
-        "\u{2726} @linear: issue lookup",
+        "@linear: issue lookup",
         "Create an Icebow plugin (`icebow-plugin.json`) that adds a `@linear:` live context source so I can reference \
          Linear issues inline, stores `LINEAR_API_KEY` in the host Keychain, tests it, and proposes it with `propose_plugin`.",
     ),
     (
-        "\u{2726} Deploy Stage canvas",
+        "Deploy Stage canvas",
         "Create an Icebow plugin (`icebow-plugin.json`) with an interactive offline Right Stage Canvas dashboard showing \
          git branch/deploy status and quick actions, tests it, and proposes it with `propose_plugin`.",
     ),
     (
-        "\u{2726} Morning CI schedule",
+        "Morning CI schedule",
         "Create an Icebow plugin (`icebow-plugin.json`) with a durable morning schedule that checks open PR CI health \
          and posts a summary card when checks fail, tests it, and proposes it with `propose_plugin`.",
     ),
     (
-        "\u{2726} /release-notes",
+        "/release-notes",
         "Create a declarative Icebow plugin (`icebow-plugin.json`) that adds a `/release-notes` spell command summarizing \
          commits since the latest tag into clean user-facing notes, and proposes it with `propose_plugin`.",
     ),
@@ -144,20 +143,6 @@ pub(crate) fn split_command_line(raw: &str) -> Vec<String> {
     args
 }
 
-fn capability_tile(tag: &'static str, tag_hex: u32, title: &'static str, detail: &'static str) -> View {
-    let accent = rgb(tag_hex);
-    view()
-        .flex_1()
-        .min_w(px(132.0))
-        .p_3()
-        .gap_1()
-        .rounded(|| corner(Corner::Medium))
-        .bg(|| theme().muted.opacity(0.5))
-        .child(mono(tag, Type::Micro).font_weight(STRONG).text_color(move || accent))
-        .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM))
-        .child(label(detail, Type::Micro).text_color(|| theme().muted_foreground))
-}
-
 fn built_in_capability_pills(p: &BuiltInPlugin) -> Vec<AnyElement> {
     let mut pills: Vec<AnyElement> = Vec::new();
     for prefix in &p.sources {
@@ -182,7 +167,7 @@ fn built_in_capability_pills(p: &BuiltInPlugin) -> Vec<AnyElement> {
         pills.push(capability_badge(format!("{} {unit}", p.schedules.len()), None).into_element());
     }
     if !p.secrets.is_empty() {
-        pills.push(capability_badge("Keychain".to_owned(), None).into_element());
+        pills.push(capability_badge("Needs a secret".to_owned(), None).into_element());
     }
     pills
 }
@@ -271,7 +256,6 @@ fn remove_plugin_button(
 }
 
 fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
-    let host_label = called(host);
     let plugins = move || host.settings().map(|s| s.plugins).unwrap_or_default();
     let built_ins = move || host.settings().map(|s| s.built_in_plugins).unwrap_or_default();
     let expanded: Signal<Option<String>> = signal(None);
@@ -322,33 +306,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
         open.set(None);
     };
 
-    // 1. Visual capability anatomy tiles
-    let runs_on_note = SharedString::from(format!("Runs once on {host_label} \u{00b7} works from desktop & phone"));
-    let anatomy = view()
-        .gap_2p5()
-        .mb_5()
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .items_baseline()
-                .justify_between()
-                .gap_1()
-                .child(label("What plugins add to Icebow", Type::Step).font_weight(STRONG))
-                .child(label(runs_on_note, Type::Micro).text_color(|| theme().muted_foreground)),
-        )
-        .child(
-            view()
-                .flex_row()
-                .flex_wrap()
-                .gap_2()
-                .child(capability_tile("/spells", 0x3B82F6, "Slash commands", "Reusable prompt workflows"))
-                .child(capability_tile("@prefix:", 0x16A34A, "Live context chips", "@linear:, @sentry:, docs"))
-                .child(capability_tile("Stage Canvas", 0xD97706, "Interactive panels", "Dashboards & custom tools"))
-                .child(capability_tile("Schedules & MCP", 0x8B5CF6, "Background & tools", "Cron checks & Keychain")),
-        );
-
-    // 2. Primary Creation Hero: Build with an Agent
+    // Build one with an agent
     let starter_chips: Vec<AnyElement> = STARTERS
         .iter()
         .copied()
@@ -387,31 +345,28 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                         .gap_1()
                         .child(label("Create a plugin with an agent", Type::Body).font_weight(STRONG))
                         .child(note(
-                            "Describe what you want \u{2014} the agent scaffolds icebow-plugin.json, tests it, and shows a one-tap install card.",
+                            "Say what you want. The agent builds it, tests it, and asks you before installing.",
                         )),
                 )
                 .child(
-                    button(Variant::Primary, Size::Sm, "+ New plugin chat")
+                    button(Variant::Primary, Size::Sm, "New plugin chat")
                         .test_id("plugins-new-chat")
                         .on_press(move || start_creator_chat(DEFAULT_CREATOR_PROMPT))
-                        .nav_focus_ring_in_trap_when(2, 60, false, || true, move || {
-                            start_creator_chat(DEFAULT_CREATOR_PROMPT);
-                            true
-                        }),
+                        .nav_focus_ring_in_trap_when(
+                            2,
+                            60,
+                            false,
+                            || true,
+                            move || {
+                                start_creator_chat(DEFAULT_CREATOR_PROMPT);
+                                true
+                            },
+                        ),
                 ),
         )
-        .child(
-            view()
-                .gap_1p5()
-                .child(
-                    label("STARTERS", Type::Micro)
-                        .font_weight(STRONG)
-                        .text_color(|| theme().muted_foreground),
-                )
-                .child(view().flex_row().flex_wrap().gap_1p5().children(starter_chips)),
-        );
+        .child(view().flex_row().flex_wrap().gap_1p5().children(starter_chips));
 
-    // 3. Add an existing MCP server, local folder, or remote GitHub/HTTPS plugin
+    // Add an existing MCP server, local folder, or remote GitHub/HTTPS plugin
     let submit_source = move || {
         let raw = install_path.get_untracked().trim().to_owned();
         if raw.is_empty() {
@@ -427,18 +382,12 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 .mb_6()
                 .gap_2p5()
                 .child(label("Install from GitHub or URL", Type::Step).font_weight(STRONG))
-                .child(
-                    plugin_source_card()
-                        .child(plugin_install_bar(
-                            install_path,
-                            "github:owner/repo[:subdir] or https://.../release.json",
-                            submit_source,
-                            None,
-                        ))
-                        .child(note(
-                            "Install a release package directly onto this computer from GitHub or an HTTPS release manifest.",
-                        )),
-                )
+                .child(plugin_source_card().child(plugin_install_bar(
+                    install_path,
+                    "github:owner/repo[:subdir] or https://.../release.json",
+                    submit_source,
+                    None,
+                )))
                 .into_element();
         }
 
@@ -464,7 +413,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
         let switcher = segmented(
             "Add plugin source",
             SegmentedStyle::Standard,
-            vec![(ADD_MCP, None, "Connect MCP server"), (ADD_FOLDER, None, "From folder or URL")],
+            vec![(ADD_MCP, None, "MCP server"), (ADD_FOLDER, None, "Folder or URL")],
             move || add_mode.get(),
             move |next| add_mode.set(next),
         );
@@ -521,9 +470,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                     ),
                             ),
                     )
-                    .child(note(
-                        "Wraps any stdio MCP server into a sandboxed Icebow plugin with OS Keychain secret injection.",
-                    ))
+                    .child(note("Runs sandboxed. The secret is stored securely on this computer."))
             },
         );
 
@@ -542,16 +489,12 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                         });
                     }) as Box<dyn Fn()>
                 });
-                plugin_source_card()
-                    .child(plugin_install_bar(
-                        install_path,
-                        "/path/to/plugin, github:owner/repo, or https://.../release.json",
-                        submit_source,
-                        browse_clone,
-                    ))
-                    .child(note(
-                        "Point at a local folder containing icebow-plugin.json, a GitHub repo (github:owner/repo[:subdir]), or an HTTPS release.json.",
-                    ))
+                plugin_source_card().child(plugin_install_bar(
+                    install_path,
+                    "/path/to/plugin, github:owner/repo, or https://.../release.json",
+                    submit_source,
+                    browse_clone,
+                ))
             },
         );
 
@@ -565,7 +508,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(label("Add an existing server, folder, or URL", Type::Step).font_weight(STRONG))
+                    .child(label("Add an existing plugin", Type::Step).font_weight(STRONG))
                     .child(switcher),
             )
             .child(mcp_box)
@@ -573,7 +516,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             .into_element()
     });
 
-    // 4. Installed plugins list with capability pills and Stage quick-open
+    // Installed plugins list with capability pills and Stage quick-open
     let render_plugin = move |plugin: ReadSignal<PluginSummary>, _| {
         let id = plugin.with_untracked(|p| p.id.clone());
         let id_stored = stored(id.clone());
@@ -593,18 +536,18 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
         let summary = move || {
             plugin.with(|p| {
                 let tier = match p.tier {
-                    PluginTier::Declarative => "Declarative",
+                    PluginTier::Declarative => "No code",
                     PluginTier::Subprocess if p.sandboxed => "Sandboxed",
-                    PluginTier::Subprocess => "Subprocess",
-                    PluginTier::Mcp if p.sandboxed => "MCP Bridge \u{00b7} Sandboxed",
-                    PluginTier::Mcp => "MCP Bridge",
+                    PluginTier::Subprocess => "Runs a program",
+                    PluginTier::Mcp if p.sandboxed => "MCP server \u{00b7} Sandboxed",
+                    PluginTier::Mcp => "MCP server",
                     PluginTier::Unknown => "Plugin",
                 };
                 let origin = if p.built_in { "Built-in \u{00b7} " } else { "" };
                 let state = if !p.enabled {
-                    "Disabled"
+                    return SharedString::from(format!("{origin}{tier}"));
                 } else if p.scorecard.breaker_open {
-                    "Circuit breaker open"
+                    "Stopped after errors"
                 } else if !p.trouble.is_empty() {
                     "Error"
                 } else if p.scorecard.calls_ok > 0 {
@@ -612,7 +555,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                 } else if p.running {
                     "Running"
                 } else {
-                    "Enabled"
+                    return SharedString::from(format!("{origin}{tier}"));
                 };
                 SharedString::from(format!("{origin}{tier} \u{00b7} {state}"))
             })
@@ -663,8 +606,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             }
             if !p.secrets.is_empty() {
                 let all_set = p.secrets.iter().all(|s| s.configured);
-                let text =
-                    if all_set { "Keychain: set \u{2713}".to_owned() } else { "Keychain: needs secret".to_owned() };
+                let text = if all_set { "Secret set".to_owned() } else { "Needs a secret".to_owned() };
                 pills.push(capability_badge(text, None).into_element());
             }
             if let Some(upd) = &p.update {
@@ -788,7 +730,7 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(|| theme().destructive))
         });
 
-        let secret_host_note = host_label.clone();
+        let secret_host_note = called(host);
         let details = when(is_open, move || {
             let pid = id_stored.get();
             let secret_host_note = secret_host_note.clone();
@@ -1011,11 +953,9 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                                 let host_name = where_at.clone();
                                 let status = move || {
                                     if sec.with(|s| s.configured) {
-                                        SharedString::from(format!(
-                                            "Stored in Keychain \u{00b7} managed on {host_name}"
-                                        ))
+                                        SharedString::from(format!("Set on {host_name}"))
                                     } else {
-                                        SharedString::from(format!("Not set \u{00b7} set on {host_name}"))
+                                        SharedString::from(format!("Not set on {host_name}"))
                                     }
                                 };
                                 label(status, Type::Micro).text_color(|| theme().muted_foreground).into_element()
@@ -1055,21 +995,21 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             let source_line = move || {
                 plugin.with(|p| {
                     let text = match p.source.kind {
-                        PluginSourceKind::BuiltIn => "Source: Built-in (auto-updates with icebowd)".to_owned(),
+                        PluginSourceKind::BuiltIn => "Built-in, updates with Icebow".to_owned(),
                         PluginSourceKind::LocalDir if !p.source.location.is_empty() => {
-                            format!("Source: Local folder \u{00b7} {}", p.source.location)
+                            format!("Local folder \u{00b7} {}", p.source.location)
                         }
-                        PluginSourceKind::LocalDir => "Source: Local folder".to_owned(),
+                        PluginSourceKind::LocalDir => "Local folder".to_owned(),
                         PluginSourceKind::GitHub if !p.source.location.is_empty() => {
-                            format!("Source: GitHub \u{00b7} {}", p.source.location)
+                            format!("GitHub \u{00b7} {}", p.source.location)
                         }
-                        PluginSourceKind::GitHub => "Source: GitHub".to_owned(),
+                        PluginSourceKind::GitHub => "GitHub".to_owned(),
                         PluginSourceKind::RemoteUrl if !p.source.location.is_empty() => {
-                            format!("Source: URL \u{00b7} {}", p.source.location)
+                            format!("URL \u{00b7} {}", p.source.location)
                         }
-                        PluginSourceKind::RemoteUrl => "Source: Remote URL".to_owned(),
-                        PluginSourceKind::Mcp => "Source: MCP server".to_owned(),
-                        PluginSourceKind::Custom | PluginSourceKind::Unknown => "Source: Custom".to_owned(),
+                        PluginSourceKind::RemoteUrl => "Remote URL".to_owned(),
+                        PluginSourceKind::Mcp => "MCP server".to_owned(),
+                        PluginSourceKind::Custom | PluginSourceKind::Unknown => "Custom".to_owned(),
                     };
                     SharedString::from(text)
                 })
@@ -1267,9 +1207,9 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
         let tier_label = move || {
             item.with(|p| {
                 SharedString::from(match p.tier {
-                    PluginTier::Declarative => "Declarative",
-                    PluginTier::Subprocess => "Subprocess",
-                    PluginTier::Mcp => "MCP Bridge",
+                    PluginTier::Declarative => "No code",
+                    PluginTier::Subprocess => "Runs a program",
+                    PluginTier::Mcp => "MCP server",
                     PluginTier::Unknown => "Plugin",
                 })
             })
@@ -1339,24 +1279,15 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
             )
             .child(view().flex_shrink_0().pt_0p5().child(action));
 
-        view().child(row).child(rule())
-    };
-
-    let empty_installed = move || {
-        if available_built_ins().is_empty() {
-            SharedString::from("No plugins installed yet \u{2014} pick a starter above or connect an MCP server.")
-        } else {
-            SharedString::from(
-                "No plugins installed yet \u{2014} install a built-in plugin below, pick a starter above, or connect an MCP server.",
-            )
-        }
+        let last = move || available_built_ins().last().is_some_and(|p| p.id == id_stored.get());
+        view().child(row).child(when(move || !last(), rule))
     };
 
     let built_in_section = when(
         move || !available_built_ins().is_empty(),
         move || {
             group_of(
-                "Available built-in plugins",
+                "Available",
                 spaced(view().child(each(available_built_ins, |p: &BuiltInPlugin| p.id.clone(), render_built_in))),
             )
         },
@@ -1379,14 +1310,14 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
                     host.say("The host did not hear that.");
                 }
             };
-            view().flex_row().items_center().justify_end().pb_2().child(
+            view().flex_row().items_center().justify_end().pt_2().child(
                 button(Variant::Soft, Size::Xs, caption)
                     .test_id("plugins-check-updates")
                     .disabled(move || checking_updates.get())
                     .on_press(check_updates)
                     .nav_focus_in_trap_when(
                         2,
-                        118,
+                        185,
                         false,
                         move || !checking_updates.get(),
                         move || {
@@ -1399,16 +1330,15 @@ fn plugins_body(desk: Desk, host: Host, open: Open) -> impl IntoElement {
     );
 
     view()
-        .child(anatomy)
         .child(creator_card)
         .child(install_section)
         .child(group_of(
             "Installed plugins",
             spaced(
                 view()
-                    .child(check_updates_bar)
-                    .child(when(move || plugins().is_empty(), move || note(empty_installed)))
-                    .child(each(plugins, |p: &PluginSummary| p.id.clone(), render_plugin)),
+                    .child(when(move || plugins().is_empty(), move || note("No plugins installed yet.")))
+                    .child(each(plugins, |p: &PluginSummary| p.id.clone(), render_plugin))
+                    .child(check_updates_bar),
             ),
         ))
         .child(built_in_section)

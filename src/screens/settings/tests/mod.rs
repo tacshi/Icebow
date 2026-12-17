@@ -285,7 +285,7 @@ fn proxy_status_and_about_cover_system_none_and_custom_modes() {
     let default_saved = ProxySettings::default();
 
     let (live, msg) = proxy_status(ProxyMode::System, &default_saved, &empty_sys);
-    assert!(!live && msg.contains("Direct"), "{msg}");
+    assert!(!live && msg.contains("No system proxy"), "{msg}");
 
     let (live, msg) = proxy_status(ProxyMode::System, &default_saved, &active_sys);
     assert!(live && msg.contains("http://<redacted>@127.0.0.1:7890") && !msg.contains("secret"), "{msg}");
@@ -668,7 +668,7 @@ fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Re
                 "Proxy mode",
                 "Follows your operating system and environment proxy settings.",
                 || false,
-                "System proxy \u{b7} Direct (none configured).",
+                "No system proxy is set.",
                 controls,
                 true,
             ))
@@ -681,7 +681,7 @@ fn proxy_mode_controls_span_card_width_on_compact_ios_without_collapsing() -> Re
     let mut app = Headless::start(config).map_err(|e| e.to_string())?;
     app.wait_for("id:proxy-controls")?;
 
-    let status = app.screen().layout("text:/^System proxy/")?.ok_or("missing proxy status")?.bounds;
+    let status = app.screen().layout("text:/^No system proxy/")?.ok_or("missing proxy status")?.bounds;
     let controls = app.screen().layout("id:proxy-controls")?.ok_or("missing proxy-controls")?.bounds;
     let edit = app.screen().layout("text:/^Edit$/")?.ok_or("missing Edit button")?.bounds;
 
