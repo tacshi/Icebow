@@ -657,7 +657,13 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
     };
     let live_line_h = if tokens::fingers() { 22.0 } else { 18.0 };
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
-    let key = move || live_detail().map(|(entry_at, detail)| step_key(work_at, entry_at, Some(&detail)));
+    let key = move || {
+        let work = stretch();
+        work.doing_detail().map(|(entry_at, detail)| {
+            let base = step_key(work_at, entry_at, Some(&detail));
+            if work.busy.is_some() { base.for_waiting() } else { base }
+        })
+    };
     let expanded = move || key().is_some_and(|k| unfolded.step_open(&k));
     let on_toggle = move || {
         if let Some(k) = untracked(key) {
@@ -1933,6 +1939,109 @@ mod tests {
         app.press("id:finish-subagents")?;
         app.wait_for("text:2 done")?;
         assert_eq!(app.screen().count("text:Running")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_busy_row_says_waiting_on_and_expands_independently_of_shown_step() -> Result<(), String> {
+        use icebow_proto::{StepDetail, StepKind};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        fn running_step() -> Entry {
+            Entry::Step {
+                text: "Run settings UI headless tests".into(),
+                times: 1,
+                detail: Some(StepDetail {
+                    id: "call_339".into(),
+                    kind: Some(StepKind::Command),
+                    status: StepStatus::Running,
+                    command: Some("cargo test --lib ui::settings::tests".into()),
+                    ..StepDetail::default()
+                }),
+            }
+        }
+
+        fn blocks_before_note() -> Rc<Vec<Block>> {
+            Rc::new(vec![
+                Block::Said(Said { text: "Run the settings tests".into(), ..Said::default() }),
+                Block::Work(Work {
+                    entries: vec![
+                        Entry::Step { text: "Check iOS library build".into(), times: 1, detail: None },
+                        running_step(),
+                    ],
+                    from_ms: 1_000,
+                    to_ms: 0,
+                    stands: Stands::Live,
+                    busy: None,
+                    keep_open: true,
+                    subagents_live: true,
+                }),
+            ])
+        }
+
+        fn blocks_with_note() -> Rc<Vec<Block>> {
+            Rc::new(vec![
+                Block::Said(Said { text: "Run the settings tests".into(), ..Said::default() }),
+                Block::Work(Work {
+                    entries: vec![
+                        Entry::Step { text: "Check iOS library build".into(), times: 1, detail: None },
+                        running_step(),
+                        Entry::Note("Waiting for the targeted ui::settings::tests headless run to finish now.".into()),
+                    ],
+                    from_ms: 1_000,
+                    to_ms: 0,
+                    stands: Stands::Live,
+                    busy: Some("Run settings UI headless tests".into()),
+                    keep_open: true,
+                    subagents_live: true,
+                }),
+            ])
+        }
+
+        #[component]
+        fn WaitingRowBench() -> impl IntoElement {
+            let blocks = signal(blocks_before_note());
+            let add_note = move || blocks.set(blocks_with_note());
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .w(px(720.0))
+                    .p_4()
+                    .gap_2()
+                    .child(
+                        nsh_base::button()
+                            .test_id("emit-note")
+                            .on_press(add_note)
+                            .child(label(|| SharedString::from("Emit note"), Type::Meta)),
+                    )
+                    .child(history(move || blocks.get(), None, |_| {}, |_, _| {}, |_| {}, |_| {}, |_| {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<WaitingRowBench>());
+        config.viewport = nsh_core::Size::new(Points(900.0), Points(900.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+
+        // Initially the running command is only in `going()`. Expand it there.
+        app.wait_for("text:Run settings UI headless tests")?;
+        assert_eq!(app.screen().count("text:$ cargo test --lib ui::settings::tests")?, 0);
+        app.press("text:Run settings UI headless tests")?;
+        app.wait_for("text:$ cargo test --lib ui::settings::tests")?;
+        assert_eq!(app.screen().count("text:$ cargo test --lib ui::settings::tests")?, 1);
+
+        // Mid-turn prose arrives and `busy` points back to the still-running step:
+        // the step row above the prose stays expanded while the bottom "Waiting on …" row starts collapsed.
+        app.press("id:emit-note")?;
+        app.wait_for("text:Waiting on Run settings UI headless tests")?;
+        assert_eq!(app.screen().count("text:$ cargo test --lib ui::settings::tests")?, 1);
+
+        // Expanding the bottom "Waiting on …" row opens its own drawer independently.
+        app.press("text:Waiting on Run settings UI headless tests")?;
+        assert_eq!(app.screen().count("text:$ cargo test --lib ui::settings::tests")?, 2);
+
+        // Pressing it again collapses only the bottom drawer, leaving the earlier step drawer open.
+        app.press("text:Waiting on Run settings UI headless tests")?;
+        assert_eq!(app.screen().count("text:$ cargo test --lib ui::settings::tests")?, 1);
         Ok(())
     }
 }
