@@ -9,7 +9,10 @@ use nsh_base::{Terminal, TerminalApi};
 use nsh_core::prelude::*;
 
 pub(crate) use self::{
-    layout::{Across, Divider, DraftGeometry, DropTarget, PaneId, Rect, Slot, TabHead, Way, hit_test_drop_target},
+    layout::{
+        Across, Divider, DraftGeometry, DropTarget, PaneId, Rect, Slot, TabHead, Way, hit_test_drop_target,
+        hit_test_tab_drop_target,
+    },
     local::{is_local_terminal_id, local_fallback_supported, preferred_local_folder},
 };
 use self::{
@@ -965,6 +968,24 @@ impl Shells {
         if self.change(|tabs| tabs.move_pane(pane, anchor, across, before)) {
             self.refocus();
         }
+    }
+
+    pub(crate) fn merge_tab_into_pane(&self, source_tab: PaneId, anchor: PaneId, across: Across, before: bool) -> bool {
+        if self.change(|tabs| tabs.merge_tab_into_pane(source_tab, anchor, across, before)) {
+            self.labels
+                .update(|labels| labels.retain(|pane, _| self.tabs.with_untracked(|tabs| tabs.has_tab_id(*pane))));
+            self.refocus();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn merge_tab_into_focused_pane(&self, source_tab: PaneId, across: Across, before: bool) -> bool {
+        let Some(anchor) = self.tabs.with_untracked(Tabs::focused_tiled_pane) else {
+            return false;
+        };
+        self.merge_tab_into_pane(source_tab, anchor, across, before)
     }
 
     pub(crate) fn shell(&self, id: &TerminalId) -> Option<Shell> {

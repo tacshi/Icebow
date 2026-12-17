@@ -903,3 +903,246 @@ fn terminal_auto_scrolls_on_output_viewport_shrink_and_reveal_unless_scrolled_up
 
     Ok(())
 }
+
+#[test]
+fn desktop_dragging_terminal_tab_into_pane_shows_preview_and_merges_without_remount()
+-> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::{Link, Update};
+    use nsh_core::{
+        geometry::{Point, Points},
+        platform::Os,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::{DragOptions, Headless};
+
+    #[component]
+    fn TerminalTabDragBench() -> impl IntoElement {
+        emulators();
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-term-tab-drag-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&mac_home);
+
+            let desk = Desk::test_with_homes(&[mac_home]);
+            let mac = untracked(|| desk.hosts()[0]);
+            mac.hear_for_test(Update::Host("This Mac".into()));
+            mac.hear_for_test(Update::Link(Link::Connected));
+            mac.hear_for_test(Update::Terminals(vec![
+                Shell {
+                    id: TerminalId("t1".into()),
+                    title: "zsh".into(),
+                    folder: "/tmp/Icebow".into(),
+                    session: None,
+                    ended: None,
+                    cols: 80,
+                    rows: 24,
+                    agent: false,
+                    command: None,
+                    dev_server: None,
+                    program_status: None,
+                },
+                Shell {
+                    id: TerminalId("t2".into()),
+                    title: "zsh".into(),
+                    folder: "/tmp/115Lab".into(),
+                    session: None,
+                    ended: None,
+                    cols: 80,
+                    rows: 24,
+                    agent: false,
+                    command: None,
+                    dev_server: None,
+                    program_status: None,
+                },
+                Shell {
+                    id: TerminalId("t3".into()),
+                    title: "zsh".into(),
+                    folder: "/tmp/Docs".into(),
+                    session: None,
+                    ended: None,
+                    cols: 80,
+                    rows: 24,
+                    agent: false,
+                    command: None,
+                    dev_server: None,
+                    program_status: None,
+                },
+            ]));
+
+            let active_memo = computed(move || mac);
+            let stage = Stage::new(crate::prefs::Prefs::start(root.clone()), signal(false));
+            stage.register(TerminalSurface::new(desk, active_memo, |_| {}, |_| {}, |_| {}));
+            stage.open(SurfaceId::terminal());
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                mac.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            let surface = TerminalSurface::new(desk, active_memo, |_| {}, |_| {}, |_| {});
+            let ctx = SurfaceContext {
+                stage,
+                presentation: computed(|| crate::stage::Presentation::Docked),
+                active: computed(|| true),
+                field: LineField::default(),
+            };
+            // Offset the terminal panel inside the window (simulating a docked Right Stage beside
+            // the sidebar + chat and below the title bar) to verify page-to-stage coordinate mapping.
+            view().w(px(920.0)).h(px(540.0)).pl(px(120.0)).pt(px(40.0)).child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .h(px(34.0))
+                            .test_id("bench-stage-header")
+                            .child(surface.header_leading(ctx))
+                            .child(surface.header_tools(ctx)),
+                    )
+                    .child(view().flex_1().min_h(px(0.0)).child(surface.body(ctx))),
+            )
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<TerminalTabDragBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = Size::new(Points(920.0), Points(540.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    app.wait_for("id:terminal-split-stage")?;
+    app.wait_for("id:terminal-tab-1")?;
+    app.wait_for("id:terminal-tab-2")?;
+    app.wait_for("id:terminal-tab-3")?;
+    app.wait_for("id:terminal-split-pane-1")?;
+    app.settle();
+
+    let tab2_b = app.screen().layout("id:terminal-tab-2")?.ok_or("missing tab 2")?.bounds;
+    let pane1_b = app.screen().layout("id:terminal-split-pane-1")?.ok_or("missing pane 1")?.bounds;
+    let tab2_center = Point::new(
+        Points(tab2_b.origin.x.0 + tab2_b.size.width.0 * 0.5),
+        Points(tab2_b.origin.y.0 + tab2_b.size.height.0 * 0.5),
+    );
+    let right_drop = Point::new(
+        Points(pane1_b.origin.x.0 + pane1_b.size.width.0 * 0.84),
+        Points(pane1_b.origin.y.0 + pane1_b.size.height.0 * 0.5),
+    );
+    let delta_to_right = Point::new(Points(right_drop.x.0 - tab2_center.x.0), Points(right_drop.y.0 - tab2_center.y.0));
+
+    // Record mounted header nodes before drag so we can verify zero unmount/remount on merge.
+    let nodes_before = app.screen().layout_nodes();
+    let header1_before = nodes_before
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-1"))
+        .ok_or("missing header 1 before drag")?
+        .clone();
+
+    // 1. Dragging tab 2 into the right side of pane 1 shows the GPU ghost pill and "Split right"
+    //    drop preview while keeping tab 1 active. Pressing Escape cancels cleanly.
+    app.drag_and_hold("id:terminal-tab-2", delta_to_right, DragOptions::default())?;
+    app.wait_for("id:terminal-drag-ghost")?;
+    app.wait_for("id:terminal-drop-preview")?;
+    app.wait_for("Split right")?;
+    app.press_key("escape")?;
+    app.drop_held()?;
+    app.settle();
+    assert!(app.screen().layout("id:terminal-drag-ghost")?.is_none(), "Escape must clear drag ghost");
+    assert!(app.screen().layout("id:terminal-drop-preview")?.is_none(), "Escape must clear drop preview");
+    assert!(app.screen().layout("id:terminal-tab-2")?.is_some(), "cancelled drag must leave tab 2 intact");
+    assert_eq!(app.screen().count("id:terminal-split-divider")?, 0, "cancelled drag must not split");
+
+    // 2. Clicking tab 2 after a cancelled drag still selects tab 2 normally (suppress_press cleared),
+    //    and clicking tab 1 returns to tab 1.
+    app.press("id:terminal-tab-2")?;
+    app.wait_for("id:terminal-split-pane-2")?;
+    let header2_before = app
+        .screen()
+        .layout_nodes()
+        .into_iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 before merge")?;
+    app.press("id:terminal-tab-1")?;
+    app.wait_for("id:terminal-split-pane-1")?;
+    app.settle();
+
+    // 3. Dragging tab 2 and dropping onto the right side of pane 1 merges tab 2 into pane 1 as a
+    //    right-hand split without unmounting either pane's mounted card/terminal.
+    app.drag("id:terminal-tab-2", delta_to_right, DragOptions::default())?;
+    app.wait_for("id:terminal-split-divider")?;
+    app.settle();
+    assert!(app.screen().layout("id:terminal-tab-2")?.is_none(), "merged tab 2 must leave the tab bar");
+    assert!(app.screen().layout("id:terminal-drag-ghost")?.is_none());
+    assert!(app.screen().layout("id:terminal-drop-preview")?.is_none());
+
+    let p1_after = app.screen().layout("id:terminal-split-pane-1")?.ok_or("missing pane 1 after merge")?.bounds;
+    let p2_after = app.screen().layout("id:terminal-split-pane-2")?.ok_or("missing pane 2 after merge")?.bounds;
+    assert!(
+        p1_after.origin.x.0 + p1_after.size.width.0 <= p2_after.origin.x.0,
+        "pane 2 should land to the right of pane 1: p1={p1_after:?}, p2={p2_after:?}"
+    );
+    let nodes_after = app.screen().layout_nodes();
+    let header1_after = nodes_after
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-1"))
+        .ok_or("missing header 1 after merge")?;
+    let header2_after = nodes_after
+        .iter()
+        .find(|n| n.test_id.as_deref() == Some("terminal-pane-header-2"))
+        .ok_or("missing header 2 after merge")?;
+    assert_eq!(
+        (header1_after.id, header1_after.parent),
+        (header1_before.id, header1_before.parent),
+        "target pane 1 must stay mounted in place on merge"
+    );
+    assert_eq!(
+        (header2_after.id, header2_after.parent),
+        (header2_before.id, header2_before.parent),
+        "dragged tab pane 2 must stay mounted in place on merge"
+    );
+
+    // 4. Dragging tab 3 onto the bottom edge of pane 2 splits pane 2 vertically with pane 3 below.
+    let tab3_b = app.screen().layout("id:terminal-tab-3")?.ok_or("missing tab 3")?.bounds;
+    let tab3_center = Point::new(
+        Points(tab3_b.origin.x.0 + tab3_b.size.width.0 * 0.5),
+        Points(tab3_b.origin.y.0 + tab3_b.size.height.0 * 0.5),
+    );
+    let p2_bottom_drop = Point::new(
+        Points(p2_after.origin.x.0 + p2_after.size.width.0 * 0.5),
+        Points(p2_after.origin.y.0 + p2_after.size.height.0 * 0.85),
+    );
+    let delta_to_p2_bottom =
+        Point::new(Points(p2_bottom_drop.x.0 - tab3_center.x.0), Points(p2_bottom_drop.y.0 - tab3_center.y.0));
+    app.drag("id:terminal-tab-3", delta_to_p2_bottom, DragOptions::default())?;
+    app.wait_for("id:terminal-split-pane-3")?;
+    app.settle();
+    assert!(app.screen().layout("id:terminal-tab-3")?.is_none(), "merged tab 3 must leave the tab bar");
+    let p2_final = app.screen().layout("id:terminal-split-pane-2")?.ok_or("missing pane 2 final")?.bounds;
+    let p3_final = app.screen().layout("id:terminal-split-pane-3")?.ok_or("missing pane 3 final")?.bounds;
+    assert!(
+        p2_final.origin.y.0 + p2_final.size.height.0 <= p3_final.origin.y.0,
+        "pane 3 should split below pane 2: p2={p2_final:?}, p3={p3_final:?}"
+    );
+    assert!(
+        (p2_final.origin.x.0 - p3_final.origin.x.0).abs() < 1.0,
+        "pane 2 and pane 3 should share the right column: p2={p2_final:?}, p3={p3_final:?}"
+    );
+
+    // 5. Dragging the already-active tab into its own pane is ignored (no ghost or preview).
+    let tab1_b = app.screen().layout("id:terminal-tab-1")?.ok_or("missing tab 1")?.bounds;
+    let tab1_center = Point::new(
+        Points(tab1_b.origin.x.0 + tab1_b.size.width.0 * 0.5),
+        Points(tab1_b.origin.y.0 + tab1_b.size.height.0 * 0.5),
+    );
+    let delta_self = Point::new(Points(right_drop.x.0 - tab1_center.x.0), Points(right_drop.y.0 - tab1_center.y.0));
+    app.drag_and_hold("id:terminal-tab-1", delta_self, DragOptions::default())?;
+    app.settle();
+    assert!(app.screen().layout("id:terminal-drag-ghost")?.is_none(), "active tab must not start drag ghost");
+    assert!(app.screen().layout("id:terminal-drop-preview")?.is_none(), "active tab must not show drop preview");
+    app.drop_held()?;
+
+    Ok(())
+}

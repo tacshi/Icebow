@@ -1,4 +1,4 @@
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use icebow_proto::{Quote, SessionId, Shell};
 use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, tab as base_tab, tabs as base_tabs, theme};
@@ -12,7 +12,7 @@ mod status;
 #[cfg(test)]
 mod tests;
 
-use self::stage::body;
+use self::stage::{TabDragBridge, body};
 pub(crate) use self::status::open_command_click;
 #[cfg(test)]
 pub(crate) use self::status::terminal_url_at;
@@ -30,8 +30,9 @@ use crate::{
     stage::{Stage, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     terminal::{Across, Shells, Start, TabHead, Way},
     ui::{
-        BarButton, Corner, INSTANT, Icon, LineField, NavFocusable, STRONG, Type, corner, icon_of, label, panes,
-        sized_icon_button, small_icon_button, system_menu, terminal_stack_icon, tool_button,
+        BarButton, Corner, INSTANT, Icon, LineField, NavFocusable, STRONG, Type, corner, icon_of, label,
+        pane_stage::DRAG_ACTIVATE_PX, panes, sized_icon_button, small_icon_button, system_menu, terminal_stack_icon,
+        tool_button,
     },
 };
 
@@ -187,10 +188,12 @@ pub(crate) fn name(stage: Stage, shells: Shells) -> SharedString {
 const DOUBLE_TAP_MS: f64 = 400.0;
 
 fn tab(
+    host_key: SharedString,
     shells: Shells,
     head: ReadSignal<TabHead>,
     shown: impl Fn() -> usize + Copy + 'static,
     titles: Memo<Vec<SharedString>>,
+    tab_drag: TabDragBridge,
 ) -> impl IntoElement {
     let pane_id = head.get_untracked().first;
     let at = move || head.get().at;
@@ -205,15 +208,22 @@ fn tab(
     };
     let editing = signal(false);
     let draft = signal(String::new());
-    let last_tap = std::rc::Rc::new(std::cell::Cell::new(0.0_f64));
+    let last_tap = Rc::new(Cell::new(0.0_f64));
+    let suppress_press = Rc::new(Cell::new(false));
+    let close_down = Rc::new(Cell::new(false));
     let commit = move || {
         shells.rename_tab(pane_id, draft.get_untracked());
         editing.set(false);
         shells.refocus();
     };
+    let close_down_for_btn = close_down.clone();
     let close = move || {
+        let down = close_down_for_btn.clone();
+        let up = close_down_for_btn.clone();
         small_icon_button(Icon::Close, || "Close this tab".into())
             .size(px(20.0))
+            .on_press_down(move || down.set(true))
+            .on_press_up(move || up.set(false))
             .on_press(move || shells.close_tab(at()))
             .nav_focus_scoped(NavZone::Stage, 0, 200, false, move || {
                 shells.close_tab(at());
@@ -221,6 +231,7 @@ fn tab(
             })
     };
     let pinned = move || head.get().pinned;
+    let is_pinned = head.get_untracked().pinned;
     let is_local = move || head.get().shell.as_ref().is_some_and(|id| shells.is_local(id));
     let glyph = move || if pinned() { Icon::Agent } else { Icon::Terminal };
     let status_dot = move || {
@@ -230,6 +241,15 @@ fn tab(
             .and_then(|id| shells.shell(id))
             .and_then(|s| program_status_dot(s.program_status.as_ref()))
     };
+    let drag_host_memo = host_key.clone();
+    let is_dragging_memo = computed(move || tab_drag.is_dragging_tab(drag_host_memo.as_ref(), pane_id));
+    let is_dragging_this = move || is_dragging_memo.get();
+    {
+        let cleanup_host = host_key.clone();
+        cleanup(move || {
+            tab_drag.cancel_if_tab(cleanup_host.as_ref(), pane_id);
+        });
+    }
     let content = dynamic(move || {
         if editing.get() {
             let commit_enter = commit;
@@ -282,8 +302,10 @@ fn tab(
                 .bg(move || status_dot().unwrap_or_else(|| theme().muted_foreground))
         },
     );
+    let press_suppress = suppress_press.clone();
     let tab_button = base_tab()
         .selected(selected)
+        .test_id(&format!("terminal-tab-{}", pane_id.0))
         .flex_row()
         .items_center()
         .gap_1()
@@ -304,11 +326,15 @@ fn tab(
         )
         .active(|s| s.bg(|| theme().border.opacity(0.7)))
         .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+        .style_when(is_dragging_this, |s| s.opacity(0.55).cursor(Cursor::Grabbing))
         .accessibility_label(move || {
             let label = title();
             Some(if is_local() { SharedString::from(format!("{label}, local shell")) } else { label })
         })
         .on_press(move || {
+            if press_suppress.replace(false) {
+                return;
+            }
             let now = unix_ms();
             let was_selected = untracked(selected);
             if !was_selected {
@@ -343,14 +369,97 @@ fn tab(
             },
         ))
         .child(when(move || !pinned() && !editing.get(), close));
-    view()
+    let can_drag_tab =
+        move || !untracked(pinned) && !editing.get_untracked() && !untracked(selected) && !close_down.get();
+    let grant_suppress = suppress_press.clone();
+    let release_suppress = suppress_press.clone();
+    let terminate_suppress = suppress_press;
+    let grant_host = host_key;
+    let draggable = view()
         .flex_shrink_0()
         .on_aux_click(move |event: &AuxClickEvent| {
             if event.button == AuxClickButton::Middle && !untracked(pinned) && !editing.get_untracked() {
                 shells.close_tab(untracked(at));
             }
         })
-        .child(tab_button)
+        .claim_touches(TouchClaim::on_move().ask(move |request: &ClaimRequest| {
+            if !can_drag_tab() {
+                return;
+            }
+            let d = request.event.gesture.delta;
+            if d.x.0.hypot(d.y.0) >= DRAG_ACTIVATE_PX {
+                request.claim();
+            }
+        }))
+        .keep_touches(true)
+        .on_responder_grant(move |event: &ResponderEvent| {
+            grant_suppress.set(true);
+            let label = untracked(title);
+            tab_drag.start(grant_host.clone(), pane_id, label, event.page, shells);
+        })
+        .on_responder_move(move |event: &ResponderEvent| {
+            tab_drag.move_to(event.page, shells);
+        })
+        .on_responder_release(move |event: &ResponderEvent| {
+            tab_drag.finish(event.page, shells);
+            let suppress = release_suppress.clone();
+            set_timeout(std::time::Duration::ZERO, move || suppress.set(false));
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            tab_drag.cancel();
+            let suppress = terminate_suppress.clone();
+            set_timeout(std::time::Duration::ZERO, move || suppress.set(false));
+        })
+        .child(tab_button);
+
+    if is_pinned {
+        return draggable.into_element();
+    }
+
+    let menu_items = move || {
+        let mut items = Vec::new();
+        if !selected() {
+            items.push(("split-right", SharedString::from("Move to split right")));
+            items.push(("split-down", SharedString::from("Move to split down")));
+        }
+        items.push(("close", SharedString::from("Close tab")));
+        items
+    };
+    let on_menu_select = move |key: &str| match key {
+        "split-right" => {
+            shells.merge_tab_into_focused_pane(pane_id, Across::Right, false);
+        }
+        "split-down" => {
+            shells.merge_tab_into_focused_pane(pane_id, Across::Down, false);
+        }
+        "close" => shells.close_tab(untracked(at)),
+        _ => {}
+    };
+    let row = move |item: ReadSignal<(&'static str, SharedString)>, _| {
+        let (key, name) = item.get_untracked();
+        nsh_base::menu_item()
+            .on_select(move || on_menu_select(key))
+            .px_3()
+            .py_1p5()
+            .rounded(|| corner(Corner::Small))
+            .hover(|s| s.bg(|| theme().muted))
+            .child(label(move || name.clone(), Type::Step))
+    };
+    nsh_base::context_menu()
+        .popup_style(|s| {
+            s.p_1()
+                .min_w(px(184.0))
+                .rounded(|| corner(Corner::Medium))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_lg()
+        })
+        .items(move || menu_items().into_iter().map(|(k, name)| MenuButtonItem::new(k, name)).collect::<Vec<_>>())
+        .on_select(move |key: &SharedString| on_menu_select(key.as_str()))
+        .trigger(draggable)
+        .child(each(menu_items, |it: &(&'static str, SharedString)| it.0, row))
+        .into_element()
 }
 
 /// The agents of other sessions, kept out of the tabs: choosing one opens its session, and with it
@@ -688,7 +797,12 @@ fn handle_mobile_terminal_action(shells: Shells, start: Start, id: &str) {
     }
 }
 
-fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> impl IntoElement {
+fn leading_bar(
+    desk: Desk,
+    active_host: Memo<Host>,
+    on_pick: Rc<dyn Fn(Host)>,
+    tab_drag: TabDragBridge,
+) -> impl IntoElement {
     let start = move || {
         let host = active_host.get_untracked();
         if host == desk.current() { host.shell_start() } else { Start::default() }
@@ -779,6 +893,7 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
         .child(dynamic(move || {
             let host = active_host.get();
             untracked(|| {
+                let host_key = host.key();
                 let shells = host.shells();
                 let heads = move || shells.heads();
                 let titles = computed(move || resolved_titles(host, shells));
@@ -792,7 +907,11 @@ fn leading_bar(desk: Desk, active_host: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .child(each(heads, |head: &TabHead| head.first, move |head, _| tab(shells, head, shown, titles)))
+                    .child(each(
+                        heads,
+                        |head: &TabHead| head.first,
+                        move |head, _| tab(host_key.clone(), shells, head, shown, titles, tab_drag),
+                    ))
                     .into_element()
             })
         }));
@@ -907,6 +1026,7 @@ pub(crate) struct TerminalSurface {
     on_pick: Rc<dyn Fn(Host)>,
     visit: Rc<dyn Fn(&SessionId)>,
     on_quote: Rc<dyn Fn(Quote)>,
+    tab_drag: TabDragBridge,
 }
 
 impl TerminalSurface {
@@ -917,7 +1037,14 @@ impl TerminalSurface {
         visit: impl Fn(&SessionId) + 'static,
         on_quote: impl Fn(Quote) + 'static,
     ) -> Self {
-        Self { desk, active_host, on_pick: Rc::new(on_pick), visit: Rc::new(visit), on_quote: Rc::new(on_quote) }
+        Self {
+            desk,
+            active_host,
+            on_pick: Rc::new(on_pick),
+            visit: Rc::new(visit),
+            on_quote: Rc::new(on_quote),
+            tab_drag: TabDragBridge::new(),
+        }
     }
 }
 
@@ -943,7 +1070,7 @@ impl Surface for TerminalSurface {
     }
 
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        Some(leading_bar(self.desk, self.active_host, self.on_pick.clone()).into_element())
+        Some(leading_bar(self.desk, self.active_host, self.on_pick.clone(), self.tab_drag).into_element())
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
@@ -1021,6 +1148,7 @@ impl Surface for TerminalSurface {
             all
         };
         let on_quote = self.on_quote.clone();
+        let tab_drag = self.tab_drag;
         view()
             .flex_1()
             .min_h(px(0.0))
@@ -1044,7 +1172,7 @@ impl Surface for TerminalSurface {
                             move || active_host.get() == host,
                             false,
                             None,
-                            move || body(desk, host, ctx.stage, host.shells(), start, on_quote),
+                            move || body(desk, host, ctx.stage, host.shells(), tab_drag, start, on_quote),
                         ))
                 },
             ))

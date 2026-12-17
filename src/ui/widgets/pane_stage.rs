@@ -146,6 +146,35 @@ pub fn hit_test_rect_drop_zone(r: [f32; 4], nx: f32, ny: f32) -> Option<PaneDrop
     Some(PaneDropPreview { zone, preview_rect })
 }
 
+/// Computes a 4-zone directional split preview (`Left`, `Right`, `Top`, or `Bottom`) for a
+/// normalized cursor `(nx, ny)` inside an anchor pane rectangle `[x, y, w, h]`. Used when
+/// dragging a tab into a pane so dropping anywhere inside the pane splits it cleanly without an
+/// ambiguous swap center.
+pub fn hit_test_rect_split_zone(r: [f32; 4], nx: f32, ny: f32) -> Option<PaneDropPreview> {
+    let [rx, ry, rw, rh] = r;
+    if rw <= f32::EPSILON || rh <= f32::EPSILON {
+        return None;
+    }
+    let lx = ((nx - rx) / rw).clamp(0.0, 1.0);
+    let ly = ((ny - ry) / rh).clamp(0.0, 1.0);
+
+    let edges = [
+        (1.0 - lx, PaneDropZone::Right),
+        (lx, PaneDropZone::Left),
+        (1.0 - ly, PaneDropZone::Bottom),
+        (ly, PaneDropZone::Top),
+    ];
+    let (_, zone) = edges.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((0.0, PaneDropZone::Right));
+    let preview_rect = match zone {
+        PaneDropZone::Left => [rx, ry, rw * 0.5, rh],
+        PaneDropZone::Right => [rx + rw * 0.5, ry, rw * 0.5, rh],
+        PaneDropZone::Top => [rx, ry, rw, rh * 0.5],
+        PaneDropZone::Bottom => [rx, ry + rh * 0.5, rw, rh * 0.5],
+        PaneDropZone::Swap => r,
+    };
+    Some(PaneDropPreview { zone, preview_rect })
+}
+
 /// Shared ref-counted drag lock so active divider, drag-pill, or floating-pane gestures suspend
 /// horizontal tab swiping and freeze terminal scrollback relayout until release.
 #[derive(Clone, Copy)]
