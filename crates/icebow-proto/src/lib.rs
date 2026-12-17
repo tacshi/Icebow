@@ -72,9 +72,12 @@ pub use sidecar::{
 };
 pub use stage::{
     canvas::{
-        CANVAS_BASE_CSS, CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasEvent, CanvasFocus, CanvasPatch,
-        CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_STATE, build_standalone_canvas_html,
-        canvas_mobile_fit_script, merge_json_state, prepare_canvas_html, valid_canvas_slug,
+        CANVAS_BASE_CSS, CANVAS_INLINE_DEFAULT_HEIGHT, CANVAS_INLINE_MAX_HEIGHT, CANVAS_INLINE_MIN_HEIGHT,
+        CANVAS_OFFLINE_CSP, CANVAS_PRODUCER_AGENT, Canvas, CanvasCsp, CanvasDisplay, CanvasEvent, CanvasFocus,
+        CanvasMcpApp, CanvasPatch, CanvasScope, CanvasShareResult, MAX_CANVAS_HTML, MAX_CANVAS_MCP_PAYLOAD,
+        MAX_CANVAS_STATE, build_canvas_csp, build_standalone_canvas_html, canvas_mobile_fit_script,
+        clamp_canvas_height, merge_json_state, prepare_canvas_html, prepare_canvas_html_with_csp, sanitize_canvas_csp,
+        sanitize_canvas_csp_domain, valid_canvas_slug,
     },
     preview::{
         MAX_PREVIEW_RESULT, PreviewActKind, PreviewCommand, PreviewFocus, normalize_loopback_url,

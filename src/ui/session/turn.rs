@@ -43,6 +43,14 @@ use crate::{
     },
 };
 
+/// Optional context provided by a live session screen so [`history`] can render inline interactive
+/// Canvas / MCP App cards directly in the timeline (falling back to the compact Stage launcher
+/// card when absent or when a Canvas is Stage-only).
+#[derive(Clone)]
+pub struct InlineCanvasRenderer {
+    pub render: Rc<dyn Fn(Rc<dyn Fn() -> CanvasCard>, Rc<dyn Fn() -> AnyElement>) -> AnyElement>,
+}
+
 fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(Going) + Copy + 'static) -> View {
     let title = move || {
         let card = shown();
@@ -1050,7 +1058,13 @@ pub fn history(
                         },
                     })
                 };
-                canvas_card(shown, on_go).into_element()
+                if let Some(inline) = use_context::<InlineCanvasRenderer>() {
+                    let fallback: Rc<dyn Fn() -> AnyElement> =
+                        Rc::new(move || canvas_card(shown, on_go).into_element());
+                    (inline.render)(Rc::new(shown), fallback)
+                } else {
+                    canvas_card(shown, on_go).into_element()
+                }
             }
             Shape::PluginCard => {
                 let shown = move || {

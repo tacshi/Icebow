@@ -12,6 +12,23 @@ pub const MAX_CANVAS_HTML: usize = 512 * 1024;
 /// Maximum serialized size of a canvas JSON state payload (128 KiB).
 pub const MAX_CANVAS_STATE: usize = 128 * 1024;
 
+/// Maximum serialized size of MCP App metadata (`tool_input` + `tool_result`) attached to a canvas (128 KiB).
+pub const MAX_CANVAS_MCP_PAYLOAD: usize = 128 * 1024;
+
+/// Minimum logical pixel height for an inline canvas card in the session timeline.
+pub const CANVAS_INLINE_MIN_HEIGHT: u32 = 160;
+
+/// Default logical pixel height for an inline canvas card before content reports its size.
+pub const CANVAS_INLINE_DEFAULT_HEIGHT: u32 = 400;
+
+/// Maximum logical pixel height for an inline canvas card in the session timeline.
+pub const CANVAS_INLINE_MAX_HEIGHT: u32 = 720;
+
+/// Clamps an inline canvas height hint to the safe timeline range.
+pub fn clamp_canvas_height(height: u32) -> u32 {
+    height.clamp(CANVAS_INLINE_MIN_HEIGHT, CANVAS_INLINE_MAX_HEIGHT)
+}
+
 /// Which scope a canvas belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -46,6 +63,87 @@ pub enum CanvasFocus {
     Passive,
 }
 
+/// Where a session Canvas is presented by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CanvasDisplay {
+    /// Rendered inline as an interactive card in the session timeline, with an action to expand into Right Stage.
+    Inline,
+    /// Docked in Right Stage, with a compact launcher card in the session timeline.
+    #[default]
+    Stage,
+}
+
+/// Optional Content Security Policy domain allowlists declared by an MCP App (`_meta.ui.csp`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasCsp {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connect_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_uri_domains: Vec<String>,
+}
+
+impl CanvasCsp {
+    pub fn is_empty(&self) -> bool {
+        self.connect_domains.is_empty()
+            && self.resource_domains.is_empty()
+            && self.frame_domains.is_empty()
+            && self.base_uri_domains.is_empty()
+    }
+}
+
+fn default_prefers_border() -> bool {
+    true
+}
+
+/// Metadata attached to a Canvas backed by an MCP App (`io.modelcontextprotocol/ui`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasMcpApp {
+    /// Display name of the MCP server/app (e.g. `"Open Artifacts"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_name: String,
+    /// Source `ui://` resource URI that supplied the HTML.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resource_uri: String,
+    /// Wire MCP tool name that produced this view (e.g. `"ShowArtifact"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool_name: String,
+    /// Arguments passed to the MCP tool (`ui/notifications/tool-input`).
+    #[serde(default)]
+    pub tool_input: Value,
+    /// Raw MCP `CallToolResult` (`ui/notifications/tool-result`).
+    #[serde(default)]
+    pub tool_result: Value,
+    /// Optional validated CSP domain allowlists from `_meta.ui.csp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csp: Option<CanvasCsp>,
+    /// Optional external/local browser URL for quick `"Open in browser"` access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_url: Option<String>,
+    /// Whether the MCP App prefers an outer card border (`_meta.ui.prefersBorder`).
+    #[serde(default = "default_prefers_border")]
+    pub prefers_border: bool,
+}
+
+impl Default for CanvasMcpApp {
+    fn default() -> Self {
+        Self {
+            app_name: String::new(),
+            resource_uri: String::new(),
+            tool_name: String::new(),
+            tool_input: Value::Null,
+            tool_result: Value::Null,
+            csp: None,
+            view_url: None,
+            prefers_border: true,
+        }
+    }
+}
+
 /// A targeted text replacement applied to a canvas's HTML document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanvasPatch {
@@ -53,7 +151,7 @@ pub struct CanvasPatch {
     pub replace: String,
 }
 
-/// A host-owned interactive HTML canvas, produced by an agent or a future plugin.
+/// A host-owned interactive HTML canvas, produced by an agent, host plugin, or MCP App.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Canvas {
     pub id: String,
@@ -69,6 +167,12 @@ pub struct Canvas {
     pub updated_at: u64,
     #[serde(default)]
     pub focus: CanvasFocus,
+    #[serde(default)]
+    pub display: CanvasDisplay,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_app: Option<CanvasMcpApp>,
 }
 
 fn default_producer() -> String {
@@ -443,7 +547,122 @@ fn any_tag_attr(attrs: &str, mut pred: impl FnMut(&str, Option<&str>) -> bool) -
     false
 }
 
-fn should_strip_link_tag(tag: &str) -> bool {
+/// Validates and normalizes an origin/domain entry for an MCP App CSP directive.
+///
+/// Permits only explicit `https://` origins, loopback `http://` origins (`localhost`, `127.0.0.1`,
+/// `[::1]`), and (when `allow_ws` is true) `wss://` or loopback `ws://` origins. Rejects
+/// wildcards, whitespace, quotes, semicolons, and userinfo so untrusted server metadata cannot
+/// inject arbitrary CSP directives.
+pub fn sanitize_canvas_csp_domain(raw: &str, allow_ws: bool) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return None;
+    }
+    if trimmed.bytes().any(|b| {
+        b.is_ascii_whitespace()
+            || b.is_ascii_control()
+            || matches!(b, b';' | b'\'' | b'"' | b'<' | b'>' | b'*' | b'?' | b'#' | b'\\' | b',' | b'@')
+    }) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (scheme, rest) = lower.split_once("://")?;
+    let host_port = rest.split('/').next().unwrap_or("");
+    if host_port.is_empty() {
+        return None;
+    }
+    let host = if let Some(bracketed) = host_port.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        &host_port[..=end + 1]
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let is_loopback = host == "localhost" || host == "127.0.0.1" || host == "[::1]";
+    let scheme_ok = match scheme {
+        "https" => true,
+        "http" => is_loopback,
+        "wss" if allow_ws => true,
+        "ws" if allow_ws => is_loopback,
+        _ => false,
+    };
+    if !scheme_ok {
+        return None;
+    }
+    // Preserve exact origin (scheme + host[:port]) and optional clean path prefix.
+    Some(trimmed.to_owned())
+}
+
+/// Sanitizes an optional [`CanvasCsp`], dropping any invalid or unsafe domain entries.
+pub fn sanitize_canvas_csp(csp: &CanvasCsp) -> Option<CanvasCsp> {
+    let dedup = |items: &[String], allow_ws: bool| -> Vec<String> {
+        let mut out = Vec::new();
+        for item in items {
+            if let Some(clean) = sanitize_canvas_csp_domain(item, allow_ws)
+                && !out.contains(&clean)
+            {
+                out.push(clean);
+            }
+        }
+        out
+    };
+    let clean = CanvasCsp {
+        connect_domains: dedup(&csp.connect_domains, true),
+        resource_domains: dedup(&csp.resource_domains, false),
+        frame_domains: dedup(&csp.frame_domains, false),
+        base_uri_domains: dedup(&csp.base_uri_domains, false),
+    };
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Builds a strict Content Security Policy string for a Canvas.
+///
+/// Uses [`CANVAS_OFFLINE_CSP`] when `csp` is `None` or contains no valid domains; otherwise extends
+/// only the specific directives declared by the MCP App's validated `_meta.ui.csp`.
+pub fn build_canvas_csp(csp: Option<&CanvasCsp>) -> String {
+    let Some(clean) = csp.and_then(sanitize_canvas_csp) else {
+        return CANVAS_OFFLINE_CSP.to_owned();
+    };
+    let join_extra = |base: &str, extra: &[String]| -> String {
+        if extra.is_empty() {
+            base.to_owned()
+        } else if base == "'none'" {
+            extra.join(" ")
+        } else {
+            format!("{base} {}", extra.join(" "))
+        }
+    };
+    let script_src = join_extra("'unsafe-inline'", &clean.resource_domains);
+    let style_src = join_extra("'unsafe-inline'", &clean.resource_domains);
+    let img_src = join_extra("data: blob:", &clean.resource_domains);
+    let font_src = join_extra("data:", &clean.resource_domains);
+    let media_src = join_extra("data: blob:", &clean.resource_domains);
+    let connect_src = join_extra("'none'", &clean.connect_domains);
+    let frame_src = join_extra("'none'", &clean.frame_domains);
+    let base_uri = join_extra("'none'", &clean.base_uri_domains);
+    format!(
+        "default-src 'none'; script-src {script_src}; style-src {style_src}; \
+         img-src {img_src}; font-src {font_src}; media-src {media_src}; \
+         connect-src {connect_src}; frame-src {frame_src}; object-src 'none'; \
+         base-uri {base_uri}; form-action 'none';"
+    )
+}
+
+fn href_allowed_by_resources(href: &str, allowed_resources: &[String]) -> bool {
+    if allowed_resources.is_empty() {
+        return false;
+    }
+    let lower = href.to_ascii_lowercase();
+    allowed_resources.iter().any(|origin| {
+        let origin_lc = origin.to_ascii_lowercase();
+        lower == origin_lc
+            || lower.strip_prefix(&origin_lc).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('?'))
+    })
+}
+
+fn should_strip_link_tag(tag: &str, allowed_resources: &[String]) -> bool {
     let inner = tag.get(5..tag.len().saturating_sub(1)).unwrap_or("");
     any_tag_attr(inner, |name, val| {
         if name.eq_ignore_ascii_case("rel")
@@ -466,6 +685,7 @@ fn should_strip_link_tag(tag: &str) -> bool {
             if !trimmed.is_empty()
                 && !trimmed.starts_with('#')
                 && !trimmed.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("data:"))
+                && !href_allowed_by_resources(trimmed, allowed_resources)
             {
                 return true;
             }
@@ -487,7 +707,7 @@ fn should_strip_meta_tag(tag: &str) -> bool {
 /// stays authoritative), and resource-hint / external `<link ...>` tags (such as
 /// `rel="dns-prefetch"` or `rel="preconnect"`), respecting quoted attribute values so embedded `>`
 /// characters cannot truncate the match.
-fn strip_unsafe_head_tags(raw: &str) -> String {
+fn strip_unsafe_head_tags(raw: &str, allowed_resources: &[String]) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
     let mut last = 0;
@@ -503,7 +723,7 @@ fn strip_unsafe_head_tags(raw: &str) -> String {
             let strip = if head4.eq_ignore_ascii_case(b"meta") {
                 should_strip_meta_tag(tag)
             } else {
-                should_strip_link_tag(tag)
+                should_strip_link_tag(tag, allowed_resources)
             };
             if strip {
                 out.push_str(&raw[last..i]);
@@ -559,11 +779,20 @@ fn consume_open_tag(bytes: &[u8], pos: usize, name: &[u8]) -> Option<usize> {
 /// Wraps `raw_html` with Icebow's strict offline CSP, viewport, base CSS, and `extra_head` at byte 0
 /// inside `<head>` so author HTML cannot precede or override the CSP.
 pub fn prepare_canvas_html(raw_html: &str, extra_head: &str) -> String {
-    let cleaned = strip_unsafe_head_tags(raw_html);
+    prepare_canvas_html_with_csp(raw_html, extra_head, None)
+}
+
+/// Like [`prepare_canvas_html`], optionally extending the CSP with validated MCP App domain
+/// allowlists (`_meta.ui.csp`).
+pub fn prepare_canvas_html_with_csp(raw_html: &str, extra_head: &str, csp: Option<&CanvasCsp>) -> String {
+    let sanitized_csp = csp.and_then(sanitize_canvas_csp);
+    let allowed_resources = sanitized_csp.as_ref().map(|c| c.resource_domains.as_slice()).unwrap_or(&[]);
+    let csp_header = build_canvas_csp(sanitized_csp.as_ref());
+    let cleaned = strip_unsafe_head_tags(raw_html, allowed_resources);
     let head_inject = format!(
         "<meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"{CANVAS_OFFLINE_CSP}\">\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"{csp_header}\">\
          <style>{CANVAS_BASE_CSS}</style>{extra_head}"
     );
     let bytes = cleaned.as_bytes();
@@ -885,5 +1114,65 @@ mod tests {
 
         let html = build_standalone_canvas_html("<div>Board</div>", "Board", &json!({}), None);
         assert!(html.contains("window.__icebowRefit"));
+    }
+
+    #[test]
+    fn canvas_csp_sanitizes_domains_and_blocks_unsafe_injections() {
+        assert_eq!(
+            sanitize_canvas_csp_domain("https://api.example.com/", false).as_deref(),
+            Some("https://api.example.com")
+        );
+        assert_eq!(
+            sanitize_canvas_csp_domain("http://127.0.0.1:4800", false).as_deref(),
+            Some("http://127.0.0.1:4800")
+        );
+        assert_eq!(
+            sanitize_canvas_csp_domain("http://localhost:3000/app", false).as_deref(),
+            Some("http://localhost:3000/app")
+        );
+        assert_eq!(sanitize_canvas_csp_domain("wss://ws.example.com", true).as_deref(), Some("wss://ws.example.com"));
+        assert_eq!(sanitize_canvas_csp_domain("wss://ws.example.com", false), None);
+        assert_eq!(sanitize_canvas_csp_domain("http://evil.example.com", false), None);
+        assert_eq!(sanitize_canvas_csp_domain("https://*.example.com", false), None);
+        assert_eq!(sanitize_canvas_csp_domain("https://ok.com; script-src 'unsafe-eval'", false), None);
+        assert_eq!(sanitize_canvas_csp_domain("javascript:alert(1)", false), None);
+        assert_eq!(sanitize_canvas_csp_domain("https://user@example.com", false), None);
+
+        let csp = CanvasCsp {
+            connect_domains: vec!["http://127.0.0.1:4800".into(), "http://evil.invalid".into()],
+            resource_domains: vec!["https://cdn.example.com".into(), "*".into()],
+            frame_domains: vec![],
+            base_uri_domains: vec![],
+        };
+        let built = build_canvas_csp(Some(&csp));
+        assert!(built.contains("connect-src http://127.0.0.1:4800;"));
+        assert!(built.contains("script-src 'unsafe-inline' https://cdn.example.com;"));
+        assert!(built.contains("frame-src 'none';"));
+        assert!(!built.contains("evil.invalid"));
+        assert!(!built.contains("*"));
+
+        let html = r#"<html><head><link rel="stylesheet" href="https://cdn.example.com/a.css"><link rel="stylesheet" href="https://blocked.invalid/b.css"></head><body>ok</body></html>"#;
+        let prepared = prepare_canvas_html_with_csp(html, "", Some(&csp));
+        assert!(prepared.contains("https://cdn.example.com/a.css"));
+        assert!(!prepared.contains("blocked.invalid"));
+    }
+
+    #[test]
+    fn canvas_defaults_remain_backwards_compatible_with_legacy_json() {
+        let legacy = json!({
+            "id": "demo",
+            "producer": "agent",
+            "scope": { "kind": "host" },
+            "title": "Demo",
+            "rev": 1,
+            "html": "<div>Hi</div>",
+            "state": {},
+            "updated_at": 100,
+            "focus": "auto"
+        });
+        let parsed: Canvas = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.display, CanvasDisplay::Stage);
+        assert_eq!(parsed.height, None);
+        assert_eq!(parsed.mcp_app, None);
     }
 }

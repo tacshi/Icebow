@@ -71,6 +71,8 @@ impl Sessions {
         html: &str,
         state: Value,
         focus: icebow_proto::CanvasFocus,
+        display: icebow_proto::CanvasDisplay,
+        height: Option<u32>,
     ) -> Result<Value> {
         let producer = producer.trim();
         let id = id.trim();
@@ -88,9 +90,20 @@ impl Sessions {
             bail!("Canvas state is too large: keep it under {} KB.", icebow_proto::MAX_CANVAS_STATE / 1024);
         }
         let title = Some(title.trim()).filter(|t| !t.is_empty()).unwrap_or(id).to_owned();
+        let height = height.map(icebow_proto::clamp_canvas_height);
         let scope = icebow_proto::CanvasScope::session(session.clone());
-        let (canvas, created) =
-            self.stage.open(CanvasUpsert { scope: &scope, producer, id, title: &title, html, state: &state, focus })?;
+        let (canvas, created) = self.stage.open(CanvasUpsert {
+            scope: &scope,
+            producer,
+            id,
+            title: &title,
+            html,
+            state: &state,
+            focus,
+            display,
+            height,
+            mcp_app: None,
+        })?;
         if created {
             self.record(
                 session,
@@ -103,15 +116,20 @@ impl Sessions {
                 None,
             )?;
         }
+        let where_shown = match canvas.display {
+            icebow_proto::CanvasDisplay::Inline => "inline in this session",
+            icebow_proto::CanvasDisplay::Stage => "in Icebow's Stage",
+        };
         Ok(json!({
             "canvas": {
                 "id": canvas.id,
                 "producer": canvas.producer,
                 "title": canvas.title,
                 "rev": canvas.rev,
+                "display": canvas.display,
                 "created": created,
             },
-            "told": format!("Canvas `{}` (rev {}) is open in Icebow's Stage.", canvas.title, canvas.rev),
+            "told": format!("Canvas `{}` (rev {}) is open {where_shown}.", canvas.title, canvas.rev),
         }))
     }
 

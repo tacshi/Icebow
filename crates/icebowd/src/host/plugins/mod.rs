@@ -32,12 +32,13 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use icebow_proto::{
-    BuiltInPlugin, CanvasScope, PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo, PluginSourceItem,
-    PluginSummary, PluginTier, PluginToolSpec, PluginUpdateStatus, SessionId, valid_plugin_id, valid_source_item_id,
-};
 #[cfg(test)]
-use icebow_proto::{CanvasFocus, PluginProposal};
+use icebow_proto::PluginProposal;
+use icebow_proto::{
+    BuiltInPlugin, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasScope, MAX_CANVAS_HTML, MAX_CANVAS_MCP_PAYLOAD,
+    PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSummary, PluginTier,
+    PluginToolSpec, PluginUpdateStatus, SessionId, valid_canvas_slug, valid_plugin_id, valid_source_item_id,
+};
 use serde_json::{Value, json};
 
 use super::shared::Shared;
@@ -672,6 +673,9 @@ impl PluginManager {
                             html: &seed.html,
                             state: &seed.state,
                             focus: seed.focus,
+                            display: CanvasDisplay::Stage,
+                            height: None,
+                            mcp_app: None,
                         })
                         .ok()
                         .map(|created| created.id),
@@ -1351,6 +1355,9 @@ impl PluginManager {
         if method.is_empty() {
             bail!("Plugin RPC `method` cannot be empty.");
         }
+        if slot.manifest.tier == PluginTier::Mcp {
+            return self.call_mcp_app_host_method(&slot, method, params).await;
+        }
         let folders_str = self.resolved_folders_for(session);
         let projects = self.resolved_projects_for(session);
         let all_projects = self.bridge.all_projects();
@@ -1373,6 +1380,60 @@ impl PluginManager {
         .await
     }
 
+    async fn call_mcp_app_host_method(&self, slot: &Arc<PluginSlot>, method: &str, params: Value) -> Result<Value> {
+        let id = slot.manifest.id.as_str();
+        let Some(guard) = CallGuard::acquire(&slot.scope) else {
+            bail!("Plugin `{id}` circuit breaker is open after repeated transport errors.");
+        };
+        let started = Instant::now();
+        let fut = async {
+            let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
+            match method {
+                "tools/call" => {
+                    let raw_name = params["name"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| RpcCallError::App("`tools/call` requires a non-empty `name`.".into()))?;
+                    let wire_name = mcp.resolve_app_tool(raw_name).ok_or_else(|| {
+                        RpcCallError::App(format!("MCP plugin `{id}` does not allow app tool `{raw_name}`."))
+                    })?;
+                    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    mcp.call_tool_raw(&wire_name, arguments, CALL_TIMEOUT).await
+                }
+                "resources/read" => {
+                    let uri = params["uri"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| RpcCallError::App("`resources/read` requires a non-empty `uri`.".into()))?;
+                    mcp.read_resource_raw(uri, CALL_TIMEOUT).await
+                }
+                other => Err(RpcCallError::App(format!("Unsupported MCP App method `{other}`."))),
+            }
+        };
+        match tokio::time::timeout(CALL_TIMEOUT, fut).await {
+            Ok(Ok(res)) => {
+                guard.finish_ok(started.elapsed().as_millis() as u64);
+                Ok(res)
+            }
+            Ok(Err(rpc_err)) => {
+                let msg = rpc_err.to_string();
+                guard.finish_err(started.elapsed().as_millis() as u64, &rpc_err);
+                Err(anyhow!("{msg}"))
+            }
+            Err(_) => {
+                let err = RpcCallError::Transport(format!(
+                    "MCP plugin `{id}` timed out after {}ms on `{method}`.",
+                    CALL_TIMEOUT.as_millis()
+                ));
+                let msg = err.to_string();
+                guard.finish_err(started.elapsed().as_millis() as u64, &err);
+                Err(anyhow!("{msg}"))
+            }
+        }
+    }
+
     pub(crate) async fn call_tool(&self, session: &SessionId, id: &str, tool: &str, arguments: Value) -> Result<Value> {
         let slot = self.get_slot(id)?;
         if slot.manifest.tier == PluginTier::Mcp {
@@ -1380,17 +1441,20 @@ impl PluginManager {
                 bail!("Plugin `{id}` circuit breaker is open after repeated transport errors.");
             };
             let started = Instant::now();
+            let call_args = arguments.clone();
             let fut = async {
                 let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
                 let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
                 if !is_registered {
                     return Err(RpcCallError::App(format!("MCP plugin `{id}` does not expose a tool named `{tool}`.")));
                 }
-                mcp.call_tool(tool, arguments, CALL_TIMEOUT).await
+                let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
+                Ok((mcp, res))
             };
             return match tokio::time::timeout(CALL_TIMEOUT, fut).await {
-                Ok(Ok(res)) => {
+                Ok(Ok((mcp, res))) => {
                     guard.finish_ok(started.elapsed().as_millis() as u64);
+                    self.maybe_open_mcp_app_canvas(&slot, &mcp, session, tool, &arguments, &res).await;
                     Ok(res)
                 }
                 Ok(Err(rpc_err)) => {
@@ -1430,6 +1494,86 @@ impl PluginManager {
             CALL_TIMEOUT,
         )
         .await
+    }
+
+    async fn maybe_open_mcp_app_canvas(
+        &self,
+        slot: &Arc<PluginSlot>,
+        mcp: &Arc<McpBridgeProcess>,
+        session: &SessionId,
+        tool: &str,
+        arguments: &Value,
+        wrapped_res: &Value,
+    ) {
+        let raw_result = wrapped_res.get("raw").unwrap_or(wrapped_res);
+        let declared_ui = mcp.tool_ui(tool);
+        let resolved = if let Some(embedded) = mcp_bridge::extract_embedded_ui_resource(raw_result) {
+            Some(embedded)
+        } else {
+            let uri = mcp_bridge::extract_meta_resource_uri(raw_result)
+                .or_else(|| declared_ui.as_ref().map(|u| u.resource_uri.clone()));
+            if let Some(uri) = uri {
+                match mcp.read_resource_raw(&uri, CALL_TIMEOUT).await {
+                    Ok(fetched) => mcp_bridge::parse_mcp_app_resource(&uri, &fetched).map(|parsed| (uri, parsed)),
+                    Err(why) => {
+                        crate::host_log!("mcp-app {}: failed reading UI resource `{uri}`: {why}", slot.manifest.id);
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        };
+        let Some((resource_uri, resource)) = resolved else {
+            return;
+        };
+        if resource.html.len() > MAX_CANVAS_HTML {
+            crate::host_log!(
+                "mcp-app {}: skipping UI resource `{resource_uri}` ({} bytes exceeds {} KB limit)",
+                slot.manifest.id,
+                resource.html.len(),
+                MAX_CANVAS_HTML / 1024
+            );
+            return;
+        }
+        let wire_name = declared_ui.as_ref().map(|u| u.wire_name.clone()).unwrap_or_else(|| mcp.wire_tool_name(tool));
+        let fallback_title =
+            declared_ui.as_ref().map(|u| u.title.as_str()).filter(|s| !s.is_empty()).unwrap_or(wire_name.as_str());
+        let title = mcp_bridge::extract_mcp_app_title(raw_result, arguments, fallback_title);
+        let app_name = mcp.server_name().unwrap_or_else(|| slot.manifest.name.clone());
+        let view_url = mcp_bridge::extract_view_url(raw_result);
+        let (tool_input, tool_result) = bound_mcp_app_payload(arguments.clone(), raw_result.clone());
+        let mcp_app = CanvasMcpApp {
+            app_name,
+            resource_uri,
+            tool_name: wire_name,
+            tool_input,
+            tool_result,
+            csp: resource.csp,
+            view_url,
+            prefers_border: resource.prefers_border,
+        };
+        let canvas_id = next_mcp_app_canvas_id(tool);
+        let scope = CanvasScope::session(session.clone());
+        match self.bridge.canvas_open(CanvasUpsert {
+            scope: &scope,
+            producer: &slot.manifest.id,
+            id: &canvas_id,
+            title: &title,
+            html: &resource.html,
+            state: &json!({}),
+            focus: CanvasFocus::Passive,
+            display: CanvasDisplay::Inline,
+            height: None,
+            mcp_app: Some(&mcp_app),
+        }) {
+            Ok(opened) => {
+                slot.scope.lock().unwrap_or_else(|p| p.into_inner()).track_canvas(scope, opened.id);
+            }
+            Err(why) => {
+                crate::host_log!("mcp-app {}: could not open inline canvas `{canvas_id}`: {why:#}", slot.manifest.id);
+            }
+        }
     }
 
     pub(crate) fn on_canvas_event(
@@ -1857,6 +2001,73 @@ impl PluginManager {
             tokio::time::timeout(Duration::from_secs(2), async move { while stopping.join_next().await.is_some() {} })
                 .await;
     }
+}
+
+static MCP_APP_CANVAS_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_mcp_app_canvas_id(tool: &str) -> String {
+    let seq = MCP_APP_CANVAS_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = now_unix_ms() % 1_000_000;
+    let clean: String = tool
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
+                c
+            } else if c.is_ascii_uppercase() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(36)
+        .collect();
+    let suffix = format!("-{ts}-{seq}");
+    let stem = clean.trim_matches(['-', '_']);
+    let candidate = if stem.is_empty() { format!("app{suffix}") } else { format!("app-{stem}{suffix}") };
+    if valid_canvas_slug(&candidate) { candidate } else { format!("app-{ts}-{seq}") }
+}
+
+fn bound_mcp_app_payload(mut input: Value, mut result: Value) -> (Value, Value) {
+    let total_len = |a: &Value, b: &Value| -> usize {
+        serde_json::to_string(a).map_or(0, |s| s.len()) + serde_json::to_string(b).map_or(0, |s| s.len())
+    };
+    if total_len(&input, &result) <= MAX_CANVAS_MCP_PAYLOAD {
+        return (input, result);
+    }
+    // First strip inline HTML/blob resource items from `result.content` since the HTML is already
+    // stored on `Canvas.html`.
+    if let Some(arr) = result.get_mut("content").and_then(Value::as_array_mut) {
+        for item in arr.iter_mut() {
+            if item["type"].as_str() == Some("resource")
+                && let Some(res) = item.get_mut("resource").and_then(Value::as_object_mut)
+            {
+                res.remove("text");
+                res.remove("blob");
+            }
+        }
+    }
+    if total_len(&input, &result) <= MAX_CANVAS_MCP_PAYLOAD {
+        return (input, result);
+    }
+    if serde_json::to_string(&input).map_or(0, |s| s.len()) > MAX_CANVAS_MCP_PAYLOAD / 2 {
+        input = json!({ "_truncated": true });
+    }
+    if total_len(&input, &result) > MAX_CANVAS_MCP_PAYLOAD {
+        let structured = result.get("structuredContent").cloned();
+        let is_error = result.get("isError").cloned();
+        let mut compact = json!({ "_truncated": true });
+        if let Some(sc) = structured
+            && serde_json::to_string(&sc).map_or(usize::MAX, |s| s.len()) <= MAX_CANVAS_MCP_PAYLOAD / 2
+        {
+            compact["structuredContent"] = sc;
+        }
+        if let Some(err) = is_error {
+            compact["isError"] = err;
+        }
+        result = compact;
+    }
+    (input, result)
 }
 
 #[cfg(test)]

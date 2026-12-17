@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
-use icebow_proto::{Canvas, CanvasEvent, CanvasFocus, CanvasScope, SessionId};
+use icebow_proto::{Canvas, CanvasDisplay, CanvasEvent, CanvasFocus, CanvasMcpApp, CanvasScope, SessionId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -18,7 +18,8 @@ use crate::host::{
 const MOST_EVENTS: usize = 200;
 /// Events a reader sees.
 const EVENTS_READ: usize = 50;
-const COLUMNS: &str = "SELECT scope, producer, id, title, rev, html, state, focus, updated_ms FROM canvases";
+const COLUMNS: &str =
+    "SELECT scope, producer, id, title, rev, html, state, focus, updated_ms, display, height, mcp_app FROM canvases";
 
 pub(in crate::host) struct Stage {
     shared: Arc<Shared>,
@@ -33,6 +34,8 @@ impl Stage {
     pub(in crate::host) fn open(&self, req: CanvasUpsert<'_>) -> Result<(Canvas, bool)> {
         let key = scope_key(req.scope);
         let state = serde_json::to_string(req.state)?;
+        let mcp_app_json = req.mcp_app.map(serde_json::to_string).transpose()?;
+        let height_sql = req.height.map(i64::from);
         let now = now_ms();
         let rev: Option<i64> = self.shared.store().write(|tx| {
             let rev: Option<i64> = tx
@@ -44,16 +47,32 @@ impl Stage {
                 .optional()?;
             let next = rev.map_or(1, |rev| rev.max(0) + 1);
             tx.execute(
-                "INSERT INTO canvases (scope, producer, id, title, rev, html, state, focus, updated_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO canvases (scope, producer, id, title, rev, html, state, focus, updated_ms, display, height, mcp_app)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(scope, producer, id) DO UPDATE SET
                      title = excluded.title,
                      rev = excluded.rev,
                      html = excluded.html,
                      state = excluded.state,
                      focus = excluded.focus,
-                     updated_ms = excluded.updated_ms",
-                params![key, req.producer, req.id, req.title, next, req.html, state, focus_name(req.focus), sql(now)],
+                     updated_ms = excluded.updated_ms,
+                     display = excluded.display,
+                     height = excluded.height,
+                     mcp_app = excluded.mcp_app",
+                params![
+                    key,
+                    req.producer,
+                    req.id,
+                    req.title,
+                    next,
+                    req.html,
+                    state,
+                    focus_name(req.focus),
+                    sql(now),
+                    display_name(req.display),
+                    height_sql,
+                    mcp_app_json
+                ],
             )?;
             Ok(rev)
         })?;
@@ -67,6 +86,9 @@ impl Stage {
             state: req.state.clone(),
             updated_at: now,
             focus: req.focus,
+            display: req.display,
+            height: req.height,
+            mcp_app: req.mcp_app.cloned(),
         };
         self.show(&canvas);
         Ok((canvas, rev.is_none()))
@@ -286,6 +308,9 @@ fn canvas_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Canvas> {
     let scope: String = r.get(0)?;
     let state: String = r.get(6)?;
     let focus: String = r.get(7)?;
+    let display: String = r.get::<_, Option<String>>(9)?.unwrap_or_default();
+    let height: Option<u32> = r.get::<_, Option<i64>>(10)?.and_then(|v| u32::try_from(v).ok());
+    let mcp_app: Option<CanvasMcpApp> = r.get::<_, Option<String>>(11)?.and_then(|raw| serde_json::from_str(&raw).ok());
     Ok(Canvas {
         scope: match scope.strip_prefix("session:") {
             Some(session) if !session.is_empty() => CanvasScope::session(SessionId(session.to_owned())),
@@ -299,6 +324,9 @@ fn canvas_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Canvas> {
         state: serde_json::from_str(&state).unwrap_or_else(|_| json!({})),
         updated_at: r.get::<_, i64>(8)?.max(0) as u64,
         focus: if focus == "passive" { CanvasFocus::Passive } else { CanvasFocus::Auto },
+        display: if display == "inline" { CanvasDisplay::Inline } else { CanvasDisplay::Stage },
+        height,
+        mcp_app,
     })
 }
 
@@ -313,6 +341,13 @@ fn focus_name(focus: CanvasFocus) -> &'static str {
     match focus {
         CanvasFocus::Auto => "auto",
         CanvasFocus::Passive => "passive",
+    }
+}
+
+fn display_name(display: CanvasDisplay) -> &'static str {
+    match display {
+        CanvasDisplay::Inline => "inline",
+        CanvasDisplay::Stage => "stage",
     }
 }
 
@@ -348,6 +383,9 @@ mod tests {
                 html: "<div>Old</div>",
                 state: &json!({ "tier": "pro", "seats": 3 }),
                 focus: CanvasFocus::Auto,
+                display: CanvasDisplay::Stage,
+                height: None,
+                mcp_app: None,
             })
             .unwrap();
         assert!(new);
@@ -396,6 +434,55 @@ mod tests {
         assert!(!stage.close(&scope, CANVAS_PRODUCER_AGENT, "pricing").unwrap());
         assert!(stage.list(Some(&session)).unwrap().is_empty());
         assert!(stage.read(&scope, CANVAS_PRODUCER_AGENT, "pricing", false).is_err());
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn inline_canvas_and_mcp_app_metadata_round_trip_through_sqlite() {
+        let home = std::env::temp_dir().join(format!("icebow-stage-mcp-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let stage = Stage::new(Shared::open(&home).unwrap());
+        let session = SessionId("w-inline".into());
+        let scope = CanvasScope::session(session.clone());
+        let mcp_app = CanvasMcpApp {
+            app_name: "Open Artifacts".into(),
+            resource_uri: "ui://open-artifacts/card.html".into(),
+            tool_name: "ShowArtifact".into(),
+            tool_input: json!({ "id": "art_1" }),
+            tool_result: json!({ "content": [{ "type": "text", "text": "ok" }] }),
+            csp: Some(icebow_proto::CanvasCsp {
+                connect_domains: vec!["http://127.0.0.1:4800".into()],
+                resource_domains: vec![],
+                frame_domains: vec![],
+                base_uri_domains: vec![],
+            }),
+            view_url: Some("http://127.0.0.1:4800/a/art_1".into()),
+            prefers_border: true,
+        };
+
+        let (opened, created) = stage
+            .open(CanvasUpsert {
+                scope: &scope,
+                producer: "open-artifacts",
+                id: "app-show-1",
+                title: "Deck",
+                html: "<div>Slides</div>",
+                state: &json!({}),
+                focus: CanvasFocus::Passive,
+                display: CanvasDisplay::Inline,
+                height: Some(460),
+                mcp_app: Some(&mcp_app),
+            })
+            .unwrap();
+        assert!(created);
+        assert_eq!(opened.display, CanvasDisplay::Inline);
+        assert_eq!(opened.height, Some(460));
+        assert_eq!(opened.mcp_app.as_ref(), Some(&mcp_app));
+
+        let reloaded = stage.get(&scope, "open-artifacts", "app-show-1").unwrap().unwrap();
+        assert_eq!(reloaded, opened);
 
         let _ = std::fs::remove_dir_all(&home);
     }

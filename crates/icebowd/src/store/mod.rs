@@ -298,6 +298,23 @@ fn migrate_sessions_public_id(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn migrate_canvases_inline_and_mcp_app(tx: &Transaction<'_>) -> Result<()> {
+    for (name, alter) in [
+        ("display", "ALTER TABLE canvases ADD COLUMN display TEXT NOT NULL DEFAULT 'stage'"),
+        ("height", "ALTER TABLE canvases ADD COLUMN height INTEGER"),
+        ("mcp_app", "ALTER TABLE canvases ADD COLUMN mcp_app TEXT"),
+    ] {
+        let exists: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('canvases') WHERE name = ?1)", [name], |r| {
+                r.get(0)
+            })?;
+        if !exists {
+            tx.execute(alter, [])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn state_name(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "running",
@@ -536,6 +553,7 @@ impl Store {
             let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
             migrate_sessions_public_id(&tx)?;
+            migrate_canvases_inline_and_mcp_app(&tx)?;
             tx.commit()?;
         }
         Ok(Self { db, branches: HashMap::new() })

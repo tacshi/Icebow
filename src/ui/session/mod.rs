@@ -26,6 +26,7 @@ pub use errand::{ErrandSelection, errand_request_body};
 pub use glance::{Spot, glance, steps_aside};
 pub use notice::{RoleCardStatus, RoleCards};
 pub use tile::{Glanced, glanced};
+pub use turn::InlineCanvasRenderer;
 
 use super::{
     button::{NavFocusable, focus_ring, mobile_hit_slop, small_icon_button},

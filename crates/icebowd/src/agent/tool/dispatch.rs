@@ -3,9 +3,10 @@
 use std::path::Path;
 
 use icebow_proto::{
-    Base, Branching, CANVAS_PRODUCER_AGENT, Call, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar, Described, Errand,
-    GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand, PreviewFocus,
-    RemoteJob, ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TerminalId, normalize_loopback_url,
+    Base, Branching, CANVAS_PRODUCER_AGENT, Call, CanvasDisplay, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar,
+    Described, Errand, GitHubApproval, GitHubKind, GitHubLink, JobShell, MergeMethod, PreviewActKind, PreviewCommand,
+    PreviewFocus, RemoteJob, ReviewVerdict, SessionId, Shell, SidecarAccess, SidecarContextMode, TerminalId,
+    clamp_canvas_height, normalize_loopback_url,
 };
 use serde_json::{Value, json};
 
@@ -173,10 +174,26 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             Ok((words(icebow_client::ask_once(home, draw)?), None))
         }
         CANVAS_OPEN => {
+            let display = match maybe("display").as_deref() {
+                Some("stage") => CanvasDisplay::Stage,
+                Some("inline") | None => CanvasDisplay::Inline,
+                Some(other) => return Err(format!("{name}: unknown display `{other}` (use inline or stage).")),
+            };
             let focus = match maybe("focus").as_deref() {
                 Some("passive") => CanvasFocus::Passive,
-                Some("auto") | None => CanvasFocus::Auto,
+                Some("auto") => CanvasFocus::Auto,
+                None => match display {
+                    CanvasDisplay::Inline => CanvasFocus::Passive,
+                    CanvasDisplay::Stage => CanvasFocus::Auto,
+                },
                 Some(other) => return Err(format!("{name}: unknown focus `{other}` (use auto or passive).")),
+            };
+            let height = match given.get("height") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let raw = v.as_u64().ok_or_else(|| format!("{name}: `height` must be a positive integer."))?;
+                    Some(clamp_canvas_height(raw.min(u32::MAX as u64) as u32))
+                }
             };
             let state = given.get("state").cloned().unwrap_or_else(|| json!({}));
             let open = Call::CanvasOpen {
@@ -187,6 +204,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 html: text("html")?,
                 state,
                 focus,
+                display,
+                height,
             };
             Ok((words(icebow_client::ask_once(home, open)?), None))
         }
