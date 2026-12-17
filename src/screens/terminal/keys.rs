@@ -2,7 +2,7 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use nsh_core::{Haptic, HapticImpact, prelude::*};
@@ -183,21 +183,22 @@ impl TerminalKeys {
     }
 }
 
-const WHEEL_ENGAGE_DEADZONE: f32 = 7.0;
-const WHEEL_RELEASE_DEADZONE: f32 = 4.5;
-const WHEEL_AXIS_HYSTERESIS: f32 = 1.35;
-const WHEEL_MAX_TRAVEL: f32 = 12.0;
-const WHEEL_FULL_PULL: f32 = 36.0;
-const WHEEL_TURBO_THRESHOLD: f32 = 0.70;
+const WHEEL_ENGAGE_DEADZONE: f32 = 10.0;
+const WHEEL_RELEASE_DEADZONE: f32 = 6.0;
+const WHEEL_AXIS_HYSTERESIS: f32 = 1.55;
+const WHEEL_MAX_TRAVEL: f32 = 10.5;
+const WHEEL_FULL_PULL: f32 = 64.0;
+const WHEEL_TURBO_THRESHOLD: f32 = 0.75;
 const WHEEL_TAP_INNER: f32 = 5.0;
 const WHEEL_TAP_NUDGE: f32 = 5.5;
 const WHEEL_TAP_FLASH_MS: u64 = 130;
-const WHEEL_INITIAL_REPEAT_MS: u64 = 270;
-const WHEEL_INITIAL_REPEAT_MIN_MS: u64 = 210;
-const WHEEL_SWITCH_REPEAT_MS: u64 = 220;
-const WHEEL_SWITCH_REPEAT_MIN_MS: u64 = 175;
-const WHEEL_SLOW_REPEAT_MS: u64 = 175;
-const WHEEL_FAST_REPEAT_MS: u64 = 55;
+const WHEEL_INITIAL_REPEAT_MS: u64 = 420;
+const WHEEL_INITIAL_REPEAT_MIN_MS: u64 = 340;
+const WHEEL_SWITCH_REPEAT_MS: u64 = 360;
+const WHEEL_SWITCH_REPEAT_MIN_MS: u64 = 290;
+const WHEEL_SLOW_REPEAT_MS: u64 = 280;
+const WHEEL_FAST_REPEAT_MS: u64 = 120;
+const WHEEL_REENGAGE_COOLDOWN_MS: u64 = 180;
 
 /// Sticky one-shot modifiers armed from the mobile terminal key bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -317,10 +318,27 @@ pub(super) fn wheel_sample_with_prev(dx: f32, dy: f32, prev: Option<WheelDirecti
         WheelDirection::Down
     };
     let pull = ((dist - WHEEL_ENGAGE_DEADZONE) / (WHEEL_FULL_PULL - WHEEL_ENGAGE_DEADZONE)).clamp(0.0, 1.0);
-    let curved = 0.35 * pull + 0.65 * pull * pull;
+    let curved = 0.25 * pull + 0.75 * pull * pull;
     let span = (WHEEL_SLOW_REPEAT_MS - WHEEL_FAST_REPEAT_MS) as f32;
     let repeat_ms = WHEEL_SLOW_REPEAT_MS - (span * curved).round() as u64;
     WheelSample { thumb_x, thumb_y, direction: Some(direction), repeat_ms, pull }
+}
+
+/// Returns whether entering `dir` should immediately fire an arrow step rather than waiting for the
+/// next repeat tick. Prevents deadzone-boundary thumb jitter from double-firing the same direction
+/// inside a single continuous drag, while always firing immediately on fresh engagements or
+/// deliberate direction changes.
+pub(super) fn wheel_should_emit_immediately(
+    last_emit: Option<(WheelDirection, Instant)>,
+    dir: WheelDirection,
+    now: Instant,
+) -> bool {
+    match last_emit {
+        Some((prev_dir, at)) if prev_dir == dir => {
+            now.saturating_duration_since(at) >= Duration::from_millis(WHEEL_REENGAGE_COOLDOWN_MS)
+        }
+        _ => true,
+    }
 }
 
 /// Delay before the second arrow fires when entering or switching to a direction, keeping quick
@@ -533,6 +551,7 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
     let hold_token = Rc::new(Cell::new(0_u64));
     let flash_token = Rc::new(Cell::new(0_u64));
     let repeat_ms = Rc::new(Cell::new(WHEEL_SLOW_REPEAT_MS));
+    let last_emit = Rc::new(Cell::new(Option::<(WheelDirection, Instant)>::None));
     let moved_past_deadzone = Rc::new(Cell::new(false));
     let grant_loc = Rc::new(Cell::new(Point { x: Points(0.0), y: Points(0.0) }));
     let wheel_side = Rc::new(Cell::new(44.0_f32));
@@ -561,12 +580,14 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
     let grant_point = grant_loc.clone();
     let grant_hold = hold_token.clone();
     let grant_flash = flash_token.clone();
+    let grant_emit = last_emit.clone();
 
     let move_tx = thumb_x;
     let move_ty = thumb_y;
     let move_alive = alive.clone();
     let move_hold = hold_token.clone();
     let move_ms = repeat_ms.clone();
+    let move_emit = last_emit.clone();
     let move_past = moved_past_deadzone.clone();
     let move_sink = sink.clone();
 
@@ -575,6 +596,7 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
     let release_alive = alive.clone();
     let release_hold = hold_token.clone();
     let release_flash = flash_token.clone();
+    let release_emit = last_emit.clone();
     let release_past = moved_past_deadzone.clone();
     let release_point = grant_loc.clone();
     let release_side = wheel_side.clone();
@@ -583,6 +605,7 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
 
     let cancel_hold = hold_token.clone();
     let cancel_flash = flash_token.clone();
+    let cancel_emit = last_emit;
     let cancel_past = moved_past_deadzone.clone();
     let cancel_home = spring_home;
 
@@ -599,6 +622,7 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
         .on_responder_grant(move |event: &ResponderEvent| {
             grant_hold.set(grant_hold.get().wrapping_add(1));
             grant_flash.set(grant_flash.get().wrapping_add(1));
+            grant_emit.set(None);
             grant_moved.set(false);
             grant_point.set(event.location);
             active_dir.set(None);
@@ -612,7 +636,10 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
             move_tx.set(sample.thumb_x);
             move_ty.set(sample.thumb_y);
             move_ms.set(sample.repeat_ms);
-            turbo.set(sample.direction.is_some() && sample.pull >= WHEEL_TURBO_THRESHOLD);
+            let next_turbo = sample.direction.is_some() && sample.pull >= WHEEL_TURBO_THRESHOLD;
+            if turbo.get_untracked() != next_turbo {
+                turbo.set(next_turbo);
+            }
 
             if sample.direction != prev {
                 active_dir.set(sample.direction);
@@ -621,11 +648,23 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
                 move_hold.set(next_token);
                 if let Some(dir) = sample.direction {
                     move_past.set(true);
-                    emit_wheel_step(&move_sink, modifiers, dir, WheelStepKind::Engage);
+                    let now = Instant::now();
+                    let emitted_now = wheel_should_emit_immediately(move_emit.get(), dir, now);
+                    if emitted_now {
+                        move_emit.set(Some((dir, now)));
+                        emit_wheel_step(&move_sink, modifiers, dir, WheelStepKind::Engage);
+                    }
                     let repeat_sink = move_sink.clone();
-                    let fire: Rc<dyn Fn()> =
-                        Rc::new(move || emit_wheel_step(&repeat_sink, modifiers, dir, WheelStepKind::Repeat));
-                    let initial = Duration::from_millis(wheel_initial_delay_ms(prev, sample.pull));
+                    let repeat_emit = move_emit.clone();
+                    let fire: Rc<dyn Fn()> = Rc::new(move || {
+                        repeat_emit.set(Some((dir, Instant::now())));
+                        emit_wheel_step(&repeat_sink, modifiers, dir, WheelStepKind::Repeat);
+                    });
+                    let initial = if emitted_now {
+                        Duration::from_millis(wheel_initial_delay_ms(prev, sample.pull))
+                    } else {
+                        Duration::from_millis(sample.repeat_ms)
+                    };
                     schedule_wheel_repeat(
                         next_token,
                         initial,
@@ -639,6 +678,7 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
         })
         .on_responder_release(move |_: &ResponderEvent| {
             release_hold.set(release_hold.get().wrapping_add(1));
+            release_emit.set(None);
             engaged.set(false);
             active_dir.set(None);
             turbo.set(false);
@@ -672,6 +712,7 @@ fn direction_wheel(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
         .on_responder_terminate(move |_: &ResponderEvent| {
             cancel_hold.set(cancel_hold.get().wrapping_add(1));
             cancel_flash.set(cancel_flash.get().wrapping_add(1));
+            cancel_emit.set(None);
             cancel_past.set(false);
             engaged.set(false);
             active_dir.set(None);
@@ -838,24 +879,24 @@ mod tests {
 
     #[test]
     fn direction_wheel_respects_deadzone_clamps_travel_and_scales_repeat_speed() {
-        // Inside deadzone: no direction emitted, thumb tracks 1:1.
-        let rest = wheel_sample(3.0, -2.0);
+        // Inside engage deadzone: no direction emitted, thumb tracks 1:1.
+        let rest = wheel_sample(6.0, -4.0);
         assert_eq!(rest.direction, None);
-        assert_eq!((rest.thumb_x, rest.thumb_y), (3.0, -2.0));
+        assert_eq!((rest.thumb_x, rest.thumb_y), (6.0, -4.0));
         assert_eq!(rest.pull, 0.0);
 
-        // Gentle left pull: Left direction at slower repeat cadence.
-        let gentle = wheel_sample(-9.0, 2.0);
+        // Gentle left pull: Left direction at calm precision repeat cadence.
+        let gentle = wheel_sample(-14.0, 2.0);
         assert_eq!(gentle.direction, Some(WheelDirection::Left));
-        assert!(gentle.repeat_ms > 120);
+        assert!(gentle.repeat_ms >= 250);
 
-        // Mid pull sits between gentle and turbo repeat cadences.
-        let mid = wheel_sample(-22.0, 0.0);
+        // Normal wheel-edge pull stays deliberate rather than jumping straight to max speed.
+        let mid = wheel_sample(-32.0, 0.0);
         assert_eq!(mid.direction, Some(WheelDirection::Left));
-        assert!(mid.repeat_ms < gentle.repeat_ms && mid.repeat_ms > WHEEL_FAST_REPEAT_MS);
+        assert!(mid.repeat_ms < gentle.repeat_ms && mid.repeat_ms > 200);
 
-        // Full right pull: clamped to circular radius and hits fastest repeat cadence.
-        let hard = wheel_sample(40.0, 0.0);
+        // Full right pull: clamped to circular radius and reaches calm max cruising cadence.
+        let hard = wheel_sample(70.0, 0.0);
         assert_eq!(hard.direction, Some(WheelDirection::Right));
         assert!((hard.thumb_x - WHEEL_MAX_TRAVEL).abs() < 0.01);
         assert_eq!(hard.repeat_ms, WHEEL_FAST_REPEAT_MS);
@@ -868,33 +909,33 @@ mod tests {
 
     #[test]
     fn direction_wheel_hysteresis_prevents_deadzone_and_diagonal_jitter() {
-        // Once engaged Left, pulling back slightly inside engage deadzone (5.5pt > 4.5pt) stays Left.
-        let held = wheel_sample_with_prev(-5.5, 0.0, Some(WheelDirection::Left));
+        // Once engaged Left, pulling back inside engage deadzone (7.5pt > 6.0pt release) stays Left.
+        let held = wheel_sample_with_prev(-7.5, 0.0, Some(WheelDirection::Left));
         assert_eq!(held.direction, Some(WheelDirection::Left));
         assert_eq!(held.repeat_ms, WHEEL_SLOW_REPEAT_MS);
 
-        // Pulling inside release deadzone (< 4.5pt) drops back to neutral.
-        assert_eq!(wheel_sample_with_prev(-4.0, 0.0, Some(WheelDirection::Left)).direction, None);
+        // Pulling inside release deadzone (< 6.0pt) drops back to neutral.
+        assert_eq!(wheel_sample_with_prev(-5.0, 0.0, Some(WheelDirection::Left)).direction, None);
 
-        // Slight diagonal drift past 45 degrees stays locked to Left until vertical clearly dominates.
-        assert_eq!(
-            wheel_sample_with_prev(-10.0, -12.0, Some(WheelDirection::Left)).direction,
-            Some(WheelDirection::Left)
-        );
-        // Decisive vertical movement (> 1.35x horizontal) switches cleanly to Up.
+        // Diagonal drift past 45 degrees stays locked to Left until vertical decisively dominates (> 1.55x).
         assert_eq!(
             wheel_sample_with_prev(-10.0, -15.0, Some(WheelDirection::Left)).direction,
+            Some(WheelDirection::Left)
+        );
+        // Decisive vertical movement (> 1.55x horizontal) switches cleanly to Up.
+        assert_eq!(
+            wheel_sample_with_prev(-10.0, -17.0, Some(WheelDirection::Left)).direction,
             Some(WheelDirection::Up)
         );
         // Opposite reversal along the active horizontal axis switches immediately.
         assert_eq!(
-            wheel_sample_with_prev(10.0, 0.0, Some(WheelDirection::Left)).direction,
+            wheel_sample_with_prev(12.0, 0.0, Some(WheelDirection::Left)).direction,
             Some(WheelDirection::Right)
         );
     }
 
     #[test]
-    fn direction_wheel_haptics_initial_delays_and_tap_nudge() {
+    fn direction_wheel_haptics_initial_delays_reengage_cooldown_and_tap_nudge() {
         assert_eq!(wheel_step_haptic(WheelStepKind::Engage), Haptic::Impact(HapticImpact::Light));
         assert_eq!(wheel_step_haptic(WheelStepKind::Repeat), Haptic::Selection);
 
@@ -902,6 +943,26 @@ mod tests {
         assert_eq!(wheel_initial_delay_ms(None, 0.0), WHEEL_INITIAL_REPEAT_MS);
         assert_eq!(wheel_initial_delay_ms(None, 1.0), WHEEL_INITIAL_REPEAT_MIN_MS);
         assert!(wheel_initial_delay_ms(Some(WheelDirection::Left), 0.5) < wheel_initial_delay_ms(None, 0.5));
+
+        // Deadzone bounce into the same direction inside the cooldown suppresses duplicate immediate fire,
+        // while a deliberate direction change or post-cooldown re-entry fires immediately.
+        let t0 = Instant::now();
+        assert!(wheel_should_emit_immediately(None, WheelDirection::Left, t0));
+        assert!(!wheel_should_emit_immediately(
+            Some((WheelDirection::Left, t0)),
+            WheelDirection::Left,
+            t0 + Duration::from_millis(WHEEL_REENGAGE_COOLDOWN_MS - 20),
+        ));
+        assert!(wheel_should_emit_immediately(
+            Some((WheelDirection::Left, t0)),
+            WheelDirection::Right,
+            t0 + Duration::from_millis(20),
+        ));
+        assert!(wheel_should_emit_immediately(
+            Some((WheelDirection::Left, t0)),
+            WheelDirection::Left,
+            t0 + Duration::from_millis(WHEEL_REENGAGE_COOLDOWN_MS),
+        ));
 
         assert_eq!(wheel_tap_nudge(WheelDirection::Up), (0.0, -WHEEL_TAP_NUDGE));
         assert_eq!(wheel_tap_nudge(WheelDirection::Down), (0.0, WHEEL_TAP_NUDGE));
