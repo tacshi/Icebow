@@ -371,11 +371,11 @@ fn sync_config_merges_instructions_and_own_words() {
     connected(&pc_updates);
 
     assert!(mac.does(super::set("instruction:tidying", "Never delete branches.")));
-    assert!(mac.does(super::set("instruction-off:parallel", "true")));
+    assert!(mac.does(super::set("instruction-off:tools", "true")));
     assert!(mac.does(super::set("own-words", "Answer concisely.")));
 
     let mac_settings = super::settings_where(&mac_updates, |s| {
-        s.own_words == "Answer concisely." && s.instructions.iter().any(|p| p.id == "parallel" && p.off)
+        s.own_words == "Answer concisely." && s.instructions.iter().any(|p| p.id == "tools" && p.off)
     });
     let mac_cfg = mac_settings.shared_config.expect("host advertises shared_config");
 
@@ -383,7 +383,7 @@ fn sync_config_merges_instructions_and_own_words() {
     let pc_settings = super::settings_where(&pc_updates, |s| {
         s.own_words == "Answer concisely."
             && s.instructions.iter().any(|p| p.id == "tidying" && p.yours.as_deref() == Some("Never delete branches."))
-            && s.instructions.iter().any(|p| p.id == "parallel" && p.off)
+            && s.instructions.iter().any(|p| p.id == "tools" && p.off)
     });
     assert!(pc_settings.shared_config.is_some());
 }
@@ -427,7 +427,7 @@ fn quoting_sidecar_reply_with_multibyte_utf8_reaches_main_without_stalling() {
 }
 
 #[test]
-fn shared_project_context_reaches_spawn_refreshes_on_new_sibling_work_and_respects_off_toggle() {
+fn shared_project_context_once_turned_on_reaches_spawn_refreshes_on_new_sibling_work_and_can_be_turned_off() {
     let home = super::home("project-intel");
     let repo = home.join("acme-repo");
     std::fs::create_dir_all(&repo).unwrap();
@@ -440,6 +440,10 @@ fn shared_project_context_reaches_spawn_refreshes_on_new_sibling_work_and_respec
         Update::Projects(list) => list.first().map(|p| p.id.clone()),
         _ => None,
     });
+
+    // It is off until the person turns it on.
+    assert!(own.does(super::set("instruction-off:project", "false")));
+    super::settings_where(&updates, |st| st.instructions.iter().any(|p| p.id == "project" && !p.off));
 
     // Seed a completed sibling session s0 that leaves a handed file so s1 receives initial project intelligence.
     assert!(own.send("deliver seed", std::slice::from_ref(&project), None, None));

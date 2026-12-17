@@ -37,10 +37,9 @@ const BACKOFF_UNPACED: Duration = Duration::from_millis(200);
 /// How long a turn may go without a word from its agent before the host-wide monitor treats a
 /// wedged runner as stuck.
 const STALL_AFTER: Duration = Duration::from_secs(15 * 60);
-/// How long an idle turn goes quiet before Icebow sends one automatic check-in (or warns if the
-/// agent cannot accept mid-turn steers).
+/// How long an idle turn goes quiet before asking.
 pub(super) const IDLE_WARN_AFTER: Duration = Duration::from_secs(5 * 60);
-/// How long Icebow waits for an agent reply after a quiet check-in before showing the warning card.
+/// How long Icebow waits for an agent reply after "Ask agent" before showing the warning card again.
 pub(super) const CHECK_IN_WAIT: Duration = Duration::from_secs(2 * 60);
 /// How long "Keep waiting" snoozes the quiet-turn warning before re-checking.
 pub(super) const KEEP_WAITING_SNOOZE: Duration = Duration::from_secs(15 * 60);
@@ -99,14 +98,6 @@ fn format_stall_why(after: Duration, step: Option<&str>) -> String {
     }
 }
 
-/// Non-destructive check-in prompt sent automatically once when an idle turn goes quiet.
-pub(super) fn idle_check_in_prompt() -> String {
-    "This is Icebow: this turn has been quiet for 5 minutes with no active tool call. \
-     Are you still working or waiting on something, or stuck? Please reply briefly with your \
-     status or continue."
-        .to_owned()
-}
-
 /// Non-destructive check-in prompt sent when the person clicks "Ask agent" on a quiet-turn card.
 fn manual_check_in_prompt(step: Option<&str>) -> String {
     match step.map(brief_step).filter(|s| !s.is_empty()) {
@@ -153,10 +144,6 @@ struct RunningStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum WatchState {
     Active,
-    /// An idle turn (no running foreground tool or subagent) went quiet and should be probed once.
-    AutoCheckIn {
-        turn: u64,
-    },
     /// Ask the person whether to keep waiting, check in, restart, or stop (never auto-restarts).
     Warn(StallWarning),
 }
@@ -171,10 +158,8 @@ pub(super) struct Watch {
     running: HashMap<String, RunningStep>,
     /// Earliest unacknowledged mid-turn user steer, cleared once the agent makes real progress.
     steered: Option<(Instant, u64)>,
-    /// When a quiet check-in (automatic idle probe or manual "Ask agent") was sent.
+    /// When the person's check-in ("Ask agent") was sent.
     checked_in_at: Option<Instant>,
-    /// True once Icebow has sent its one automatic idle check-in during this quiet stretch.
-    auto_checked_in: bool,
     /// Suppresses quiet warnings until this instant after the person chooses "Keep waiting".
     snoozed_until: Option<Instant>,
 }
@@ -188,7 +173,6 @@ impl Default for Watch {
             running: HashMap::new(),
             steered: None,
             checked_in_at: None,
-            auto_checked_in: false,
             snoozed_until: None,
         }
     }
@@ -211,18 +195,14 @@ impl Watch {
         }
     }
 
-    /// Records that Icebow sent a quiet check-in (automatic idle probe or user-triggered "Ask agent").
-    pub(super) fn mark_check_in(&mut self, at: Instant, automatic: bool) {
+    /// Records that the person checked in with the agent ("Ask agent").
+    pub(super) fn mark_check_in(&mut self, at: Instant) {
         self.checked_in_at = Some(at);
         self.snoozed_until = None;
         self.steered = None;
-        if automatic {
-            self.auto_checked_in = true;
-        }
     }
 
-    /// Snoozes quiet warnings until `until` while preserving whether the one automatic idle
-    /// check-in already ran during this quiet stretch.
+    /// Snoozes quiet warnings until `until`.
     pub(super) fn snooze_until(&mut self, until: Instant) {
         self.snoozed_until = Some(until);
         self.checked_in_at = None;
@@ -264,7 +244,6 @@ impl Watch {
         self.heard_ms = ms;
         self.steered = None;
         self.checked_in_at = None;
-        self.auto_checked_in = false;
         self.snoozed_until = None;
         for step in self.running.values_mut() {
             step.last_heard = now;
@@ -293,7 +272,6 @@ impl Watch {
         self.heard_ms = ms;
         self.steered = None;
         self.checked_in_at = None;
-        self.auto_checked_in = false;
         self.snoozed_until = None;
         for step in self.running.values_mut() {
             step.last_heard = now;
@@ -314,11 +292,10 @@ impl Watch {
             .min_by_key(|step| step.last_heard)
     }
 
-    /// Evaluates whether the running turn is active, ready for its one automatic idle check-in, or
-    /// quiet enough to ask the person whether to keep waiting or restart.
+    /// Evaluates whether the running turn is active, or quiet enough to ask the person whether to
+    /// keep waiting, check in, or restart.
     pub(super) fn evaluate(&self, now: Instant, can_nudge: bool) -> WatchState {
-        let Some(turn) = self.turn else { return WatchState::Active };
-        if self.snoozed_until.is_some_and(|until| now < until) {
+        if self.turn.is_none() || self.snoozed_until.is_some_and(|until| now < until) {
             return WatchState::Active;
         }
         let active_step = self
@@ -387,15 +364,12 @@ impl Watch {
         }
 
         if now.saturating_duration_since(self.heard) >= IDLE_WARN_AFTER {
-            if can_nudge && !self.auto_checked_in {
-                return WatchState::AutoCheckIn { turn };
-            }
             return WatchState::Warn(StallWarning {
                 since_ms: self.heard_ms,
                 retry_at_ms: 0,
                 step: String::new(),
                 steered: false,
-                checked_in: self.auto_checked_in,
+                checked_in: false,
                 can_nudge,
             });
         }
@@ -1028,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn idle_turn_auto_checks_in_once_then_warns_without_auto_killing() {
+    fn idle_turn_asks_the_person_and_never_prompts_or_kills_by_itself() {
         let mut watch = Watch::default();
         let t0 = Instant::now();
         assert_eq!(watch.evaluate(t0, true), WatchState::Active, "no turn runs");
@@ -1037,12 +1011,19 @@ mod tests {
         let start = watch.heard;
         assert_eq!(watch.evaluate(start + Duration::from_secs(60), true), WatchState::Active);
 
-        // Steerable idle turn triggers one automatic check-in at 5m.
-        assert_eq!(watch.evaluate(start + IDLE_WARN_AFTER, true), WatchState::AutoCheckIn { turn: 3 });
+        // An idle turn warns at 5m, offering "Ask agent" when its agent hears mid-turn messages.
+        for can_nudge in [true, false] {
+            match watch.evaluate(start + IDLE_WARN_AFTER, can_nudge) {
+                WatchState::Warn(w) => {
+                    assert_eq!((w.checked_in, w.can_nudge, w.retry_at_ms), (false, can_nudge, 0));
+                }
+                other => panic!("expected a warning for an idle turn, got {other:?}"),
+            }
+        }
 
-        // During CHECK_IN_WAIT, the banner stays hidden while waiting for the agent's reply.
+        // Once the person asks the agent, the banner stays hidden while waiting for its reply.
         let check_at = start + IDLE_WARN_AFTER;
-        watch.mark_check_in(check_at, true);
+        watch.mark_check_in(check_at);
         assert_eq!(watch.evaluate(check_at + Duration::from_secs(60), true), WatchState::Active);
 
         // Once CHECK_IN_WAIT elapses with no reply, warn with checked_in=true and never auto-kill.
@@ -1057,27 +1038,13 @@ mod tests {
         }
         assert!(matches!(watch.evaluate(start + Duration::from_secs(60 * 60), true), WatchState::Warn(_)));
 
-        // Snoozing hides the banner, and after snooze expires Icebow warns directly without a
-        // second automatic check-in.
+        // Snoozing hides the banner, and after it the person may ask the agent again.
         let snooze_until = check_at + CHECK_IN_WAIT + KEEP_WAITING_SNOOZE;
         watch.snooze_until(snooze_until);
         assert_eq!(watch.evaluate(snooze_until - Duration::from_secs(1), true), WatchState::Active);
         match watch.evaluate(snooze_until, true) {
-            WatchState::Warn(w) => assert!(w.checked_in, "must not auto-check-in a second time"),
-            other => panic!("expected warning after snooze without second auto check-in, got {other:?}"),
-        }
-
-        // Non-steerable idle turn warns directly at 5m without attempting AutoCheckIn.
-        let mut non_steerable = Watch::default();
-        non_steerable.began(4);
-        let ns_start = non_steerable.heard;
-        match non_steerable.evaluate(ns_start + IDLE_WARN_AFTER, false) {
-            WatchState::Warn(w) => {
-                assert!(!w.checked_in);
-                assert!(!w.can_nudge);
-                assert_eq!(w.retry_at_ms, 0);
-            }
-            other => panic!("expected direct warning for non-steerable idle turn, got {other:?}"),
+            WatchState::Warn(w) => assert!(!w.checked_in && w.can_nudge),
+            other => panic!("expected warning after snooze, got {other:?}"),
         }
 
         watch.heard(&Did::Finished("Done.".into()));
@@ -1113,7 +1080,7 @@ mod tests {
 
         // Manual check-in ("Ask agent") suppresses banner during CHECK_IN_WAIT, then marks checked_in.
         let ask_at = t_step + TOOL_WARN_AFTER;
-        watch.mark_check_in(ask_at, false);
+        watch.mark_check_in(ask_at);
         assert_eq!(watch.evaluate(ask_at + Duration::from_secs(30), true), WatchState::Active);
         match watch.evaluate(ask_at + CHECK_IN_WAIT, true) {
             WatchState::Warn(w) => {

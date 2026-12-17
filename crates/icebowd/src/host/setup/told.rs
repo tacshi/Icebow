@@ -44,19 +44,21 @@ struct Piece {
     then: Option<Tail>,
     /// The person may turn it off or put their own words in its place.
     changeable: bool,
+    /// Told only once the person turned it on.
+    starts_off: bool,
 }
 
 /// A piece that says how Icebow works: told as it is.
 const fn working(id: &'static str, name: &'static str, words: &'static str, goes: Goes, then: Tail) -> Piece {
-    Piece { id, name, words, goes, then: Some(then), changeable: false }
+    Piece { id, name, words, goes, then: Some(then), changeable: false, starts_off: false }
 }
 
 /// A piece the person may turn off or reword.
 const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes: Goes) -> Piece {
-    Piece { id, name, words, goes, then: None, changeable: true }
+    Piece { id, name, words, goes, then: None, changeable: true, starts_off: false }
 }
 
-const PIECES: [Piece; 10] = [
+const PIECES: [Piece; 9] = [
     Piece {
         id: "icebow",
         name: "Working inside Icebow",
@@ -65,6 +67,7 @@ const PIECES: [Piece; 10] = [
         goes: Goes::Every,
         then: None,
         changeable: false,
+        starts_off: false,
     },
     working("machine", "This computer", "This computer:", Goes::Every, Tail::Machine),
     working("providers", "Available providers", "Available providers on this host:", Goes::Tools, Tail::Providers),
@@ -83,14 +86,6 @@ const PIECES: [Piece; 10] = [
          other sessions and remote jobs arrive in:",
         Goes::Tools,
         Tail::Received,
-    ),
-    theirs(
-        "parallel",
-        "Working in parallel",
-        "Use subagents only for large, genuinely independent subtasks\u{2014}giving each disjoint files or an \
-         isolated workspace and preferring a lighter model for read-only exploration\u{2014}and handle routine or \
-         tightly coupled work directly in this session.",
-        Goes::Every,
     ),
     theirs(
         "tools",
@@ -119,6 +114,7 @@ const PIECES: [Piece; 10] = [
         goes: Goes::Project,
         then: Some(Tail::Project),
         changeable: true,
+        starts_off: true,
     },
 ];
 
@@ -135,24 +131,27 @@ struct Changed {
     from: String,
 }
 
-/// The person's words: in place of the pieces they changed, which pieces they turned off or
-/// removed, and their own after Icebow's, typed and in their AGENTS.md.
+/// The person's words: in place of the pieces they changed, which pieces they turned off, removed,
+/// or ever chose anything for, and their own after Icebow's, typed and in their AGENTS.md.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Theirs {
     changed: HashMap<String, Changed>,
     off: HashSet<String>,
     deleted: HashSet<String>,
+    chosen: HashSet<String>,
     own: String,
     file: String,
 }
 
 impl Theirs {
     /// Their words as the host keeps them: what [`Kept::Theirs`] gave for each piece they changed,
-    /// by its id, the ids they turned off or removed, their own words, and their AGENTS.md.
+    /// by its id, the ids they turned off, removed, or ever chose anything for, their own words, and
+    /// their AGENTS.md.
     pub(super) fn from_kept(
         changed: impl IntoIterator<Item = (String, String)>,
         off: impl IntoIterator<Item = String>,
         deleted: impl IntoIterator<Item = String>,
+        chosen: impl IntoIterator<Item = String>,
         own: String,
         file: String,
     ) -> Self {
@@ -163,7 +162,8 @@ impl Theirs {
         let changed = changed.into_iter().filter_map(read).collect();
         let off = off.into_iter().collect();
         let deleted = deleted.into_iter().collect();
-        Self { changed, off, deleted, own, file }
+        let chosen = chosen.into_iter().collect();
+        Self { changed, off, deleted, chosen, own, file }
     }
 
     pub(super) fn own(&self) -> &str {
@@ -171,11 +171,12 @@ impl Theirs {
     }
 
     pub(super) fn project_enabled(&self) -> bool {
-        !self.off.contains("project") && !self.deleted.contains("project")
+        PIECES.iter().any(|piece| piece.goes == Goes::Project && !self.is_off(piece) && !self.is_deleted(piece))
     }
 
     fn is_off(&self, piece: &Piece) -> bool {
-        piece.changeable && self.off.contains(piece.id)
+        let unasked = piece.starts_off && !self.chosen.contains(piece.id) && !self.changed.contains_key(piece.id);
+        piece.changeable && (unasked || self.off.contains(piece.id))
     }
 
     fn is_deleted(&self, piece: &Piece) -> bool {
@@ -412,7 +413,6 @@ mod tests {
         assert!(bare.contains(&format!("This computer: {machine}")), "{bare}");
         assert!(bare.contains(&format!("Available providers on this host: {providers}")), "{bare}");
         assert!(bare.contains(&format!("Rex servers: {rex}")), "{bare}");
-        assert!(bare.contains(words("parallel")), "{bare}");
         assert!(bare.contains(words("tools")), "{bare}");
         assert!(!bare.contains(words("tidying")), "{bare}");
         let in_git = theirs.told(&has(true, true), machine, providers, rex);
@@ -434,7 +434,7 @@ mod tests {
         assert!(told_with.contains(&format!("{} /icebow/handed/w8\n\n", words("handing"))), "{told_with}");
         assert!(told_with.contains(&format!("{} /icebow/received/w8\n\n", words("others"))), "{told_with}");
         let told_without = theirs.told(&has(false, false), "MacBook Pro (macOS 15, arm64)", "", "");
-        assert!(told_without.contains(&format!("{} /icebow/handed/w8\n\n", words("handing"))), "{told_without}");
+        assert!(told_without.ends_with(&format!("{} /icebow/handed/w8", words("handing"))), "{told_without}");
         assert!(!told_without.contains("preview_*"), "{told_without}");
     }
 
@@ -442,16 +442,16 @@ mod tests {
     fn the_persons_words_stand_in_place_of_a_piece_one_turned_off_says_nothing_and_their_own_come_last() {
         let theirs = Theirs::from_kept(
             [changed("tidying", "Leave every branch as it is.")],
-            ["parallel".to_owned(), "handing".to_owned()],
+            ["handing".to_owned()],
             ["tools".to_owned(), "handing".to_owned()],
+            [],
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
         let told = theirs.told(&has(true, true), "MacBook Pro (macOS 15, arm64)", "", "");
         assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
-        assert!(!told.contains(words("tidying")) && !told.contains(words("parallel")), "{told}");
+        assert!(!told.contains(words("tidying")), "{told}");
         assert!(!told.contains("preview_*"), "a removed template is not told: {told}");
-        assert!(!told.contains("subagents"), "an off parallel template is not told: {told}");
         assert!(told.contains(words("handing")), "what Icebow's features need cannot be turned off: {told}");
         assert!(told.ends_with("\n\nAnswer in French.\n\nUse British spelling."), "{told}");
     }
@@ -461,9 +461,9 @@ mod tests {
         assert_eq!(kept("tidying", words("tidying")).unwrap(), Kept::Icebows);
         assert_eq!(kept("tidying", "  ").unwrap(), Kept::Off);
         assert!(kept("handing", "Keep files to yourself.").is_err());
-        assert!(switchable("handing").is_err() && switchable("parallel").is_ok() && switchable("tools").is_ok());
+        assert!(switchable("handing").is_err() && switchable("tidying").is_ok() && switchable("tools").is_ok());
         assert!(kept("nothing-like-it", "Hello").is_err());
-        assert!(kept("parallel", &"a".repeat(PIECE_WORDS + 1)).is_err());
+        assert!(kept("tidying", &"a".repeat(PIECE_WORDS + 1)).is_err());
         assert!(own(&"a".repeat(OWN_WORDS + 1)).is_err());
     }
 
@@ -482,9 +482,10 @@ mod tests {
     fn settings_list_the_pieces_with_the_persons_words_and_say_when_icebows_changed_under_them() {
         let stale = serde_json::to_string(&Changed { words: "Mine.".into(), from: "Icebow's, before.".into() });
         let theirs = Theirs::from_kept(
-            [("parallel".to_owned(), stale.unwrap()), changed("tidying", "Leave every branch as it is.")],
+            [("tools".to_owned(), stale.unwrap()), changed("tidying", "Leave every branch as it is.")],
             ["tools".to_owned()],
             ["project".to_owned()],
+            [],
             String::new(),
             String::new(),
         );
@@ -501,7 +502,7 @@ mod tests {
         assert!(!of("providers").changeable);
         assert!(!of("machine").changeable);
         assert!(!of("rex").changeable);
-        assert_eq!((of("parallel").yours.as_deref(), of("parallel").moved), (Some("Mine."), true));
+        assert_eq!((of("tools").yours.as_deref(), of("tools").moved), (Some("Mine."), true));
         assert_eq!(
             (of("tidying").yours.as_deref(), of("tidying").moved),
             (Some("Leave every branch as it is."), false)
@@ -519,18 +520,21 @@ mod tests {
                 .icebows
                 .ends_with(&Path::new("/icebow").join("handed").join("<session>").display().to_string())
         );
-        assert!(!of("handing").changeable && of("parallel").changeable);
+        assert!(!of("handing").changeable && of("tidying").changeable);
         assert_eq!(of("tools").goes_to, "To sessions with Icebow\u{2019}s tools");
-        assert_eq!(of("parallel").goes_to, "");
-        assert!(of("parallel").icebows.contains("subagents"));
+        assert_eq!(of("icebow").goes_to, "");
         assert_eq!(of("tidying").goes_to, "To sessions in a git repository");
         assert_eq!(of("project").goes_to, "To sessions in a project");
         assert!(of("project").changeable);
     }
 
     #[test]
-    fn shared_project_context_is_omitted_when_empty_and_can_be_turned_off() {
-        let theirs = Theirs::default();
+    fn shared_project_context_is_told_only_once_turned_on_and_when_there_is_some() {
+        let chose = |off: &[&str]| {
+            let off = off.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+            Theirs::from_kept([], off, [], ["project".to_owned()], String::new(), String::new())
+        };
+        let theirs = chose(&[]);
         let empty = theirs.told(&has(true, true), "", "", "");
         assert!(!empty.contains("Shared project context") && !empty.contains(words("project")), "{empty}");
 
@@ -538,8 +542,11 @@ mod tests {
         let shown = theirs.told(&with_project, "", "", "");
         assert!(shown.contains(words("project")) && shown.contains("Fix auth"), "{shown}");
 
-        let off = Theirs::from_kept([], ["project".to_owned()], [], String::new(), String::new());
-        let hidden = off.told(&with_project, "", "", "");
-        assert!(!hidden.contains("Fix auth") && !hidden.contains(words("project")), "{hidden}");
+        for off in [Theirs::default(), chose(&["project"])] {
+            let hidden = off.told(&with_project, "", "", "");
+            assert!(!hidden.contains("Fix auth") && !hidden.contains(words("project")), "{hidden}");
+            assert!(!off.project_enabled());
+        }
+        assert!(theirs.project_enabled());
     }
 }

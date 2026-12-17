@@ -326,7 +326,7 @@ pub struct StallWarning {
     /// True when the person sent a mid-turn message that the agent has not responded to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steered: bool,
-    /// True when Icebow already sent a quiet check-in to the agent and got no reply.
+    /// True when the person already asked the agent for a status update and got no reply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checked_in: bool,
     /// True when the active runner accepts mid-turn steers so the UI can offer "Ask agent".
