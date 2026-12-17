@@ -26,6 +26,7 @@ const PREVIEW_TUNNELS: &str = "preview_tunnels";
 const MUTED: &str = "muted";
 const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
+const TERMINAL_CURSOR_BLINK: &str = "terminal_cursor_blink";
 const SPELL_CHECK: &str = "spell_check";
 const WELCOMED: &str = "welcomed";
 const PROXY_MODE: &str = "proxy_mode";
@@ -509,6 +510,30 @@ fn publish_system_accent(on: bool) {
     }
 }
 
+/// Reactive bridge so built-in Terminal and Rex views follow the `terminal_cursor_blink`
+/// preference without threading `Desk` through every terminal helper.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TerminalCursorBlinkState(bool);
+
+impl Default for TerminalCursorBlinkState {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+pub(crate) fn terminal_cursor_blink() -> nsh_base::TerminalCursorBlink {
+    let on = try_global::<TerminalCursorBlinkState>().is_none_or(|sig| sig.get().0);
+    if on { nsh_base::TerminalCursorBlink::On } else { nsh_base::TerminalCursorBlink::Off }
+}
+
+fn publish_terminal_cursor_blink(on: bool) {
+    if let Some(sig) = try_global::<TerminalCursorBlinkState>()
+        && sig.get_untracked().0 != on
+    {
+        sig.set(TerminalCursorBlinkState(on));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Chosen {
     look: Appearance,
@@ -528,6 +553,7 @@ struct Chosen {
     muted: Vec<String>,
     notifications: bool,
     quota_strip: bool,
+    terminal_cursor_blink: bool,
     spell_check: bool,
     /// The steps of setting Icebow up done or passed by.
     welcomed: Vec<String>,
@@ -556,6 +582,7 @@ impl Default for Chosen {
             muted: Vec::new(),
             notifications: true,
             quota_strip: true,
+            terminal_cursor_blink: true,
             spell_check: true,
             welcomed: Vec::new(),
             proxy_mode: ProxyMode::System,
@@ -625,6 +652,8 @@ impl Chosen {
                 (NOTIFICATIONS, "on" | "true" | "1") => chosen.notifications = true,
                 (QUOTA_STRIP, "off" | "false" | "0") => chosen.quota_strip = false,
                 (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
+                (TERMINAL_CURSOR_BLINK, "off" | "false" | "0") => chosen.terminal_cursor_blink = false,
+                (TERMINAL_CURSOR_BLINK, "on" | "true" | "1") => chosen.terminal_cursor_blink = true,
                 (SPELL_CHECK, "off" | "false" | "0") => chosen.spell_check = false,
                 (SPELL_CHECK, "on" | "true" | "1") => chosen.spell_check = true,
                 (WELCOMED, steps) => {
@@ -705,6 +734,9 @@ impl Chosen {
         }
         if !self.quota_strip {
             out.push_str(&format!("{QUOTA_STRIP}=off\n"));
+        }
+        if !self.terminal_cursor_blink {
+            out.push_str(&format!("{TERMINAL_CURSOR_BLINK}=off\n"));
         }
         if !self.spell_check {
             out.push_str(&format!("{SPELL_CHECK}=off\n"));
@@ -798,6 +830,7 @@ impl Prefs {
         set_color_scheme(chosen.look);
         set_font_scale(chosen.text_size.scale());
         publish_system_accent(chosen.system_accent);
+        publish_terminal_cursor_blink(chosen.terminal_cursor_blink);
         icebow_link::set_proxy(chosen.proxy());
         Self { chosen: signal(chosen), folder: stored(folder) }
     }
@@ -1018,6 +1051,15 @@ impl Prefs {
         self.keep(|chosen| chosen.quota_strip = shown);
     }
 
+    pub(crate) fn terminal_cursor_blink(&self) -> bool {
+        self.chosen.with(|chosen| chosen.terminal_cursor_blink)
+    }
+
+    pub(crate) fn set_terminal_cursor_blink(&self, on: bool) {
+        publish_terminal_cursor_blink(on);
+        self.keep(|chosen| chosen.terminal_cursor_blink = on);
+    }
+
     pub(crate) fn is_muted(&self, key: &str) -> bool {
         self.chosen.with(|chosen| chosen.muted.iter().any(|entry| entry == key))
     }
@@ -1122,6 +1164,7 @@ mod tests {
                     muted: vec!["local\tw9".to_owned()],
                     notifications: false,
                     quota_strip: false,
+                    terminal_cursor_blink: false,
                     spell_check: false,
                     welcomed: vec!["agents".to_owned()],
                     proxy_mode: ProxyMode::Custom,
@@ -1153,6 +1196,7 @@ mod tests {
                 muted: Vec::new(),
                 notifications: true,
                 quota_strip: true,
+                terminal_cursor_blink: true,
                 spell_check: true,
                 welcomed: Vec::new(),
                 proxy_mode: ProxyMode::System,

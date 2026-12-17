@@ -195,6 +195,7 @@ pub(super) fn screen() -> nsh_base::TerminalElement {
         .font_size(px(13.0))
         .line_height(px(17.0))
         .cursor_class("bg-foreground/60")
+        .cursor_blink(crate::prefs::terminal_cursor_blink)
         .accessibility_label("Terminal")
         .flex_1()
         .px(px(pad_x))

@@ -594,8 +594,18 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
             false,
         ))
     });
+    let cursor_blink_row = view().child(rule()).child(setting(
+        "Blink terminal cursor",
+        "Blink the active cursor in Terminal and Rex panes.",
+        toggle(
+            "Blink terminal cursor",
+            move || prefs.terminal_cursor_blink(),
+            move |on| prefs.set_terminal_cursor_blink(on),
+        ),
+        false,
+    ));
 
     view()
         .child(group_of("Theme", view().child(theme_row).child(accent_row).child(text_size_row).child(icon_row)))
-        .child(group_of("Interface", view().child(notif_row).child(quota_row)))
+        .child(group_of("Interface", view().child(notif_row).child(quota_row).child(cursor_blink_row)))
 }

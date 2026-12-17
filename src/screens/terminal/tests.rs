@@ -1146,3 +1146,190 @@ fn desktop_dragging_terminal_tab_into_pane_shows_preview_and_merges_without_remo
 
     Ok(())
 }
+
+#[test]
+fn terminal_cursor_blinks_when_focused_and_respects_modes_focus_prefs_and_reduced_motion()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nsh_base::TerminalApi;
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn CursorBlinkBench() -> impl IntoElement {
+        emulators();
+        let root = std::env::temp_dir().join(format!(
+            "icebow-term-blink-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let prefs = crate::prefs::Prefs::start(root.clone());
+        let term = component_ref::<nsh_base::Terminal>();
+        let other = element_ref();
+        let status = signal(String::from("init"));
+        let refresh = move || {
+            let blinking = term.api::<TerminalApi>().is_some_and(|api| api.cursor_blinking());
+            status.set(format!("BLINK:{blinking}"));
+        };
+        let cleanup_root = root;
+        cleanup(move || {
+            prefs.set_terminal_cursor_blink(true);
+            let _ = std::fs::remove_dir_all(&cleanup_root);
+        });
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .w(px(640.0))
+                .h(px(280.0))
+                .child(text(move || status.get()))
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_1()
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-focus-term").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.focus();
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-blur-term").on_press(
+                            move || {
+                                other.focus();
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-steady-decscusr").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.write_bytes(b"\x1b[2 q");
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-reset-decscusr").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.write_bytes(b"\x1b[0 q");
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-dec12-off").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.write_bytes(b"\x1b[?12l");
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-dec12-on").on_press(move || {
+                            if let Some(api) = term.api::<TerminalApi>() {
+                                api.write_bytes(b"\x1b[?12h");
+                            }
+                            refresh();
+                        }))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-hide-cursor").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.write_bytes(b"\x1b[?25l");
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-show-cursor").on_press(
+                            move || {
+                                if let Some(api) = term.api::<TerminalApi>() {
+                                    api.write_bytes(b"\x1b[?25h");
+                                }
+                                refresh();
+                            },
+                        ))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-pref-off").on_press(move || {
+                            prefs.set_terminal_cursor_blink(false);
+                            refresh();
+                        }))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-pref-on").on_press(move || {
+                            prefs.set_terminal_cursor_blink(true);
+                            refresh();
+                        }))
+                        .child(nsh_base::button().w(px(20.0)).h(px(20.0)).test_id("btn-poll").on_press(refresh)),
+                )
+                .child(nsh_base::input().element_ref(&other).test_id("other-input").w(px(80.0)).h(px(24.0)))
+                .child(view().flex_1().min_h(px(0.0)).child(
+                    screen().component_ref(&term).test_id("blink-term").on_resize(move |_: &TerminalEvent| {
+                        if let Some(api) = term.api::<TerminalApi>() {
+                            api.write_bytes(b"$ ");
+                        }
+                    }),
+                ))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<CursorBlinkBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = Size::new(Points(700.0), Points(320.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:terminal-cursor")?;
+
+    // Unfocused terminal stays steady.
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:false")?;
+
+    // Focusing starts blinking by default.
+    app.press("id:btn-focus-term")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:true")?;
+
+    // Program DECSCUSR steady block stops blinking; DECSCUSR reset resumes it.
+    app.press("id:btn-steady-decscusr")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:false")?;
+    app.press("id:btn-reset-decscusr")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:true")?;
+
+    // DEC mode 12 off/on overrides blink state.
+    app.press("id:btn-dec12-off")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:false")?;
+    app.press("id:btn-dec12-on")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:true")?;
+
+    // Hiding the cursor via DECTCEM stops blinking and removes the cursor node.
+    app.press("id:btn-hide-cursor")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:false")?;
+    assert_eq!(app.screen().count("id:terminal-cursor")?, 0);
+    app.press("id:btn-show-cursor")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:true")?;
+    assert_eq!(app.screen().count("id:terminal-cursor")?, 1);
+
+    // Turning off the user preference disables blinking even while DEC mode 12 is on.
+    app.press("id:btn-pref-off")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:false")?;
+    app.press("id:btn-pref-on")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:true")?;
+
+    // Blurring the terminal stops blinking while keeping the cursor visible.
+    app.press("id:btn-blur-term")?;
+    app.press("id:btn-poll")?;
+    app.wait_for("BLINK:false")?;
+    assert_eq!(app.screen().count("id:terminal-cursor")?, 1);
+
+    // Reduced motion keeps even a focused terminal cursor steady.
+    let mut reduced_cfg = EngineConfig::new(Root::of::<CursorBlinkBench>());
+    reduced_cfg.environment.os = Os::MacOs;
+    reduced_cfg.environment.reduce_motion = true;
+    reduced_cfg.viewport = Size::new(Points(700.0), Points(320.0));
+    let mut reduced = Headless::start(reduced_cfg).map_err(|e| e.to_string())?;
+    reduced.wait_for("id:terminal-cursor")?;
+    reduced.press("id:btn-focus-term")?;
+    reduced.press("id:btn-poll")?;
+    reduced.wait_for("BLINK:false")?;
+
+    Ok(())
+}

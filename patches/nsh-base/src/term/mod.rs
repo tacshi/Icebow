@@ -28,6 +28,7 @@ use std::{
 
 use nsh_core::{
     element::{Style, measure_text},
+    platform::Lifecycle,
     prelude::*,
     time::{Instant, now, unix_ms},
 };
@@ -41,6 +42,97 @@ pub use self::{
     vt::VtEmulator,
 };
 use crate::{input, theme};
+
+/// How long the cursor shows and hides while blinking.
+const CURSOR_BLINK: Duration = Duration::from_millis(530);
+/// How long the cursor holds solid after typing or moving before blinking again.
+const CURSOR_BLINK_HOLD: Duration = Duration::from_millis(500);
+
+/// Whether the cursor blinks while the [`Terminal`] has the focus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum TerminalCursorBlink {
+    /// Never blink: the cursor stays steady regardless of escape sequences.
+    Off,
+    /// Follow the program's cursor blink mode (`CSI ? 12 h/l`, DECSCUSR);
+    /// steady when the program has not asked for a blinking cursor.
+    #[default]
+    Program,
+    /// Blink by default while focused; programs may still request a steady
+    /// cursor via `CSI ? 12 l` or DECSCUSR (`CSI 2/4/6 SP q`).
+    On,
+}
+
+impl TerminalCursorBlink {
+    fn resolves(self, program: Option<bool>) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Program => program.unwrap_or(false),
+            Self::On => program.unwrap_or(true),
+        }
+    }
+}
+
+/// The terminal cursor's blinking: its opacity, driven natively by a looping
+/// keyframe animation so each blink wakes no task and rebuilds no view.
+#[derive(Clone, Copy)]
+struct CursorBlink {
+    opacity: AnimatedValue,
+    run: Stored<Option<Animation>>,
+}
+
+impl CursorBlink {
+    fn new() -> Self {
+        Self {
+            opacity: animated_value(1.0),
+            run: stored(None),
+        }
+    }
+
+    fn is_active(self) -> bool {
+        self.run.with(|run| run.is_some())
+    }
+
+    /// Stops blinking and restores the cursor to full opacity so unfocused or
+    /// steady cursors are never left hidden mid-cycle.
+    fn stop(self) {
+        if let Some(run) = self.run.replace(None) {
+            run.stop();
+        }
+        self.opacity.set(1.0);
+    }
+
+    /// Shows the cursor solid for `hold`, then alternates hidden/shown every
+    /// [`CURSOR_BLINK`] (steady under reduced motion or in a TUI host, which
+    /// draws its own cursor).
+    fn start(self, hold: Duration) {
+        if let Some(run) = self.run.replace(None) {
+            run.stop();
+        }
+        self.opacity.set(1.0);
+        if untracked(reduce_motion) || crate::terminal::is_terminal() {
+            return;
+        }
+        let ms = |d: Duration| d.as_secs_f32() * 1000.0;
+        let jump = Easing::Steps(1, StepPosition::JumpEnd);
+        let frames = [
+            Keyframe::at(0.0, 0.0).ease(jump),
+            Keyframe::at(0.5, 1.0).ease(jump),
+            Keyframe::at(1.0, 0.0),
+        ];
+        let blink = Animation::keyframes(
+            &self.opacity,
+            frames,
+            KeyframeTiming::new(2.0 * ms(CURSOR_BLINK))
+                .easing(Easing::Linear)
+                .infinite(),
+        );
+        // A delay before the loop, not the keyframes' own: theirs would hold
+        // the first keyframe, hidden.
+        let run = Animation::sequence([Animation::delay(ms(hold)), blink]);
+        run.start();
+        self.run.replace(Some(run));
+    }
+}
 
 /// The props of [`Terminal`].
 #[derive(Clone, Copy, PartialEq, Props)]
@@ -65,6 +157,10 @@ pub struct TerminalProps {
     /// The style of the cursor, over `cursorClass`.
     #[prop(default)]
     pub cursor_style: Prop<Style>,
+    /// Whether the cursor blinks while the terminal has focus (default
+    /// [`TerminalCursorBlink::Program`]: follows DEC mode 12 and DECSCUSR).
+    #[prop(default)]
+    pub cursor_blink: Prop<TerminalCursorBlink>,
     /// Escape leaves the terminal while the program is on the main screen
     /// (a shell's prompt): it fires `Escape` for the app instead of going
     /// to the program. A full-screen program on the alternate screen (vim,
@@ -160,6 +256,11 @@ impl TerminalApi {
     /// Whether the program currently wants application cursor keys (DECCKM).
     pub fn application_cursor(&self) -> bool {
         self.term.emu.borrow().modes().application_cursor
+    }
+
+    /// Whether the cursor is actively blinking right now.
+    pub fn cursor_blinking(&self) -> bool {
+        self.term.blink.is_active()
     }
 }
 
@@ -325,6 +426,8 @@ struct Term {
     sink_text: Rc<RefCell<SinkText>>,
     /// The URL currently hovered with the platform link-open modifier held.
     hovered_link: Signal<Option<HoveredLink>>,
+    /// Native cursor blink animation controller.
+    blink: CursorBlink,
 }
 
 /// What the hidden input's text held and what of it the program has, so
@@ -583,6 +686,9 @@ impl Term {
     fn send_input(&self, data: &str) {
         if !data.is_empty() {
             self.scroll_to_active(false);
+            if self.blink.is_active() {
+                self.blink.start(CURSOR_BLINK_HOLD);
+            }
             self.send(data);
         }
     }
@@ -947,9 +1053,58 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         viewport_rows,
         sink_text: Rc::default(),
         hovered_link: signal(None),
+        blink: CursorBlink::new(),
     };
     cx.methods(TerminalApi { term: term.clone() });
     term.bind_keys(props.leaves_on_escape);
+
+    {
+        let term = term.clone();
+        let cursor_blink = props.cursor_blink;
+        let last_pos = Cell::new(Option::<(usize, u16)>::None);
+        effect(move || {
+            let focused = term.focused.get();
+            let app_active = lifecycle() == Lifecycle::Active;
+            let reduced = reduce_motion();
+            let mode = cursor_blink.get();
+            let composing = term.composition.with(Option::is_some);
+            let visible_box = term
+                .rows_frame
+                .with(|frame| frame.size.width.0 > 0.0 && frame.size.height.0 > 0.0);
+            term.rev.get();
+            let state = untracked(|| {
+                if !focused || !app_active || reduced || composing || !visible_box {
+                    return None;
+                }
+                let emu = term.emu.borrow();
+                let cursor = emu.cursor()?;
+                if !mode.resolves(cursor.blinking) {
+                    return None;
+                }
+                let first_screen = emu.line_count().checked_sub(emu.size().rows as usize)?;
+                Some((first_screen + cursor.row as usize, cursor.col))
+            });
+            match state {
+                None => {
+                    last_pos.set(None);
+                    term.blink.stop();
+                }
+                Some(pos) => {
+                    let prev = last_pos.replace(Some(pos));
+                    if !term.blink.is_active() || prev != Some(pos) {
+                        let hold = if prev.is_some() {
+                            CURSOR_BLINK_HOLD
+                        } else {
+                            CURSOR_BLINK
+                        };
+                        term.blink.start(hold);
+                    }
+                }
+            }
+        });
+        let cleanup_blink = term.blink;
+        cleanup(move || cleanup_blink.stop());
+    }
 
     {
         let term = term.clone();
@@ -1154,6 +1309,7 @@ fn row(
             (at.index() == first_screen + at_cursor.row as usize).then_some(at_cursor.col)
         })
     };
+    let blink_opacity = term.blink.opacity;
     let composition = term.composition;
     // The composition on this line.
     let composing = computed(move || {
@@ -1289,8 +1445,11 @@ fn row(
                     .left(move || Length::from(cell_width.get() * cursor.get().unwrap_or(0) as f32))
                     .w(move || Length::from(cell_width.get()))
                     .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+                    .test_id("terminal-cursor")
                     .app_class(props.cursor_class)
                     .inline_style(props.cursor_style)
+                    .bind_opacity(&blink_opacity)
             },
         ))
 }
