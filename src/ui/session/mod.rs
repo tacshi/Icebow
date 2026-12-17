@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use icebow_proto::{RequestDetail, SessionState};
 
@@ -29,7 +29,7 @@ pub use tile::{Glanced, glanced};
 pub use turn::InlineCanvasRenderer;
 
 use super::{
-    button::{NavFocusable, focus_ring, mobile_hit_slop, small_icon_button},
+    button::{NavFocusable, focus_ring, hint_on, mobile_hit_slop, small_icon_button},
     icons::{Icon, icon, icon_of},
     motion,
     status::{session_badge_on, spoken},
@@ -82,6 +82,8 @@ pub struct Face {
 
 /// How much of a receding row shows.
 const RECEDED: f32 = 0.78;
+/// How long the inline copy-ID button stays checked after copying.
+const ID_COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// The project a row names: its first folder, and how many more it works in.
 fn project_line(folders: &[SharedString]) -> SharedString {
@@ -362,7 +364,8 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
             }
         };
         let promoted_summary = fold.as_ref().map(|f| Rc::clone(&f.summary));
-        let top = top_line(face, small, head, badge_surface, hide_pin, promoted_summary);
+        let copy_key = is_desktop().then_some(key);
+        let top = top_line(face, small, head, badge_surface, hide_pin, promoted_summary, copy_key);
         let name = label(move || face.with(|face| face.title.clone()), step)
             .flex_1()
             .min_w(px(0.0))
@@ -828,6 +831,63 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
     }
 }
 
+fn copy_id_button(key: &str, face: Memo<Face>, height: f32) -> impl IntoElement {
+    let btn_key = stored(format!("{key}-copy-id"));
+    let has_id = move || face.with(|f| !f.id.is_empty());
+    when(has_id, move || {
+        let copied = signal(false);
+        let epoch = Rc::new(Cell::new(0u64));
+        let tip = move || SharedString::from(if copied.get() { "Copied" } else { "Copy ID" });
+        let on_copy = move || {
+            let value = untracked(move || face.with(|f| f.id.clone()));
+            if value.is_empty() {
+                return;
+            }
+            drop(set_clipboard_text(value.to_string()));
+            let next = epoch.get().wrapping_add(1);
+            epoch.set(next);
+            copied.set(true);
+            let epoch = Rc::clone(&epoch);
+            drop(spawn(async move {
+                timer(ID_COPIED_FOR).await;
+                if epoch.get() == next {
+                    let _ = copied.try_set(false);
+                }
+            }));
+        };
+        nsh_base::button()
+            .size(px(height))
+            .ml(px(-2.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .hit_slop(EdgeInsets::all(px(3.0)))
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .opacity(0.0)
+            .pointer_events(PointerEvents::None)
+            .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+            .hover(move |s| {
+                s.bg(|| theme().foreground.opacity(0.08))
+                    .text_color(move || if copied.get() { tokens::ink(Ink::Success) } else { theme().foreground })
+            })
+            .active(|s| s.bg(|| theme().foreground.opacity(0.14)).scale(motion::press_scale(false)))
+            .style_when(
+                move || copied.get(),
+                |s| s.opacity(1.0).pointer_events(PointerEvents::Auto).text_color(|| tokens::ink(Ink::Success)),
+            )
+            .focus_visible(|s| focus_ring(s).opacity(1.0).pointer_events(PointerEvents::Auto))
+            .test_id(&btn_key.get())
+            .accessibility_label(move || Some(tip()))
+            .child(hint_on(tip, Placement::Top))
+            .on_press(on_copy)
+            .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.0))
+    })
+}
+
 /// The top line of a session's row or tile: its mark, its project and id, and its trailing flags
 /// and time, which a row that settles fades together for its Settle button when pointed at.
 fn top_line(
@@ -837,6 +897,7 @@ fn top_line(
     surface: impl Fn() -> AdaptiveColor + Copy + 'static,
     hide_pin: bool,
     promoted: Option<FoldSummary>,
+    copy_key: Option<&str>,
 ) -> View {
     let state = move || face.with(|face| face.state);
     let settles = move || face.with(|face| face.settles);
@@ -862,6 +923,7 @@ fn top_line(
                 .text_color(|| theme().muted_foreground)
         },
     );
+    let copy_btn = copy_key.map(|key| copy_id_button(key, face, height));
     let beside_mark = when(
         move || face.with(|face| face.beside),
         move || view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0)),
@@ -907,8 +969,16 @@ fn top_line(
             )
         },
     );
-    let named =
-        view().flex_row().flex_1().min_w(px(0.0)).items_center().gap_1p5().child(project).child(id).child(origin);
+    let named = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(project)
+        .child(id)
+        .child(origin)
+        .child(copy_btn);
     let pinned = move || !hide_pin && face.with(|face| face.pinned);
     let pinned_icon = when(pinned, || {
         view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::Pin, 11.0))
@@ -2124,5 +2194,147 @@ mod tests {
         app.wait_for_gone("id:session-w1371", std::time::Duration::from_secs(2)).unwrap();
         app.press("id:session-w1369-toggle").unwrap();
         app.wait_for("id:session-w1371").unwrap();
+    }
+
+    #[test]
+    fn session_row_hover_copy_id_copies_without_opening_row_and_skips_mobile() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static ROW_PRESSED: AtomicUsize = AtomicUsize::new(0);
+        static MENU_COPIED: AtomicUsize = AtomicUsize::new(0);
+        ROW_PRESSED.store(0, Ordering::SeqCst);
+        MENU_COPIED.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn CopyIdHarness() -> impl IntoElement {
+            let settled_row = move || Face {
+                state: SessionState::Done,
+                folders: vec!["Leaflet".into()],
+                id: "w-xee1d4".into(),
+                worktree_branch: Some("w-xee1d4".into()),
+                from: None,
+                title: "Clarify Plus requirement and Chinese support".into(),
+                computer: "This Mac".into(),
+                remote: false,
+                agents: vec!["Codex".into()],
+                when: "6m".into(),
+                settles: false,
+                recedes: true,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+                quiet: false,
+            };
+            let spawned_row = move || Face {
+                state: SessionState::Running,
+                folders: vec!["Icebow".into()],
+                id: "w-abc123".into(),
+                worktree_branch: None,
+                from: Some(Origin { id: "w-root1".into(), spoken: "from w-root1".into() }),
+                title: "Verify spawned row spacing".into(),
+                computer: "ROCKYPC".into(),
+                remote: true,
+                agents: vec!["Antigravity".into()],
+                when: "2m".into(),
+                settles: false,
+                recedes: false,
+                holds: SharedString::default(),
+                muted: false,
+                pinned: false,
+                beside: false,
+                quiet: false,
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let row = SessionRow(settled_row).listed(
+                    "session-w-xee1d4",
+                    || false,
+                    || {
+                        ROW_PRESSED.fetch_add(1, Ordering::SeqCst);
+                    },
+                    || {},
+                );
+                let wrapped = offering(
+                    row,
+                    || vec![Act::new("pin", "Pin", "pin"), Act::new("copy-id", "Copy ID", "doc.on.doc")],
+                    |key| {
+                        if key == "copy-id" {
+                            MENU_COPIED.fetch_add(1, Ordering::SeqCst);
+                        }
+                    },
+                );
+                view().flex_1().w(px(300.0)).p_2().gap_2().child(wrapped).child(SessionRow(spawned_row).listed(
+                    "session-w-abc123",
+                    || false,
+                    || {},
+                    || {},
+                ))
+            })
+        }
+
+        // Desktop: inline hover copy button sits beside the ID and copies without firing row press.
+        let mut config = EngineConfig::new(Root::of::<CopyIdHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(320.0), Points(320.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:session-w-xee1d4").unwrap();
+        app.wait_for("id:session-w-xee1d4-copy-id").unwrap();
+        app.wait_for("id:session-w-abc123-copy-id").unwrap();
+
+        let row_bounds = app.screen().layout("id:session-w-xee1d4").unwrap().unwrap().bounds;
+        let id_bounds = app.screen().layout("text:/^w-xee1d4$/").unwrap().unwrap().bounds;
+        let copy_bounds = app.screen().layout("id:session-w-xee1d4-copy-id").unwrap().unwrap().bounds;
+        assert!(
+            copy_bounds.origin.x.0 >= id_bounds.origin.x.0 + id_bounds.size.width.0,
+            "copy button sits immediately to the right of the session ID: id={id_bounds:?} copy={copy_bounds:?}"
+        );
+        assert!(
+            copy_bounds.origin.x.0 + copy_bounds.size.width.0 <= row_bounds.origin.x.0 + row_bounds.size.width.0,
+            "copy button stays inside the row bounds"
+        );
+        let id_mid_y = id_bounds.origin.y.0 + id_bounds.size.height.0 * 0.5;
+        let copy_mid_y = copy_bounds.origin.y.0 + copy_bounds.size.height.0 * 0.5;
+        assert!(
+            (id_mid_y - copy_mid_y).abs() <= 2.0,
+            "copy button aligns vertically with the session ID: id_y={id_mid_y} copy_y={copy_mid_y}"
+        );
+
+        // Spawned row: copy button sits after `← w-root1` without leaving a gap between ID and origin.
+        let spawned_origin = app.screen().layout("text:/^\\u{2190} w-root1$/").unwrap().unwrap().bounds;
+        let spawned_copy = app.screen().layout("id:session-w-abc123-copy-id").unwrap().unwrap().bounds;
+        assert!(
+            spawned_copy.origin.x.0 >= spawned_origin.origin.x.0 + spawned_origin.size.width.0,
+            "spawned row copy button sits after the origin cue"
+        );
+
+        app.hover("id:session-w-xee1d4").unwrap();
+        app.press("id:session-w-xee1d4-copy-id").unwrap();
+        app.wait_for("label:Copied").unwrap();
+        assert_eq!(ROW_PRESSED.load(Ordering::SeqCst), 0, "pressing copy ID must not trigger row open");
+
+        // Pressing the row itself still opens it.
+        app.press("id:session-w-xee1d4").unwrap();
+        assert_eq!(ROW_PRESSED.load(Ordering::SeqCst), 1, "pressing the row surface must still open the session");
+
+        // Context menu offers Copy ID and triggers on_act("copy-id").
+        app.right_click("id:session-w-xee1d4").unwrap();
+        app.wait_for("text:/^Copy ID$/").unwrap();
+        app.press("text:/^Copy ID$/").unwrap();
+        assert_eq!(MENU_COPIED.load(Ordering::SeqCst), 1, "context menu Copy ID must fire on_act");
+
+        // Mobile: no inline hover-only copy button is rendered.
+        let mut mobile = EngineConfig::new(Root::of::<CopyIdHarness>());
+        mobile.environment.os = Os::Ios;
+        mobile.viewport = Size::new(Points(320.0), Points(320.0));
+        let mut mobile_app = Headless::start(mobile).unwrap();
+        mobile_app.wait_for("id:session-w-xee1d4").unwrap();
+        assert_eq!(
+            mobile_app.screen().count("id:session-w-xee1d4-copy-id").unwrap(),
+            0,
+            "mobile rows must not render hover-only inline copy button"
+        );
     }
 }
