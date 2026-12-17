@@ -4,8 +4,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use icebow_proto::{
-    Described, DescribedAgent, DescribedConfig, Errand, ErrandState, JobSummary, MachineInfo, MachineResources,
-    MemoryPressure, RemoteJob, RexHostState, RexHostStatus, SessionState, SessionSummary, Shell,
+    Ci, CiState, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GitHubKind, GitHubLink, JobSummary,
+    MachineInfo, MachineResources, MemoryPressure, RemoteJob, RexHostState, RexHostStatus, SessionState,
+    SessionSummary, Shell,
 };
 use serde_json::Value;
 
@@ -409,10 +410,34 @@ fn described_config_line(config: &DescribedConfig) -> String {
     parts.join(", ")
 }
 
+fn session_pr_ci(ci: Option<&Ci>, links: &[GitHubLink]) -> Option<String> {
+    if let Some(ci) = ci {
+        let pr_prefix = ci.pr.as_ref().map(|p| format!("PR #{} ", p.number)).unwrap_or_default();
+        match ci.state {
+            CiState::Failed => {
+                let failed = ci.failed.join(", ").split_whitespace().collect::<Vec<_>>().join(" ");
+                return Some(if failed.is_empty() {
+                    format!("{pr_prefix}CI failed")
+                } else {
+                    format!("{pr_prefix}CI failed: {failed}")
+                });
+            }
+            CiState::Passed => return Some(format!("{pr_prefix}CI passed")),
+            CiState::Merged => return Some(format!("{pr_prefix}merged")),
+            CiState::Running => return Some(format!("{pr_prefix}CI running")),
+            CiState::Offered | CiState::PrOffered | CiState::PrOpening | CiState::Unknown => {}
+        }
+    }
+    let link = links.iter().find(|link| link.kind == GitHubKind::PullRequest)?;
+    let state = link.state.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(if state.is_empty() { format!("PR #{}", link.number) } else { format!("PR #{} {state}", link.number) })
+}
+
 fn session_line(session: &SessionSummary, now_ms: u64, active: bool) -> String {
     let title = session.title.split_whitespace().collect::<Vec<_>>().join(" ");
     let says = session.says.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut meta = vec![standing(session.state).to_owned()];
+    let retrying = !active && session.recovery.as_ref().is_some_and(|rec| !rec.given_up && rec.waits());
+    let mut meta = vec![if retrying { "retrying" } else { standing(session.state) }.to_owned()];
     if let Some(paused) = &session.paused {
         let why = paused.why.split_whitespace().collect::<Vec<_>>().join(" ");
         if why.is_empty() {
@@ -424,8 +449,19 @@ fn session_line(session: &SessionSummary, now_ms: u64, active: bool) -> String {
     if !session.agent.is_empty() {
         meta.push(session.agent.clone());
     }
-    if active && !session.projects.is_empty() {
+    if !session.projects.is_empty() {
         meta.push(format!("in {}", session.projects.join(", ")));
+    }
+    if let Some(branch) = session.worktree_branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+        meta.push(format!("branch {branch}"));
+    }
+    if let Some(changes) = &session.changes
+        && changes.files > 0
+    {
+        meta.push(format!("{} file{}", changes.files, if changes.files == 1 { "" } else { "s" }));
+    }
+    if let Some(pr_ci) = session_pr_ci(session.ci.as_ref(), &session.links) {
+        meta.push(pr_ci);
     }
     if active && let Some(elapsed) = format_elapsed(now_ms, session.since_ms) {
         meta.push(elapsed);

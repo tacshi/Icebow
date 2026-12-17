@@ -43,6 +43,10 @@ pub(super) fn tools() -> Value {
                     "running_only": {
                         "type": "boolean",
                         "description": "Return only status/config, running sessions, active remote jobs, and claims (omits projects and finished sessions)."
+                    },
+                    "project": {
+                        "type": "string",
+                        "description": "Optional project name or canonical path filter for returned sessions."
                     }
                 }
             }

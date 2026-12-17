@@ -946,3 +946,142 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
     let pinned_text = listed(&[pinned_mac]);
     assert!(pinned_text.contains("  Auto route (with agent: \"auto\"): Codex (idle, 90% quota left)"), "{pinned_text}");
 }
+
+#[test]
+fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters_by_project() {
+    let list_schema = tools().as_array().unwrap().iter().find(|t| t["name"] == LIST).unwrap().clone();
+    assert_eq!(list_schema["inputSchema"]["properties"]["project"]["type"], "string");
+
+    let now = 1_700_000_600_000_u64;
+    let base = SessionSummary {
+        id: SessionId("w1".into()),
+        title: "Base".into(),
+        asked: None,
+        projects: vec!["Icebow".into()],
+        project_paths: vec!["/code/acme/Icebow".into()],
+        locked_project_paths: Vec::new(),
+        state: SessionState::Done,
+        says: String::new(),
+        updated_ms: now,
+        settled: false,
+        next: None,
+        request: None,
+        changes: None,
+        handed: None,
+        attached: None,
+        chosen: Vec::new(),
+        held: Vec::new(),
+        agent: "Codex".into(),
+        agents: Vec::new(),
+        since_ms: 0,
+        turns: 1,
+        archived: false,
+        created_ms: 0,
+        tasks: Vec::new(),
+        ci: None,
+        forks: false,
+        worktree_branch: None,
+        claims: Vec::new(),
+        links: Vec::new(),
+        plugin_links: Vec::new(),
+        pr_watch: None,
+        paused: None,
+        from: None,
+        role: None,
+        pinned: false,
+        context_usage: None,
+        draft: None,
+        recovery: None,
+        stall_warning: None,
+    };
+    let active = SessionSummary {
+        id: SessionId("w10".into()),
+        title: "Refactor auth".into(),
+        state: SessionState::Running,
+        worktree_branch: Some("icebow/w10".into()),
+        since_ms: now - 120_000,
+        ..base.clone()
+    };
+    let done_ci = SessionSummary {
+        id: SessionId("w11".into()),
+        title: "Ship checks".into(),
+        says: "Opened PR.".into(),
+        changes: Some(icebow_proto::Changes { files: 3, turn: 1, projects: vec!["Icebow".into()] }),
+        ci: Some(icebow_proto::Ci {
+            state: icebow_proto::CiState::Failed,
+            branch: "icebow/w11".into(),
+            commit: "abc1234".into(),
+            failed: vec!["clippy".into()],
+            url: "https://gh/1".into(),
+            since_ms: 1,
+            pr: Some(icebow_proto::PullRequest { number: 401, url: "https://gh/pr/401".into() }),
+        }),
+        ..base.clone()
+    };
+    let done_pr_and_issue = SessionSummary {
+        id: SessionId("w12".into()),
+        title: "Fix lint".into(),
+        changes: Some(icebow_proto::Changes { files: 1, turn: 1, projects: vec!["Icebow".into()] }),
+        links: vec![
+            icebow_proto::GitHubLink {
+                kind: icebow_proto::GitHubKind::Issue,
+                number: 99,
+                state: "open".into(),
+                ..icebow_proto::GitHubLink::default()
+            },
+            icebow_proto::GitHubLink {
+                kind: icebow_proto::GitHubKind::PullRequest,
+                number: 42,
+                state: "open".into(),
+                ..icebow_proto::GitHubLink::default()
+            },
+        ],
+        ..base.clone()
+    };
+    let retrying = SessionSummary {
+        id: SessionId("w13".into()),
+        title: "Other repo".into(),
+        projects: vec!["Docs".into()],
+        project_paths: vec!["/code/acme/Docs".into()],
+        state: SessionState::Stopped,
+        recovery: Some(icebow_proto::Recovery {
+            turn: 1,
+            attempts: 1,
+            limit: 3,
+            why: "Overloaded".into(),
+            retry_ms: now + 60_000,
+            given_up: false,
+        }),
+        ..base
+    };
+    let mut computers = vec![Described {
+        name: "Mac".into(),
+        here: true,
+        system: "macOS".into(),
+        sessions: vec![active, done_ci, done_pr_and_issue, retrying],
+        ..Described::default()
+    }];
+
+    let text = listed_with_options(&computers, now, true, false);
+    assert!(
+        text.contains("- session w10 \u{201c}Refactor auth\u{201d} (working, Codex, in Icebow, branch icebow/w10, 2m)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "- w11 \u{201c}Ship checks\u{201d} (done, Codex, in Icebow, 3 files, PR #401 CI failed: clippy): Opened PR."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("- w12 \u{201c}Fix lint\u{201d} (done, Codex, in Icebow, 1 file, PR #42 open)"), "{text}");
+    assert!(text.contains("- w13 \u{201c}Other repo\u{201d} (retrying, Codex, in Docs)"), "{text}");
+
+    let mut by_name = computers.clone();
+    super::dispatch::retain_project_sessions(&mut by_name, "icebow");
+    assert_eq!(by_name[0].sessions.len(), 3);
+    assert!(by_name[0].sessions.iter().all(|s| s.id.0 != "w13"));
+
+    super::dispatch::retain_project_sessions(&mut computers, "/code/acme/docs/");
+    assert_eq!(computers[0].sessions.len(), 1);
+    assert_eq!(computers[0].sessions[0].id.0, "w13");
+}

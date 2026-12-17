@@ -269,10 +269,7 @@ fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them()
     assert!(own.does(set("instruction:tidying", &piece("tidying").icebows)));
     assert!(own.does(set("instruction:tools", &piece("tools").icebows)));
     let back = settings_where(&updates, |settings| {
-        settings
-            .instructions
-            .iter()
-            .all(|piece| piece.yours.is_none() && !piece.deleted && piece.off == (piece.id == "project"))
+        settings.instructions.iter().all(|piece| piece.yours.is_none() && !piece.deleted && !piece.off)
     });
     assert_eq!(back.own_words, "Answer in French.");
     // Removing a template hides it from agents; restoring brings it back in Icebow's default words.
@@ -290,9 +287,8 @@ fn the_persons_words_reach_each_new_session_in_place_of_icebows_and_after_them()
     });
     assert_eq!(refused_del, "Handing over files is how Icebow works, so it stays in Icebow\u{2019}s words.");
     assert!(own.does(set("instruction-deleted:*", "")));
-    let restored = settings_where(&updates, |settings| {
-        settings.instructions.iter().all(|piece| !piece.deleted && piece.off == (piece.id == "project"))
-    });
+    let restored =
+        settings_where(&updates, |settings| settings.instructions.iter().all(|piece| !piece.deleted && !piece.off));
     assert!(!restored.instructions.iter().find(|p| p.id == "tidying").unwrap().deleted);
 }
 
