@@ -17,13 +17,15 @@ use crate::{
     ui::{
         Act, Corner, Icon, Ink, NavFocusable, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct, SwipeTone, Type,
         corner, fingers, icon, ink, label, offering, panes, rex_empty_pill, rex_pill_card, rex_pill_divider,
-        rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu,
+        rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row,
+        small_icon_button, system_menu,
     },
 };
 
 /// Callback allowing `inbox.rs` to attach keyboard/remote navigation focus wrappers to each
 /// rendered Rex tab row without exposing `NavKey` outside `inbox`.
-pub(in crate::screens) type WrapTabNav = Rc<dyn Fn(String, String, String, AnyElement) -> AnyElement>;
+/// Arguments: `(rex_host_id, session_id, block_id, is_first_in_card, is_last_in_card, element)`.
+pub(in crate::screens) type WrapTabNav = Rc<dyn Fn(String, String, String, bool, bool, AnyElement) -> AnyElement>;
 
 impl From<RexRowState> for RexTabTone {
     fn from(state: RexRowState) -> Self {
@@ -236,6 +238,7 @@ pub(in crate::screens) fn sidebar_server_block(
                     .flex_row()
                     .items_center()
                     .justify_between()
+                    .rounded(|| px(rex_pill_inner_radius()))
                     .when(touch, |b| b.px_4())
                     .when(!touch, |b| b.px_3())
                     .text_color(|| theme().muted_foreground)
@@ -468,8 +471,19 @@ fn sidebar_session_block(
                         |t: &RexTabRow| t.window_id.clone(),
                         move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
                             let tab_memo = computed(move || tab_sig.get());
-                            let tab_el =
-                                sidebar_tab_row(desk, host, open, tab_memo, false, open_row, Rc::clone(&wrap_nav));
+                            let is_first = idx.get_untracked() == 0;
+                            let is_last = row.with_untracked(|r| idx.get_untracked() + 1 >= r.tabs.len());
+                            let tab_el = sidebar_tab_row(
+                                desk,
+                                host,
+                                open,
+                                tab_memo,
+                                false,
+                                is_first,
+                                is_last,
+                                open_row,
+                                Rc::clone(&wrap_nav),
+                            );
                             view().w_full().child(when(move || idx.get() > 0, rex_pill_divider)).child(tab_el)
                         },
                     );
@@ -491,6 +505,8 @@ fn sidebar_tab_row(
     open: Open,
     tab: Memo<RexTabRow>,
     show_host: bool,
+    is_first: bool,
+    is_last: bool,
     open_row: Signal<Option<String>>,
     wrap_nav: WrapTabNav,
 ) -> AnyElement {
@@ -633,7 +649,7 @@ fn sidebar_tab_row(
     };
 
     let offered = offering(row_el, move || tab_context_acts(can_ack.get()), act).into_element();
-    wrap_nav(rex_host_id, session_id, block_id, offered)
+    wrap_nav(rex_host_id, session_id, block_id, is_first, is_last, offered)
 }
 
 /// Renders a matching Rex session in cross-server search results (`Found`) using the pill-card
@@ -657,7 +673,19 @@ pub(in crate::screens) fn sidebar_search_row(
                 |t: &RexTabRow| t.window_id.clone(),
                 move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
                     let tab_memo = computed(move || tab_sig.get());
-                    let tab_el = sidebar_tab_row(desk, host, open, tab_memo, show_host, open_row, Rc::clone(&wrap_nav));
+                    let is_first = idx.get_untracked() == 0;
+                    let is_last = row.with_untracked(|r| idx.get_untracked() + 1 >= r.tabs.len());
+                    let tab_el = sidebar_tab_row(
+                        desk,
+                        host,
+                        open,
+                        tab_memo,
+                        show_host,
+                        is_first,
+                        is_last,
+                        open_row,
+                        Rc::clone(&wrap_nav),
+                    );
                     view().w_full().child(when(move || idx.get() > 0, rex_pill_divider)).child(tab_el)
                 },
             );

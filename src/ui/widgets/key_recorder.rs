@@ -470,7 +470,7 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
                     .items_center()
                     .gap_2p5()
                     .pl_3()
-                    .pr_2()
+                    .pr_1p5()
                     .py_1p5()
                     .rounded_full()
                     .border_1()
@@ -488,6 +488,7 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
                     .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground))
                     .child(
                         button(Variant::Primary, Size::Xs, "Use Gamepad")
+                            .rounded_full()
                             .test_id("pad-prompt-accept")
                             .on_press(move || kb.accept_pad_prompt())
                             .nav_focus_scoped(NavZone::Session, 90, 10, false, move || {
@@ -497,6 +498,7 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
                     )
                     .child(
                         small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
+                            .rounded_full()
                             .test_id("pad-prompt-dismiss")
                             .on_press(move || kb.dismiss_pad_prompt())
                             .nav_focus_scoped(NavZone::Session, 90, 11, false, move || {

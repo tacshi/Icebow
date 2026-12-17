@@ -392,7 +392,8 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         }
     };
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
-    let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into());
+    let tool =
+        |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into()).rounded_full();
     let back = move || {
         tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back)).nav_focus_scoped(
             NavZone::Stage,
@@ -409,8 +410,7 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap_1()
-        .px_1p5()
-        .py_1()
+        .p_1()
         .rounded_full()
         .border_1()
         .border_color(|| theme().border)

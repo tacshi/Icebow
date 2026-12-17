@@ -717,7 +717,7 @@ pub fn pane_minimized_floating_bar(
                                 .rounded_full()
                                 .bg(|| theme().muted.opacity(0.65))
                                 .pl(px(if desktop { 8.0 } else { 12.0 }))
-                                .pr_1()
+                                .pr(px(3.0))
                                 .h(px(chip_h))
                                 .child({
                                     let restore_cb_remote = restore_cb.clone();
@@ -757,6 +757,7 @@ pub fn pane_minimized_floating_bar(
                                     let id_close_remote = id_close.clone();
                                     small_icon_button(Icon::Close, || "Close this pane".into())
                                         .size(px(close_side))
+                                        .rounded_full()
                                         .hit_slop(EdgeInsets::all(px(close_slop)))
                                         .test_id(chip.close_test_id.as_ref())
                                         .on_press(move || close_cb(id_close.clone()))

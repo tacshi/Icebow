@@ -19,7 +19,8 @@ pub(crate) use button::{
     foot_icon_button, glyph_tile, hint_on, icon_action_button, icon_button, icon_text_button, key_bar_divider,
     key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button, key_direction_wheel, key_toggle_button,
     picked_tile_row, picker_button, pressable, sidebar_icon_button, sized_icon_button, small_icon_button,
-    small_icon_button_of, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
+    small_icon_button_of, small_icon_button_sized, system_menu, tile_row, tool_button, update_button,
+    waiting_icon_button, way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
@@ -105,8 +106,8 @@ pub(crate) use widgets::quota::{
     quota_subtitle,
 };
 pub(crate) use widgets::rex::{
-    RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card, rex_pill_divider, rex_server_header,
-    rex_session_add_button, rex_session_header, rex_tab_row,
+    RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card, rex_pill_divider, rex_pill_inner_radius,
+    rex_server_header, rex_session_add_button, rex_session_header, rex_tab_row,
 };
 #[cfg(test)]
 pub(crate) use widgets::terminal::PAGER_PAGE_GAP;

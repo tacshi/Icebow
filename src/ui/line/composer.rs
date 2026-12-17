@@ -1176,7 +1176,7 @@ impl Composer {
         };
         let classes = move || {
             let mut classes = RichEditorClasses::default();
-            let pad_x = if capsule { "pl-2.5 pr-1" } else { "px-3" };
+            let pad_x = if capsule { "pl-1.5 pr-1" } else { "px-3" };
             classes.content = Some(format!("{pad_x} py-[{}px]", (least - line) / 2.0).into());
             classes.placeholder = Some("text-muted-foreground".into());
             let text = format!("text-[{size}px] leading-[{line}px]");

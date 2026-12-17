@@ -739,6 +739,16 @@ pub fn small_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + '
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0))
 }
 
+/// Compact icon button with an explicit square visual size (`side`), preserving the platform
+/// touch target via `hit_slop`. Useful inside bordered inputs and concentric pill containers.
+pub fn small_icon_button_sized(
+    glyph: Icon,
+    side: f32,
+    name: impl Fn() -> SharedString + Copy + 'static,
+) -> ButtonElement {
+    small_button_sized(side, name, Placement::Bottom).child(icon(glyph, 16.0))
+}
+
 /// Compact icon button sized to match a sidebar section header row (`section_header_height`)
 /// without inflating its vertical spacing, while preserving the platform touch target via
 /// `hit_slop`.
@@ -1104,6 +1114,36 @@ pub fn commit_icon_button(
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
         .child(icon_of(glyph, commit_glyph()))
+}
+
+/// Circular primary action button inset concentrically inside a single-line `rounded_full()`
+/// input of height [`tokens::control`] (`3pt` top/bottom/right clearance on every viewport, while
+/// keeping full platform touch targets via `hit_slop`).
+pub fn inline_commit_icon_button(
+    glyph: impl Fn() -> Icon + 'static,
+    name: impl Fn() -> &'static str + 'static,
+) -> ButtonElement {
+    let side = tokens::control() - 6.0;
+    let glyph_size = if tokens::fingers() { 18.0 } else { 16.0 };
+    let scale = motion::press_scale(true);
+    nsh_base::button()
+        .size(px(side))
+        .hit_slop(square_hit_slop(side))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .focus_visible(focus_ring)
+        .active(move |s| s.scale(scale))
+        .accessibility_label(move || Some(SharedString::from(name())))
+        .bg(|| theme().primary)
+        .text_color(|| theme().primary_foreground)
+        .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+        .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
+        .child(icon_of(glyph, glyph_size))
 }
 
 /// Compact circular primary action button (`38pt` on iOS / `42dp` on Android, full platform touch
@@ -1837,7 +1877,7 @@ pub fn key_circle_button(
     let side = tokens::touch_target();
     let scale = motion::press_scale(true);
     let trigger = nsh_base::button()
-        .size(px(side))
+        .size_full()
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -1947,7 +1987,7 @@ pub fn key_direction_wheel(
 
     let inner = view()
         .relative()
-        .size(px(side))
+        .size_full()
         .rounded_full()
         .items_center()
         .justify_center()

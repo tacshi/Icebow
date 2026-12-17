@@ -11,7 +11,10 @@ use nsh_core::{
 };
 
 use super::{
-    button::{BarButton, NavFocusable, focus_ring, hint_on, icon_button, icon_button_of, small_icon_button},
+    button::{
+        BarButton, NavFocusable, focus_ring, hint_on, icon_button, icon_button_of, small_icon_button,
+        small_icon_button_sized,
+    },
     icons::{Icon, icon, icon_of},
     motion,
     status::{self, Tone},
@@ -2058,15 +2061,12 @@ fn escape_ends(on_end: impl Fn() + 'static) -> impl Fn(&str) {
 }
 
 fn stop_searching(on_end: impl Fn() + Copy + 'static) -> ButtonElement {
-    small_icon_button(Icon::Close, || "Stop searching".into()).on_press(on_end).nav_focus_in_scope(
-        1,
-        50,
-        false,
-        move || {
+    small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || "Stop searching".into())
+        .on_press(on_end)
+        .nav_focus_in_scope(1, 50, false, move || {
             on_end();
             true
-        },
-    )
+        })
 }
 
 /// The field that searches a list, brought by a button: it takes the keyboard as it comes, and its

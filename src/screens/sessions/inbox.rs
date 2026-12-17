@@ -178,9 +178,8 @@ impl RemoteSidebarNav {
         self.active() && self.cursor.with(|cur| cur.as_ref() == Some(key))
     }
 
-    fn wrap(self, key: NavKey, content: impl IntoElement) -> AnyElement {
+    fn register_ref(self, key: NavKey) -> ElementRef {
         let row_ref = element_ref();
-        let stored_key = stored(key.clone());
         self.refs.with(|map| {
             map.insert(key.clone(), row_ref);
         });
@@ -191,11 +190,40 @@ impl RemoteSidebarNav {
                 }
             });
         });
+        row_ref
+    }
+
+    fn track(self, key: NavKey, content: impl IntoElement) -> AnyElement {
+        let row_ref = self.register_ref(key);
+        view().element_ref(&row_ref).child(content).into_element()
+    }
+
+    fn wrap(self, key: NavKey, content: impl IntoElement) -> AnyElement {
+        let stored_key = stored(key.clone());
+        let row_ref = self.register_ref(key);
         let focused = move || self.is_focused(&stored_key.get());
         view()
             .element_ref(&row_ref)
             .rounded(|| corner(Corner::Medium))
             .style_when(focused, |s| s.bg(|| ink(Ink::Selection)).border_1().border_color(|| ink(Ink::Live)))
+            .child(content)
+            .into_element()
+    }
+
+    /// Focus wrapper for rows inside an overflow-clipped `rex_pill_card`: uses an inset outline
+    /// whose outer corners match the card's inner corner radius so focus rings are never clipped.
+    fn wrap_in_pill(self, key: NavKey, is_first: bool, is_last: bool, content: impl IntoElement) -> AnyElement {
+        let stored_key = stored(key.clone());
+        let row_ref = self.register_ref(key);
+        let focused = move || self.is_focused(&stored_key.get());
+        let inner_r = move || px(crate::ui::rex_pill_inner_radius());
+        view()
+            .element_ref(&row_ref)
+            .when(is_first, |v| v.rounded_tl(inner_r).rounded_tr(inner_r))
+            .when(is_last, |v| v.rounded_bl(inner_r).rounded_br(inner_r))
+            .style_when(focused, |s| {
+                s.bg(|| ink(Ink::Selection)).outline(px(2.0)).outline_color(|| ink(Ink::Live)).outline_offset(px(-2.0))
+            })
             .child(content)
             .into_element()
     }
@@ -365,8 +393,9 @@ fn build_inbox(
             let known = item.get_untracked();
             let host_key = known.host.key().to_string();
             let row_memo = computed(move || item.with(|i| i.row.clone()));
-            let wrap: rex::WrapTabNav =
-                Rc::new(move |rid, sid, bid, el| nav.wrap(NavKey::Rex(host_key.clone(), rid, sid, bid), el));
+            let wrap: rex::WrapTabNav = Rc::new(move |rid, sid, bid, is_first, is_last, el| {
+                nav.wrap_in_pill(NavKey::Rex(host_key.clone(), rid, sid, bid), is_first, is_last, el)
+            });
             rex::sidebar_search_row(desk, known.host, rex_open, row_memo, show_host, open_row, wrap)
         }
     };
@@ -454,6 +483,10 @@ fn build_inbox(
                         .border_1()
                         .border_color(|| theme().border)
                         .bg(|| theme().card)
+                        .style_when(
+                            move || nav.is_focused(&NavKey::NewSession),
+                            |s| s.bg(|| ink(Ink::Selection)).border_color(|| ink(Ink::Live)),
+                        )
                         .test_id("remote-nav-new-session")
                         .on_press(move || {
                             kb.dispatch_action(ActionId::SessionNew);
@@ -484,6 +517,10 @@ fn build_inbox(
                         .border_1()
                         .border_color(|| theme().border)
                         .bg(|| theme().card)
+                        .style_when(
+                            move || nav.is_focused(&NavKey::NewInRepo),
+                            |s| s.bg(|| ink(Ink::Selection)).border_color(|| ink(Ink::Live)),
+                        )
                         .test_id("remote-nav-new-repo")
                         .on_press(move || {
                             if let Some(cb) = open_repos_btn.as_ref() {
@@ -503,8 +540,8 @@ fn build_inbox(
                         ));
                 view()
                     .gap_1p5()
-                    .child(nav.wrap(NavKey::NewSession, new_row))
-                    .child(nav.wrap(NavKey::NewInRepo, repo_row))
+                    .child(nav.track(NavKey::NewSession, new_row))
+                    .child(nav.track(NavKey::NewInRepo, repo_row))
             },
         );
     let session_groups = view()
@@ -554,8 +591,9 @@ fn build_inbox(
                 let host = sv0.host;
                 let host_key = host.key().to_string();
                 let group_memo = computed(move || item.with(|s| s.group.clone()));
-                let wrap: rex::WrapTabNav =
-                    Rc::new(move |rid, sid, bid, el| nav.wrap(NavKey::Rex(host_key.clone(), rid, sid, bid), el));
+                let wrap: rex::WrapTabNav = Rc::new(move |rid, sid, bid, is_first, is_last, el| {
+                    nav.wrap_in_pill(NavKey::Rex(host_key.clone(), rid, sid, bid), is_first, is_last, el)
+                });
                 rex::sidebar_server_block(desk, host, rex_open, group_memo, open_row, wrap)
             },
         ))
