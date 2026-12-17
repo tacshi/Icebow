@@ -88,6 +88,7 @@ pub(in crate::agent) fn request(params: &Value, nth: u32) -> Request {
         questions: Vec::new(),
         details: Vec::new(),
         errand: None,
+        url: None,
     }
 }
 
@@ -182,5 +183,6 @@ pub(in crate::agent) fn approval(plan: &str, modes: &AgentOption, turn: u64) -> 
         questions: Vec::new(),
         details: Vec::new(),
         errand: None,
+        url: None,
     }
 }

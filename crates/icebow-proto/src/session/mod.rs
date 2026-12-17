@@ -88,6 +88,10 @@ pub struct Request {
     /// so the approval card can render an interactive spec strip with inline override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errand: Option<ErrandOffer>,
+    /// Optional external `http://` or `https://` URL (e.g. an MCP / Codex Apps URL-mode OAuth
+    /// elicitation) that the person can open in their browser before continuing or declining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 /// One thing the agent asks the person.

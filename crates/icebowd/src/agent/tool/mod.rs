@@ -41,6 +41,7 @@ const PREVIEW_CONSOLE: &str = "preview_console";
 const PREVIEW_ACT: &str = "preview_act";
 const LINK_GITHUB: &str = "link_github_item";
 const WATCH_PR: &str = "watch_pull_request";
+const WATCH_BACKGROUND: &str = "watch_background";
 const CI_LOGS: &str = "read_ci_logs";
 const GH_APPROVAL: &str = "request_github_approval";
 const LIST_TERMINALS: &str = "list_terminals";
@@ -148,7 +149,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 35] = [
+const BUSY: [(&str, &str); 36] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -169,6 +170,7 @@ const BUSY: [(&str, &str); 35] = [
     (PREVIEW_ACT, "Interacting with preview\u{2026}"),
     (LINK_GITHUB, "Linking GitHub item\u{2026}"),
     (WATCH_PR, "Updating PR watch\u{2026}"),
+    (WATCH_BACKGROUND, "Setting up background watch\u{2026}"),
     (CI_LOGS, "Reading CI logs\u{2026}"),
     (GH_APPROVAL, "Asking for GitHub approval\u{2026}"),
     (LIST_TERMINALS, "Looking at your terminals\u{2026}"),

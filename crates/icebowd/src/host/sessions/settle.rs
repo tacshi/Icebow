@@ -84,6 +84,9 @@ impl Sessions {
     pub(in crate::host) fn settle_explicit(self: &Arc<Self>, session: &SessionId) -> Result<()> {
         self.ci.forget(session);
         let _ = self.ci.dismiss_pr_offer(session);
+        if self.watches.stop_all(session) > 0 {
+            let _ = self.sync_tasks(session);
+        }
         let (newly_settled, settled, should_clear) = {
             let mut store = self.store();
             let was_settled = store.is_settled_or_archived(session).unwrap_or(false);

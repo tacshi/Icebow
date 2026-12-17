@@ -434,6 +434,7 @@ fn warm_session_tabs_isolate_cards_updates_and_cross_host_switching() -> Result<
                 questions: Vec::new(),
                 details: Vec::new(),
                 errand: None,
+                url: None,
             });
             let w2 = mk_session("w2", "Mac working", SessionState::Running, 2_000);
             let w9 = mk_session("w9", "PC working", SessionState::Running, 2_500);

@@ -537,6 +537,7 @@ mod tests {
             questions: Vec::new(),
             details: Vec::new(),
             errand: None,
+            url: None,
         }
     }
 

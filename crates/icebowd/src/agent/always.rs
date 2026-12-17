@@ -29,6 +29,13 @@ pub(super) enum Shell {
 
 /// Icebow's own "always" among the agent's choices.
 const ALWAYS: &str = "icebow-always";
+/// Tag prefix stored in session `Prefixes` for an allowed external MCP / Codex App tool.
+const MCP_PREFIX_TAG: &str = "@mcp";
+
+fn mcp_tool_prefix(params: &Value) -> Option<(Vec<String>, String)> {
+    let (server, tool, label) = super::shape::mcp_tool_identity(&params["toolCall"])?;
+    Some((vec![MCP_PREFIX_TAG.to_owned(), server.to_ascii_lowercase(), tool.to_ascii_lowercase()], label))
+}
 
 /// Programs whose name does not tell what allowing them would allow: they run the commands they
 /// are given, change what the commands after them see, or are the shell's own words.
@@ -134,9 +141,13 @@ impl Allowed {
         Self(prefixes)
     }
 
-    /// Whether what the agent asks is a command line the person let it run without asking, or
-    /// (when `routine` is true) a routine non-destructive git / GitHub PR workflow command.
+    /// Whether what the agent asks is a command line or external MCP/Codex App tool the person let
+    /// it run without asking, or (when `routine` is true) a routine non-destructive git / GitHub PR
+    /// workflow command.
     pub(super) fn lets_for(&self, params: &Value, routine: bool, shell: Shell, roots: &[PathBuf]) -> bool {
+        if let Some((prefix, _)) = mcp_tool_prefix(params) {
+            return self.0.iter().any(|allowed| allowed == &prefix);
+        }
         let Some(parsed) = command_line(params).and_then(|line| parse_line_for(line, shell)) else { return false };
         if parsed.is_empty() {
             return false;
@@ -202,15 +213,23 @@ impl Allowed {
     }
 }
 
-/// Puts Icebow's "always" among the choices of a request to run a command line, after the agent's
-/// own "this once", when the agent offers no "always" of its own.
+/// Puts Icebow's "always" among the choices of a request to run a command line or MCP/Codex App
+/// tool, after the agent's own "this once", when the agent offers no "always" of its own.
 pub(super) fn offer(params: &Value, request: &mut Request, shell: Shell) -> Option<Offered> {
     if request.choices.iter().any(|offered| offered.kind == ChoiceKind::AllowAlways) {
         return None;
     }
-    let prefixes = prefixes_for(command_line(params)?, shell)?;
     let at = request.choices.iter().position(|offered| offered.kind == ChoiceKind::AllowOnce)?;
     let once = request.choices[at].clone();
+    if let Some((prefix, label)) = mcp_tool_prefix(params) {
+        let name = format!(
+            "{}, and let it use {label} without asking, for the rest of this session",
+            once.name.trim()
+        );
+        request.choices.insert(at + 1, Choice { id: ALWAYS.to_owned(), name, kind: ChoiceKind::AllowAlways });
+        return Some(Offered { once: once.id, prefixes: vec![prefix] });
+    }
+    let prefixes = prefixes_for(command_line(params)?, shell)?;
     let named: Vec<String> = prefixes.iter().map(|prefix| prefix.join(" ")).collect();
     let name = format!(
         "{}, and let it run {} commands without asking, for the rest of this session",
@@ -1610,5 +1629,36 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn codex_apps_calls_offer_exact_session_scoped_always_allow() {
+        let pr_req = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "codex_apps: github.create_pull_request",
+                "rawInput": { "owner": "tacshi", "repo": "Leaflet" }
+            },
+            "options": [
+                { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "deny", "name": "Decline", "kind": "reject_once" }
+            ]
+        });
+        let merge_req = json!({
+            "toolCall": {
+                "kind": "execute",
+                "title": "codex_apps: github.merge_pull_request"
+            }
+        });
+        let mut request = super::super::shape::request(&pr_req, 1);
+        assert_eq!(request.what.as_deref(), Some("GitHub \u{00b7} Create pull request"));
+        let offered = offer(&pr_req, &mut request, Shell::Posix).expect("offers session always for codex_apps");
+        assert!(request.choices.iter().any(|c| c.id == ALWAYS && c.name.contains("GitHub \u{00b7} Create pull request")));
+
+        let mut allowed = Allowed::new(Vec::new());
+        assert!(!allowed.lets(&pr_req, true));
+        allowed.chose(&offered, ALWAYS).expect("records MCP tool allowance");
+        assert!(allowed.lets(&pr_req, false), "same codex_apps tool is auto-allowed");
+        assert!(!allowed.lets(&merge_req, true), "sibling codex_apps tool is never auto-allowed");
     }
 }

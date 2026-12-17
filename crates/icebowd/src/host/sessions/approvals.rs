@@ -99,6 +99,7 @@ impl Sessions {
             questions: Vec::new(),
             details: Vec::new(),
             errand: None,
+            url: None,
         };
         struct OnDrop<F: FnOnce()>(Option<F>);
         impl<F: FnOnce()> Drop for OnDrop<F> {

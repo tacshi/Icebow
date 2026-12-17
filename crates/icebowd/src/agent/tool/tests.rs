@@ -75,6 +75,7 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             LIST_SIDECARS,
             READ_SIDECAR,
             READ_MAIN,
+            WATCH_BACKGROUND,
             LIST_REX,
             MESSAGE_REX,
             READ_REX,

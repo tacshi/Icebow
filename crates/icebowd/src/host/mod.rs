@@ -682,6 +682,44 @@ impl Host {
             Call::Rewind { session, to, then } => sessions.rewind(&session, to, then, screen).await,
             Call::TaskOutput { session, task } => sessions.task_output(&session, &task),
             Call::StopTask { session, task } => sessions.stop_task(&session, &task).map(done),
+            Call::WatchBackground {
+                session,
+                name,
+                kind,
+                run_id,
+                workflow,
+                branch,
+                repo,
+                command,
+                cwd,
+                on_done,
+                wake_on_done,
+                timeout_seconds,
+                stop,
+                task,
+            } => {
+                self.reject_if_read_only_role(&session, "watch_background")?;
+                sessions
+                    .watch_background(
+                        &session,
+                        sessions::WatchRequest {
+                            name,
+                            kind,
+                            run_id,
+                            workflow,
+                            branch,
+                            repo,
+                            command,
+                            cwd,
+                            on_done,
+                            wake_on_done,
+                            timeout_seconds,
+                            stop,
+                            task,
+                        },
+                    )
+                    .await
+            }
             Call::Find { session, projects, query } => sessions.find(session.as_ref(), &projects, query).await,
             Call::Patch { session, turn, all_turns, project, file } => {
                 results.patched(&session, turn, all_turns, project, file).await

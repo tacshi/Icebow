@@ -33,6 +33,7 @@ pub(crate) use desktop::Desktop;
 pub(crate) use dialect::Dialect;
 pub(crate) use guardian::{
     AmbiguousClassifier, ClassifierFuture, PluginClassifier, Verdict as GuardianVerdict, is_safe_dev_server_command,
+    is_safe_watch_command,
 };
 pub(crate) use out::Out;
 pub(crate) use shape::{ALLOW_WHILE_PLANNING, DirectivePiece, cap_step_output, opening, split_directives};
