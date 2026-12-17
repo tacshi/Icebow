@@ -626,6 +626,8 @@ impl Host {
         let has_connected_rex =
             settings.rex_hosts.iter().any(|h| h.enabled && h.state == icebow_proto::RexHostState::Connected);
         let allow_tunnels = settings.allow_tunnels;
+        let new_session_options = self.new_session_options_of(&settings);
+        self.drafts.clear_preferred_matching(self.place().home(), &new_session_options);
         self.settings.set(Some(settings));
         if self.elsewhere && !allow_tunnels {
             let released = self.tunnels.get_untracked();

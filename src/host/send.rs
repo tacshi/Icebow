@@ -1198,6 +1198,46 @@ impl Host {
         }
     }
 
+    pub(super) fn new_session_options_of(&self, settings: &HostSettings) -> Vec<AgentOption> {
+        let usual = settings.taking.as_deref();
+        match self.agent.get_untracked() {
+            Some(chosen) => settings
+                .agents
+                .iter()
+                .find(|agent| agent.id == chosen && Some(agent.name.as_str()) != usual)
+                .map(|agent| agent.options.clone())
+                .unwrap_or_else(|| settings.options.clone()),
+            None => settings.options.clone(),
+        }
+    }
+
+    pub(super) fn draft_option_for_setting_key<'a>(&self, key: &'a str) -> Option<&'a str> {
+        let rest = key.strip_prefix("option:")?;
+        let selected_agent = self.agent.get_untracked();
+        if let Some((agent_id, option_id)) = rest.split_once(':') {
+            if selected_agent.as_deref() == Some(agent_id) {
+                return Some(option_id);
+            }
+            if selected_agent.is_none() {
+                let matches_usual = self.settings.with_untracked(|settings| {
+                    let Some(settings) = settings.as_ref() else { return false };
+                    settings
+                        .agents
+                        .iter()
+                        .any(|agent| agent.id == agent_id && Some(&agent.name) == settings.taking.as_ref())
+                });
+                if matches_usual {
+                    return Some(option_id);
+                }
+            }
+            None
+        } else if selected_agent.is_none() {
+            Some(rest)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn agent_options(&self) -> Vec<AgentOption> {
         match self.taker() {
             Some(taker) => taker.options,
@@ -1249,6 +1289,20 @@ impl Host {
             return;
         }
         self.drafts.prefer(option, value);
+        let should_persist = self.settings.with_untracked(|settings| {
+            let Some(settings) = settings.as_ref() else { return false };
+            let options = self.new_session_options_of(settings);
+            let Some(offered) = options.iter().find(|o| o.id == option) else { return false };
+            let valid = value.is_empty() || offered.choices.iter().any(|c| c.value == value);
+            valid && !is_plan_mode_choice(offered, value)
+        });
+        if should_persist {
+            let key = match self.agent.get_untracked() {
+                Some(agent) => format!("option:{agent}:{option}"),
+                None => format!("option:{option}"),
+            };
+            let _ = self.ask(Call::Set { key, value: value.to_owned() });
+        }
     }
 
     pub(crate) fn choose(&self, session: &SessionId, request: &str, choice: &str) {
@@ -1426,6 +1480,23 @@ fn prediction_for(open: &SessionSummary) -> Option<SharedString> {
     (open.state == SessionState::Done).then(|| open.next.clone()).flatten().map(Into::into)
 }
 
+/// Whether picking `value` for `option` selects a one-off planning mode (such as `plan`) that
+/// should apply only to the session being composed instead of becoming the host's default for all
+/// future new sessions.
+fn is_plan_mode_choice(option: &AgentOption, value: &str) -> bool {
+    let cat = option.category.to_ascii_lowercase();
+    let id = option.id.to_ascii_lowercase();
+    let name = option.name.to_ascii_lowercase();
+    let is_mode = cat == "mode"
+        || id == "mode"
+        || id.contains("permission")
+        || id.contains("approval")
+        || name == "mode"
+        || name.contains("permission")
+        || name.contains("approval");
+    is_mode && value.to_ascii_lowercase().contains("plan")
+}
+
 #[cfg(test)]
 mod tests {
     use icebow_proto::{PrOffer, PrWatchState, SessionId, SessionState, SessionSummary};
@@ -1491,5 +1562,31 @@ mod tests {
 
         let resolve_conflicts = done_session(Some("Fix CI"), Some(PrOffer::ResolveConflicts { base: "main".into() }));
         assert_eq!(prediction_for(&resolve_conflicts).as_deref(), Some("Fix CI"));
+    }
+
+    #[test]
+    fn only_plan_mode_choices_stay_ephemeral_for_new_sessions() {
+        let opt = |id: &str, name: &str, category: &str| icebow_proto::AgentOption {
+            id: id.into(),
+            name: name.into(),
+            about: String::new(),
+            category: category.into(),
+            choices: Vec::new(),
+            current: String::new(),
+            chosen: String::new(),
+        };
+        let mode = opt("mode", "Mode", "mode");
+        assert!(super::is_plan_mode_choice(&mode, "plan"));
+        assert!(super::is_plan_mode_choice(&mode, "Plan"));
+        assert!(!super::is_plan_mode_choice(&mode, "auto"));
+        assert!(!super::is_plan_mode_choice(&mode, "accept-edits"));
+        assert!(!super::is_plan_mode_choice(&mode, "default"));
+
+        let approval = opt("approval_mode", "Approval", "");
+        assert!(super::is_plan_mode_choice(&approval, "plan-only"));
+        assert!(!super::is_plan_mode_choice(&approval, "auto"));
+
+        let model = opt("model", "Model", "model");
+        assert!(!super::is_plan_mode_choice(&model, "plan-model"));
     }
 }

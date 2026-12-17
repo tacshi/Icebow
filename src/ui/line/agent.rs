@@ -1190,13 +1190,34 @@ where
             );
 
             // Footer bar for Mode + any extra ACP select options (zero stacked popovers!)
-            let has_footer = move || mode_of(&all()).is_some() || !extras_of(&all()).is_empty();
+            #[derive(Clone, PartialEq, Eq)]
+            struct FooterOption {
+                is_mode: bool,
+                key: SharedString,
+                name: SharedString,
+                choices: Vec<Pick>,
+            }
+            let footer_options = computed(move || {
+                let options = all();
+                let mut out = Vec::new();
+                if let Some(m) = mode_of(&options) {
+                    out.push(FooterOption {
+                        is_mode: true,
+                        key: m.key.clone(),
+                        name: m.name.clone(),
+                        choices: m.choices.clone(),
+                    });
+                }
+                for extra in extras_of(&options) {
+                    out.push(FooterOption { is_mode: false, key: extra.key, name: extra.name, choices: extra.choices });
+                }
+                out
+            });
+            let has_footer = move || footer_options.with(|items| !items.is_empty());
             let footer = when(has_footer, move || {
-                let render_option = move |option: Choosable, is_mode: bool| {
-                    let opt_key = option.key.clone();
-                    let opt_name = option.name.clone();
-                    let current_says = option.says.clone();
-                    let inline = fits_inline(&option.choices);
+                let render_option = move |option: FooterOption| {
+                    let FooterOption { is_mode, key: opt_key, name: opt_name, choices } = option;
+                    let inline = fits_inline(&choices);
                     // The setting's own name, as its agent gives it, before its choices: "Off | On"
                     // alone says nothing of what it turns off. The mode has its shield instead.
                     let caption = (!is_mode && !opt_name.is_empty()).then(|| {
@@ -1209,8 +1230,7 @@ where
                     });
 
                     if inline {
-                        let pills: Vec<ButtonElement> = option
-                            .choices
+                        let pills: Vec<ButtonElement> = choices
                             .into_iter()
                             .map(|choice| {
                                 let opt_k = stored(opt_key.clone());
@@ -1264,7 +1284,14 @@ where
                     // Inline expandable pill when an option has >4 choices or very long labels
                     let toggle_key = stored(opt_key.clone());
                     let is_open = move || expanded_footer.get().as_ref() == Some(&toggle_key.get());
-                    let spoken = SharedString::from(format!("{opt_name}: {current_says}"));
+                    let current_says = move || {
+                        let key = toggle_key.get();
+                        all().into_iter().find(|o| o.key == key).map(|o| o.says).unwrap_or_default()
+                    };
+                    let spoken = {
+                        let opt_name = opt_name.clone();
+                        move || Some(SharedString::from(format!("{opt_name}: {}", current_says())))
+                    };
                     let toggle_pill = move || {
                         let key = toggle_key.get();
                         motion::glides();
@@ -1334,17 +1361,9 @@ where
                 };
 
                 let bar = dynamic(move || {
-                    let options = all();
-                    let mode = mode_of(&options).cloned();
-                    let extras = extras_of(&options);
+                    let items = footer_options.get();
                     untracked(move || {
-                        let mut controls = Vec::new();
-                        if let Some(m) = mode {
-                            controls.push(render_option(m, true));
-                        }
-                        for extra in extras {
-                            controls.push(render_option(extra, false));
-                        }
+                        let controls: Vec<AnyElement> = items.into_iter().map(render_option).collect();
                         view().flex_row().flex_wrap().items_center().gap_x_5().gap_y_2().px_2p5().py_2().child(controls)
                     })
                 });

@@ -631,6 +631,43 @@ impl Drafts {
     pub(crate) fn forget_preferred(&self) {
         self.preferred.set(Vec::new());
     }
+
+    /// Drops any new-session option overrides for `home` that are now persisted in `options`.
+    pub(crate) fn clear_preferred_matching(&self, home: &Path, options: &[icebow_proto::AgentOption]) {
+        let confirmed = |chosen: &Chosen| options.iter().any(|opt| opt.id == chosen.id && opt.chosen == chosen.value);
+        if self.shown.with(|shown| matches!(shown, Some((shown_home, None)) if shown_home == home)) {
+            if self.preferred.with_untracked(|cur| cur.iter().any(confirmed)) {
+                self.preferred.update(|cur| cur.retain(|chosen| !confirmed(chosen)));
+            }
+        } else {
+            self.preferred_aside.with(|all| {
+                if let Some(kept) = all.get_mut(home) {
+                    kept.retain(|chosen| !confirmed(chosen));
+                    if kept.is_empty() {
+                        all.remove(home);
+                    }
+                }
+            });
+        }
+    }
+
+    /// Drops a single new-session option override for `home`, as when Settings changes it directly.
+    pub(crate) fn clear_preferred_option(&self, home: &Path, option: &str) {
+        if self.shown.with(|shown| matches!(shown, Some((shown_home, None)) if shown_home == home)) {
+            if self.preferred.with_untracked(|cur| cur.iter().any(|chosen| chosen.id == option)) {
+                self.preferred.update(|cur| cur.retain(|chosen| chosen.id != option));
+            }
+        } else {
+            self.preferred_aside.with(|all| {
+                if let Some(kept) = all.get_mut(home) {
+                    kept.retain(|chosen| chosen.id != option);
+                    if kept.is_empty() {
+                        all.remove(home);
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -939,5 +976,42 @@ mod tests {
         drafts.draft().set("a".repeat(MAX_DRAFT_BYTES + 1));
         assert!(drafts.note_local_edit().is_none());
         assert!(drafts.take_pending_push(&home, &w1).is_none());
+    }
+
+    #[test]
+    fn clear_preferred_matching_drops_confirmed_options_without_clobbering_newer_choices() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let drafts = Drafts::new();
+        let mac = PathBuf::from("mac");
+        let pc = PathBuf::from("pc");
+        let opt = |id: &str, chosen: &str| icebow_proto::AgentOption {
+            id: id.into(),
+            name: id.into(),
+            about: String::new(),
+            category: id.into(),
+            choices: Vec::new(),
+            current: String::new(),
+            chosen: chosen.into(),
+        };
+
+        drafts.speak_to((mac.clone(), None));
+        drafts.prefer("mode", "auto");
+        drafts.prefer("model", "large");
+
+        // An earlier in-flight reply for `accept-edits` must not wipe the newer `auto` choice.
+        drafts.clear_preferred_matching(&mac, &[opt("mode", "accept-edits"), opt("model", "large")]);
+        assert_eq!(drafts.preferred(), [Chosen { id: "mode".into(), value: "auto".into() }]);
+
+        // Once the server confirms `auto`, the optimistic draft entry is cleared cleanly.
+        drafts.clear_preferred_matching(&mac, &[opt("mode", "auto")]);
+        assert!(drafts.preferred().is_empty());
+
+        // Switching away keeps `preferred_aside` clean too when Settings updates or confirms it.
+        drafts.prefer("mode", "plan");
+        drafts.speak_to((pc.clone(), None));
+        drafts.clear_preferred_option(&mac, "mode");
+        drafts.speak_to((mac, None));
+        assert!(drafts.preferred().is_empty());
     }
 }

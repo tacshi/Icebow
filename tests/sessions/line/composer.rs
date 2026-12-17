@@ -221,6 +221,52 @@ fn a_session_chooses_among_its_agents_settings_from_the_line() -> Result<(), Str
 }
 
 #[test]
+fn new_session_mode_and_model_choices_persist_across_new_sessions_while_plan_stays_one_off() -> Result<(), String> {
+    let bench = Bench::new("persist-next-session");
+    let _host = bench.host_with_agent();
+    let mut app = bench.mac(PANES);
+    app.wait_for("Nothing here yet")?;
+    app.wait_for(AGENT)?;
+    app.press(AGENT)?;
+    app.wait_for("text:/^For the next session$/")?;
+    app.wait_for("label:Mode: Ask first")?;
+    app.press("label:Large")?;
+    app.wait_for("label:Large, chosen")?;
+    app.press("label:Auto")?;
+    app.wait_for("label:Mode: Auto")?;
+    app.press_key("Escape")?;
+    say(&mut app, "First auto session")?;
+    app.wait_for("text:/^Set to: model large, mode auto\\.$/")?;
+
+    // Creating another new session preserves Auto mode and Large model without re-selecting them.
+    app.press("label:New session")?;
+    app.press(AGENT)?;
+    app.wait_for("text:/^For the next session$/")?;
+    app.wait_for("label:Large, chosen")?;
+    app.wait_for("label:Mode: Auto")?;
+    app.press_key("Escape")?;
+    say(&mut app, "Second auto session")?;
+    app.wait_for("text:/^Set to: model large, mode auto\\.$/")?;
+
+    // Picking Plan only applies to that one new session and returns to Auto afterward.
+    app.press("label:New session")?;
+    app.press(AGENT)?;
+    app.wait_for("text:/^For the next session$/")?;
+    app.press("label:Plan only")?;
+    app.wait_for("label:Mode: Plan only")?;
+    app.press_key("Escape")?;
+    say(&mut app, "One-off plan session")?;
+    app.wait_for("text:/^Set to: model large, mode plan\\.$/")?;
+
+    app.press("label:New session")?;
+    app.press(AGENT)?;
+    app.wait_for("text:/^For the next session$/")?;
+    app.wait_for("label:Large, chosen")?;
+    app.wait_for("label:Mode: Auto")?;
+    Ok(())
+}
+
+#[test]
 fn the_to_dos_of_a_running_turn_sit_above_the_line_and_stay_in_the_turn_once_it_ends() -> Result<(), String> {
     let bench = Bench::new("todos");
     let _host = bench.host_with_agent();

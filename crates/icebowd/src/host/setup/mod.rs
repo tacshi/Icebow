@@ -780,12 +780,15 @@ impl Setup {
         };
         let key = format!("{OPTION}{agent}:{id}");
         if value.is_empty() {
-            return self.unset_setting(&key);
+            self.unset_setting(&key)?;
+        } else {
+            if !option.choices.iter().any(|choice| choice.value == value) {
+                bail!("{} cannot be set to that.", option.name)
+            }
+            self.set_setting(&key, value)?;
         }
-        if !option.choices.iter().any(|choice| choice.value == value) {
-            bail!("{} cannot be set to that.", option.name)
-        }
-        self.set_setting(&key, value)
+        self.tell(Change::Settings);
+        Ok(())
     }
 
     pub(super) fn offered(&self, agent: &str, option: &str, value: &str) -> Result<()> {
