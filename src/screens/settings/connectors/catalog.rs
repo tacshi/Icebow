@@ -7,7 +7,8 @@ use nsh_core::prelude::*;
 use crate::ui::{Icon, ProviderLogo, glyph_tile, provider_tile};
 
 /// Where users paste the callback address when they register their own sign-in app.
-pub(super) const LOCAL_CALLBACK: &str = "http://127.0.0.1";
+/// Icebow binds an ephemeral port on `127.0.0.1` and accepts only `/oauth/callback`.
+pub(super) const LOCAL_CALLBACK: &str = "http://127.0.0.1/oauth/callback";
 pub(super) const GITHUB_CLI_URL: &str = "https://cli.github.com";
 
 #[derive(Debug, Clone, Copy)]
@@ -91,6 +92,11 @@ pub(super) struct AppService {
     pub(super) console: &'static str,
     /// Page where someone creates a personal API key, for services Icebow supports without OAuth.
     pub(super) api_key_url: Option<&'static str>,
+    /// Whether Icebow can use browser OAuth for this service (Discord only supports Bot tokens for
+    /// reading and posting channel messages).
+    pub(super) supports_oauth: bool,
+    /// Whether a bundled plugin in `plugins/` uses this connector today.
+    pub(super) has_plugin: bool,
 }
 
 pub(super) const APP_SERVICES: &[AppService] = &[
@@ -101,6 +107,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         logo: ProviderLogo::Google,
         console: "https://console.cloud.google.com/apis/credentials",
         api_key_url: None,
+        supports_oauth: true,
+        has_plugin: false,
     },
     AppService {
         id: "microsoft",
@@ -109,6 +117,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         logo: ProviderLogo::Microsoft,
         console: "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade",
         api_key_url: None,
+        supports_oauth: true,
+        has_plugin: false,
     },
     AppService {
         id: "linear",
@@ -116,7 +126,9 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         subtitle: "Issues, cycles, and projects",
         logo: ProviderLogo::Linear,
         console: "https://linear.app/settings/api/applications/new",
-        api_key_url: Some("https://linear.app/settings/api"),
+        api_key_url: Some("https://linear.app/settings/account/security"),
+        supports_oauth: true,
+        has_plugin: true,
     },
     AppService {
         id: "slack",
@@ -125,6 +137,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         logo: ProviderLogo::Slack,
         console: "https://api.slack.com/apps",
         api_key_url: Some("https://api.slack.com/apps"),
+        supports_oauth: true,
+        has_plugin: true,
     },
     AppService {
         id: "notion",
@@ -133,6 +147,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         logo: ProviderLogo::Notion,
         console: "https://www.notion.so/profile/integrations",
         api_key_url: Some("https://www.notion.so/profile/integrations"),
+        supports_oauth: true,
+        has_plugin: true,
     },
     AppService {
         id: "atlassian",
@@ -141,6 +157,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         logo: ProviderLogo::Atlassian,
         console: "https://developer.atlassian.com/console/myapps/",
         api_key_url: Some("https://id.atlassian.com/manage-profile/security/api-tokens"),
+        supports_oauth: true,
+        has_plugin: true,
     },
     AppService {
         id: "figma",
@@ -149,6 +167,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         logo: ProviderLogo::Figma,
         console: "https://www.figma.com/developers/apps",
         api_key_url: Some("https://www.figma.com/settings"),
+        supports_oauth: true,
+        has_plugin: true,
     },
     AppService {
         id: "discord",
@@ -157,6 +177,8 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         logo: ProviderLogo::Discord,
         console: "https://discord.com/developers/applications",
         api_key_url: Some("https://discord.com/developers/applications"),
+        supports_oauth: false,
+        has_plugin: true,
     },
 ];
 
@@ -193,15 +215,73 @@ pub(super) fn api_key_url(provider: &str) -> Option<&'static str> {
     app_service(provider.trim()).and_then(|s| s.api_key_url)
 }
 
+pub(super) fn oauth_supported(provider: &str) -> bool {
+    app_service(provider.trim()).is_none_or(|s| s.supports_oauth)
+}
+
+pub(super) fn api_key_label(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "discord" => "Bot token",
+        "slack" => "OAuth token",
+        "notion" => "Internal integration secret",
+        _ => "Personal API key",
+    }
+}
+
+pub(super) fn api_key_placeholder(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "discord" => "Paste bot token",
+        "slack" => "xoxb-\u{2026} or xoxp-\u{2026}",
+        "atlassian" => "your-email:api-token",
+        "notion" => "ntn_\u{2026} or secret_\u{2026}",
+        _ => "Paste API key",
+    }
+}
+
 pub(super) fn api_key_hint(provider: &str) -> Option<&'static str> {
     match provider.trim().to_ascii_lowercase().as_str() {
-        "slack" => Some("Create a Bot or User OAuth token (xoxb- or xoxp-) in Slack, then paste it below."),
-        "discord" => Some("Copy your bot token from your Discord application, then paste it below."),
+        "linear" => Some(
+            "Open Account \u{2192} Security & Access \u{2192} Personal API keys, create a key named Icebow, and paste it below.",
+        ),
+        "notion" => Some(
+            "Click New integration (Internal) and copy the Internal Integration Secret. In Notion, share the pages you want with it via \u{2022}\u{2022}\u{2022} \u{2192} Connections.",
+        ),
+        "figma" => Some(
+            "Open the Security tab, click Generate new token, enable file_content:read, file_comments:read, and file_comments:write, then paste it below.",
+        ),
+        "slack" => Some(
+            "Create or open an app \u{2192} OAuth & Permissions. Add bot scopes channels:read, channels:history, groups:read, and chat:write (or user scope search:read for search), click Install to Workspace, paste the xoxb- or xoxp- token, and invite the bot to channels.",
+        ),
         "atlassian" => Some(
-            "Create an API token in Atlassian, then paste it as email:token (or a Data Center personal access token).",
+            "Click Create API token and paste it as email:token (or paste a bare Data Center personal access token). Then set your Atlassian Site URL in Settings \u{2192} Plugins \u{2192} Atlassian.",
+        ),
+        "discord" => Some(
+            "Create an app \u{2192} Bot \u{2192} Reset Token and enable Message Content Intent. Invite the bot to your server under OAuth2 \u{2192} URL Generator, then paste the bot token below.",
         ),
         _ => None,
     }
+}
+
+pub(super) fn forge_key_hint(kind: ForgeKind, name: &str) -> String {
+    match kind {
+        ForgeKind::GitLab => {
+            "The link pre-fills Icebow with the api and read_user scopes. Click Create personal access token, then paste it below."
+                .to_owned()
+        }
+        ForgeKind::Codeberg | ForgeKind::Gitea => {
+            "Click New access token at the top right (ignore the OAuth2 application form below). Name it Icebow, enable read:user, write:repository, and write:issue, then paste the token below."
+                .to_owned()
+        }
+        ForgeKind::Bitbucket => {
+            "Click Create API token with scopes for Account (read), Repositories (read/write), and Pull requests (read/write), then paste your-email:api-token below."
+                .to_owned()
+        }
+        _ => format!("Create a personal access token in {name}, then paste it below."),
+    }
+}
+
+pub(super) fn forge_key_placeholder(kind: ForgeKind) -> &'static str {
+    if kind == ForgeKind::Bitbucket { "your-email:api-token" } else { "Paste access token" }
 }
 
 /// Case-insensitive picker filter over a service's name and subtitle.
@@ -264,7 +344,20 @@ pub(super) const LINEAR_PERMISSIONS: &[PermissionOption] = &[
 
 pub(super) const SLACK_PERMISSIONS: &[PermissionOption] = &[
     PermissionOption { scope: "channels:read", label: "View public channels", short: "Channels", default_on: true },
-    PermissionOption { scope: "chat:write", label: "Send messages as you", short: "Send messages", default_on: false },
+    PermissionOption {
+        scope: "channels:history",
+        label: "Read messages in public channels",
+        short: "Read messages",
+        default_on: true,
+    },
+    PermissionOption {
+        scope: "groups:read",
+        label: "View private channels",
+        short: "Private channels",
+        default_on: false,
+    },
+    PermissionOption { scope: "search:read", label: "Search messages", short: "Search", default_on: false },
+    PermissionOption { scope: "chat:write", label: "Send messages", short: "Send messages", default_on: false },
 ];
 
 pub(super) const ATLASSIAN_PERMISSIONS: &[PermissionOption] = &[
@@ -378,7 +471,7 @@ pub(super) fn forge_approval_url(kind: ForgeKind, raw_host: &str) -> Option<Stri
             Some(format!("https://{host}/-/user_settings/personal_access_tokens?name=Icebow&scopes=api,read_user"))
         }
         ForgeKind::Codeberg | ForgeKind::Gitea => Some(format!("https://{host}/user/settings/applications")),
-        ForgeKind::Bitbucket => Some("https://bitbucket.org/account/settings/app-passwords/new".to_owned()),
+        ForgeKind::Bitbucket => Some("https://id.atlassian.com/manage-profile/security/api-tokens".to_owned()),
         ForgeKind::GitHub | ForgeKind::Unknown => None,
     }
 }
@@ -425,7 +518,7 @@ pub(super) fn plain_scope_summary(provider: &str, scopes: &[String]) -> String {
     }
 }
 
-/// Parses either a full callback URL (`icebow://oauth/callback?code=...&state=...`) or a raw
+/// Parses either a full callback URL (`icebow1://oauth/callback?code=...&state=...`) or a raw
 /// authorization code pasted by the user into `(code, optional_state)`.
 pub(super) fn parse_oauth_callback_input(raw: &str) -> Option<(String, Option<String>)> {
     let trimmed = raw.trim();
@@ -500,14 +593,14 @@ mod tests {
         assert_eq!(parse_oauth_callback_input("   "), None);
         assert_eq!(parse_oauth_callback_input("abc123"), Some(("abc123".into(), None)));
         assert_eq!(
-            parse_oauth_callback_input("icebow://oauth/callback?state=st_42&code=4%2F0AQlEd8"),
+            parse_oauth_callback_input("icebow1://oauth/callback?state=st_42&code=4%2F0AQlEd8"),
             Some(("4/0AQlEd8".into(), Some("st_42".into())))
         );
         assert_eq!(
             parse_oauth_callback_input("http://127.0.0.1:51234/oauth/callback?code=xyz&state=s1#frag"),
             Some(("xyz".into(), Some("s1".into())))
         );
-        assert_eq!(parse_oauth_callback_input("icebow://oauth/callback?error=access_denied"), None);
+        assert_eq!(parse_oauth_callback_input("icebow1://oauth/callback?error=access_denied"), None);
     }
 
     #[test]
@@ -561,9 +654,16 @@ mod tests {
         assert!(api_key_url("discord").is_some_and(|u| u.starts_with("https://")));
         assert!(api_key_hint("slack").is_some());
         assert!(api_key_hint("atlassian").is_some_and(|h| h.contains("email:token")));
-        assert!(api_key_hint("discord").is_some());
-        assert!(api_key_hint("linear").is_none());
+        assert!(api_key_hint("discord").is_some_and(|h| h.contains("Message Content Intent")));
+        assert!(api_key_hint("linear").is_some());
+        assert!(api_key_hint("notion").is_some());
+        assert!(api_key_hint("figma").is_some());
+        assert!(!oauth_supported("discord"));
+        assert!(oauth_supported("google"));
+        assert!(api_key_url("linear").is_some_and(|u| u.ends_with("/settings/account/security")));
+        assert!(forge_approval_url(ForgeKind::Bitbucket, "").is_some_and(|u| u.contains("id.atlassian.com")));
+        assert_eq!(LOCAL_CALLBACK, "http://127.0.0.1/oauth/callback");
         assert!(api_key_url("google").is_none());
-        assert!(app_service("google").is_some_and(|s| !s.subtitle.contains("files")));
+        assert!(app_service("google").is_some_and(|s| !s.subtitle.contains("files") && !s.has_plugin));
     }
 }

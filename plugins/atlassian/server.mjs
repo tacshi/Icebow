@@ -2,10 +2,12 @@ import { createInterface } from 'node:readline';
 
 const NOT_CONNECTED_MSG = 'Atlassian is not connected. Connect your Atlassian account in Settings → Connectors.';
 const NO_SITE_MSG = 'Set your Atlassian Site URL (e.g. https://your-team.atlassian.net) in Settings → Plugins → Atlassian.';
+const ATLASSIAN_API_URL = (process.env.ATLASSIAN_API_URL || 'https://api.atlassian.com').replace(/\/+$/, '');
 
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
 let cachedConfig = { site_url: '' };
+let cachedResources = null;
 
 function hostCall(method, params) {
   return new Promise((resolve, reject) => {
@@ -26,9 +28,9 @@ async function refreshConfig() {
   }
 }
 
-function siteBaseUrl() {
+function configuredSiteUrl() {
   const raw = String(process.env.ATLASSIAN_SITE_URL || cachedConfig.site_url || '').trim().replace(/\/+$/, '');
-  if (!raw) throw new Error(NO_SITE_MSG);
+  if (!raw) return '';
   const lower = raw.toLowerCase();
   if (!lower.startsWith('https://') && !lower.startsWith('http://127.0.0.1:') && !lower.startsWith('http://localhost:')) {
     throw new Error('Atlassian Site URL must start with https://.');
@@ -41,17 +43,56 @@ async function requireAuth() {
     const res = await hostCall('auth.get_token', { auth_id: 'atlassian' });
     const token = typeof res?.access_token === 'string' ? res.access_token.trim() : '';
     if (!token) throw new Error(NOT_CONNECTED_MSG);
-    if (res.credential === 'api_key' && token.includes(':')) {
-      const idx = token.indexOf(':');
-      const email = token.slice(0, idx).trim();
-      const secret = token.slice(idx + 1).trim();
-      return `Basic ${Buffer.from(`${email}:${secret}`, 'utf8').toString('base64')}`;
+    if (res.credential === 'api_key') {
+      if (token.includes(':')) {
+        const idx = token.indexOf(':');
+        const email = token.slice(0, idx).trim();
+        const secret = token.slice(idx + 1).trim();
+        return { header: `Basic ${Buffer.from(`${email}:${secret}`, 'utf8').toString('base64')}`, isOAuth: false, token };
+      }
+      return { header: `Bearer ${token}`, isOAuth: false, token };
     }
-    return `Bearer ${token}`;
+    return { header: `Bearer ${token}`, isOAuth: true, token };
   } catch (err) {
     if (err instanceof Error && err.message === NOT_CONNECTED_MSG) throw err;
     throw new Error(NOT_CONNECTED_MSG);
   }
+}
+
+async function resolveBases(auth) {
+  const configured = configuredSiteUrl();
+  if (!auth.isOAuth) {
+    if (!configured) throw new Error(NO_SITE_MSG);
+    return { jira: configured, confluence: configured, web: configured };
+  }
+  if (!cachedResources || cachedResources.token !== auth.token) {
+    const list = await atlassianRequest(ATLASSIAN_API_URL, auth.header, 'GET', '/oauth/token/accessible-resources');
+    cachedResources = { token: auth.token, list: Array.isArray(list) ? list : [] };
+  }
+  const sites = cachedResources.list.filter((s) => s && typeof s.id === 'string' && s.id.trim());
+  if (sites.length === 0) {
+    throw new Error('No accessible Atlassian sites were granted to this OAuth token. Reconnect Atlassian and pick a site.');
+  }
+  let chosen = null;
+  if (configured) {
+    const want = configured.toLowerCase();
+    chosen = sites.find((s) => String(s.url || '').trim().replace(/\/+$/, '').toLowerCase() === want);
+    if (!chosen) {
+      throw new Error(`Atlassian Site URL ${configured} is not among the sites authorized for this connection.`);
+    }
+  } else if (sites.length === 1) {
+    chosen = sites[0];
+  } else {
+    const names = sites.map((s) => s.url || s.name || s.id).join(', ');
+    throw new Error(`Multiple Atlassian sites are accessible (${names}). ${NO_SITE_MSG}`);
+  }
+  const id = encodeURIComponent(chosen.id.trim());
+  const web = String(chosen.url || configured).trim().replace(/\/+$/, '');
+  return {
+    jira: `${ATLASSIAN_API_URL}/ex/jira/${id}`,
+    confluence: `${ATLASSIAN_API_URL}/ex/confluence/${id}`,
+    web,
+  };
 }
 
 async function atlassianRequest(base, auth, method, path, body) {
@@ -108,14 +149,14 @@ function toAdf(text) {
 
 async function handleTool(tool, args = {}) {
   await refreshConfig();
-  const base = siteBaseUrl();
   const auth = await requireAuth();
+  const bases = await resolveBases(auth);
   if (tool === 'search_issues') {
     const jql = String(args.jql || 'ORDER BY updated DESC').trim();
     const max = Math.min(50, Math.max(1, Number.parseInt(args.max_results ?? 20, 10) || 20));
     const data = await atlassianRequest(
-      base,
-      auth,
+      bases.jira,
+      auth.header,
       'GET',
       `/rest/api/3/search/jql?jql=${encodeURIComponent(jql)}&maxResults=${max}&fields=summary,status,priority,assignee`,
     );
@@ -132,8 +173,8 @@ async function handleTool(tool, args = {}) {
   if (tool === 'get_issue') {
     const key = cleanKey(args.issue_key, 'issue key');
     const issue = await atlassianRequest(
-      base,
-      auth,
+      bases.jira,
+      auth.header,
       'GET',
       `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,status,priority,assignee,description`,
     );
@@ -158,7 +199,7 @@ async function handleTool(tool, args = {}) {
     if (args.description && String(args.description).trim()) {
       fields.description = toAdf(args.description);
     }
-    const created = await atlassianRequest(base, auth, 'POST', '/rest/api/3/issue', { fields });
+    const created = await atlassianRequest(bases.jira, auth.header, 'POST', '/rest/api/3/issue', { fields });
     return { text: `Created Jira issue ${created?.key || created?.id || ''}.` };
   }
   if (tool === 'search_confluence') {
@@ -167,15 +208,15 @@ async function handleTool(tool, args = {}) {
     const cql = rawCql || (query ? `text ~ "${query.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : 'type = page ORDER BY lastmodified DESC');
     const limit = Math.min(50, Math.max(1, Number.parseInt(args.limit ?? 15, 10) || 15));
     const data = await atlassianRequest(
-      base,
-      auth,
+      bases.confluence,
+      auth.header,
       'GET',
       `/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}`,
     );
     const results = Array.isArray(data?.results) ? data.results : [];
     if (results.length === 0) return { text: 'No matching Confluence pages found.' };
     const lines = results.map((r) => {
-      const link = r?._links?.webui ? ` — ${base}/wiki${r._links.webui}` : '';
+      const link = r?._links?.webui ? ` — ${bases.web}/wiki${r._links.webui}` : '';
       return `- ${r.title || 'Untitled'} (${r.id})${link}`;
     });
     return { text: lines.join('\n') };

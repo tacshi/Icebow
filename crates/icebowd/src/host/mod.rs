@@ -345,6 +345,15 @@ impl Host {
         let forge = ForgeRegistry::new(forges.clone());
         let connectors = HostConnectors::open(home)?;
         forges.attach_oauth(connectors.clone());
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let conns = connectors.clone();
+            let shared_for_auth = shared.clone();
+            rt.spawn(async move {
+                if conns.refresh_broker_providers().await {
+                    shared_for_auth.tell(Change::Settings);
+                }
+            });
+        }
         let pairing = Pairing::new(shared.clone());
         let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
         {

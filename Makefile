@@ -44,6 +44,7 @@ structure:
 test:
 	$(CARGO) test --workspace
 	node --test services/push/test.mjs
+	node --test services/auth/test.mjs
 
 pr: check test
 

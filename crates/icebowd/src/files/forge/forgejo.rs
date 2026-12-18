@@ -127,14 +127,18 @@ impl ForgejoProvider {
         format!("https://{host}/api/v1")
     }
 
-    async fn require_token(&self, remote: &ForgeRemote) -> Result<String> {
-        self.connections.credential_for(remote.kind, &remote.host).await.with_context(|| {
+    async fn require_token(&self, remote: &ForgeRemote) -> Result<(String, bool)> {
+        self.connections.credential_with_kind(remote.kind, &remote.host).await.with_context(|| {
             format!(
                 "{} is not connected for {}. Connect it in Settings \u{2192} Connectors.",
                 remote.kind.display_name(),
                 remote.host
             )
         })
+    }
+
+    fn auth_header(token: &str, is_oauth: bool) -> String {
+        if is_oauth { format!("Bearer {token}") } else { format!("token {token}") }
     }
 
     async fn api_json(
@@ -160,10 +164,10 @@ impl ForgejoProvider {
         body: Option<Value>,
         timeout: Duration,
     ) -> Result<String> {
-        let token = self.require_token(remote).await?;
+        let (token, is_oauth) = self.require_token(remote).await?;
         let url = format!("{}{path_and_query}", self.api_base(remote.kind, &remote.host));
         let client = http::client(timeout)?;
-        let mut req = client.request(method, &url).header("Authorization", format!("token {token}"));
+        let mut req = client.request(method, &url).header("Authorization", Self::auth_header(&token, is_oauth));
         if let Some(payload) = body {
             req = req.json(&payload);
         }
@@ -243,11 +247,11 @@ impl ForgejoProvider {
     }
 
     async fn branch_tip(&self, remote: &ForgeRemote, branch: &str) -> Result<BranchTip> {
-        let token = self.require_token(remote).await?;
+        let (token, is_oauth) = self.require_token(remote).await?;
         let (owner, name) = split_owner_repo(&remote.repo)?;
         let b = encode_path_segment(branch);
         let url = format!("{}/repos/{owner}/{name}/branches/{b}", self.api_base(remote.kind, &remote.host));
-        let req = http::client(API_TIMEOUT)?.get(&url).header("Authorization", format!("token {token}"));
+        let req = http::client(API_TIMEOUT)?.get(&url).header("Authorization", Self::auth_header(&token, is_oauth));
         let resp = req.send().await?;
         if resp.status() == StatusCode::NOT_FOUND {
             return Ok(BranchTip::Gone);

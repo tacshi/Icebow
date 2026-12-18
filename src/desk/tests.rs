@@ -45,6 +45,20 @@ fn quota_link_opens_the_quota_sheet() {
 }
 
 #[test]
+fn oauth_callback_link_extracts_code_and_state() {
+    assert_eq!(
+        super::parse_oauth_callback_link("icebow1://oauth/callback?code=4%2Fabc&state=st_1"),
+        Some(("4/abc".into(), "st_1".into()))
+    );
+    assert_eq!(
+        super::parse_oauth_callback_link("icebow://oauth/callback?state=s&code=c#frag"),
+        Some(("c".into(), "s".into()))
+    );
+    assert_eq!(super::parse_oauth_callback_link("icebow1://oauth/callback?code=only"), None);
+    assert_eq!(super::parse_oauth_callback_link("icebow1://pair/abc"), None);
+}
+
+#[test]
 fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was_added() {
     let session = |projects: &[&str], updated_ms| icebow_proto::SessionSummary {
         pinned: false,

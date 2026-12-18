@@ -12,9 +12,9 @@ use crate::ui::{
 };
 
 use super::catalog::{
-    APP_SERVICES, CODE_SERVICES, GITHUB_CLI_URL, LOCAL_CALLBACK, api_key_hint, api_key_url, console_url,
-    default_host_for_forge, forge_approval_url, forge_label, forge_oauth, matches_query, permissions_for_provider,
-    provider_display_name,
+    APP_SERVICES, CODE_SERVICES, GITHUB_CLI_URL, LOCAL_CALLBACK, api_key_hint, api_key_label, api_key_placeholder,
+    api_key_url, console_url, default_host_for_forge, forge_approval_url, forge_key_hint, forge_key_placeholder,
+    forge_label, forge_oauth, matches_query, oauth_supported, permissions_for_provider, provider_display_name,
 };
 use super::fleet::{github_enabled, merged_accounts, provider_ready, set_github_enabled_all};
 use super::manage::github_sign_out;
@@ -89,8 +89,12 @@ pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
         if !matches_query(&q, svc.name, svc.subtitle) {
             continue;
         }
-        let ready = provider_ready(desk, svc.id) || svc.api_key_url.is_some();
+        let oauth_ready = svc.supports_oauth && provider_ready(desk, svc.id);
+        let ready = oauth_ready || svc.api_key_url.is_some();
         let has_account = accounts.iter().any(|a| a.provider == svc.id);
+        if !svc.has_plugin && !ready && !has_account {
+            continue;
+        }
         let sub = if has_account {
             format!("{} \u{00b7} Add another account", svc.subtitle)
         } else {
@@ -394,13 +398,7 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
         },
     );
 
-    let how = match kind {
-        ForgeKind::Bitbucket => {
-            "Create an app password that can read and write repositories and pull requests, then paste it below."
-                .to_owned()
-        }
-        _ => format!("Create a key in {name}, then paste it below."),
-    };
+    let how = forge_key_hint(kind, name);
 
     let open = move || {
         let current_host = if self_hosted { st.host_draft.get_untracked() } else { default_host.to_owned() };
@@ -421,7 +419,7 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
         let target_host = if self_hosted { st.host_draft.get_untracked() } else { default_host.to_owned() };
         st.save_forge(kind, target_host, true);
     };
-    let key_placeholder = if kind == ForgeKind::Bitbucket { "your-username:password" } else { "Paste key" };
+    let key_placeholder = forge_key_placeholder(kind);
 
     let actions = view().flex_row().justify_end().items_center().child(
         button(Variant::Primary, Size::Md, move || if st.busy.get() { "Checking\u{2026}" } else { "Connect" })
@@ -442,8 +440,8 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
         .child(
             view()
                 .gap_1()
-                .child(label(format!("Key from {name}"), Type::Micro).font_weight(FontWeight::MEDIUM))
-                .child(st.key_input(key_placeholder, "Key", submit).test_id("connectors-forge-key")),
+                .child(label(format!("Access token from {name}"), Type::Micro).font_weight(FontWeight::MEDIUM))
+                .child(st.key_input(key_placeholder, "Access token", submit).test_id("connectors-forge-key")),
         )
         .child(st.error_line())
         .child(actions);
@@ -461,7 +459,8 @@ pub(super) fn own_app_fields(st: ConnectorsState) -> View {
                     label("Callback address to enter on the developer site", Type::Micro)
                         .font_weight(FontWeight::MEDIUM),
                 )
-                .child(copy_box(st, LOCAL_CALLBACK.to_owned(), Type::Step, 160)),
+                .child(copy_box(st, LOCAL_CALLBACK.to_owned(), Type::Step, 160))
+                .child(note("Icebow binds a local port on 127.0.0.1 at /oauth/callback.")),
         )
         .child(labeled(
             "Client ID",
@@ -484,7 +483,8 @@ pub(super) fn own_app_fields(st: ConnectorsState) -> View {
 pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyElement {
     let name = provider_display_name(&provider);
     let title = format!("Connect {name}");
-    let ready = untracked(|| provider_ready(st.desk, &provider));
+    let can_oauth = oauth_supported(&provider);
+    let ready = can_oauth && untracked(|| provider_ready(st.desk, &provider));
     let console = console_url(&provider);
     let key_page = api_key_url(&provider);
     let prov_for_body = provider.clone();
@@ -492,7 +492,7 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
         let prov = prov_for_body.clone();
         let name = provider_display_name(&prov);
         if let Some(key_url) = key_page
-            && st.using_api_key()
+            && (st.using_api_key() || !can_oauth)
         {
             let prov_submit = prov.clone();
             let submit = move || st.save_connector_key(prov_submit.clone(), true);
@@ -502,7 +502,9 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
                 let _ = open_url(key_url.to_owned());
             };
             let switch_label = if ready { "Sign in with browser instead" } else { "Use a sign-in app instead" };
-            return view()
+            let field_label = api_key_label(&prov);
+            let field_placeholder = api_key_placeholder(&prov);
+            let mut col = view()
                 .p_4()
                 .gap_4()
                 .child(note(api_key_hint(&prov).map_or_else(
@@ -520,10 +522,11 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
                     ),
                 )
                 .child(labeled(
-                    "Personal API key",
-                    st.key_input("Paste API key", "Personal API key", submit_enter).test_id("connectors-oauth-key"),
-                ))
-                .child(
+                    field_label,
+                    st.key_input(field_placeholder, field_label, submit_enter).test_id("connectors-oauth-key"),
+                ));
+            if can_oauth {
+                col = col.child(
                     view().flex_row().child(
                         icon_text_button(Variant::Ghost, Size::Xs, Icon::ChevronRight, switch_label)
                             .test_id("connectors-oauth-use-app")
@@ -533,7 +536,9 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
                                 true
                             }),
                     ),
-                )
+                );
+            }
+            return col
                 .child(st.error_line())
                 .child(
                     view().flex_row().justify_end().items_center().child(

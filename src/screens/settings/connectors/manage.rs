@@ -6,7 +6,8 @@ use nsh_core::prelude::*;
 use crate::ui::{Icon, NavFocusable, Size, Variant, button, dialog_frame, icon_text_button, note, row_button};
 
 use super::catalog::{
-    api_key_url, forge_approval_url, forge_for_provider, forge_label, plain_scope_summary, provider_display_name,
+    api_key_hint, api_key_placeholder, api_key_url, forge_approval_url, forge_for_provider, forge_key_hint,
+    forge_key_placeholder, forge_label, plain_scope_summary, provider_display_name,
 };
 use super::fleet::{merged_accounts, merged_forges, waiting_text};
 use super::{ConnectorsState, Modal, forge_who, labeled, needs_sign_in};
@@ -156,7 +157,7 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
             let open_nav = open.clone();
             let cancel = move || st.cancel_replacing_key();
             return col
-                .child(note(format!("Create a key in {title}, then paste it here.")))
+                .child(note(forge_key_hint(kind, title)))
                 .child(
                     view().flex_row().child(
                         icon_text_button(Variant::Default, Size::Sm, Icon::External, format!("Open {title}"))
@@ -167,7 +168,7 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
                             }),
                     ),
                 )
-                .child(st.key_input("Paste new key", "New key", submit_enter))
+                .child(st.key_input(forge_key_placeholder(kind), "New access token", submit_enter))
                 .child(st.error_line())
                 .child(
                     view()
@@ -268,7 +269,10 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
             let submit_enter = submit.clone();
             let key_page = api_key_url(&acc.provider);
             let cancel = move || st.cancel_replacing_key();
-            let mut form = col.child(note(format!("Create a personal API key in {name}, then paste it here.")));
+            let mut form = col.child(note(
+                api_key_hint(&acc.provider)
+                    .map_or_else(|| format!("Create a personal API key in {name}, then paste it here."), str::to_owned),
+            ));
             if let Some(url) = key_page {
                 let open = move || {
                     let _ = open_url(url.to_owned());
@@ -285,7 +289,7 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
                 );
             }
             return form
-                .child(st.key_input("Paste new API key", "New API key", submit_enter))
+                .child(st.key_input(api_key_placeholder(&acc.provider), "New API key", submit_enter))
                 .child(st.error_line())
                 .child(
                     view()

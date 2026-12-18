@@ -6,7 +6,7 @@
 //!
 //! Supports both:
 //! - **Desktop loopback PKCE** (`http://127.0.0.1:<ephemeral>/oauth/callback` hosted by `icebowd`)
-//! - **Remote mobile callback PKCE** (`icebow://oauth/callback` where `ASWebAuthenticationSession`
+//! - **Remote mobile callback PKCE** (`icebow1://oauth/callback` where `ASWebAuthenticationSession`
 //!   or Android Custom Tabs forwards only the one-time `(code, state)` back over encrypted `icebow/2`
 //!   via `Call::FinishConnectorAuth`).
 
@@ -19,7 +19,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ConnectorAccountSummary, ConnectorCredential, ConnectorSecretEntry, ConnectorStatus, OAuthAppSecretEntry,
+    Bytes, ConnectorAccountSummary, ConnectorCredential, ConnectorSecretEntry, ConnectorStatus, OAuthAppSecretEntry,
     OAuthAppSummary, StartedConnectorAuth, SyncedConnector, SyncedOAuthApp, valid_plugin_id,
 };
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,11 @@ pub(super) use keys::identify_key_at;
 
 const STATE_FILE: &str = "state.json";
 const VAULT_NAMESPACE: &str = "host_connectors";
-const MOBILE_REDIRECT_URI: &str = "icebow://oauth/callback";
+const MOBILE_REDIRECT_URI: &str = "icebow1://oauth/callback";
+const DEFAULT_AUTH_BROKER: &str = "https://auth.icebow.dev";
+const BROKER_CACHE_TTL_MS: u64 = 5 * 60 * 1000;
+const BROKER_RETRY_MS: u64 = 30 * 1000;
+const BROKER_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_FLOW_TTL_MS: u64 = 10 * 60 * 1000;
 const REFRESH_SKEW_MS: u64 = 60 * 1000;
 const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
@@ -115,6 +119,22 @@ pub(crate) fn describe_scope_warnings(provider: &str, scopes: &[String]) -> Vec<
         }
     }
     warnings
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum TokenAuthStyle {
+    #[default]
+    FormBody,
+    BasicForm,
+    BasicJson,
+}
+
+fn provider_token_auth_style(provider: &str) -> TokenAuthStyle {
+    match provider {
+        "notion" => TokenAuthStyle::BasicJson,
+        "figma" => TokenAuthStyle::BasicForm,
+        _ => TokenAuthStyle::FormBody,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -219,7 +239,7 @@ fn builtin_provider_endpoints(provider: &str) -> Option<ProviderEndpoints> {
         "slack" => Some(ProviderEndpoints {
             authorize_url: "https://slack.com/oauth/v2/authorize".to_owned(),
             token_url: "https://slack.com/api/oauth.v2.access".to_owned(),
-            userinfo_url: Some("https://slack.com/api/users.identity".to_owned()),
+            userinfo_url: Some("https://slack.com/api/auth.test".to_owned()),
             extra_authorize_params: &[],
             identity_scopes: &[],
         }),
@@ -271,6 +291,10 @@ struct StoredOAuthApp {
     local_secret_version: u64,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredAccount {
     id: String,
@@ -292,6 +316,8 @@ struct StoredAccount {
     secret_version: u64,
     #[serde(default)]
     local_secret_version: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    via_broker: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -316,6 +342,13 @@ struct PendingAuthFlow {
     code_verifier: String,
     scopes: Vec<String>,
     created_at_ms: u64,
+    via_broker: bool,
+}
+
+#[derive(Debug, Default)]
+struct BrokerCache {
+    providers: Vec<String>,
+    fetched_at_ms: u64,
 }
 
 pub(crate) struct HostConnectors {
@@ -326,6 +359,9 @@ pub(crate) struct HostConnectors {
     /// Held by account while its tokens are being replaced: a provider that rotates refresh tokens
     /// takes a second use of the same one for a theft, and revokes them all.
     replacing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    broker: Mutex<BrokerCache>,
+    #[cfg(test)]
+    broker_url_override: Mutex<Option<String>>,
 }
 
 /// What a token endpoint grants.
@@ -339,14 +375,32 @@ struct Grant {
 impl Grant {
     /// Reads a token response; `renewable` when a refresh token is already held for the account.
     fn read(body: &serde_json::Value, renewable: bool) -> Result<Grant> {
-        let text = |key: &str| body[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let access_token = text("access_token").context("OAuth token response missing `access_token`")?;
-        let refresh_token = text("refresh_token");
-        let lasts = body["expires_in"].as_u64().or_else(|| body["expires_in"].as_str()?.trim().parse().ok());
+        if body["ok"].as_bool() == Some(false) {
+            let err = body["error"].as_str().unwrap_or("token exchange rejected");
+            bail!("OAuth provider rejected token request: {err}");
+        }
+        let text = |obj: &serde_json::Value, key: &str| {
+            obj[key].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+        };
+        let (source, access_token) = match text(body, "access_token") {
+            Some(tok) => (body, tok),
+            None => match text(&body["authed_user"], "access_token") {
+                Some(tok) => (&body["authed_user"], tok),
+                None => bail!("OAuth token response missing `access_token`"),
+            },
+        };
+        let refresh_token = text(source, "refresh_token").or_else(|| text(body, "refresh_token"));
+        let lasts = source["expires_in"]
+            .as_u64()
+            .or_else(|| source["expires_in"].as_str()?.trim().parse().ok())
+            .or_else(|| body["expires_in"].as_u64())
+            .or_else(|| body["expires_in"].as_str()?.trim().parse().ok());
         // A token not said to expire is renewed now and then when it can be, and otherwise kept (0).
         let lasts = lasts.or((renewable || refresh_token.is_some()).then_some(3600));
         let expires_at_ms = lasts.map_or(0, |secs| now_ms().saturating_add(secs.saturating_mul(1000)));
-        let scopes = text("scope").map(|told| told.split_whitespace().map(str::to_owned).collect());
+        let scopes = text(source, "scope").or_else(|| text(body, "scope")).map(|told| {
+            told.split(|c: char| c.is_whitespace() || c == ',').filter(|s| !s.is_empty()).map(str::to_owned).collect()
+        });
         Ok(Grant { access_token, refresh_token, expires_at_ms, scopes })
     }
 }
@@ -416,17 +470,94 @@ impl HostConnectors {
             state: Mutex::new(state),
             pending: Mutex::default(),
             replacing: Mutex::default(),
+            broker: Mutex::default(),
+            #[cfg(test)]
+            broker_url_override: Mutex::default(),
         }))
     }
 
-    /// Returns built-in provider IDs that have a bundled or environment-supplied `client_id`.
+    fn broker_url(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(url) = self.broker_url_override.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            let trimmed = url.trim().trim_end_matches('/');
+            return (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("off")).then(|| trimmed.to_owned());
+        }
+        let configured = std::env::var("ICEBOW_AUTH").ok().or_else(|| option_env!("ICEBOW_AUTH").map(str::to_owned));
+        let raw = match configured {
+            Some(v) => v,
+            None if cfg!(test) => return None,
+            None => DEFAULT_AUTH_BROKER.to_owned(),
+        };
+        let trimmed = raw.trim().trim_end_matches('/');
+        (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("off")).then(|| trimmed.to_owned())
+    }
+
+    fn is_broker_ready(&self, provider: &str) -> bool {
+        self.broker.lock().unwrap_or_else(|p| p.into_inner()).providers.iter().any(|p| p == provider)
+    }
+
+    /// Refreshes the list of 1-click OAuth providers advertised by the configured auth broker
+    /// (`auth.icebow.dev` by default, or `ICEBOW_AUTH`). Returns `true` when the list changed.
+    pub(crate) async fn refresh_broker_providers(&self) -> bool {
+        let Some(base) = self.broker_url() else { return false };
+        let now = now_ms();
+        {
+            let cache = self.broker.lock().unwrap_or_else(|p| p.into_inner());
+            if cache.fetched_at_ms > 0 && now.saturating_sub(cache.fetched_at_ms) < BROKER_CACHE_TTL_MS {
+                return false;
+            }
+        }
+        let Ok(client) = http::client(BROKER_HTTP_TIMEOUT) else { return false };
+        let mut req = client.get(format!("{base}/v1/providers")).header("User-Agent", "Icebow");
+        if let Some(tok) = auth_broker_token() {
+            req = req.bearer_auth(tok);
+        }
+        let fetched = async {
+            let resp = req.send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let body: serde_json::Value = resp.json().await.ok()?;
+            let list: Vec<String> = body["providers"]
+                .as_array()?
+                .iter()
+                .filter_map(|v| v.as_str().map(normalize_provider))
+                .filter(|id| BUILTIN_PROVIDERS.contains(&id.as_str()))
+                .collect();
+            Some(list)
+        }
+        .await;
+        let mut cache = self.broker.lock().unwrap_or_else(|p| p.into_inner());
+        match fetched {
+            Some(list) => {
+                let changed = cache.providers != list;
+                cache.providers = list;
+                cache.fetched_at_ms = now;
+                changed
+            }
+            None => {
+                cache.fetched_at_ms = now.saturating_sub(BROKER_CACHE_TTL_MS.saturating_sub(BROKER_RETRY_MS)).max(1);
+                false
+            }
+        }
+    }
+
+    /// Returns built-in provider IDs that have a bundled, environment-supplied, or broker-backed
+    /// OAuth app ready for 1-click sign-in.
     pub(crate) fn builtin_ready_providers(&self) -> Vec<String> {
-        BUILTIN_PROVIDERS
+        let mut out: Vec<String> = BUILTIN_PROVIDERS
             .iter()
             .copied()
             .filter(|p| builtin_provider_client_id(p).is_some())
             .map(str::to_owned)
-            .collect()
+            .collect();
+        let cache = self.broker.lock().unwrap_or_else(|p| p.into_inner());
+        for p in &cache.providers {
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        out
     }
 
     pub(crate) fn list_accounts(&self) -> Vec<ConnectorAccountSummary> {
@@ -552,7 +683,7 @@ impl HostConnectors {
         on_completed: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<StartedConnectorAuth> {
         let prov = normalize_provider(provider);
-        let (client_id, endpoints) = self.resolve_provider(&prov)?;
+        let (client_id, endpoints, via_broker) = self.resolve_provider(&prov)?;
         let normalized_scopes: Vec<String> =
             scopes.into_iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
         let scope_warnings = describe_scope_warnings(&prov, &normalized_scopes);
@@ -578,14 +709,23 @@ impl HostConnectors {
             (format!("http://127.0.0.1:{port}/oauth/callback"), Some(listener))
         };
 
-        let mut query_pairs: Vec<(&str, String)> = vec![
-            ("response_type", "code".to_owned()),
-            ("client_id", client_id.clone()),
-            ("redirect_uri", redirect_uri.clone()),
-            ("state", state.clone()),
-            ("code_challenge", code_challenge),
-            ("code_challenge_method", "S256".to_owned()),
-        ];
+        let mut query_pairs: Vec<(&str, String)> = if via_broker {
+            vec![
+                ("return_to", redirect_uri.clone()),
+                ("state", state.clone()),
+                ("code_challenge", code_challenge),
+                ("code_challenge_method", "S256".to_owned()),
+            ]
+        } else {
+            vec![
+                ("response_type", "code".to_owned()),
+                ("client_id", client_id.clone()),
+                ("redirect_uri", redirect_uri.clone()),
+                ("state", state.clone()),
+                ("code_challenge", code_challenge),
+                ("code_challenge_method", "S256".to_owned()),
+            ]
+        };
         if !asked_scopes.is_empty() {
             query_pairs.push(("scope", asked_scopes.join(" ")));
         }
@@ -603,6 +743,7 @@ impl HostConnectors {
             code_verifier,
             scopes: asked_scopes,
             created_at_ms: now_ms(),
+            via_broker,
         };
         {
             let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
@@ -650,20 +791,32 @@ impl HostConnectors {
             bail!("OAuth sign-in flow expired. Please start sign-in again.");
         }
 
-        let client_secret = self.vault.get(VAULT_NAMESPACE, &app_secret_key(&flow.provider))?;
-        let mut form: Vec<(&str, String)> = vec![
-            ("grant_type", "authorization_code".to_owned()),
-            ("code", code.to_owned()),
-            ("redirect_uri", flow.redirect_uri.clone()),
-            ("client_id", flow.client_id.clone()),
-            ("code_verifier", flow.code_verifier.clone()),
-        ];
-        if let Some(sec) = client_secret.filter(|s| !s.is_empty()) {
-            form.push(("client_secret", sec));
-        }
-
-        let (status, body) = ask_for_token(&flow.token_url, &form).await?;
-        if !status.is_success() {
+        let (status, body) = if flow.via_broker {
+            let payload = serde_json::json!({
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": flow.code_verifier,
+            });
+            ask_broker_token(&flow.token_url, &payload).await?
+        } else {
+            let client_secret = self.vault.get(VAULT_NAMESPACE, &app_secret_key(&flow.provider))?;
+            let form: Vec<(&str, String)> = vec![
+                ("grant_type", "authorization_code".to_owned()),
+                ("code", code.to_owned()),
+                ("redirect_uri", flow.redirect_uri.clone()),
+                ("code_verifier", flow.code_verifier.clone()),
+            ];
+            let style = provider_token_auth_style(&flow.provider);
+            ask_for_token(
+                &flow.token_url,
+                style,
+                &flow.client_id,
+                client_secret.as_deref().filter(|s| !s.is_empty()),
+                &form,
+            )
+            .await?
+        };
+        if !status.is_success() || body["ok"].as_bool() == Some(false) {
             let err = body["error_description"]
                 .as_str()
                 .or_else(|| body["error"].as_str())
@@ -675,7 +828,7 @@ impl HostConnectors {
         let told_label = match (label_override.map(str::trim).filter(|s| !s.is_empty()), flow.userinfo_url.as_deref()) {
             (Some(explicit), _) => Some(explicit.to_owned()),
             (None, Some(url)) => {
-                fetch_userinfo_label(&http::client(OAUTH_HTTP_TIMEOUT)?, url, &grant.access_token).await
+                fetch_userinfo_label(&http::client(OAUTH_HTTP_TIMEOUT)?, &flow.provider, url, &grant.access_token).await
             }
             (None, None) => None,
         };
@@ -706,6 +859,7 @@ impl HostConnectors {
             updated_ms: bump_ms(prev_ts),
             secret_version: next_v,
             local_secret_version: next_v,
+            via_broker: flow.via_broker,
         };
         let summary = self.account_summary(&account);
         guard.accounts.insert(account_id, account);
@@ -747,6 +901,7 @@ impl HostConnectors {
             updated_ms: bump_ms(prev_ts),
             secret_version: next_v,
             local_secret_version: next_v,
+            via_broker: false,
         };
         let summary = self.account_summary(&account);
         guard.accounts.insert(account_id, account);
@@ -862,20 +1017,40 @@ impl HostConnectors {
             self.needs_reauth(&account.id);
             bail!("Token for `{}` expired and has no refresh token; please reconnect.", account.id);
         };
-        let (client_id, endpoints) = self.resolve_provider(&account.provider)?;
-        let client_secret = self.vault.get(VAULT_NAMESPACE, &app_secret_key(&account.provider))?;
-
-        let mut form: Vec<(&str, String)> = vec![
-            ("grant_type", "refresh_token".to_owned()),
-            ("refresh_token", refresh_token),
-            ("client_id", client_id),
-        ];
-        if let Some(sec) = client_secret.filter(|s| !s.is_empty()) {
-            form.push(("client_secret", sec));
-        }
-
-        let (status, body) = ask_for_token(&endpoints.token_url, &form).await?;
-        if !status.is_success() {
+        let (status, body) = if account.via_broker {
+            let base = self
+                .broker_url()
+                .context("OAuth broker is disabled (`ICEBOW_AUTH=off`); cannot refresh this account.")?;
+            let url = format!("{base}/v1/token/{}", account.provider);
+            let payload = serde_json::json!({
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            });
+            ask_broker_token(&url, &payload).await?
+        } else {
+            let (client_id, endpoints, via_broker) = self.resolve_provider(&account.provider)?;
+            if via_broker {
+                let payload = serde_json::json!({
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                });
+                ask_broker_token(&endpoints.token_url, &payload).await?
+            } else {
+                let client_secret = self.vault.get(VAULT_NAMESPACE, &app_secret_key(&account.provider))?;
+                let form: Vec<(&str, String)> =
+                    vec![("grant_type", "refresh_token".to_owned()), ("refresh_token", refresh_token)];
+                let style = provider_token_auth_style(&account.provider);
+                ask_for_token(
+                    &endpoints.token_url,
+                    style,
+                    &client_id,
+                    client_secret.as_deref().filter(|s| !s.is_empty()),
+                    &form,
+                )
+                .await?
+            }
+        };
+        if !status.is_success() || body["ok"].as_bool() == Some(false) {
             let err_code = body["error"].as_str().unwrap_or_default();
             // Anything else, such as a wrong client secret, is not mended by signing in again.
             if err_code == "invalid_grant" {
@@ -911,15 +1086,23 @@ impl HostConnectors {
         Ok(account.issue(grant.access_token))
     }
 
-    fn resolve_provider(&self, provider: &str) -> Result<(String, ProviderEndpoints)> {
+    fn resolve_provider(&self, provider: &str) -> Result<(String, ProviderEndpoints, bool)> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let app = guard.apps.get(provider).cloned();
         drop(guard);
 
         let builtin = builtin_provider_endpoints(provider);
         let Some(app) = app else {
-            if let (Some(client_id), Some(endpoints)) = (builtin_provider_client_id(provider), builtin) {
-                return Ok((client_id, endpoints));
+            if let (Some(client_id), Some(endpoints)) = (builtin_provider_client_id(provider), builtin.clone()) {
+                return Ok((client_id, endpoints, false));
+            }
+            if let (Some(base), Some(mut endpoints)) = (self.broker_url(), builtin)
+                && self.is_broker_ready(provider)
+            {
+                endpoints.authorize_url = format!("{base}/v1/start/{provider}");
+                endpoints.token_url = format!("{base}/v1/token/{provider}");
+                endpoints.extra_authorize_params = &[];
+                return Ok((String::new(), endpoints, true));
             }
             bail!(
                 "No OAuth client app is configured for `{provider}`. Add your app credentials in Settings → Connectors first."
@@ -946,7 +1129,7 @@ impl HostConnectors {
         if endpoints.authorize_url.is_empty() || endpoints.token_url.is_empty() {
             bail!("OAuth provider `{provider}` is missing `authorize_url` or `token_url`.");
         }
-        Ok((app.client_id, endpoints))
+        Ok((app.client_id, endpoints, false))
     }
 
     fn save_locked(&self, state: &ConnectorsFile) -> Result<()> {
@@ -1113,6 +1296,7 @@ impl HostConnectors {
             let existing = guard.accounts.get(id);
             let vault_slug = existing.map(|a| a.vault_slug.clone()).unwrap_or_else(|| make_vault_slug(id));
             let local_sv = existing.map(|a| a.local_secret_version).unwrap_or(0);
+            let via_broker = existing.is_some_and(|a| a.via_broker);
             guard.accounts.insert(
                 id.to_owned(),
                 StoredAccount {
@@ -1127,6 +1311,7 @@ impl HostConnectors {
                     updated_ms: entry.updated_ms,
                     secret_version: entry.secret_version,
                     local_secret_version: local_sv,
+                    via_broker,
                 },
             );
             changed = true;
@@ -1309,17 +1494,72 @@ pub(crate) async fn discover_oauth(issuer: &str) -> Result<(String, String)> {
     Ok((auth_url, token_url))
 }
 
-/// Posts `form` to a token endpoint, and gives its answer. Redirects are not followed, which could
-/// carry the client secret elsewhere.
-async fn ask_for_token(url: &str, form: &[(&str, String)]) -> Result<(reqwest::StatusCode, serde_json::Value)> {
-    let resp = http::client_no_redirect_pinned(OAUTH_HTTP_TIMEOUT, None)?
+fn auth_broker_token() -> Option<String> {
+    std::env::var("ICEBOW_AUTH_TOKEN").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+async fn ask_broker_token(url: &str, payload: &serde_json::Value) -> Result<(reqwest::StatusCode, serde_json::Value)> {
+    let client = http::client_no_redirect_pinned(OAUTH_HTTP_TIMEOUT, None)?;
+    let mut req = client
         .post(url)
         .header("Accept", "application/json")
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(encode_form(form))
-        .send()
-        .await
-        .context("OAuth token request failed")?;
+        .header("Content-Type", "application/json")
+        .header("User-Agent", "Icebow")
+        .body(payload.to_string());
+    if let Some(tok) = auth_broker_token() {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().await.context("OAuth broker token request failed")?;
+    let status = resp.status();
+    let body = resp.json().await.with_context(|| format!("invalid JSON from OAuth broker ({status})"))?;
+    Ok((status, body))
+}
+
+/// Posts `params` to a token endpoint, and gives its answer. Redirects are not followed, which
+/// could carry the client secret elsewhere.
+async fn ask_for_token(
+    url: &str,
+    style: TokenAuthStyle,
+    client_id: &str,
+    client_secret: Option<&str>,
+    params: &[(&str, String)],
+) -> Result<(reqwest::StatusCode, serde_json::Value)> {
+    let client = http::client_no_redirect_pinned(OAUTH_HTTP_TIMEOUT, None)?;
+    let mut req = client.post(url).header("Accept", "application/json");
+    let use_basic = matches!(style, TokenAuthStyle::BasicForm | TokenAuthStyle::BasicJson)
+        && !client_id.is_empty()
+        && client_secret.is_some();
+    if use_basic && let Some(sec) = client_secret {
+        let encoded = Bytes(format!("{client_id}:{sec}").into_bytes()).base64();
+        req = req.header("Authorization", format!("Basic {encoded}"));
+    }
+    req = if style == TokenAuthStyle::BasicJson {
+        let mut obj = serde_json::Map::new();
+        for (k, v) in params {
+            obj.insert((*k).to_owned(), serde_json::Value::String(v.clone()));
+        }
+        if !use_basic {
+            if !client_id.is_empty() {
+                obj.insert("client_id".to_owned(), serde_json::Value::String(client_id.to_owned()));
+            }
+            if let Some(sec) = client_secret {
+                obj.insert("client_secret".to_owned(), serde_json::Value::String(sec.to_owned()));
+            }
+        }
+        req.header("Content-Type", "application/json").body(serde_json::Value::Object(obj).to_string())
+    } else {
+        let mut form: Vec<(&str, String)> = params.to_vec();
+        if !use_basic {
+            if !client_id.is_empty() {
+                form.push(("client_id", client_id.to_owned()));
+            }
+            if let Some(sec) = client_secret {
+                form.push(("client_secret", sec.to_owned()));
+            }
+        }
+        req.header("Content-Type", "application/x-www-form-urlencoded").body(encode_form(&form))
+    };
+    let resp = req.send().await.context("OAuth token request failed")?;
     let status = resp.status();
     let body = resp.json().await.with_context(|| format!("invalid JSON from OAuth token endpoint ({status})"))?;
     Ok((status, body))
@@ -1413,21 +1653,41 @@ async fn answer_callback(conns: Arc<HostConnectors>, mut stream: TcpStream, expe
     callback
 }
 
-async fn fetch_userinfo_label(client: &reqwest::Client, url: &str, access_token: &str) -> Option<String> {
-    let resp = client.get(url).header("User-Agent", "Icebow").bearer_auth(access_token).send().await.ok()?;
+async fn fetch_userinfo_label(
+    client: &reqwest::Client,
+    provider: &str,
+    url: &str,
+    access_token: &str,
+) -> Option<String> {
+    let mut req = if provider == "slack" { client.post(url) } else { client.get(url) }
+        .header("User-Agent", "Icebow")
+        .bearer_auth(access_token);
+    if provider == "notion" {
+        req = req.header("Notion-Version", "2022-06-28");
+    }
+    let resp = req.send().await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
     let val: serde_json::Value = resp.json().await.ok()?;
+    if provider == "slack" && val["ok"].as_bool() != Some(true) {
+        return None;
+    }
     val["email"]
         .as_str()
         .or_else(|| val["mail"].as_str())
         .or_else(|| val["userPrincipalName"].as_str())
+        .or_else(|| val["person"]["email"].as_str())
+        .or_else(|| val["user"]["email"].as_str())
         .or_else(|| val["login"].as_str())
         .or_else(|| val["username"].as_str())
+        .or_else(|| val["user"].as_str())
+        .or_else(|| val["user"]["name"].as_str())
         .or_else(|| val["handle"].as_str())
         .or_else(|| val["display_name"].as_str())
+        .or_else(|| val["bot"]["workspace_name"].as_str())
         .or_else(|| val["name"].as_str())
+        .or_else(|| val["team"].as_str())
         .or_else(|| val["sub"].as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1435,11 +1695,8 @@ async fn fetch_userinfo_label(client: &reqwest::Client, url: &str, access_token:
 }
 
 fn account_summary(acc: &StoredAccount) -> ConnectorAccountSummary {
-    let status = if acc.status == ConnectorStatus::Connected && acc.is_stale() {
-        ConnectorStatus::Expiring
-    } else {
-        acc.status
-    };
+    let status =
+        if acc.status == ConnectorStatus::Connected && acc.is_stale() { ConnectorStatus::Expiring } else { acc.status };
     ConnectorAccountSummary {
         id: acc.id.clone(),
         provider: acc.provider.clone(),
@@ -1613,347 +1870,4 @@ fn parse_query_string(qs: &str) -> HashMap<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scope_warnings_truthfully_flag_gmail_compose_as_send_capable() {
-        let warnings = describe_scope_warnings(
-            "google",
-            &[
-                "https://www.googleapis.com/auth/gmail.compose".into(),
-                "https://www.googleapis.com/auth/calendar.readonly".into(),
-            ],
-        );
-        assert!(
-            warnings.iter().any(|w| w.contains("send email as you")),
-            "gmail.compose must truthfully state it can send email: {warnings:?}"
-        );
-        let cal_only = describe_scope_warnings("google", &["https://www.googleapis.com/auth/calendar.readonly".into()]);
-        assert!(cal_only.is_empty(), "read-only calendar should not trigger write warning: {cal_only:?}");
-    }
-
-    #[tokio::test]
-    async fn pkce_oauth_flow_exchanges_stores_in_vault_and_refreshes_expired_access_tokens() {
-        let tmp = std::env::temp_dir().join(format!("icebow-oauth-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-
-        // Spin up a hermetic mock OAuth token endpoint.
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            for turn in 0..2 {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = [0u8; 4096];
-                let n = sock.read(&mut buf).await.unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or_default();
-                let payload = if turn == 0 {
-                    assert!(body.contains("grant_type=authorization_code"), "expected auth code exchange: {body}");
-                    assert!(body.contains("code_verifier="), "expected PKCE code_verifier: {body}");
-                    r#"{"access_token":"tok_initial_123456","refresh_token":"ref_secret_999999","expires_in":1,"scope":"https://www.googleapis.com/auth/calendar.readonly"}"#
-                } else {
-                    assert!(body.contains("grant_type=refresh_token"), "expected refresh exchange: {body}");
-                    assert!(body.contains("refresh_token=ref_secret_999999"), "expected stored refresh token: {body}");
-                    r#"{"access_token":"tok_refreshed_789012","expires_in":3600}"#
-                };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                    payload.len()
-                );
-                sock.write_all(resp.as_bytes()).await.unwrap();
-                let _ = sock.shutdown().await;
-            }
-        });
-
-        let conns = HostConnectors::open(&tmp).unwrap();
-        conns
-            .configure_app(
-                "google",
-                "my-byo-client-id",
-                Some("my-byo-secret"),
-                Some(&format!("http://127.0.0.1:{port}/auth")),
-                Some(&format!("http://127.0.0.1:{port}/token")),
-            )
-            .unwrap();
-
-        let started = conns
-            .start_auth("google", vec!["https://www.googleapis.com/auth/calendar.readonly".into()], true, None)
-            .await
-            .unwrap();
-        assert!(!started.loopback);
-        assert_eq!(started.redirect_uri, MOBILE_REDIRECT_URI);
-        assert!(started.authorize_url.contains("code_challenge_method=S256"));
-
-        let summary = conns.finish_auth(&started.state, "auth_code_xyz", Some("work@acme.com")).await.unwrap();
-        assert_eq!(summary.id, "google:work@acme.com");
-        assert_eq!(summary.provider, "google");
-
-        // Verify raw tokens NEVER appear in `state.json`.
-        let disk_state = std::fs::read_to_string(tmp.join("connectors/state.json")).unwrap();
-        assert!(!disk_state.contains("tok_initial_123456"), "access token must never be written to state.json");
-        assert!(!disk_state.contains("ref_secret_999999"), "refresh token must never be written to state.json");
-        assert!(!disk_state.contains("my-byo-secret"), "client secret must never be written to state.json");
-
-        // Since expires_in=1s (< 60s skew), `get_access_token` automatically refreshes.
-        let issued = conns
-            .get_access_token(
-                "google",
-                Some("google:work@acme.com"),
-                &["https://www.googleapis.com/auth/calendar.readonly".into()],
-            )
-            .await
-            .unwrap();
-        assert_eq!(issued.access_token, "tok_refreshed_789012");
-
-        // Requesting an ungranted scope must fail closed.
-        assert!(
-            conns
-                .get_access_token(
-                    "google",
-                    Some("google:work@acme.com"),
-                    &["https://www.googleapis.com/auth/gmail.compose".into()]
-                )
-                .await
-                .is_err()
-        );
-
-        server.await.unwrap();
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    /// A token endpoint which answers each request with the next of `answers`, and keeps the bodies.
-    async fn token_endpoint(answers: Vec<(u16, serde_json::Value)>) -> (String, Arc<Mutex<Vec<String>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/token", listener.local_addr().unwrap());
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let kept = asked.clone();
-        tokio::spawn(async move {
-            for (status, answer) in answers {
-                let (mut sock, _) = listener.accept().await.unwrap();
-                let mut buf = [0u8; 4096];
-                let n = sock.read(&mut buf).await.unwrap();
-                kept.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).into_owned());
-                let answer = answer.to_string();
-                let told = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
-                sock.write_all(told.as_bytes()).await.unwrap();
-                let _ = sock.shutdown().await;
-            }
-        });
-        (url, asked)
-    }
-
-    fn connections_for(name: &str, token_url: &str) -> (PathBuf, Arc<HostConnectors>) {
-        let home = std::env::temp_dir().join(format!("icebow-oauth-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let conns = HostConnectors::open(&home).unwrap();
-        conns.configure_app("acme", "client", None, Some("https://acme.example/auth"), Some(token_url)).unwrap();
-        (home, conns)
-    }
-
-    async fn connect(conns: &Arc<HostConnectors>, label: Option<&str>) -> ConnectorAccountSummary {
-        let started = conns.start_auth("acme", vec!["read".into()], true, None).await.unwrap();
-        conns.finish_auth(&started.state, "code", label).await.unwrap()
-    }
-
-    #[tokio::test]
-    async fn tokens_asked_for_at_once_are_refreshed_once_and_not_kept_for_an_account_removed() {
-        let first = serde_json::json!({ "access_token": "stale_token", "refresh_token": "refresh_1", "expires_in": 1 });
-        let second =
-            serde_json::json!({ "access_token": "fresh_token", "refresh_token": "refresh_2", "expires_in": 3600 });
-        // A second use of `refresh_1` would find no answer left, and fail.
-        let (url, asked) = token_endpoint(vec![(200, first), (200, second)]).await;
-        let (home, conns) = connections_for("once", &url);
-        let account = connect(&conns, Some("ada")).await;
-
-        let read = ["read".to_owned()];
-        let (a, b, c) = tokio::join!(
-            conns.get_access_token("acme", None, &[]),
-            conns.get_access_token("acme", Some(&account.id), &[]),
-            conns.get_access_token("acme", None, &read),
-        );
-        for issued in [a, b, c] {
-            assert_eq!(issued.unwrap().access_token, "fresh_token");
-        }
-        assert_eq!(asked.lock().unwrap().len(), 2);
-        conns.remove_account(&account.id).unwrap();
-        assert!(conns.get_access_token("acme", None, &[]).await.is_err());
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[tokio::test]
-    async fn only_a_revoked_grant_asks_to_sign_in_again_and_a_token_with_no_end_is_kept() {
-        let endless = serde_json::json!({ "access_token": "endless_token" });
-        let short =
-            serde_json::json!({ "access_token": "short_token", "refresh_token": "refresh_1", "expires_in": "1" });
-        let wrong_client = serde_json::json!({ "error": "invalid_client" });
-        let revoked = serde_json::json!({ "error": "invalid_grant" });
-        let (url, _) = token_endpoint(vec![(200, endless), (200, short), (401, wrong_client), (400, revoked)]).await;
-        let (home, conns) = connections_for("revoked", &url);
-        let endless = connect(&conns, None).await;
-        let short = connect(&conns, None).await;
-        assert_ne!(endless.id, short.id, "an account with no name does not replace another");
-
-        let issued = conns.get_access_token("acme", Some(&endless.id), &[]).await.unwrap();
-        assert_eq!((issued.access_token.as_str(), issued.expires_at_ms), ("endless_token", 0));
-
-        let status = || conns.list_accounts().into_iter().find(|a| a.id == short.id).unwrap().status;
-        assert!(conns.get_access_token("acme", Some(&short.id), &[]).await.is_err());
-        assert_eq!(status(), ConnectorStatus::Expiring);
-        assert!(conns.get_access_token("acme", Some(&short.id), &[]).await.is_err());
-        assert_eq!(status(), ConnectorStatus::NeedsReauth);
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[tokio::test]
-    async fn the_loopback_listener_waits_through_silent_and_stray_connections() {
-        let granted = serde_json::json!({ "access_token": "loopback_token", "expires_in": 3600 });
-        let (url, _) = token_endpoint(vec![(200, granted)]).await;
-        let (home, conns) = connections_for("loopback", &url);
-        let (tx, mut done) = tokio::sync::mpsc::unbounded_channel();
-        let told = Arc::new(move || {
-            let _ = tx.send(());
-        });
-        let started = conns.start_auth("acme", vec!["read".into()], false, Some(told)).await.unwrap();
-        let at = started.redirect_uri.strip_prefix("http://").unwrap().split_once('/').unwrap().0.to_owned();
-        let ask = async |path: &str| {
-            let mut stream = TcpStream::connect(&at).await.unwrap();
-            stream.write_all(format!("GET {path} HTTP/1.1\r\n").as_bytes()).await.unwrap();
-            stream.write_all(b"Host: 127.0.0.1\r\n\r\n").await.unwrap();
-            let mut answer = String::new();
-            stream.read_to_string(&mut answer).await.unwrap();
-            answer
-        };
-
-        let _silent = TcpStream::connect(&at).await.unwrap();
-        assert!(ask("/favicon.ico").await.starts_with("HTTP/1.1 404"));
-        assert!(ask("/oauth/callback?state=forged&code=x").await.starts_with("HTTP/1.1 404"));
-        let back = format!("/oauth/callback?state={}&code=x", url_encode(&started.state));
-        assert!(ask(&back).await.contains("Connected to Icebow."));
-        done.recv().await.unwrap();
-        assert_eq!(conns.list_accounts().len(), 1);
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[test]
-    fn builtin_providers_cover_popular_services() {
-        for id in [
-            "google",
-            "microsoft",
-            "github",
-            "gitlab",
-            "bitbucket",
-            "codeberg",
-            "linear",
-            "slack",
-            "notion",
-            "atlassian",
-            "figma",
-            "discord",
-        ] {
-            assert!(builtin_provider_endpoints(id).is_some(), "missing built-in endpoints for {id}");
-        }
-    }
-
-    #[tokio::test]
-    async fn oauth_apps_and_accounts_sync_metadata_secrets_and_tombstones() {
-        let granted =
-            serde_json::json!({ "access_token": "tok_sync", "refresh_token": "ref_sync", "expires_in": 3600 });
-        let (url, _) = token_endpoint(vec![(200, granted)]).await;
-        let mac_home = std::env::temp_dir().join(format!("icebow-oauth-sync-mac-{}", std::process::id()));
-        let pc_home = std::env::temp_dir().join(format!("icebow-oauth-sync-pc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&mac_home);
-        let _ = std::fs::remove_dir_all(&pc_home);
-        let mac = HostConnectors::open(&mac_home).unwrap();
-        let pc = HostConnectors::open(&pc_home).unwrap();
-
-        mac.configure_app("linear", "lin-client", Some("lin-secret"), None, Some(&url)).unwrap();
-        let started = mac.start_auth("linear", vec!["read".into()], true, None).await.unwrap();
-        let acc = mac.finish_auth(&started.state, "code", Some("ada@acme.com")).await.unwrap();
-
-        assert!(pc.apply_synced_apps(&mac.synced_apps()).unwrap());
-        assert!(pc.apply_synced_accounts(&mac.synced_accounts()).unwrap());
-        assert_eq!(pc.list_apps()[0].secret_version, 0);
-        assert_eq!(pc.list_accounts()[0].secret_version, 0);
-
-        let app_secs = mac.export_app_secrets(&["linear".into()]);
-        let acc_secs = mac.export_account_secrets(&[acc.id.clone()]);
-        assert!(pc.import_app_secrets(&app_secs).unwrap());
-        assert!(pc.import_account_secrets(&acc_secs).unwrap());
-        assert!(!pc.import_account_secrets(&acc_secs).unwrap());
-        assert_eq!(pc.list_apps()[0].secret_version, 1);
-        assert_eq!(pc.list_accounts()[0].secret_version, 1);
-        assert_eq!(pc.get_access_token("linear", Some(&acc.id), &[]).await.unwrap().access_token, "tok_sync");
-
-        pc.remove_account(&acc.id).unwrap();
-        assert!(mac.apply_synced_accounts(&pc.synced_accounts()).unwrap());
-        assert!(mac.list_accounts().is_empty());
-        assert!(!mac.import_account_secrets(&acc_secs).unwrap());
-
-        let _ = std::fs::remove_dir_all(&mac_home);
-        let _ = std::fs::remove_dir_all(&pc_home);
-    }
-
-    #[tokio::test]
-    async fn a_pasted_api_key_is_issued_bare_with_every_permission_and_syncs_to_paired_hosts() {
-        let mac_home = std::env::temp_dir().join(format!("icebow-key-mac-{}", std::process::id()));
-        let pc_home = std::env::temp_dir().join(format!("icebow-key-pc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&mac_home);
-        let _ = std::fs::remove_dir_all(&pc_home);
-        let mac = HostConnectors::open(&mac_home).unwrap();
-        let pc = HostConnectors::open(&pc_home).unwrap();
-
-        assert!(mac.add_key("linear", "   ", None).is_err());
-        let acc = mac.add_key("Linear", " lin_api_123 ", None).unwrap();
-        assert_eq!(acc.id, "linear:api_key");
-        assert_eq!(acc.credential, ConnectorCredential::ApiKey);
-        let issued = mac.get_access_token("linear", None, &["read".into(), "write".into()]).await.unwrap();
-        assert_eq!(issued.access_token, "lin_api_123");
-        assert_eq!(issued.credential, ConnectorCredential::ApiKey);
-        assert_eq!(issued.expires_at_ms, 0);
-
-        let again = mac.add_key("linear", "lin_api_456", None).unwrap();
-        assert_eq!(again.id, acc.id, "a second key under the same name replaces the first");
-        assert_eq!(mac.list_accounts().len(), 1);
-
-        assert!(pc.apply_synced_accounts(&mac.synced_accounts()).unwrap());
-        assert_eq!(pc.list_accounts()[0].credential, ConnectorCredential::ApiKey);
-        assert!(pc.import_account_secrets(&mac.export_account_secrets(&[acc.id.clone()])).unwrap());
-        let synced = pc.get_access_token("linear", None, &["write".into()]).await.unwrap();
-        assert_eq!(synced.access_token, "lin_api_456");
-        assert_eq!(synced.credential, ConnectorCredential::ApiKey);
-
-        let _ = std::fs::remove_dir_all(&mac_home);
-        let _ = std::fs::remove_dir_all(&pc_home);
-    }
-
-    #[tokio::test]
-    async fn discover_oauth_reads_openid_configuration() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 2048];
-            let _ = sock.read(&mut buf).await;
-            let body = serde_json::json!({
-                "authorization_endpoint": "https://sso.example.com/authorize",
-                "token_endpoint": "https://sso.example.com/token"
-            })
-            .to_string();
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = sock.write_all(resp.as_bytes()).await;
-            let _ = sock.shutdown().await;
-        });
-        let (auth, token) = discover_oauth(&format!("http://{addr}")).await.unwrap();
-        assert_eq!(auth, "https://sso.example.com/authorize");
-        assert_eq!(token, "https://sso.example.com/token");
-    }
-}
+mod tests;

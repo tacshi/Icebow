@@ -182,15 +182,21 @@ impl ForgeConnections {
         let _ = self.oauth.set(source);
     }
 
-    /// The credential to send to `(kind, host)`: a saved sign-in key or environment token first,
-    /// otherwise a fresh access token from an account connected through browser sign-in.
-    pub(crate) async fn credential_for(&self, kind: ForgeKind, host: &str) -> Option<String> {
+    /// The credential to send to `(kind, host)` and whether it came from OAuth (`true`) rather
+    /// than a personal access token or environment variable (`false`).
+    pub(crate) async fn credential_with_kind(&self, kind: ForgeKind, host: &str) -> Option<(String, bool)> {
         if let Some(tok) = self.token_for(kind, host) {
-            return Some(tok);
+            return Some((tok, false));
         }
         let host = host.trim().to_ascii_lowercase();
         let provider = oauth_provider_for(kind, &host)?;
-        self.oauth.get()?.access_token(provider).await
+        self.oauth.get()?.access_token(provider).await.map(|tok| (tok, true))
+    }
+
+    /// The credential to send to `(kind, host)`: a saved sign-in key or environment token first,
+    /// otherwise a fresh access token from an account connected through browser sign-in.
+    pub(crate) async fn credential_for(&self, kind: ForgeKind, host: &str) -> Option<String> {
+        self.credential_with_kind(kind, host).await.map(|(tok, _)| tok)
     }
 
     /// Registers `(kind, host)` and optionally stores (`Some(non_empty)`) or clears (`Some("")`)
