@@ -405,6 +405,7 @@ fn top(
     let workspace = files::buttons(desk, field);
     let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(|| theme().border);
     let in_session = move || host().open_session().is_some();
+    let has_after = cmd.is_some() || gear.is_some();
     let trail = view()
         .flex_row()
         .items_center()
@@ -417,7 +418,7 @@ fn top(
         .child(results)
         .child(screen)
         .child(tools)
-        .child(rule())
+        .child(has_after.then(rule))
         .child(cmd)
         .child(gear);
     let rex_panes = rex::top_bar_panes(desk, ways.rex);

@@ -81,11 +81,20 @@ impl FolderTab {
             let folder = stage.opened_folder();
             let hidden = tab.show_hidden.get();
             let Some((host, session)) = folder.clone() else { return };
-            if tab.of.get_untracked() != folder {
+            let switched = tab.of.get_untracked() != folder;
+            if switched {
                 tab.of.set(folder);
                 tab.open.set(HashSet::new());
             }
-            untracked(|| host.show_file_tree(&session, hidden));
+            untracked(|| {
+                host.show_file_tree(&session, hidden);
+                if !switched {
+                    let open: Vec<String> = tab.open.with_untracked(|open| open.iter().cloned().collect());
+                    for path in open {
+                        host.list_folder(&path);
+                    }
+                }
+            });
         });
         effect(move || {
             let Some(roots) = stage.opened_folder().and_then(|(host, _)| host.file_tree().roots) else { return };
@@ -94,6 +103,25 @@ impl FolderTab {
                 && tab.open.with_untracked(HashSet::is_empty)
             {
                 tab.toggle(only);
+            }
+        });
+        let roots_key = computed(move || {
+            let (host, session) = stage.opened_folder()?;
+            let summary = host.session(&session)?;
+            Some((session, summary.worktree_branch.clone(), summary.project_paths.clone()))
+        });
+        let last_roots = stored(None);
+        effect(move || {
+            let now = roots_key.get();
+            let moved = last_roots.replace(Some(now.clone())).is_some_and(|before| match (&before, &now) {
+                (Some((prev_session, prev_branch, prev_projects)), Some((session, branch, projects))) => {
+                    prev_session == session && (prev_branch != branch || prev_projects != projects)
+                }
+                _ => false,
+            });
+            if moved && let Some((host, session)) = untracked(|| stage.opened_folder()) {
+                tab.open.set(HashSet::new());
+                untracked(|| host.reset_file_tree(&session, tab.show_hidden.get_untracked()));
             }
         });
         let changed = computed(move || {
@@ -201,6 +229,10 @@ impl FolderTab {
         let refresh = move || {
             if let Some(host) = untracked(|| tab.host()) {
                 host.refresh_file_tree();
+                let open: Vec<String> = tab.open.with_untracked(|open| open.iter().cloned().collect());
+                for path in open {
+                    host.list_folder(&path);
+                }
             }
         };
         let hidden = move || tab.show_hidden.get();

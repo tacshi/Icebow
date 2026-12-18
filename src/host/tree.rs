@@ -58,6 +58,12 @@ impl Host {
         if same {
             return;
         }
+        self.reset_file_tree(session, show_hidden);
+    }
+
+    /// Drops any cached roots and folder listings and asks the host for `session`'s current folders.
+    /// Used when the session's own folders move (for example, once a worktree is created or merged).
+    pub(crate) fn reset_file_tree(&self, session: &SessionId, show_hidden: bool) {
         self.tree.set(FileTree { session: Some(session.clone()), show_hidden, ..FileTree::default() });
         self.ask_tree(None);
     }

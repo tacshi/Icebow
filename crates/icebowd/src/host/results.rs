@@ -146,9 +146,22 @@ struct ReadableFile {
 }
 
 /// Resolves a linked file path (a `file://` URL, `~/` path, absolute path, or path relative to the
-/// session's first folder) if and only if it is an existing file inside `folders` or `extra_roots`.
+/// session's first folder) if and only if it is an existing file inside `folders`, a worktree's
+/// `origins`, or `extra_roots`. When `raw_path` points into a worktree's origin repository, prefers
+/// the matching file inside the worktree if it exists there.
+#[cfg(test)]
 fn resolve_readable(
     folders: &[PathBuf],
+    extra_roots: &[PathBuf],
+    user_home: Option<&Path>,
+    raw_path: &str,
+) -> Option<ReadableFile> {
+    resolve_readable_with_origins(folders, &[], extra_roots, user_home, raw_path)
+}
+
+fn resolve_readable_with_origins(
+    folders: &[PathBuf],
+    origins: &[(PathBuf, PathBuf)],
     extra_roots: &[PathBuf],
     user_home: Option<&Path>,
     raw_path: &str,
@@ -169,6 +182,20 @@ fn resolve_readable(
     if let Some((folder, file)) = folders.iter().find_map(|folder| {
         let folder = folder.canonicalize().ok()?;
         file.starts_with(&folder).then(|| (folder, file.clone()))
+    }) {
+        return Some(ReadableFile { folder, file, lines });
+    }
+    if let Some((folder, file)) = origins.iter().find_map(|(worktree, origin)| {
+        let origin = origin.canonicalize().ok()?;
+        let rel = file.strip_prefix(&origin).ok()?;
+        if let Ok(worktree) = worktree.canonicalize()
+            && let Ok(in_worktree) = worktree.join(rel).canonicalize()
+            && in_worktree.is_file()
+            && in_worktree.starts_with(&worktree)
+        {
+            return Some((worktree, in_worktree));
+        }
+        Some((origin, file.clone()))
     }) {
         return Some(ReadableFile { folder, file, lines });
     }
@@ -715,10 +742,11 @@ impl Results {
         if let Some(folder) = resolve_folder(&self.store().folders(session)?, path) {
             return editor.open(&folder, &[]);
         }
-        let (folders, agent_session, attached_files) = {
+        let (folders, origins, agent_session, attached_files) = {
             let store = self.store();
             (
                 store.folders(session)?,
+                store.worktree_origins(session).unwrap_or_default(),
                 store.agent_session(session).ok().flatten(),
                 store.attached(session).unwrap_or_default(),
             )
@@ -727,8 +755,9 @@ impl Results {
         let mut extra =
             extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
         extra.extend(session_attached_roots(self.shared.home(), &attached_files));
-        let ReadableFile { folder, file, lines } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
-            .context("That file cannot be opened from this session.")?;
+        let ReadableFile { folder, file, lines } =
+            resolve_readable_with_origins(&folders, &origins, &extra, user_home.as_deref(), path)
+                .context("That file cannot be opened from this session.")?;
         editor.open(&folder, &[(file, lines.map(|(start, _)| start))])
     }
 
@@ -739,10 +768,11 @@ impl Results {
         if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
             bail!("That session is no longer on this host.")
         }
-        let (folders, agent_session, attached_files) = {
+        let (folders, origins, agent_session, attached_files) = {
             let store = self.store();
             (
                 store.folders(session)?,
+                store.worktree_origins(session).unwrap_or_default(),
                 store.agent_session(session).ok().flatten(),
                 store.attached(session).unwrap_or_default(),
             )
@@ -751,8 +781,9 @@ impl Results {
         let mut extra =
             extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
         extra.extend(session_attached_roots(self.shared.home(), &attached_files));
-        let ReadableFile { file, lines, .. } = resolve_readable(&folders, &extra, user_home.as_deref(), path)
-            .context("That file is not available to display from this session.")?;
+        let ReadableFile { file, lines, .. } =
+            resolve_readable_with_origins(&folders, &origins, &extra, user_home.as_deref(), path)
+                .context("That file is not available to display from this session.")?;
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
         let display_path = clean_display_path(&file);
         let can_open = self.editor(screen).is_some();
@@ -1187,6 +1218,46 @@ mod tests {
         let handed_only = collect_session_artifacts(&icebow_home, Some(&user_home), &session, None);
         assert_eq!(handed_only.len(), 1);
         assert_eq!(handed_only[0].name, "export.md");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn worktree_origin_paths_remap_to_worktree_or_fall_back_to_origin() {
+        let tmp = std::env::temp_dir().join(format!("icebow-wt-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let origin = tmp.join("origin/Icebow");
+        let worktree = tmp.join("worktrees/w1/Icebow");
+        let other = tmp.join("other/Secret");
+        for dir in [origin.join("src"), worktree.join("src"), other.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let origin_main = origin.join("src/main.rs");
+        let worktree_main = worktree.join("src/main.rs");
+        let origin_only = origin.join("src/only_origin.rs");
+        let secret = other.join("secret.rs");
+        std::fs::write(&origin_main, "origin").unwrap();
+        std::fs::write(&worktree_main, "worktree").unwrap();
+        std::fs::write(&origin_only, "origin only").unwrap();
+        std::fs::write(&secret, "secret").unwrap();
+
+        let folders = [worktree.clone()];
+        let origins = [(worktree.clone(), origin.clone())];
+
+        // Path pointing at origin remaps to the live worktree copy when present.
+        let found = resolve_readable_with_origins(&folders, &origins, &[], None, &origin_main.to_string_lossy())
+            .expect("origin path should remap to worktree");
+        assert_eq!(found.file, worktree_main.canonicalize().unwrap());
+        assert_eq!(found.folder, worktree.canonicalize().unwrap());
+
+        // Path pointing at a file that only exists in origin falls back to origin.
+        let found_origin = resolve_readable_with_origins(&folders, &origins, &[], None, &origin_only.to_string_lossy())
+            .expect("origin-only file should fall back to origin");
+        assert_eq!(found_origin.file, origin_only.canonicalize().unwrap());
+        assert_eq!(found_origin.folder, origin.canonicalize().unwrap());
+
+        // Unrelated directory remains rejected.
+        assert!(resolve_readable_with_origins(&folders, &origins, &[], None, &secret.to_string_lossy()).is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

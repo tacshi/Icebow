@@ -1151,6 +1151,18 @@ impl Store {
         Ok(paths.collect::<rusqlite::Result<Vec<_>>>()?.into_iter().map(PathBuf::from).collect())
     }
 
+    /// `(worktree, origin)` pairs for repositories of `session` that run in a worktree.
+    pub(crate) fn worktree_origins(&self, session: &SessionId) -> Result<Vec<(PathBuf, PathBuf)>> {
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        let mut of = self.db.prepare(
+            "SELECT path, origin FROM session_projects WHERE session_id = ?1 AND origin IS NOT NULL ORDER BY position",
+        )?;
+        let pairs = of.query_map([id], |row| {
+            Ok((PathBuf::from(row.get::<_, String>(0)?), PathBuf::from(row.get::<_, String>(1)?)))
+        })?;
+        Ok(pairs.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub(crate) fn has_primary_project(&self, session: &SessionId) -> Result<bool> {
         let Some(id) = self.lookup_row(session)? else { return Ok(false) };
         Ok(self.db.query_row(

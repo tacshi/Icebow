@@ -344,6 +344,8 @@ pub(crate) fn controller(desk: Desk) {
             if should_sync_opened_file(prev_ref, now_ref, is_open, is_visible, same_host) {
                 untracked(|| stage.sync_file_in_stage(host));
             }
+        } else if prev.is_some() && untracked(|| stage.shows_folder_file()) {
+            untracked(|| stage.release_folder_file());
         }
     });
 
@@ -397,7 +399,6 @@ pub(crate) fn controller(desk: Desk) {
     // Files surface's Handed tab, Command Palette, etc.), and let go of all the Files surface
     // showed when Stage closes it.
     let files_surface_id = SurfaceId::files();
-    let files_open_id = files_surface_id.clone();
     let last_files_req = Cell::new(None::<(std::path::PathBuf, icebow_proto::SessionId, bool, bool)>);
     effect(move || {
         let active = desk.hosts().into_iter().find_map(|host| {
@@ -410,10 +411,7 @@ pub(crate) fn controller(desk: Desk) {
         if let Some((host, session, attached, loaded)) = active {
             let switched_kind = prev.as_ref().is_some_and(|(_, ps, pa, _)| *ps != session || *pa != attached);
             let freshly_requested = !loaded || prev.is_none() || switched_kind;
-            let showing = untracked(|| {
-                stage.is_surface_open(&files_open_id) && stage.files_tab() == crate::stage::FilesTab::Handed
-            });
-            if freshly_requested || !showing {
+            if freshly_requested {
                 untracked(|| stage.sync_handed_files_in_stage(host));
             }
         }
