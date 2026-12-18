@@ -1,0 +1,975 @@
+//! Top-bar window/pane tabs, context strip, mobile pane menu, and blocked-attention banner.
+
+use std::rc::Rc;
+
+use icebow_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, clean_rex_pwd};
+use nsh_base::{MenuButtonItem, input, tab as base_tab, tabs as base_tabs, theme};
+use nsh_core::{geometry::Axis, prelude::*};
+
+use super::{add_pane_for_target, close_window_for_session};
+use crate::{
+    desk::Desk,
+    host::{Host, RexSizeMismatch},
+    keybindings::{ActionId, NavZone},
+    screens::panels::rex::{
+        DEFAULT_READ_LINES, Open, RexPaneRow, RexRowState, RexTarget, RexWindowView, continue_in_icebow,
+        disambiguate_pane_titles, disambiguate_window_titles, layout,
+        prompt::{BlockedMode, PromptAction},
+        split::rex_fit_chip,
+    },
+    ui::{
+        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, action_tooltip, button, compact, corner,
+        hint_on, icon, icon_of, icon_text_button, ink, label, panes, path_line, small, small_icon_button,
+        small_icon_button_of, system_menu,
+    },
+};
+
+/// Inline Rex window tabs mounted in Icebow's desktop window bar right beside the session title:
+/// collapses to a quiet `+` button when the session has a single window, and expands into inline
+/// window tabs + `+` once 2+ windows exist.
+pub(in crate::screens) fn top_bar_panes(desk: Desk, open: Open) -> impl IntoElement {
+    let state = computed(move || -> Option<(Host, RexTarget, Vec<RexWindowView>)> {
+        if desk.glancing() {
+            return None;
+        }
+        let (host, target) = open.picked()?;
+        let listed = host.rex_list().with(|list| {
+            list.as_ref()
+                .map(|list| {
+                    layout::session_windows_for_host(
+                        host,
+                        list,
+                        &target.host_id,
+                        &target.host_label,
+                        &target.session_id,
+                    )
+                })
+                .unwrap_or_default()
+        });
+        let windows = if !listed.is_empty() {
+            listed
+        } else {
+            host.rex_cache().with(|c| {
+                let snap = c.pane.as_ref().filter(|p| {
+                    (p.host_id == target.host_id || p.host.eq_ignore_ascii_case(&target.host_label))
+                        && p.session_id == target.session_id
+                        && p.block_id == target.block_id
+                });
+                let id = target.block_id.clone();
+                vec![RexWindowView {
+                    window_id: id.clone(),
+                    label: String::new(),
+                    focused_block_id: Some(id.clone()),
+                    zoomed_block_id: None,
+                    layout: Some(RexLayoutNode::Block { block_id: id }),
+                    floating_layers: Vec::new(),
+                    panes: vec![RexPaneRow {
+                        target: target.clone(),
+                        title: snap.and_then(|s| s.title.clone()),
+                        pwd: snap.and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty())),
+                        program_state: snap.and_then(|s| s.program_state.clone()),
+                        program_kind: snap.and_then(|s| s.program_kind.clone()),
+                        program_detail: snap.and_then(|s| s.program_detail.clone()),
+                        process: snap.and_then(|s| s.process.clone()),
+                        process_ancestors: snap.map(|s| s.process_ancestors.clone()).unwrap_or_default(),
+                    }],
+                    server_window: false,
+                }]
+            })
+        };
+        Some((host, target, windows))
+    });
+    dynamic(move || {
+        let (host, target, windows) = state.get()?;
+        let active_block = target.block_id.clone();
+        let add_target = target.clone();
+        let windows_for_close = windows.clone();
+        let close_active = active_block.clone();
+        Some(untracked(move || {
+            top_bar_windows_strip(
+                windows,
+                active_block,
+                move || host.rex_cache().with(|c| c.adding_pane),
+                move |picked| {
+                    open.focus_pane(desk, host, picked);
+                },
+                move || {
+                    let cwd = host.rex_cache().with_untracked(|c| {
+                        let key = add_target.key();
+                        c.panes
+                            .get(&key)
+                            .or(c.pane.as_ref())
+                            .and_then(|s| s.pwd.as_deref().map(clean_rex_pwd).filter(|p| !p.is_empty()))
+                    });
+                    add_pane_for_target(host, &add_target, cwd, RexAddMode::Window);
+                },
+                move |closed| {
+                    close_window_for_session(desk, host, open, &windows_for_close, &close_active, &closed);
+                },
+            )
+        }))
+    })
+}
+
+/// Pure desktop top-bar window strip: a single `+` button when 1 window exists, or a hairline
+/// divider, horizontally scrollable `nsh_base::tabs()` strip, and pinned `+` button for 2+ windows.
+pub(super) fn top_bar_windows_strip(
+    windows: Vec<RexWindowView>,
+    active_block_id: String,
+    adding: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn(RexTarget) + Clone + 'static,
+    on_add: impl Fn() + 'static,
+    on_close: impl Fn(RexWindowView) + Clone + 'static,
+) -> View {
+    let on_add = Rc::new(on_add);
+    let on_add_remote = on_add.clone();
+    let add_btn = small_icon_button(Icon::Plus, action_tooltip(|| "New tab".into(), ActionId::TerminalNewTab))
+        .size(px(26.0))
+        .flex_shrink_0()
+        .test_id("rex-pane-add")
+        .disabled(adding)
+        .on_press(move || on_add())
+        .nav_focus_scoped_when(
+            NavZone::Session,
+            0,
+            190,
+            false,
+            move || !adding(),
+            move || {
+                on_add_remote();
+                true
+            },
+        );
+
+    if windows.len() <= 1 {
+        return view().flex_row().items_center().flex_shrink_0().window_drag(false).child(add_btn);
+    }
+
+    let titles = disambiguate_window_titles(&windows);
+    let tabs =
+        windows.into_iter().zip(titles).enumerate().map(move |(idx, (win, title))| {
+            let is_selected = win.contains_block(&active_block_id);
+            let order = (100 + idx * 10).min(185) as u16;
+            let state = win.aggregate_state();
+            let title_shared = SharedString::from(title.clone());
+            let spoken = SharedString::from(format!("{title}, {}", state.label()));
+            let tab_id = if win.server_window { win.window_id.clone() } else { win.panes[0].target.block_id.clone() };
+            let test_key = format!("rex-pane-tab-{tab_id}");
+            let close_key = format!("rex-pane-close-{tab_id}");
+            let pick_target = win.primary_pane().map(|p| p.target.clone());
+            let pick_target_remote = pick_target.clone();
+            let lead_glyph = win.primary_pane().map_or(Icon::Terminal, RexPaneRow::header_icon);
+            let close_window = win;
+            let close_window_remote = close_window.clone();
+            let on_select = on_select.clone();
+            let on_select_remote = on_select.clone();
+            let on_close = on_close.clone();
+            let on_close_remote = on_close.clone();
+
+            let lead = match state {
+                RexRowState::Blocked | RexRowState::Working | RexRowState::Error => {
+                    view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || state.dot_color()).into_element()
+                }
+                RexRowState::Done | RexRowState::Idle => {
+                    view().flex_shrink_0().child(icon(lead_glyph, 12.0)).into_element()
+                }
+            };
+
+            let close_tip = if close_window.panes.len() > 1 { "Close this tab" } else { "Close this pane" };
+            let close_btn = small_icon_button(Icon::Close, move || close_tip.into())
+                .size(px(20.0))
+                .test_id(&close_key)
+                .on_press(move || on_close(close_window.clone()))
+                .nav_focus_scoped(NavZone::Session, 0, order + 5, false, move || {
+                    on_close_remote(close_window_remote.clone());
+                    true
+                });
+
+            base_tab()
+                .selected(is_selected)
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(26.0))
+                .pl_2()
+                .pr_1()
+                .max_w(px(176.0))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .rounded(|| corner(Corner::Small))
+                .transition_colors()
+                .duration(INSTANT)
+                .ease_out()
+                .text_color(move || if is_selected { theme().foreground } else { theme().muted_foreground })
+                .hover(move |s| {
+                    if is_selected { s } else { s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.55)) }
+                })
+                .active(|s| s.bg(|| theme().border.opacity(0.7)))
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0)))
+                .test_id(&test_key)
+                .accessibility_label(move || Some(spoken.clone()))
+                .on_press(move || {
+                    if let Some(ref target) = pick_target {
+                        on_select(target.clone());
+                    }
+                })
+                .nav_focus_scoped(NavZone::Session, 0, order, false, move || {
+                    if let Some(ref target) = pick_target_remote {
+                        on_select_remote(target.clone());
+                    }
+                    true
+                })
+                .child(lead)
+                .child(
+                    label(move || title_shared.clone(), Type::Meta)
+                        .style_when(move || is_selected, |s| s.font_weight(STRONG))
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+                .child(close_btn)
+        });
+
+    let tab_list = base_tabs()
+        .orientation(Some(Axis::Horizontal))
+        .accessibility_label("Session tabs")
+        .indicator_style(|s| s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted))
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .children(tabs);
+
+    let sep = when(
+        || !compact(),
+        || {
+            view()
+                .w(px(1.0))
+                .h(px(16.0))
+                .mx_0p5()
+                .flex_shrink_0()
+                .bg(|| theme().border.opacity(0.75))
+                .pointer_events(PointerEvents::None)
+        },
+    );
+
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .flex_shrink(2.0)
+        .min_w(px(0.0))
+        .window_drag(false)
+        .test_id("rex-pane-tabs")
+        .child(sep)
+        .child(scroll().horizontal().flex_shrink(1.0).min_w(px(0.0)).label("Session tabs").child(tab_list))
+        .child(add_btn)
+}
+
+/// Convenience wrapper for single-pane-per-window strips (used by tests).
+#[cfg(test)]
+pub(in crate::screens::panels::rex) fn top_bar_panes_strip(
+    panes: Vec<RexPaneRow>,
+    active_block_id: String,
+    adding: impl Fn() -> bool + Copy + 'static,
+    on_select: impl Fn(RexTarget) + Clone + 'static,
+    on_add: impl Fn() + 'static,
+    on_close: impl Fn(RexTarget) + Clone + 'static,
+) -> View {
+    let windows: Vec<RexWindowView> = panes
+        .into_iter()
+        .map(|pane| {
+            let id = pane.target.block_id.clone();
+            RexWindowView {
+                window_id: id.clone(),
+                label: String::new(),
+                focused_block_id: Some(id.clone()),
+                zoomed_block_id: None,
+                layout: Some(RexLayoutNode::Block { block_id: id }),
+                floating_layers: Vec::new(),
+                panes: vec![pane],
+                server_window: false,
+            }
+        })
+        .collect();
+    top_bar_windows_strip(windows, active_block_id, adding, on_select, on_add, move |win| {
+        if let Some(first) = win.panes.first() {
+            on_close(first.target.clone());
+        }
+    })
+}
+
+/// Builds the mobile `•••` pane menu sections (session pane switcher plus pane actions, including
+/// split controls and **Continue in Icebow** so every action stays reachable without crowding chrome).
+pub(in crate::screens::panels::rex) fn mobile_pane_menu_items(
+    panes: &[RexPaneRow],
+    active_block: &str,
+    loading: bool,
+    is_split: bool,
+    is_zoomed: bool,
+) -> Vec<MenuButtonItem> {
+    let titles = disambiguate_pane_titles(panes);
+    let mut sections = Vec::new();
+    if !panes.is_empty() {
+        let entries = panes.iter().zip(titles).enumerate().map(|(i, (pane, title))| {
+            MenuButtonItem::new(format!("pane:{i}"), title).checked(pane.target.block_id == active_block)
+        });
+        sections.push(MenuButtonItem::section("Panes", entries).single_selection(true));
+    }
+    let mut actions = vec![
+        MenuButtonItem::new("act:continue", "Continue in Icebow").icon("arrow.up.right.square"),
+        MenuButtonItem::new("act:add", "New tab").icon("plus"),
+        MenuButtonItem::new("act:split-right", "Split right").icon("rectangle.split.2x1"),
+        MenuButtonItem::new("act:split-down", "Split down").icon("rectangle.split.1x2"),
+    ];
+    if is_split || is_zoomed {
+        actions.push(
+            MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" }).icon(if is_zoomed {
+                "arrow.down.right.and.arrow.up.left"
+            } else {
+                "arrow.up.left.and.arrow.down.right"
+            }),
+        );
+    }
+    actions.push(
+        MenuButtonItem::new("act:reconnect", "Reconnect terminal stream").icon("arrow.clockwise").disabled(loading),
+    );
+    actions.push(MenuButtonItem::new("act:close", "Close this pane").icon("xmark").destructive(true));
+    sections.push(MenuButtonItem::section("Actions", actions));
+    sections
+}
+
+/// Desktop and multi-pane tablet (`split_stage`) always render each pane's unified header inside
+/// the split stage so single panes, split panes, and zoomed panes keep identical titlebar height,
+/// top gap, and tool placement. Narrow phone layouts keep the top context strip because they
+/// always render a single-pane pager without pane headers.
+pub(super) fn should_show_context_strip(split_stage: bool, _is_split: bool, _is_zoomed: bool) -> bool {
+    !split_stage
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn detail_context_strip(
+    desk: Desk,
+    host: Host,
+    open: Open,
+    target: RexTarget,
+    pwd_shared: SharedString,
+    has_fallback: bool,
+    snapshot_memo: Memo<Option<RexPaneSnapshot>>,
+    loading: bool,
+    live: bool,
+    show_continue: bool,
+    is_split: bool,
+    is_zoomed: bool,
+    can_float: bool,
+    size_mismatch: Option<RexSizeMismatch>,
+    copied: Signal<bool>,
+    adding_pane: Memo<bool>,
+    session_tabs: Memo<Vec<RexPaneRow>>,
+    on_add_pane: Rc<dyn Fn()>,
+    on_split_right: Rc<dyn Fn()>,
+    on_split_down: Rc<dyn Fn()>,
+    on_float_pane: Rc<dyn Fn()>,
+    on_zoom_pane: Rc<dyn Fn()>,
+    on_close_pane: Rc<dyn Fn(RexTarget)>,
+) -> View {
+    let copy_key = target.key();
+    let ready_key = copy_key.clone();
+    let has_output = move || has_fallback || host.rex_stream_ready_for(&ready_key);
+    let on_copy = move || {
+        let fallback = snapshot_memo
+            .with_untracked(|s| s.as_ref().map(|snap| snap.output.trim_end_matches('\n').to_owned()))
+            .unwrap_or_default();
+        let text = host.rex_terminal_text_for(&copy_key).unwrap_or(fallback);
+        if !text.is_empty() {
+            drop(set_clipboard_text(text));
+            copied.set(true);
+            set_timeout(std::time::Duration::from_millis(1500), move || {
+                let _ = copied.try_set(false);
+            });
+        }
+    };
+
+    let continue_target = target.clone();
+    let on_continue: Rc<dyn Fn()> = Rc::new(move || {
+        let latest_target = untracked(|| open.picked())
+            .filter(|(h, t)| *h == host && t.key() == continue_target.key())
+            .map(|(_, t)| t)
+            .unwrap_or_else(|| continue_target.clone());
+        let snap = snapshot_memo.get_untracked();
+        continue_in_icebow(desk, host, open, &latest_target, snap.as_ref());
+    });
+
+    let refresh_target = target.clone();
+    let on_reconnect: Rc<dyn Fn()> = Rc::new(move || {
+        host.rex_refresh_stream(
+            refresh_target.host_id.clone(),
+            refresh_target.session_id.clone(),
+            refresh_target.block_id.clone(),
+            Some(DEFAULT_READ_LINES),
+        );
+    });
+
+    let close_target = target.clone();
+    let on_close_active: Rc<dyn Fn()> = Rc::new(move || on_close_pane(close_target.clone()));
+    let on_pick_pane: Rc<dyn Fn(RexTarget)> = Rc::new(move |picked| open.focus_pane(desk, host, picked));
+    let fit_key = target.key();
+    let on_fit: Rc<dyn Fn()> = Rc::new(move || {
+        host.rex_claim_size(&fit_key);
+    });
+
+    context_strip_view(
+        live && !loading,
+        show_continue,
+        pwd_shared,
+        loading,
+        is_split,
+        is_zoomed,
+        can_float,
+        size_mismatch,
+        copied,
+        move || adding_pane.get(),
+        has_output,
+        on_copy,
+        on_fit,
+        on_continue,
+        on_reconnect,
+        target.block_id,
+        session_tabs,
+        on_pick_pane,
+        on_add_pane,
+        on_split_right,
+        on_split_down,
+        on_float_pane,
+        on_zoom_pane,
+        on_close_active,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::screens::panels::rex) fn context_strip_view(
+    show_live: bool,
+    show_continue: bool,
+    pwd_shared: SharedString,
+    loading: bool,
+    is_split: bool,
+    is_zoomed: bool,
+    can_float: bool,
+    size_mismatch: Option<RexSizeMismatch>,
+    copied: Signal<bool>,
+    adding_pane: impl Fn() -> bool + Copy + 'static,
+    has_output: impl Fn() -> bool + 'static,
+    on_copy: impl Fn() + 'static,
+    on_fit: Rc<dyn Fn()>,
+    on_continue: Rc<dyn Fn()>,
+    on_reconnect: Rc<dyn Fn()>,
+    active_block: String,
+    session_tabs: Memo<Vec<RexPaneRow>>,
+    on_pick_pane: Rc<dyn Fn(RexTarget)>,
+    on_add_pane: Rc<dyn Fn()>,
+    on_split_right: Rc<dyn Fn()>,
+    on_split_down: Rc<dyn Fn()>,
+    on_float_pane: Rc<dyn Fn()>,
+    on_zoom_pane: Rc<dyn Fn()>,
+    on_close_pane: Rc<dyn Fn()>,
+) -> View {
+    let live_chip = show_live.then(|| {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
+            .child(label("Live", Type::Micro).text_color(|| theme().muted_foreground))
+    });
+
+    let pwd_el = (!pwd_shared.is_empty())
+        .then(|| path_line(move || pwd_shared.clone()).test_id("rex-context-pwd").flex_1().min_w(px(0.0)));
+
+    let desktop_continue = on_continue.clone();
+    let continue_btn = (is_desktop() && show_continue).then(move || {
+        let desktop_continue_remote = desktop_continue.clone();
+        icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
+            .accessibility_label(|| Some("Continue in Icebow".into()))
+            .child(hint_on("Continue in Icebow", Placement::Bottom))
+            .test_id("rex-continue-icebow")
+            .on_press(move || desktop_continue())
+            .nav_focus_scoped(NavZone::Session, 1, 100, true, move || {
+                desktop_continue_remote();
+                true
+            })
+    });
+
+    let desktop_reconnect = on_reconnect.clone();
+    let refresh_btn = is_desktop().then(move || {
+        let desktop_reconnect_remote = desktop_reconnect.clone();
+        small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
+            .test_id("rex-refresh-pane")
+            .disabled(move || loading)
+            .on_press(move || desktop_reconnect())
+            .nav_focus_scoped_when(
+                NavZone::Session,
+                1,
+                120,
+                false,
+                move || !loading,
+                move || {
+                    desktop_reconnect_remote();
+                    true
+                },
+            )
+    });
+
+    let split_sep = is_desktop().then(|| {
+        view()
+            .w(px(1.0))
+            .h(px(14.0))
+            .mx_0p5()
+            .flex_shrink_0()
+            .bg(|| theme().border.opacity(0.65))
+            .pointer_events(PointerEvents::None)
+    });
+
+    let desktop_float = on_float_pane;
+    let float_btn = (is_desktop() && can_float).then(move || {
+        let desktop_float_remote = desktop_float.clone();
+        small_icon_button(Icon::FloatPane, || "Float pane".into())
+            .test_id("rex-float-pane")
+            .on_press(move || desktop_float())
+            .nav_focus_scoped(NavZone::Session, 1, 140, false, move || {
+                desktop_float_remote();
+                true
+            })
+    });
+
+    let desktop_split_r = on_split_right.clone();
+    let split_right_btn = is_desktop().then(move || {
+        let desktop_split_r_remote = desktop_split_r.clone();
+        small_icon_button(Icon::SideBySide, action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal))
+            .test_id("rex-split-right")
+            .disabled(adding_pane)
+            .on_press(move || desktop_split_r())
+            .nav_focus_scoped_when(
+                NavZone::Session,
+                1,
+                160,
+                false,
+                move || !adding_pane(),
+                move || {
+                    desktop_split_r_remote();
+                    true
+                },
+            )
+    });
+
+    let desktop_split_d = on_split_down.clone();
+    let split_down_btn = is_desktop().then(move || {
+        let desktop_split_d_remote = desktop_split_d.clone();
+        small_icon_button(Icon::Stacked, action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown))
+            .test_id("rex-split-down")
+            .disabled(adding_pane)
+            .on_press(move || desktop_split_d())
+            .nav_focus_scoped_when(
+                NavZone::Session,
+                1,
+                180,
+                false,
+                move || !adding_pane(),
+                move || {
+                    desktop_split_d_remote();
+                    true
+                },
+            )
+    });
+
+    let fit_chip = size_mismatch.map(|mismatch| rex_fit_chip(mismatch, "rex-fit-size", on_fit));
+
+    let mobile_copy_btn = (!is_desktop()).then(move || {
+        small_icon_button_of(
+            move || if copied.get() { Icon::Check } else { Icon::Copy },
+            move || SharedString::from(if copied.get() { "Copied" } else { "Copy terminal output" }),
+        )
+        .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
+        .test_id("rex-copy-output")
+        .disabled(move || !has_output())
+        .on_press(on_copy)
+    });
+
+    let tablet_add = on_add_pane.clone();
+    let tablet_add_btn = (!is_desktop()).then(move || {
+        when(panes, move || {
+            let on_add = tablet_add.clone();
+            small_icon_button(Icon::Plus, || "New tab".into())
+                .disabled(adding_pane)
+                .test_id("rex-pane-add")
+                .on_press(move || on_add())
+        })
+    });
+
+    let mobile_panes_menu = (!is_desktop()).then(move || {
+        let trigger = view()
+            .size(px(small()))
+            .items_center()
+            .justify_center()
+            .rounded(|| corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .child(icon_of(|| Icon::More, 16.0));
+        let active_block_for_items = active_block;
+        system_menu(
+            || "Pane actions".into(),
+            move || {
+                let panes = session_tabs.get();
+                mobile_pane_menu_items(&panes, &active_block_for_items, loading, is_split, is_zoomed)
+            },
+            move |picked| {
+                if let Some(rest) = picked.strip_prefix("pane:")
+                    && let Ok(index) = rest.parse::<usize>()
+                    && let Some(pane) = session_tabs.with_untracked(|all| all.get(index).cloned())
+                {
+                    on_pick_pane(pane.target);
+                } else if picked == "act:continue" {
+                    on_continue();
+                } else if picked == "act:add" {
+                    on_add_pane();
+                } else if picked == "act:split-right" {
+                    on_split_right();
+                } else if picked == "act:split-down" {
+                    on_split_down();
+                } else if picked == "act:zoom" {
+                    on_zoom_pane();
+                } else if picked == "act:reconnect" {
+                    on_reconnect();
+                } else if picked == "act:close" {
+                    on_close_pane();
+                }
+            },
+            trigger,
+        )
+        .test_id("rex-mobile-panes-menu")
+    });
+
+    let pad_x = if is_desktop() { 18.0 } else { 12.0 };
+    let strip = view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px(px(pad_x))
+        .border_b_1()
+        .border_color(|| theme().border.opacity(0.65));
+    let strip = if is_desktop() { strip.py_1p5() } else { strip.py_1() };
+    strip
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(live_chip)
+                .child(pwd_el),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .flex_shrink_0()
+                .gap_1()
+                .child(continue_btn)
+                .child(refresh_btn)
+                .child(split_sep)
+                .child(float_btn)
+                .child(split_right_btn)
+                .child(split_down_btn)
+                .child(fit_chip)
+                .child(mobile_copy_btn)
+                .child(tablet_add_btn)
+                .child(mobile_panes_menu),
+        )
+}
+
+/// Callbacks wired into [`blocked_attention_banner`] so the banner remains pure and testable.
+#[derive(Clone)]
+pub(in crate::screens::panels::rex) struct AttentionCallbacks {
+    pub on_write_raw: Rc<dyn Fn(&str)>,
+    pub on_send_reply: Rc<dyn Fn(String)>,
+    pub on_select_choice: Rc<dyn Fn(&PromptAction)>,
+    pub on_focus_terminal: Rc<dyn Fn()>,
+    pub on_dismiss: Rc<dyn Fn()>,
+}
+
+/// Mode-driven attention banner shown under the context strip when OSC 7501 reports `blocked`.
+///
+/// Never synthesizes blind `Yes` (`y\r`) / `No` (`n\r`) buttons:
+/// - [`BlockedMode::Auth`] focuses the live PTY directly (keeps secrets out of plaintext inputs).
+/// - [`BlockedMode::VerifiedChoices`] shows exact-key confirmation pills parsed from the active
+///   bottom prompt, plus a toggle to compose a free-text reply.
+/// - [`BlockedMode::OpenReply`] provides a native Reply composer (`Call::RexSend`) + `Esc` / `^C`.
+pub(in crate::screens::panels::rex) fn blocked_attention_banner(
+    caption: String,
+    mode: BlockedMode,
+    callbacks: AttentionCallbacks,
+) -> View {
+    let desktop = is_desktop();
+    let btn_size = if desktop { Size::Sm } else { Size::Md };
+    let input_height = if desktop { 32.0 } else { 40.0 };
+    let force_reply = signal(false);
+    let reply_draft = signal(String::new());
+
+    let dismiss_cb = callbacks.on_dismiss.clone();
+    let header = view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            label(caption, if desktop { Type::Step } else { Type::Body })
+                .test_id("rex-attention-prompt")
+                .font_weight(STRONG)
+                .number_of_lines(if desktop { 2_u32 } else { 3 })
+                .flex_1()
+                .min_w(px(0.0))
+                .text_color(|| ink(Ink::AttentionText)),
+        )
+        .child({
+            let dismiss_remote = dismiss_cb.clone();
+            small_icon_button(Icon::Close, || "Dismiss attention banner".into())
+                .test_id("rex-attention-dismiss")
+                .on_press(move || dismiss_cb())
+                .nav_focus_scoped(NavZone::Session, 2, 900, false, move || {
+                    dismiss_remote();
+                    true
+                })
+        });
+
+    let mode_for_body = mode;
+    let body = dynamic(move || {
+        let show_composer = match &mode_for_body {
+            BlockedMode::Auth => false,
+            BlockedMode::OpenReply => true,
+            BlockedMode::VerifiedChoices { .. } => force_reply.get(),
+        };
+
+        if matches!(mode_for_body, BlockedMode::Auth) {
+            let focus_cb = callbacks.on_focus_terminal.clone();
+            let focus_remote = focus_cb.clone();
+            let cancel_cb = callbacks.on_write_raw.clone();
+            let cancel_remote = cancel_cb.clone();
+            return view()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    button(Variant::Primary, btn_size, "Type in terminal")
+                        .test_id("rex-auth-focus")
+                        .on_press(move || focus_cb())
+                        .nav_focus_ring_scoped_when(
+                            NavZone::Session,
+                            3,
+                            10,
+                            true,
+                            || true,
+                            move || {
+                                focus_remote();
+                                true
+                            },
+                        ),
+                )
+                .child(
+                    button(Variant::Danger, btn_size, "Cancel (^C)")
+                        .test_id("rex-quick-ctrl-c")
+                        .accessibility_label(|| Some("Cancel with Control C".into()))
+                        .on_press(move || cancel_cb("\u{0003}"))
+                        .nav_focus_scoped(NavZone::Session, 3, 20, false, move || {
+                            cancel_remote("\u{0003}");
+                            true
+                        }),
+                );
+        }
+
+        if let BlockedMode::VerifiedChoices { ref options } = mode_for_body
+            && !show_composer
+        {
+            let mut row = view().flex_row().flex_wrap().items_center().gap_2();
+            for (idx, opt) in options.iter().enumerate() {
+                let select_cb = callbacks.on_select_choice.clone();
+                let select_remote = select_cb.clone();
+                let action = opt.action.clone();
+                let action_remote = action.clone();
+                let title = if opt.label.starts_with("Send ") {
+                    opt.label.clone()
+                } else {
+                    format!("{} \u{00b7} {}", opt.key_label, opt.label)
+                };
+                let spoken = SharedString::from(opt.spoken.clone());
+                let variant = if opt.is_primary { Variant::Primary } else { Variant::Default };
+                let order = (10 + idx * 10).min(u16::MAX as usize) as u16;
+                row = row.child(
+                    button(variant, btn_size, title)
+                        .test_id(&format!("rex-choice-{idx}"))
+                        .accessibility_label(move || Some(spoken.clone()))
+                        .on_press(move || select_cb(&action))
+                        .nav_focus_ring_scoped_when(
+                            NavZone::Session,
+                            3,
+                            order,
+                            opt.is_primary,
+                            || true,
+                            move || {
+                                select_remote(&action_remote);
+                                true
+                            },
+                        ),
+                );
+            }
+            let esc_cb = callbacks.on_write_raw.clone();
+            let esc_remote = esc_cb.clone();
+            let ctrl_c_cb = callbacks.on_write_raw.clone();
+            let ctrl_c_remote = ctrl_c_cb.clone();
+            return row
+                .child(
+                    button(Variant::Ghost, btn_size, "Reply\u{2026}")
+                        .test_id("rex-reply-toggle")
+                        .on_press(move || force_reply.set(true))
+                        .nav_focus_scoped(NavZone::Session, 3, 200, false, move || {
+                            force_reply.set(true);
+                            true
+                        }),
+                )
+                .child(
+                    button(Variant::Ghost, btn_size, "Esc")
+                        .test_id("rex-quick-esc")
+                        .accessibility_label(|| Some("Send Escape".into()))
+                        .on_press(move || esc_cb("\x1b"))
+                        .nav_focus_scoped(NavZone::Session, 3, 210, false, move || {
+                            esc_remote("\x1b");
+                            true
+                        }),
+                )
+                .child(
+                    button(Variant::Danger, btn_size, "Ctrl+C")
+                        .test_id("rex-quick-ctrl-c")
+                        .accessibility_label(|| Some("Send Control C".into()))
+                        .on_press(move || ctrl_c_cb("\u{0003}"))
+                        .nav_focus_scoped(NavZone::Session, 3, 220, false, move || {
+                            ctrl_c_remote("\u{0003}");
+                            true
+                        }),
+                );
+        }
+
+        let send_submit = callbacks.on_send_reply.clone();
+        let submit_reply = Rc::new(move || {
+            let text = reply_draft.get_untracked();
+            if text.trim().is_empty() {
+                return;
+            }
+            reply_draft.set(String::new());
+            send_submit(text);
+        });
+        let submit_enter = submit_reply.clone();
+        let submit_btn = submit_reply.clone();
+        let submit_nav = submit_reply;
+
+        let composer = view()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .w_full()
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(input_height))
+                    .justify_center()
+                    .px_3()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().card)
+                    .child(
+                        input()
+                            .w_full()
+                            .test_id("rex-reply-input")
+                            .value(move || reply_draft.get())
+                            .placeholder("Reply to pane\u{2026}")
+                            .on_change(move |text: &str| reply_draft.set(text.to_owned()))
+                            .on_submit(move |_: &str| submit_enter())
+                            .text_size(px(14.0))
+                            .text_color(|| theme().foreground),
+                    ),
+            )
+            .child(
+                button(Variant::Primary, btn_size, "Send")
+                    .test_id("rex-reply-send")
+                    .disabled(move || reply_draft.with(|s| s.trim().is_empty()))
+                    .on_press(move || submit_btn())
+                    .nav_focus_in_scope_when(
+                        2,
+                        10,
+                        false,
+                        move || reply_draft.with(|s| !s.trim().is_empty()),
+                        move || {
+                            submit_nav();
+                            true
+                        },
+                    ),
+            );
+
+        let back_to_choices = matches!(mode_for_body, BlockedMode::VerifiedChoices { .. }).then(|| {
+            button(Variant::Ghost, Size::Xs, "Choices")
+                .test_id("rex-choices-toggle")
+                .on_press(move || force_reply.set(false))
+                .nav_focus_in_scope(2, 20, false, move || {
+                    force_reply.set(false);
+                    true
+                })
+        });
+        let esc_cb = callbacks.on_write_raw.clone();
+        let esc_nav = callbacks.on_write_raw.clone();
+        let ctrl_c_cb = callbacks.on_write_raw.clone();
+        let ctrl_c_nav = callbacks.on_write_raw.clone();
+        let keys_row = view()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(back_to_choices)
+            .child(
+                button(Variant::Ghost, Size::Xs, "Esc")
+                    .test_id("rex-quick-esc")
+                    .accessibility_label(|| Some("Send Escape".into()))
+                    .on_press(move || esc_cb("\x1b"))
+                    .nav_focus_in_scope(2, 30, false, move || {
+                        esc_nav("\x1b");
+                        true
+                    }),
+            )
+            .child(
+                button(Variant::Danger, Size::Xs, "Ctrl+C")
+                    .test_id("rex-quick-ctrl-c")
+                    .accessibility_label(|| Some("Send Control C".into()))
+                    .on_press(move || ctrl_c_cb("\u{0003}"))
+                    .nav_focus_in_scope(2, 40, false, move || {
+                        ctrl_c_nav("\u{0003}");
+                        true
+                    }),
+            );
+
+        view().gap_2().w_full().child(composer).child(keys_row)
+    });
+
+    view()
+        .flex_shrink_0()
+        .py_2()
+        .px(px(if desktop { 18.0 } else { 12.0 }))
+        .gap_2()
+        .border_b_1()
+        .border_color(|| ink(Ink::Attention).opacity(0.35))
+        .bg(|| ink(Ink::AttentionWash))
+        .test_id("rex-attention-banner")
+        .child(header)
+        .child(body)
+}

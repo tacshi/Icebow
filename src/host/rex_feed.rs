@@ -314,6 +314,175 @@ impl Default for PaneFeed {
 }
 
 impl PaneFeed {
+    fn new_watched() -> Self {
+        Self { watched: true, ..Default::default() }
+    }
+
+    fn is_watched(&self) -> bool {
+        self.watched
+    }
+
+    fn is_retained(&self) -> bool {
+        self.watched || self.mounted.is_some()
+    }
+
+    fn set_watched(&mut self, want: bool, force_reset: bool) -> bool {
+        if want {
+            if !self.watched || force_reset {
+                self.watched = true;
+                self.reset_stream();
+                return true;
+            }
+        } else if self.watched {
+            self.watched = false;
+            self.reset_stream();
+            return true;
+        }
+        false
+    }
+
+    fn mark_watched(&mut self) {
+        self.watched = true;
+    }
+
+    fn mount(&mut self, id: u64, view: ComponentRef<Terminal>) {
+        self.mounted = Some(MountedTerminal {
+            id,
+            view,
+            sized: false,
+            hydrated: false,
+            viewport_size: None,
+            initial_claim_attempted: false,
+        });
+        self.claimed = false;
+    }
+
+    fn has_mount(&self, mount_id: u64) -> bool {
+        self.mounted.as_ref().is_some_and(|m| m.id == mount_id)
+    }
+
+    fn unmount(&mut self, mount_id: u64) -> bool {
+        if self.has_mount(mount_id) {
+            self.mounted = None;
+            self.claimed = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn mounted_api(&self) -> Option<std::rc::Rc<TerminalApi>> {
+        self.mounted.as_ref()?.view.api::<TerminalApi>()
+    }
+
+    fn sized(&mut self, next: (u16, u16), can_claim: bool, is_active: bool) -> SizedOutcome {
+        let prev_mismatch = self.size_mismatch();
+        let prev_viewport = self.mounted.as_ref().and_then(|m| m.viewport_size);
+        let is_first_claim = self.mounted.as_ref().is_some_and(|m| !m.initial_claim_attempted);
+        if let Some(mounted) = self.mounted.as_mut() {
+            mounted.sized = true;
+            mounted.viewport_size = Some(next);
+        }
+        if !self.watched {
+            return SizedOutcome::default();
+        }
+        let (mut signals, needs_refresh) = self.flush(is_active);
+        let viewport_changed = prev_viewport != Some(next);
+
+        if can_claim && let Some(mounted) = self.mounted.as_mut() {
+            mounted.initial_claim_attempted = true;
+        }
+        if !viewport_changed && !(can_claim && is_first_claim) {
+            if self.size_mismatch() != prev_mismatch {
+                signals.bump_stream_state_rev = true;
+            }
+            return SizedOutcome { resized: false, viewport_changed: false, needs_refresh, signals };
+        }
+        // Fit on first active layout. Offscreen pager neighbors and unfocused mounts stay passive
+        // until shown/active; after another client resizes, wait for active intent (focus/tap,
+        // foreground resume, input, or Fit chip) to reclaim sizing.
+        let previously_in_sync = prev_viewport.is_some() && self.server_size == prev_viewport;
+        let resized =
+            can_claim && (is_first_claim || self.claimed || previously_in_sync) && self.server_size != Some(next);
+        if resized {
+            self.claimed = true;
+        }
+        if self.size_mismatch() != prev_mismatch {
+            signals.bump_stream_state_rev = true;
+        }
+        SizedOutcome { resized, viewport_changed, needs_refresh, signals }
+    }
+
+    fn claim_unattempted(&mut self) -> ClaimOutcome {
+        if !self.watched {
+            return ClaimOutcome::default();
+        }
+        let Some(viewport) = self.mounted.as_ref().filter(|m| !m.initial_claim_attempted).and_then(|m| m.viewport_size)
+        else {
+            return ClaimOutcome::default();
+        };
+        let prev_mismatch = self.size_mismatch();
+        if let Some(mounted) = self.mounted.as_mut() {
+            mounted.initial_claim_attempted = true;
+        }
+        self.claimed = true;
+        let resize = if self.server_size != Some(viewport) {
+            if matches!(self.phase, StreamPhase::Unsupported) {
+                self.server_size = Some(viewport);
+            }
+            Some(viewport)
+        } else {
+            None
+        };
+        let state_changed = self.size_mismatch() != prev_mismatch;
+        ClaimOutcome { resize, state_changed }
+    }
+
+    fn claim_size(&mut self) -> ClaimOutcome {
+        if !self.watched {
+            return ClaimOutcome::default();
+        }
+        let prev_mismatch = self.size_mismatch();
+        self.claimed = true;
+        if let Some(mounted) = self.mounted.as_mut() {
+            mounted.initial_claim_attempted = true;
+        }
+        let resize = self.viewport_size().and_then(|viewport| {
+            if self.server_size != Some(viewport) {
+                if matches!(self.phase, StreamPhase::Unsupported) {
+                    self.server_size = Some(viewport);
+                }
+                Some(viewport)
+            } else {
+                None
+            }
+        });
+        let state_changed = self.size_mismatch() != prev_mismatch;
+        ClaimOutcome { resize, state_changed }
+    }
+
+    fn take(&mut self, data: Vec<u8>, fresh: bool, nonce: Option<u64>, is_active: bool) -> RexFeedSignalDelta {
+        if let Some(api) = self.api() {
+            let mut delta = RexFeedSignalDelta::default();
+            self.apply(&api, &data, fresh, nonce, is_active, &mut delta, true);
+            delta
+        } else {
+            if fresh {
+                self.waiting.clear();
+                self.waiting_bytes = 0;
+            }
+            self.waiting_bytes = self.waiting_bytes.saturating_add(data.len());
+            self.waiting.push(PendingChunk { data, fresh, nonce });
+            while self.waiting_bytes > MAX_BUFFERED_BYTES && self.waiting.len() > 1 {
+                let dropped = self.waiting.remove(0);
+                self.waiting_bytes = self.waiting_bytes.saturating_sub(dropped.data.len());
+                self.replay.clear();
+                self.replay_overflowed = true;
+            }
+            RexFeedSignalDelta::default()
+        }
+    }
+
     fn reset_stream(&mut self) {
         self.waiting.clear();
         self.waiting_bytes = 0;
@@ -593,27 +762,18 @@ impl RexTerminalFeed {
         self.active_target = active;
 
         for (key, pane) in &mut self.panes {
-            let want = wanted_set.contains(key);
-            if want {
-                if !pane.watched || force_reset {
-                    pane.watched = true;
-                    pane.reset_stream();
-                    changed = true;
-                }
-            } else if pane.watched {
-                pane.watched = false;
-                pane.reset_stream();
+            if pane.set_watched(wanted_set.contains(key), force_reset) {
                 changed = true;
             }
         }
         for key in watched {
             if !self.panes.contains_key(key) {
-                self.panes.insert(key.clone(), PaneFeed { watched: true, ..Default::default() });
+                self.panes.insert(key.clone(), PaneFeed::new_watched());
                 changed = true;
             }
         }
         // Prune panes that are neither watched nor mounted.
-        self.panes.retain(|_, pane| pane.watched || pane.mounted.is_some());
+        self.panes.retain(|_, pane| pane.is_retained());
         changed
     }
 
@@ -655,14 +815,13 @@ impl RexTerminalFeed {
 
     /// Returns the measured viewport size of `key` if mounted and watched.
     pub(crate) fn viewport_size_for(&self, key: &RexKey) -> Option<(u16, u16)> {
-        self.pane_for(key).filter(|p| p.watched).and_then(PaneFeed::viewport_size)
+        self.pane_for(key).filter(|p| p.is_watched()).and_then(PaneFeed::viewport_size)
     }
 
     /// Writes `bytes` straight into the mounted terminal of `key` (test fixtures).
     #[cfg(test)]
     pub(crate) fn test_write(&self, key: &RexKey, bytes: &[u8]) -> bool {
-        let Some(api) = self.pane_for(key).and_then(|p| p.mounted.as_ref()).and_then(|m| m.view.api::<TerminalApi>())
-        else {
+        let Some(api) = self.pane_for(key).and_then(PaneFeed::mounted_api) else {
             return false;
         };
         api.write_bytes(bytes);
@@ -683,34 +842,22 @@ impl RexTerminalFeed {
         let entry = self.panes.entry(key.clone()).or_default();
         if is_new_active {
             self.active_target = Some(key);
-            entry.watched = true;
+            entry.mark_watched();
         }
-        entry.mounted = Some(MountedTerminal {
-            id,
-            view,
-            sized: false,
-            hydrated: false,
-            viewport_size: None,
-            initial_claim_attempted: false,
-        });
-        entry.claimed = false;
+        entry.mount(id, view);
         id
     }
 
     pub(crate) fn unmount(&mut self, mount_id: u64) -> bool {
         let mut found_key = None;
         for (key, pane) in &mut self.panes {
-            if pane.mounted.as_ref().is_some_and(|m| m.id == mount_id) {
-                pane.mounted = None;
-                pane.claimed = false;
+            if pane.unmount(mount_id) {
                 found_key = Some(key.clone());
                 break;
             }
         }
         if let Some(key) = found_key {
-            if let Some(pane) = self.panes.get(&key)
-                && !pane.watched
-            {
+            if self.panes.get(&key).is_some_and(|pane| !pane.is_watched()) {
                 self.panes.remove(&key);
             }
             true
@@ -731,50 +878,17 @@ impl RexTerminalFeed {
     /// (`can_claim = false`) to flush and render their live snapshot and sync their viewport to
     /// `RexStreamHub` without stealing PTY sizing from another active client.
     pub(crate) fn sized_with_claim(&mut self, mount_id: u64, cols: u16, rows: u16, can_claim: bool) -> SizedOutcome {
-        let Some((key, is_active)) = self.panes.iter().find_map(|(k, p)| {
-            p.mounted.as_ref().filter(|m| m.id == mount_id).map(|_| (k.clone(), self.active_target.as_ref() == Some(k)))
-        }) else {
+        let Some((key, is_active)) = self
+            .panes
+            .iter()
+            .find_map(|(k, p)| p.has_mount(mount_id).then(|| (k.clone(), self.active_target.as_ref() == Some(k))))
+        else {
             return SizedOutcome::default();
         };
         let Some(pane) = self.panes.get_mut(&key) else {
             return SizedOutcome::default();
         };
-        let prev_mismatch = pane.size_mismatch();
-        let next = (cols, rows);
-        let prev_viewport = pane.mounted.as_ref().and_then(|m| m.viewport_size);
-        let is_first_claim = pane.mounted.as_ref().is_some_and(|m| !m.initial_claim_attempted);
-        if let Some(mounted) = pane.mounted.as_mut() {
-            mounted.sized = true;
-            mounted.viewport_size = Some(next);
-        }
-        if !pane.watched {
-            return SizedOutcome::default();
-        }
-        let (mut signals, needs_refresh) = pane.flush(is_active);
-        let viewport_changed = prev_viewport != Some(next);
-
-        if can_claim && let Some(mounted) = pane.mounted.as_mut() {
-            mounted.initial_claim_attempted = true;
-        }
-        if !viewport_changed && !(can_claim && is_first_claim) {
-            if pane.size_mismatch() != prev_mismatch {
-                signals.bump_stream_state_rev = true;
-            }
-            return SizedOutcome { resized: false, viewport_changed: false, needs_refresh, signals };
-        }
-        // Fit on first active layout. Offscreen pager neighbors and unfocused mounts stay passive
-        // until shown/active; after another client resizes, wait for active intent (focus/tap,
-        // foreground resume, input, or Fit chip) to reclaim sizing.
-        let previously_in_sync = prev_viewport.is_some() && pane.server_size == prev_viewport;
-        let resized =
-            can_claim && (is_first_claim || pane.claimed || previously_in_sync) && pane.server_size != Some(next);
-        if resized {
-            pane.claimed = true;
-        }
-        if pane.size_mismatch() != prev_mismatch {
-            signals.bump_stream_state_rev = true;
-        }
-        SizedOutcome { resized, viewport_changed, needs_refresh, signals }
+        pane.sized((cols, rows), can_claim, is_active)
     }
 
     /// Claims PTY sizing for any watched panes in `keys` that already measured their viewport
@@ -795,28 +909,11 @@ impl RexTerminalFeed {
             let Some(pane) = self.panes.get_mut(&matched) else {
                 continue;
             };
-            if !pane.watched {
-                continue;
-            }
-            let Some(viewport) =
-                pane.mounted.as_ref().filter(|m| !m.initial_claim_attempted).and_then(|m| m.viewport_size)
-            else {
-                continue;
-            };
-            let prev_mismatch = pane.size_mismatch();
-            if let Some(mounted) = pane.mounted.as_mut() {
-                mounted.initial_claim_attempted = true;
-            }
-            if pane.server_size != Some(viewport) {
-                pane.claimed = true;
-                if matches!(pane.phase, StreamPhase::Unsupported) {
-                    pane.server_size = Some(viewport);
-                }
+            let outcome = pane.claim_unattempted();
+            if let Some(viewport) = outcome.resize {
                 resizes.push((matched, viewport));
-            } else {
-                pane.claimed = true;
             }
-            if pane.size_mismatch() != prev_mismatch {
+            if outcome.state_changed {
                 state_changed = true;
             }
         }
@@ -837,30 +934,11 @@ impl RexTerminalFeed {
         let Some(pane) = self.panes.get_mut(&matched) else {
             return ClaimOutcome::default();
         };
-        if !pane.watched {
-            return ClaimOutcome::default();
-        }
-        let prev_mismatch = pane.size_mismatch();
-        pane.claimed = true;
-        if let Some(mounted) = pane.mounted.as_mut() {
-            mounted.initial_claim_attempted = true;
-        }
-        let resize = pane.viewport_size().and_then(|viewport| {
-            if pane.server_size != Some(viewport) {
-                if matches!(pane.phase, StreamPhase::Unsupported) {
-                    pane.server_size = Some(viewport);
-                }
-                Some(viewport)
-            } else {
-                None
-            }
-        });
-        let state_changed = pane.size_mismatch() != prev_mismatch;
-        ClaimOutcome { resize, state_changed }
+        pane.claim_size()
     }
 
     pub(crate) fn terminal_text_for(&self, key: &RexKey) -> Option<String> {
-        let text = self.pane_for(key)?.mounted.as_ref()?.view.api::<TerminalApi>()?.text();
+        let text = self.pane_for(key)?.mounted_api()?.text();
         let trimmed = text.trim_end_matches('\n').to_owned();
         (!trimmed.is_empty()).then_some(trimmed)
     }
@@ -878,7 +956,7 @@ impl RexTerminalFeed {
         let matched_key = self
             .panes
             .iter()
-            .find(|(k, p)| p.watched && keys_match(k, host_id, session_id, block_id))
+            .find(|(k, p)| p.is_watched() && keys_match(k, host_id, session_id, block_id))
             .map(|(k, _)| k.clone());
         let Some(key) = matched_key else {
             return RexFeedSignalDelta::default();
@@ -887,25 +965,7 @@ impl RexTerminalFeed {
         let Some(pane) = self.panes.get_mut(&key) else {
             return RexFeedSignalDelta::default();
         };
-        if let Some(api) = pane.api() {
-            let mut delta = RexFeedSignalDelta::default();
-            pane.apply(&api, &data, fresh, nonce, is_active, &mut delta, true);
-            delta
-        } else {
-            if fresh {
-                pane.waiting.clear();
-                pane.waiting_bytes = 0;
-            }
-            pane.waiting_bytes = pane.waiting_bytes.saturating_add(data.len());
-            pane.waiting.push(PendingChunk { data, fresh, nonce });
-            while pane.waiting_bytes > MAX_BUFFERED_BYTES && pane.waiting.len() > 1 {
-                let dropped = pane.waiting.remove(0);
-                pane.waiting_bytes = pane.waiting_bytes.saturating_sub(dropped.data.len());
-                pane.replay.clear();
-                pane.replay_overflowed = true;
-            }
-            RexFeedSignalDelta::default()
-        }
+        pane.take(data, fresh, nonce, is_active)
     }
 }
 

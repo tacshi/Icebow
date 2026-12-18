@@ -56,6 +56,10 @@ impl Sessions {
         );
     }
 
+    pub(in crate::host) fn archive(self: &Arc<Self>, session: &SessionId, archived: bool) -> Result<()> {
+        self.archive_with(session, archived, || self.settle_sidecar_children(session))
+    }
+
     pub(in crate::host) fn in_front(&self) {
         self.landings.looked_at();
     }

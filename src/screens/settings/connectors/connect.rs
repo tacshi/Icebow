@@ -18,7 +18,7 @@ use super::catalog::{
 };
 use super::fleet::{github_enabled, merged_accounts, provider_ready, set_github_enabled_all};
 use super::manage::github_sign_out;
-use super::{ConnectorsState, Modal, connected_public_forges, labeled, nav_row};
+use super::{ConnectorsState, Modal, NavRowSpec, connected_public_forges, labeled, nav_row};
 
 pub(super) fn picker_section(title: &'static str, rows: View) -> View {
     view().gap_1().child(label(title, Type::Meta).px_1().text_color(|| theme().muted_foreground)).child(rows)
@@ -29,15 +29,15 @@ pub(super) fn add_modal(st: ConnectorsState) -> AnyElement {
         .test_id("connectors-search")
         .auto_capitalize(AutoCapitalize::None)
         .auto_correct(false)
-        .value(move || st.query.get())
-        .on_change(move |v: &str| st.query.set(v.to_owned()));
+        .value(move || st.query().get())
+        .on_change(move |v: &str| st.query().set(v.to_owned()));
     let body = view().p_4().gap_4().child(search).child(dynamic(move || picker_list(st)));
     dialog_frame("Add connection", "", move || st.close_modal(), body)
 }
 
 pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
     let desk = st.desk;
-    let q = st.query.get();
+    let q = st.query().get();
     let taken = connected_public_forges(st);
     let accounts = merged_accounts(desk);
     let gitlab_cli = st.cli_for(ForgeKind::GitLab, "gitlab.com").is_some_and(|c| c.authenticated);
@@ -59,14 +59,16 @@ pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
         let self_hosted = svc.self_hosted;
         let tid = format!("connectors-connect-{}", svc.slug);
         code = code.child(nav_row(
-            provider_tile(svc.logo),
-            svc.name,
-            sub,
-            None,
-            format!("Connect {}", svc.name),
-            tid,
-            focus,
-            true,
+            NavRowSpec {
+                lead: provider_tile(svc.logo),
+                title: svc.name.into(),
+                subtitle: sub.into(),
+                badge: None,
+                spoken: format!("Connect {}", svc.name),
+                test_id: tid,
+                focus,
+                in_dialog: true,
+            },
             move || {
                 if kind == ForgeKind::GitHub {
                     st.open_modal(Modal::GitHub);
@@ -102,14 +104,16 @@ pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
         };
         let id = svc.id;
         let row = nav_row(
-            provider_tile(svc.logo),
-            svc.name,
-            sub,
-            None,
-            format!("Connect {}", svc.name),
-            format!("connectors-connect-{id}"),
-            focus,
-            true,
+            NavRowSpec {
+                lead: provider_tile(svc.logo),
+                title: svc.name.into(),
+                subtitle: sub.into(),
+                badge: None,
+                spoken: format!("Connect {}", svc.name),
+                test_id: format!("connectors-connect-{id}"),
+                focus,
+                in_dialog: true,
+            },
             move || st.open_modal(Modal::ConnectOAuth { provider: id.to_owned() }),
         );
         focus += 1;
@@ -132,14 +136,16 @@ pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
         col = col.child(note("No matching services. You can still connect it below.").px_1());
     }
     let other = nav_row(
-        glyph_tile(Icon::Globe),
-        "Another service",
-        "Anything with browser sign-in, like your company login",
-        None,
-        "Connect another service".to_owned(),
-        "connectors-add-custom".to_owned(),
-        focus,
-        true,
+        NavRowSpec {
+            lead: glyph_tile(Icon::Globe),
+            title: "Another service".into(),
+            subtitle: "Anything with browser sign-in, like your company login".into(),
+            badge: None,
+            spoken: "Connect another service".to_owned(),
+            test_id: "connectors-add-custom".to_owned(),
+            focus,
+            in_dialog: true,
+        },
         move || st.open_modal(Modal::Custom),
     );
     col.child(other).into_element()
@@ -167,9 +173,9 @@ pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
                 .into_element();
         }
 
-        if let Some((code, url)) = st.gh_code.get() {
+        if let Some((code, url)) = st.gh_code() {
             let url_nav = url.clone();
-            let cancel = move || st.gh_code.set(None);
+            let cancel = move || st.clear_gh_code();
             return col
                 .child(note("Enter this code on the page that just opened. It is already copied."))
                 .child(copy_box(st, code, Type::Head, 140))
@@ -201,10 +207,10 @@ pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
                         .child(
                             icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open GitHub again")
                                 .on_press(move || {
-                                    let _ = open_url(url.clone());
+                                    drop(open_url(url.clone()));
                                 })
                                 .nav_focus_in_trap(0, 210, false, move || {
-                                    let _ = open_url(url_nav.clone());
+                                    drop(open_url(url_nav.clone()));
                                     true
                                 }),
                         ),
@@ -235,7 +241,7 @@ pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
         }
 
         let get_cli = || {
-            let _ = open_url(GITHUB_CLI_URL.to_owned());
+            drop(open_url(GITHUB_CLI_URL.to_owned()));
         };
         col.child(note(
             "Icebow signs in through GitHub CLI, a free tool from GitHub. Install it on this computer, then check again.",
@@ -287,16 +293,21 @@ pub(super) fn copy_box(st: ConnectorsState, text: String, size: Type, focus: u16
         .bg(|| theme().muted)
         .child(mono(text.clone(), size).flex_1().min_w(px(0.0)))
         .child(
-            icon_text_button(Variant::Default, Size::Xs, Icon::Copy, move || {
-                if st.copied_cmd.get() { "Copied" } else { "Copy" }
-            })
+            icon_text_button(
+                Variant::Default,
+                Size::Xs,
+                Icon::Copy,
+                move || {
+                    if st.copied_cmd() { "Copied" } else { "Copy" }
+                },
+            )
             .on_press(move || {
                 drop(set_clipboard_text(text.clone()));
-                st.copied_cmd.set(true);
+                st.mark_cmd_copied();
             })
             .nav_focus_in_trap(0, focus, false, move || {
                 drop(set_clipboard_text(text_nav.clone()));
-                st.copied_cmd.set(true);
+                st.mark_cmd_copied();
                 true
             }),
         )
@@ -390,8 +401,8 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
                     .test_id("connectors-forge-host")
                     .auto_capitalize(AutoCapitalize::None)
                     .auto_correct(false)
-                    .value(move || st.host_draft.get())
-                    .on_change(move |v: &str| st.host_draft.set(v.to_owned())),
+                    .value(move || st.host_draft().get())
+                    .on_change(move |v: &str| st.host_draft().set(v.to_owned())),
             )
         },
     );
@@ -399,9 +410,9 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
     let how = forge_key_hint(kind, name);
 
     let open = move || {
-        let current_host = if self_hosted { st.host_draft.get_untracked() } else { default_host.to_owned() };
+        let current_host = if self_hosted { st.host_draft().get_untracked() } else { default_host.to_owned() };
         if let Some(url) = forge_approval_url(kind, &current_host) {
-            let _ = open_url(url);
+            drop(open_url(url));
         } else {
             st.fail("Enter the server address first so Icebow knows where to open.");
         }
@@ -414,7 +425,7 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
         });
 
     let submit = move || {
-        let target_host = if self_hosted { st.host_draft.get_untracked() } else { default_host.to_owned() };
+        let target_host = if self_hosted { st.host_draft().get_untracked() } else { default_host.to_owned() };
         st.save_forge(kind, target_host, true);
     };
     let key_placeholder = forge_key_placeholder(kind);
@@ -466,15 +477,15 @@ pub(super) fn own_app_fields(st: ConnectorsState) -> View {
                 .test_id("connectors-oauth-client-id")
                 .auto_capitalize(AutoCapitalize::None)
                 .auto_correct(false)
-                .value(move || st.app_id_draft.get())
-                .on_change(move |v: &str| st.app_id_draft.set(v.to_owned())),
+                .value(move || st.app_id_draft().get())
+                .on_change(move |v: &str| st.app_id_draft().set(v.to_owned())),
         ))
         .child(labeled(
             "Client secret",
             settings_input("Leave empty if there is none", "Client secret", true)
                 .test_id("connectors-oauth-client-secret")
-                .value(move || st.app_secret_draft.get())
-                .on_change(move |v: &str| st.app_secret_draft.set(v.to_owned())),
+                .value(move || st.app_secret_draft().get())
+                .on_change(move |v: &str| st.app_secret_draft().set(v.to_owned())),
         ))
 }
 
@@ -497,7 +508,7 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
             let submit_nav = submit.clone();
             let submit_enter = submit.clone();
             let open = move || {
-                let _ = open_url(key_url.to_owned());
+                drop(open_url(key_url.to_owned()));
             };
             let switch_label = if ready { "Sign in with browser instead" } else { "Use a sign-in app instead" };
             let field_label = api_key_label(&prov);
@@ -559,13 +570,13 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
                 .into_element();
         }
         let perms = permissions_for_provider(&prov);
-        let show_fields = !ready || st.show_custom_app_fields.get();
+        let show_fields = !ready || st.show_custom_app_fields().get();
         let mut col = view().p_4().gap_4();
 
         if !ready {
             let open = move || {
                 if let Some(url) = console {
-                    let _ = open_url(url.to_owned());
+                    drop(open_url(url.to_owned()));
                 }
             };
             let mut setup = view().gap_2().child(note(format!(
@@ -596,16 +607,8 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
                 view().gap_1p5().child(label("What Icebow can access", Type::Micro).font_weight(FontWeight::MEDIUM));
             for opt in perms {
                 let scope_str = opt.scope;
-                let checked = move || st.selected_scopes.with(|s| s.contains(scope_str));
-                let on_change = move |on: bool| {
-                    let mut next = st.selected_scopes.get_untracked();
-                    if on {
-                        next.insert(scope_str.to_owned());
-                    } else {
-                        next.remove(scope_str);
-                    }
-                    st.selected_scopes.set(next);
-                };
+                let checked = move || st.has_scope(scope_str);
+                let on_change = move |on: bool| st.set_scope(scope_str, on);
                 list = list.child(check_option(opt.label, checked, on_change));
             }
             col = col.child(list);
@@ -619,9 +622,9 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
             col = col.child(
                 view().flex_row().child(
                     icon_text_button(Variant::Ghost, Size::Xs, chevron, toggle_text)
-                        .on_press(move || st.show_custom_app_fields.set(!st.show_custom_app_fields.get_untracked()))
+                        .on_press(move || st.toggle_custom_app_fields())
                         .nav_focus_in_trap(0, 150, false, move || {
-                            st.show_custom_app_fields.set(!st.show_custom_app_fields.get_untracked());
+                            st.toggle_custom_app_fields();
                             true
                         }),
                 ),
@@ -647,8 +650,8 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
 
         let prov_submit = prov.clone();
         let submit = move || {
-            let scopes: Vec<String> = st.selected_scopes.get_untracked().into_iter().collect();
-            let save_app = !ready || st.show_custom_app_fields.get_untracked();
+            let scopes: Vec<String> = st.selected_scopes();
+            let save_app = !ready || st.show_custom_app_fields().get_untracked();
             st.start_oauth(prov_submit.clone(), scopes, save_app);
         };
         let submit_nav = submit.clone();
@@ -672,10 +675,10 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
 
 pub(super) fn custom_modal(st: ConnectorsState) -> AnyElement {
     let body = dynamic(move || {
-        let show_more = st.show_advanced_urls.get();
+        let show_more = st.showing_advanced_urls();
         let chevron = if show_more { Icon::ChevronDown } else { Icon::ChevronRight };
         let submit = move || {
-            let raw_name = st.custom_name_draft.get_untracked().trim().to_ascii_lowercase();
+            let raw_name = st.custom_name_draft().get_untracked().trim().to_ascii_lowercase();
             let id: String = raw_name
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
@@ -686,10 +689,10 @@ pub(super) fn custom_modal(st: ConnectorsState) -> AnyElement {
                 st.fail("Enter a name for this service.");
                 return;
             }
-            if st.auth_url_draft.get_untracked().trim().is_empty()
-                || st.token_url_draft.get_untracked().trim().is_empty()
+            if st.auth_url_draft().get_untracked().trim().is_empty()
+                || st.token_url_draft().get_untracked().trim().is_empty()
             {
-                st.show_advanced_urls.set(true);
+                st.reveal_advanced_urls();
                 st.fail("Use Find details, or fill in both addresses under More options.");
                 return;
             }
@@ -705,8 +708,8 @@ pub(super) fn custom_modal(st: ConnectorsState) -> AnyElement {
             .child(labeled(
                 "Name",
                 settings_input("Company SSO", "Name", false)
-                    .value(move || st.custom_name_draft.get())
-                    .on_change(move |v: &str| st.custom_name_draft.set(v.to_owned())),
+                    .value(move || st.custom_name_draft().get())
+                    .on_change(move |v: &str| st.custom_name_draft().set(v.to_owned())),
             ))
             .child(labeled(
                 "Service address",
@@ -718,8 +721,8 @@ pub(super) fn custom_modal(st: ConnectorsState) -> AnyElement {
                         settings_input("sso.company.com", "Service address", false)
                             .auto_capitalize(AutoCapitalize::None)
                             .auto_correct(false)
-                            .value(move || st.issuer_draft.get())
-                            .on_change(move |v: &str| st.issuer_draft.set(v.to_owned())),
+                            .value(move || st.issuer_draft().get())
+                            .on_change(move |v: &str| st.issuer_draft().set(v.to_owned())),
                     )
                     .child(
                         button(Variant::Default, Size::Md, move || {
@@ -737,9 +740,9 @@ pub(super) fn custom_modal(st: ConnectorsState) -> AnyElement {
             .child(
                 view().flex_row().child(
                     icon_text_button(Variant::Ghost, Size::Xs, chevron, "More options")
-                        .on_press(move || st.show_advanced_urls.set(!st.show_advanced_urls.get_untracked()))
+                        .on_press(move || st.toggle_advanced_urls())
                         .nav_focus_in_trap(0, 170, false, move || {
-                            st.show_advanced_urls.set(!st.show_advanced_urls.get_untracked());
+                            st.toggle_advanced_urls();
                             true
                         }),
                 ),
@@ -751,16 +754,16 @@ pub(super) fn custom_modal(st: ConnectorsState) -> AnyElement {
                     settings_input("https://\u{2026}/authorize", "Sign-in page address", false)
                         .auto_capitalize(AutoCapitalize::None)
                         .auto_correct(false)
-                        .value(move || st.auth_url_draft.get())
-                        .on_change(move |v: &str| st.auth_url_draft.set(v.to_owned())),
+                        .value(move || st.auth_url_draft().get())
+                        .on_change(move |v: &str| st.auth_url_draft().set(v.to_owned())),
                 ))
                 .child(labeled(
                     "Code exchange address",
                     settings_input("https://\u{2026}/token", "Code exchange address", false)
                         .auto_capitalize(AutoCapitalize::None)
                         .auto_correct(false)
-                        .value(move || st.token_url_draft.get())
-                        .on_change(move |v: &str| st.token_url_draft.set(v.to_owned())),
+                        .value(move || st.token_url_draft().get())
+                        .on_change(move |v: &str| st.token_url_draft().set(v.to_owned())),
                 ));
         }
         col.child(st.error_line())

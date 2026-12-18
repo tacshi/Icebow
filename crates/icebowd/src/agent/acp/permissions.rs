@@ -249,7 +249,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let enriched = self.tool_calls.enrich(params);
         let params = enriched.as_ref();
-        let shell = self.session.as_ref().map_or(always::Shell::Posix, |session| session.wire.dialect.shell());
+        let shell = self.session.as_ref().map_or(always::Shell::Posix, |session| session.wire.dialect().shell());
         let mut roots = self.start.folders.clone();
         roots.push(self.start.outbox.clone());
         roots.push(self.start.inbox.clone());

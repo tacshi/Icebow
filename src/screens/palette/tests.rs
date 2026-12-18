@@ -1,0 +1,604 @@
+use super::*;
+
+#[test]
+fn matches_query_requires_every_whitespace_token() {
+    assert!(matches_query("", &["Open Settings"]));
+    assert!(matches_query("diag log", &["Open Diagnostics & Live Logs", "Inspect host.log"]));
+    assert!(!matches_query("diag video", &["Open Diagnostics & Live Logs", "Inspect host.log"]));
+}
+
+#[test]
+fn palette_filters_commands_and_offers_session_creation_in_all_mode() {
+    let none = SessionResults::default();
+    let desktop = PalettePlatform::desktop_default();
+    let view =
+        build_entries(Mode::Commands, "diagnostics", &[], &[], &[], false, None, false, true, false, &none, desktop);
+    assert!(view.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics))));
+    assert!(!view.entries.iter().any(|e| matches!(e.kind, EntryKind::CreateSession(_))));
+
+    let no_match =
+        build_entries(Mode::Commands, "settngs", &[], &[], &[], false, None, false, true, false, &none, desktop);
+    assert!(no_match.entries.is_empty());
+
+    let session_only =
+        build_entries(Mode::All, "fix build", &[], &[], &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(session_only.entries.len(), 1);
+    assert!(matches!(&session_only.entries[0].kind, EntryKind::CreateSession(q) if q == "fix build"));
+}
+
+#[test]
+fn mobile_phone_commands_hide_desktop_and_split_pane_actions() {
+    let none = SessionResults::default();
+    let phone = PalettePlatform { desktop: false, panes: false, macos: false };
+    let cmds = build_commands(false, None, false, true, true, &none, phone);
+    assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenShortcuts))));
+    assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ToggleGlance))));
+    assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SplitTerminalRight))));
+    assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SplitTerminalDown))));
+    assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ZoomTerminalPane))));
+    assert!(cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::NewSession))));
+    assert!(cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenSettings))));
+    assert!(cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenRex))));
+    let sys_theme = cmds
+        .iter()
+        .find(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeSystem)))
+        .expect("system theme command");
+    assert!(sys_theme.subtitle.contains("system"), "non-macOS should say system: {}", sys_theme.subtitle);
+
+    // Multi-pane tablet keeps split-pane and Glance commands, still omits desktop-only shortcuts.
+    let tablet = PalettePlatform { desktop: false, panes: true, macos: false };
+    let tablet_cmds = build_commands(false, None, false, true, true, &none, tablet);
+    assert!(!tablet_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenShortcuts))));
+    assert!(tablet_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::SplitTerminalRight))));
+    assert!(tablet_cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ToggleGlance))));
+}
+
+#[test]
+fn palette_balances_empty_all_view_and_assigns_quick_shortcuts() {
+    let none = SessionResults::default();
+    let projects: Vec<ProjectEntry> = (1..=7)
+        .map(|i| ProjectEntry {
+            host_idx: 0,
+            id: ProjectId(format!("p{i}")),
+            name: format!("Repo{i}"),
+            path: format!("~/code/Repo{i}"),
+            computer: "This Mac".into(),
+        })
+        .collect();
+    let sessions: Vec<SessionRow> = (1..=8)
+        .map(|i| SessionRow {
+            host_idx: 0,
+            id: SessionId(format!("w{i}")),
+            title: format!("Session {i}"),
+            folder: Some("Repo1".into()),
+            computer: "This Mac".into(),
+            state: SessionState::Done,
+            archived: false,
+            updated_ms: i as u64,
+            pinned: false,
+            muted: false,
+        })
+        .collect();
+
+    // Empty All view caps to top 4 sessions + top 4 repos so both sit above the fold.
+    let desktop = PalettePlatform::desktop_default();
+    let view = build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(view.total_sessions, 8);
+    assert_eq!(view.total_repos, 7);
+    assert_eq!(view.entries.len(), EMPTY_SESSIONS_CAP + EMPTY_REPOS_CAP);
+    assert!(view.entries[..4].iter().all(|e| matches!(e.kind, EntryKind::Session { .. })));
+    assert!(view.entries[4..].iter().all(|e| matches!(e.kind, EntryKind::Project { .. })));
+    for (i, entry) in view.entries.iter().enumerate().take(QUICK_KEYS) {
+        assert_eq!(entry.shortcut, quick_shortcut(i));
+    }
+    assert!(view.entries[QUICK_KEYS..].iter().all(|e| e.shortcut.is_empty()));
+
+    // Repos mode shows every repo uncapped, with ⌘1–⌘4 on the top 4.
+    let repos =
+        build_entries(Mode::Repos, "", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(repos.entries.len(), 7);
+    assert_eq!(repos.total_repos, 7);
+    for (i, entry) in repos.entries.iter().enumerate().take(QUICK_KEYS) {
+        assert_eq!(entry.shortcut, quick_shortcut(i));
+    }
+    assert!(repos.entries[QUICK_KEYS..].iter().all(|e| e.shortcut.is_empty()));
+}
+
+#[test]
+fn palette_lists_and_searches_repos() {
+    let none = SessionResults::default();
+    let projects = vec![
+        ProjectEntry {
+            host_idx: 0,
+            id: ProjectId("p1".into()),
+            name: "Icebow".into(),
+            path: "~/code/Icebow".into(),
+            computer: "This Mac".into(),
+        },
+        ProjectEntry {
+            host_idx: 1,
+            id: ProjectId("p2".into()),
+            name: "Icebow".into(),
+            path: r"C:\dev\Icebow".into(),
+            computer: "ROCKYPC".into(),
+        },
+        ProjectEntry {
+            host_idx: 0,
+            id: ProjectId("p3".into()),
+            name: "Scratch".into(),
+            path: String::new(),
+            computer: "This Mac".into(),
+        },
+        ProjectEntry {
+            host_idx: 0,
+            id: ProjectId("p4".into()),
+            name: "mPDF".into(),
+            path: "~/code/Companies/Otter/mPDF".into(),
+            computer: "This Mac".into(),
+        },
+    ];
+    let sessions = vec![SessionRow {
+        host_idx: 0,
+        id: SessionId("w1".into()),
+        title: "Bump nsh".into(),
+        folder: Some("Icebow".into()),
+        computer: "This Mac".into(),
+        state: SessionState::Done,
+        archived: false,
+        updated_ms: 1,
+        pinned: false,
+        muted: false,
+    }];
+
+    // With 1 session, quick shortcuts continue seamlessly into the first repos.
+    let desktop = PalettePlatform::desktop_default();
+    let empty =
+        build_entries(Mode::All, "", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
+    assert!(matches!(&empty.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w1"));
+    assert_eq!(empty.entries[0].shortcut, quick_shortcut(0));
+    assert!(matches!(&empty.entries[1].kind, EntryKind::Project { id, .. } if id.0 == "p1"));
+    assert_eq!(empty.entries[1].title, "Icebow");
+    assert_eq!(empty.entries[1].subtitle, "This Mac · ~/code/Icebow");
+    assert_eq!(empty.entries[1].shortcut, quick_shortcut(1));
+
+    // Matches repo name and appears first with computer + path subtitle.
+    let by_name =
+        build_entries(Mode::All, "icebow", &projects, &[], &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(by_name.entries[0].title, "Icebow");
+    assert_eq!(by_name.entries[0].subtitle, "This Mac · ~/code/Icebow");
+    assert_eq!(by_name.entries[1].title, "Icebow");
+    assert_eq!(by_name.entries[1].subtitle, r"ROCKYPC · C:\dev\Icebow");
+
+    // Path tokens work as a fallback match in Repos and All modes.
+    let by_path =
+        build_entries(Mode::Repos, "otter", &projects, &[], &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(by_path.entries.len(), 1);
+    assert!(matches!(&by_path.entries[0].kind, EntryKind::Project { id, .. } if id.0 == "p4"));
+
+    // Matches repo + computer in All mode too.
+    let by_host = build_entries(
+        Mode::All,
+        "icebow rockypc",
+        &projects,
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(matches!(&by_host.entries[0].kind, EntryKind::Project { host_idx: 1, id, .. } if id.0 == "p2"));
+
+    // Empty path falls back to computer name only.
+    let no_path =
+        build_entries(Mode::All, "scratch", &projects, &[], &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(no_path.entries[0].subtitle, "This Mac");
+}
+
+#[test]
+fn palette_keeps_name_matched_repos_ahead_of_sessions_even_when_title_mentions_repo() {
+    let none = SessionResults::default();
+    let projects = vec![ProjectEntry {
+        host_idx: 0,
+        id: ProjectId("p1".into()),
+        name: "Icebow".into(),
+        path: "~/code/Icebow".into(),
+        computer: "This Mac".into(),
+    }];
+    let session = |id: &str, title: &str| SessionRow {
+        host_idx: 0,
+        id: SessionId(id.into()),
+        title: title.into(),
+        folder: Some("Icebow".into()),
+        computer: "This Mac".into(),
+        state: SessionState::Done,
+        archived: false,
+        pinned: false,
+        updated_ms: 1,
+        muted: false,
+    };
+    let sessions = vec![session("w1", "Bump nsh"), session("w2", "Icebow icon refresh")];
+    let is_repo = |e: &Entry| matches!(e.kind, EntryKind::Project { .. });
+
+    // Typing a repo name keeps the matching repo first even if an existing session title contains it.
+    let desktop = PalettePlatform::desktop_default();
+    let by_repo_name =
+        build_entries(Mode::All, "icebow", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
+    assert!(is_repo(&by_repo_name.entries[0]));
+    assert!(matches!(&by_repo_name.entries[1].kind, EntryKind::Session { .. }));
+
+    // Narrowing to a session title token puts the session first.
+    let by_session_title = build_entries(
+        Mode::All,
+        "icebow icon",
+        &projects,
+        &sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(matches!(&by_session_title.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w2"));
+
+    // Searching only by computer name puts sessions first and repos after.
+    let by_computer = build_entries(
+        Mode::All,
+        "this mac",
+        &projects,
+        &sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(matches!(&by_computer.entries[0].kind, EntryKind::Session { .. }));
+    assert!(by_computer.entries.iter().any(is_repo));
+}
+
+#[test]
+fn open_session_commands_reflect_pin_mute_and_results() {
+    let none = SessionResults::default();
+    let desktop = PalettePlatform::desktop_default();
+    let cmds = build_commands(true, Some(false), false, false, false, &none, desktop);
+    assert!(cmds.iter().any(|e| e.title == "Pin session"));
+    assert!(cmds.iter().any(|e| e.title == "Mute session"));
+    assert!(!cmds.iter().any(|e| e.title == "Open Changes"));
+    assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
+    assert!(!cmds.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenRex))));
+
+    let with_results = SessionResults {
+        changes: Some("41 changed files".into()),
+        pull_request: Some("#112 Rex UX".into()),
+        files: Some("2 files to save".into()),
+        background: Some("1 background task".into()),
+    };
+    let toggled = build_commands(true, Some(true), true, true, true, &with_results, desktop);
+    assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
+    assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenRex))));
+    assert!(toggled.iter().any(|e| e.title == "Unpin session"));
+    assert!(toggled.iter().any(|e| e.title == "Unmute session"));
+    assert!(toggled.iter().any(|e| e.title == "Open Changes"));
+    assert!(toggled.iter().any(|e| e.title == "Open Pull Request"));
+    assert!(toggled.iter().any(|e| e.title == "Open Handed Files"));
+    assert!(toggled.iter().any(|e| e.title == "Open Background Tasks"));
+}
+
+#[test]
+fn palette_ranks_pinned_above_working_and_below_waiting() {
+    let none = SessionResults::default();
+    let row = |id: &str, state, pinned, updated_ms| SessionRow {
+        host_idx: 0,
+        id: SessionId(id.into()),
+        title: format!("Session {id}"),
+        folder: Some("Icebow".into()),
+        computer: "ROCKYPC".into(),
+        state,
+        archived: false,
+        pinned,
+        updated_ms,
+        muted: false,
+    };
+    let sessions = vec![
+        row("w1", SessionState::Running, false, 100),
+        row("w2", SessionState::Done, true, 50),
+        row("w3", SessionState::Done, true, 80),
+        row("w4", SessionState::Waiting, false, 10),
+    ];
+    let view = build_entries(
+        Mode::All,
+        "",
+        &[],
+        &sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        PalettePlatform::desktop_default(),
+    );
+    let ids: Vec<&str> = view
+        .entries
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntryKind::Session { id, .. } => Some(id.0.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec!["w4", "w3", "w2", "w1"]);
+}
+
+#[test]
+fn palette_commands_mode_lists_all_commands_without_sessions_or_repos() {
+    let none = SessionResults::default();
+    let projects = vec![ProjectEntry {
+        host_idx: 0,
+        id: ProjectId("p1".into()),
+        name: "Icebow".into(),
+        path: "~/code/Icebow".into(),
+        computer: "This Mac".into(),
+    }];
+    let sessions = vec![
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w73".into()),
+            title: "Session reset flicker on new session".into(),
+            folder: Some("Icebow".into()),
+            computer: "ROCKYPC".into(),
+            state: SessionState::Waiting,
+            archived: false,
+            pinned: false,
+            updated_ms: 20,
+            muted: false,
+        },
+        SessionRow {
+            host_idx: 0,
+            id: SessionId("w42".into()),
+            title: "New Session Experience Redesign".into(),
+            folder: Some("Icebow".into()),
+            computer: "ROCKYPC".into(),
+            state: SessionState::Done,
+            archived: false,
+            pinned: false,
+            updated_ms: 10,
+            muted: false,
+        },
+    ];
+
+    // Empty query in Commands mode lists every command uncapped, and omits sessions and repos
+    let desktop = PalettePlatform::desktop_default();
+    let empty =
+        build_entries(Mode::Commands, "", &projects, &sessions, &[], false, None, false, true, false, &none, desktop);
+    let expected_commands = build_commands(false, None, false, true, false, &none, desktop).len();
+    assert_eq!(empty.entries.len(), expected_commands);
+    assert!(empty.entries.iter().all(|e| matches!(e.kind, EntryKind::Command(_))));
+    assert!(empty.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::ThemeDark))));
+
+    // Queried Commands mode returns only matching commands (no sessions, repos, or CreateSession)
+    let queried = build_entries(
+        Mode::Commands,
+        "New session",
+        &projects,
+        &sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert_eq!(queried.entries.len(), 1);
+    assert!(matches!(queried.entries[0].kind, EntryKind::Command(CommandId::NewSession)));
+
+    // Title matches rank ahead of subtitle-only command matches
+    let dark = build_entries(
+        Mode::Commands,
+        "dark",
+        &projects,
+        &sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(matches!(dark.entries[0].kind, EntryKind::Command(CommandId::ThemeDark)));
+    assert!(matches!(dark.entries[1].kind, EntryKind::Command(CommandId::ThemeSystem)));
+
+    // All mode still omits commands
+    let all_only = build_entries(
+        Mode::All,
+        "New session",
+        &projects,
+        &sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(!all_only.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(_))));
+    assert!(matches!(&all_only.entries[0].kind, EntryKind::Session { id, .. } if id.0 == "w73"));
+}
+
+#[test]
+fn palette_labels_folderless_sessions_as_chat() {
+    let none = SessionResults::default();
+    let sessions = vec![SessionRow {
+        host_idx: 0,
+        id: SessionId("w12".into()),
+        title: "Quick question".into(),
+        folder: None,
+        computer: "This Mac".into(),
+        state: SessionState::Done,
+        archived: false,
+        pinned: false,
+        updated_ms: 1,
+        muted: false,
+    }];
+    let found = build_entries(
+        Mode::All,
+        "chat",
+        &[],
+        &sessions,
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        PalettePlatform::desktop_default(),
+    );
+    assert_eq!(found.entries[0].subtitle, "Chat · w12 · This Mac");
+}
+
+#[test]
+fn palette_surfaces_blocked_rex_panes_on_empty_query_and_searches_all_live_panes() {
+    let none = SessionResults::default();
+    let make_rex = |block_id: &str, label: &str, state: &str, detail: Option<&str>| RexPaletteRow {
+        host_idx: 0,
+        computer: "This Mac".into(),
+        row: rex::RexPaneRow {
+            target: rex::RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:1".into(),
+                session_label: "main".into(),
+                block_id: block_id.into(),
+                block_label: label.into(),
+            },
+            title: Some(label.into()),
+            pwd: Some("~/code/icebow".into()),
+            program_state: Some(state.into()),
+            program_kind: (state == "blocked").then(|| "permission".into()),
+            program_detail: detail.map(str::to_owned),
+            process: None,
+            process_ancestors: Vec::new(),
+        },
+    };
+    let rex_panes = vec![
+        make_rex("block:blocked", "claude", "blocked", Some("Run cargo test?")),
+        make_rex("block:idle", "shell", "idle", None),
+    ];
+    let sessions = vec![SessionRow {
+        host_idx: 0,
+        id: SessionId("w1".into()),
+        title: "Other work".into(),
+        folder: Some("Icebow".into()),
+        computer: "This Mac".into(),
+        state: SessionState::Done,
+        archived: false,
+        pinned: false,
+        updated_ms: 1,
+        muted: false,
+    }];
+
+    // Empty query surfaces blocked Rex panes right at the top without cluttering with idle panes.
+    let desktop = PalettePlatform::desktop_default();
+    let empty =
+        build_entries(Mode::All, "", &[], &sessions, &rex_panes, false, None, false, true, false, &none, desktop);
+    assert!(
+        matches!(&empty.entries[0].kind, EntryKind::RexPane { target, blocked: true, .. } if target.block_id == "block:blocked")
+    );
+    assert!(
+        !empty
+            .entries
+            .iter()
+            .any(|e| matches!(&e.kind, EntryKind::RexPane { target, .. } if target.block_id == "block:idle"))
+    );
+
+    // Searching by keyword finds idle Rex panes too (e.g. "rex shell" or "studio").
+    let searched = build_entries(
+        Mode::All,
+        "rex shell",
+        &[],
+        &sessions,
+        &rex_panes,
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(
+        matches!(&searched.entries[0].kind, EntryKind::RexPane { target, blocked: false, .. } if target.block_id == "block:idle")
+    );
+}
+
+#[test]
+fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
+    let none = SessionResults::default();
+    let desktop = PalettePlatform::desktop_default();
+    let dock_items = vec![DockPaletteRow {
+        host_idx: 0,
+        plugin: "google-workspace".into(),
+        plugin_name: "Google Workspace".into(),
+        id: "inbox".into(),
+        label: "Gmail".into(),
+        icon: PluginDockIcon::Mail,
+        canvas: "inbox".into(),
+    }];
+
+    let cmds = build_entries_with_dock(
+        Mode::Commands,
+        "gmail",
+        &[],
+        &[],
+        &[],
+        &dock_items,
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(matches!(
+        &cmds.entries[0].kind,
+        EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
+    ));
+
+    let searched = build_entries_with_dock(
+        Mode::All,
+        "gmail",
+        &[],
+        &[],
+        &[],
+        &dock_items,
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(matches!(
+        &searched.entries[0].kind,
+        EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
+    ));
+}

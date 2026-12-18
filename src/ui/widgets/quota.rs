@@ -1522,7 +1522,7 @@ mod tests {
         use nsh_engine::{EngineConfig, Points, Root, Size};
         use nsh_testing::Headless;
 
-        use crate::ui::button::{BarButton, capsule};
+        use crate::ui::layout::{BarButton, capsule};
 
         #[component]
         fn PhoneQuotaHarness() -> impl IntoElement {

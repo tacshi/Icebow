@@ -6,7 +6,7 @@ use icebow_proto::RexHostState;
 use nsh_base::{input, theme};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
-use super::{Open, host_icon, split::empty_state_with_action};
+use super::{Open, helpers::empty_state_with_action, host_icon};
 use crate::{
     desk::Desk,
     host::Host,

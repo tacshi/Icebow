@@ -524,9 +524,7 @@ fn sidebar_session_block(
                                 host,
                                 open,
                                 tab_memo,
-                                false,
-                                is_first,
-                                is_last,
+                                TabRowLayout { show_host: false, is_first, is_last },
                                 open_row,
                                 Rc::clone(&wrap_nav),
                             );
@@ -543,6 +541,13 @@ fn sidebar_session_block(
     view().w_full().gap_1p5().child(head).child(edit_card).child(tabs_body)
 }
 
+#[derive(Clone, Copy)]
+struct TabRowLayout {
+    show_host: bool,
+    is_first: bool,
+    is_last: bool,
+}
+
 /// Renders a single Rex tab row inside a pill card, with touch swipe actions (`Acknowledge`,
 /// `Continue`, `Close`) and context menu actions.
 fn sidebar_tab_row(
@@ -550,9 +555,7 @@ fn sidebar_tab_row(
     host: Host,
     open: Open,
     tab: Memo<RexTabRow>,
-    show_host: bool,
-    is_first: bool,
-    is_last: bool,
+    layout: TabRowLayout,
     open_row: Signal<Option<String>>,
     wrap_nav: WrapTabNav,
 ) -> AnyElement {
@@ -577,7 +580,7 @@ fn sidebar_tab_row(
             let (primary, detail, detail_attention) = tab_primary_and_detail(t, |p| host.written(p).to_string());
             let badges = tab_badges(t);
             let status_word = (kind != RexRowState::Idle).then(|| SharedString::from(kind.label()));
-            let host_badge = show_host.then(|| {
+            let host_badge = layout.show_host.then(|| {
                 let h = t.primary_pane().map_or("Rex", |p| p.target.host_display());
                 SharedString::from(if h.is_empty() { "Rex" } else { h }.to_owned())
             });
@@ -694,7 +697,7 @@ fn sidebar_tab_row(
     };
 
     let offered = offering(row_el, move || tab_context_acts(can_ack.get()), act).into_element();
-    wrap_nav(rex_host_id, session_id, block_id, is_first, is_last, offered)
+    wrap_nav(rex_host_id, session_id, block_id, layout.is_first, layout.is_last, offered)
 }
 
 /// Renders a matching Rex session in cross-server search results (`Found`) using the pill-card
@@ -725,9 +728,7 @@ pub(in crate::screens) fn sidebar_search_row(
                         host,
                         open,
                         tab_memo,
-                        show_host,
-                        is_first,
-                        is_last,
+                        TabRowLayout { show_host, is_first, is_last },
                         open_row,
                         Rc::clone(&wrap_nav),
                     );

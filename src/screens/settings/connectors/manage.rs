@@ -15,10 +15,10 @@ use super::{ConnectorsState, Modal, forge_who, labeled, needs_sign_in};
 /// Sign out of GitHub: one quiet button, then a confirmation that says what else loses access.
 pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
     dynamic(move || {
-        if !st.confirming_disconnect.get() {
+        if !st.is_confirming_disconnect() {
             let ask = move || {
                 st.clear_error();
-                st.confirming_disconnect.set(true);
+                st.set_confirming_disconnect(true);
             };
             return view()
                 .flex_row()
@@ -34,7 +34,7 @@ pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
                 .into_element();
         }
         let back = move || {
-            st.confirming_disconnect.set(false);
+            st.set_confirming_disconnect(false);
             st.clear_error();
         };
         let confirm = move || st.sign_out_github();
@@ -79,7 +79,7 @@ pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
 pub(super) fn disconnect_confirm(st: ConnectorsState, on_confirm: impl Fn() + Clone + 'static) -> View {
     let confirm_nav = on_confirm.clone();
     let back = move || {
-        st.confirming_disconnect.set(false);
+        st.set_confirming_disconnect(false);
         st.clear_error();
     };
     view()
@@ -108,7 +108,7 @@ pub(super) fn disconnect_confirm(st: ConnectorsState, on_confirm: impl Fn() + Cl
                     )
                     .test_id("connectors-confirm-disconnect")
                     .disabled(move || st.busy.get())
-                    .on_press(move || on_confirm())
+                    .on_press(on_confirm)
                     .nav_focus_in_trap(0, 190, false, move || {
                         confirm_nav();
                         true
@@ -136,7 +136,7 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
         let needs_key = !entry.syncing && !entry.configured_on_primary;
         let mut col = view().p_4().gap_3();
 
-        if st.confirming_disconnect.get() {
+        if st.is_confirming_disconnect() {
             let host_remove = host.clone();
             return col
                 .child(disconnect_confirm(st, move || st.remove_forge(kind, host_remove.clone())))
@@ -151,7 +151,7 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
             let open_host = host.clone();
             let open = move || {
                 if let Some(url) = forge_approval_url(kind, &open_host) {
-                    let _ = open_url(url);
+                    drop(open_url(url));
                 }
             };
             let open_nav = open.clone();
@@ -209,7 +209,7 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
         };
         let ask = move || {
             st.clear_error();
-            st.confirming_disconnect.set(true);
+            st.set_confirming_disconnect(true);
         };
         col.child(st.error_line())
             .child(
@@ -258,7 +258,7 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
         };
         let name = provider_display_name(&acc.provider);
         let mut col = view().p_4().gap_3();
-        if st.confirming_disconnect.get() {
+        if st.is_confirming_disconnect() {
             let id_remove = acc.id.clone();
             return col.child(disconnect_confirm(st, move || st.remove_account(id_remove.clone()))).into_element();
         }
@@ -275,7 +275,7 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
             ));
             if let Some(url) = key_page {
                 let open = move || {
-                    let _ = open_url(url.to_owned());
+                    drop(open_url(url.to_owned()));
                 };
                 form = form.child(
                     view().flex_row().child(
@@ -344,7 +344,7 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
         let reconnect_nav = reconnect_to.clone();
         let ask = move || {
             st.clear_error();
-            st.confirming_disconnect.set(true);
+            st.set_confirming_disconnect(true);
         };
         let primary_action = if is_key {
             button(if needs_reauth { Variant::Primary } else { Variant::Default }, Size::Sm, "Replace key")

@@ -72,12 +72,7 @@ pub fn group_of_with_footnote<M, F>(
     rows: impl IntoChild<M>,
     footnote: impl IntoChild<F>,
 ) -> View {
-    if grouped() {
-        let name = label(name, Type::Meta).px_4().text_color(|| theme().muted_foreground);
-        return view().mt_6().gap_1p5().child(name).child(card(rows)).child(footnote);
-    }
-    let name = label(name, Type::Body).font_weight(STRONG).px_1();
-    view().mb_6().gap_2().child(name).child(card(rows)).child(footnote)
+    group_of(name, rows).child(footnote)
 }
 
 /// Quiet explanatory footnote aligned with a settings group's heading.
@@ -86,20 +81,26 @@ pub fn group_footnote(says: impl IntoReactive<SharedString>) -> View {
     if grouped() { view().px_4().child(text) } else { view().px_1().child(text) }
 }
 
-/// A row of Settings: `name` and `about` beside `control`, or stacked above `control` when
-/// `stacked` is `true` so multi-button or wide-button controls never crowd the explanatory note.
-pub fn setting<C>(
+fn setting_words(name: impl IntoReactive<SharedString>, about: impl IntoReactive<SharedString>) -> View {
+    if grouped() {
+        view().gap_1().child(label(name, Type::Body)).child(described(about))
+    } else {
+        view().gap_0p5().child(label(name, Type::Body).font_weight(FontWeight::MEDIUM)).child(described(about))
+    }
+}
+
+fn setting_row<C>(
     name: impl IntoReactive<SharedString>,
     about: impl IntoReactive<SharedString>,
+    status: Option<View>,
     control: impl IntoChild<C>,
     stacked: bool,
 ) -> View {
     if stacked {
-        let words = if grouped() {
-            view().gap_1().child(label(name, Type::Body)).child(described(about))
-        } else {
-            view().gap_0p5().child(label(name, Type::Body).font_weight(FontWeight::MEDIUM)).child(described(about))
-        };
+        let mut words = setting_words(name, about);
+        if let Some(status) = status {
+            words = words.child(status);
+        }
         return if grouped() {
             view().py_2().gap_3().child(words).child(control)
         } else {
@@ -115,19 +116,32 @@ pub fn setting<C>(
             .gap_3()
             .child(label(name, Type::Body).flex_1().min_w(px(0.0)))
             .child(view().flex_shrink_0().child(control));
-        return view().py_2().gap_1().child(named).child(described(about));
+        let mut row = view().py_2().gap_1().child(named).child(described(about));
+        if let Some(status) = status {
+            row = row.child(status);
+        }
+        return row;
     }
-    let words = view()
-        .flex_1()
-        .min_w(px(0.0))
-        .gap_0p5()
-        .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
-        .child(described(about));
+    let mut words = setting_words(name, about).flex_1().min_w(px(0.0));
+    if let Some(status) = status {
+        words = words.child(status);
+    }
     if tokens::compact() {
         view().py_3().gap_2().child(words).child(view().child(control))
     } else {
         view().py_3().flex_row().items_center().gap_6().child(words).child(view().flex_shrink_0().child(control))
     }
+}
+
+/// A row of Settings: `name` and `about` beside `control`, or stacked above `control` when
+/// `stacked` is `true` so multi-button or wide-button controls never crowd the explanatory note.
+pub fn setting<C>(
+    name: impl IntoReactive<SharedString>,
+    about: impl IntoReactive<SharedString>,
+    control: impl IntoChild<C>,
+    stacked: bool,
+) -> View {
+    setting_row(name, about, None, control, stacked)
 }
 
 fn described(about: impl IntoReactive<SharedString>) -> impl IntoElement {
@@ -187,6 +201,15 @@ pub fn toggle(
         })
 }
 
+fn status_dot(live: impl Fn() -> bool + Copy + 'static) -> View {
+    view()
+        .w(px(7.0))
+        .h(px(7.0))
+        .rounded_full()
+        .flex_shrink_0()
+        .bg(move || if live() { tokens::ink(Ink::Live) } else { theme().border })
+}
+
 /// A compact live status line tucked inside a setting row's description column.
 fn inline_status(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReactive<SharedString>) -> View {
     view()
@@ -194,14 +217,7 @@ fn inline_status(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReacti
         .flex_row()
         .items_center()
         .gap_1p5()
-        .child(
-            view()
-                .w(px(7.0))
-                .h(px(7.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(move || if live() { tokens::ink(Ink::Live) } else { theme().border }),
-        )
+        .child(status_dot(live))
         .child(label(says, Type::Meta).flex_1().min_w(px(0.0)).text_pretty().text_color(|| theme().muted_foreground))
 }
 
@@ -215,44 +231,7 @@ pub fn setting_with_status<C>(
     control: impl IntoChild<C>,
     stacked: bool,
 ) -> View {
-    let status_line = inline_status(live, status);
-    if stacked {
-        let words = if grouped() {
-            view().gap_1().child(label(name, Type::Body)).child(described(about)).child(status_line)
-        } else {
-            view()
-                .gap_0p5()
-                .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
-                .child(described(about))
-                .child(status_line)
-        };
-        return if grouped() {
-            view().py_2().gap_3().child(words).child(control)
-        } else {
-            view().py_3().gap_3().child(words).child(control)
-        };
-    }
-    if grouped() {
-        let named = view()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .child(label(name, Type::Body).flex_1().min_w(px(0.0)))
-            .child(view().flex_shrink_0().child(control));
-        return view().py_2().gap_1().child(named).child(described(about)).child(status_line);
-    }
-    let words = view()
-        .flex_1()
-        .min_w(px(0.0))
-        .gap_0p5()
-        .child(label(name, Type::Body).font_weight(FontWeight::MEDIUM))
-        .child(described(about))
-        .child(status_line);
-    if tokens::compact() {
-        view().py_3().gap_2().child(words).child(view().child(control))
-    } else {
-        view().py_3().flex_row().items_center().gap_6().child(words).child(view().flex_shrink_0().child(control))
-    }
+    setting_row(name, about, Some(inline_status(live, status)), control, stacked)
 }
 
 /// A calm live status line inside a Settings card (e.g. active Keep awake assertion).
@@ -262,14 +241,7 @@ pub fn status_note(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReac
         .flex_row()
         .items_center()
         .gap_2()
-        .child(
-            view()
-                .w(px(7.0))
-                .h(px(7.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(move || if live() { tokens::ink(Ink::Live) } else { theme().border }),
-        )
+        .child(status_dot(live))
         .child(label(says, Type::Step).flex_1().min_w(px(0.0)).text_pretty().text_color(|| theme().muted_foreground))
 }
 

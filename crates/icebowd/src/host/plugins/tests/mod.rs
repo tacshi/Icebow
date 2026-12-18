@@ -3,7 +3,7 @@ mod sync;
 
 use std::collections::HashMap;
 
-use icebow_proto::{Canvas, PluginLink, PluginProposalAction};
+use icebow_proto::{Canvas, CanvasFocus, PluginLink, PluginProposalAction};
 
 use super::{
     manifest::{FetchPolicy, sha256_bytes},

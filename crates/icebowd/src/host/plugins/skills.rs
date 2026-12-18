@@ -13,13 +13,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::valid_plugin_tool_name;
 
-use super::manifest::{hash_files, is_safe_relative, read_plugin_asset};
+use super::assets::{hash_files, is_safe_relative, read_plugin_asset};
 
-pub(super) const SKILL_FILE: &str = "SKILL.md";
-pub(super) const MAX_SKILLS_PER_PLUGIN: usize = 16;
-pub(super) const MAX_SKILL_BYTES: usize = 64 * 1024;
-pub(super) const MAX_SKILL_DESCRIPTION_BYTES: usize = 1024;
-pub(super) const MAX_SKILL_INDEX_BYTES: usize = 16 * 1024;
+const SKILL_FILE: &str = "SKILL.md";
+const MAX_SKILLS_PER_PLUGIN: usize = 16;
+const MAX_SKILL_BYTES: usize = 64 * 1024;
+const MAX_SKILL_DESCRIPTION_BYTES: usize = 1024;
+const MAX_SKILL_INDEX_BYTES: usize = 16 * 1024;
 
 /// Validated metadata for a single skill bundled inside a plugin directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +37,7 @@ fn is_ignored_entry(name: &std::ffi::OsStr) -> bool {
 }
 
 /// Normalizes a user-written relative directory like `./skills/` into `skills`.
-pub(super) fn normalize_rel_path(raw: &str) -> &str {
+fn normalize_rel_path(raw: &str) -> &str {
     let mut s = raw.trim();
     while let Some(rest) = s.strip_prefix("./") {
         s = rest;
@@ -297,7 +297,7 @@ fn normalize_description(raw: &str) -> String {
 }
 
 /// Parses `name` and `description` from a leading `--- ... ---` YAML frontmatter block.
-pub(super) fn parse_frontmatter(raw: &str) -> Result<(String, String)> {
+fn parse_frontmatter(raw: &str) -> Result<(String, String)> {
     let body = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut lines = body.lines();
     let Some(first) = lines.next() else {

@@ -6,10 +6,10 @@ use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelu
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{BarButton, NavFocusable, TILE, focus_ring, glyph_tile, hint_on, picked_tile_row, tile_row},
+        button::{NavFocusable, TILE, focus_ring, glyph_tile, hint_on, picked_tile_row, tile_row},
         chip::machine_chip,
         icons::{Icon, icon, icon_of},
-        layout::{PageBar, keyed_search, stack, stacked},
+        layout::{BarButton, PageBar, keyed_search, stack, stacked},
         motion,
         settings::projects::{FolderBrowser, Listing},
         status::{Reach, computer_glyph, project_mark},

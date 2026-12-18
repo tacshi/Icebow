@@ -304,25 +304,27 @@ mod tests {
 
     #[test]
     fn partition_dock_honors_pin_order_cap_of_three_and_ignores_disabled_or_stale_keys() {
-        let mut settings = HostSettings::default();
-        settings.plugins = vec![
-            sample_plugin(
-                "google",
-                true,
-                vec![sample_item("google", "mail", "Gmail", None), sample_item("google", "cal", "Calendar", None)],
-            ),
-            sample_plugin("linear", true, vec![sample_item("linear", "board", "Linear", None)]),
-            sample_plugin("slack", true, vec![sample_item("slack", "chat", "Slack", None)]),
-            sample_plugin("muted", false, vec![sample_item("muted", "inbox", "Muted", None)]),
-        ];
-        settings.pinned_dock = vec![
-            "stale:gone".into(),
-            "slack:chat".into(),
-            "muted:inbox".into(),
-            "google:cal".into(),
-            "linear:board".into(),
-            "google:mail".into(), // exceeds MAX_PINNED_DOCK_ITEMS (3)
-        ];
+        let settings = HostSettings {
+            plugins: vec![
+                sample_plugin(
+                    "google",
+                    true,
+                    vec![sample_item("google", "mail", "Gmail", None), sample_item("google", "cal", "Calendar", None)],
+                ),
+                sample_plugin("linear", true, vec![sample_item("linear", "board", "Linear", None)]),
+                sample_plugin("slack", true, vec![sample_item("slack", "chat", "Slack", None)]),
+                sample_plugin("muted", false, vec![sample_item("muted", "inbox", "Muted", None)]),
+            ],
+            pinned_dock: vec![
+                "stale:gone".into(),
+                "slack:chat".into(),
+                "muted:inbox".into(),
+                "google:cal".into(),
+                "linear:board".into(),
+                "google:mail".into(), // exceeds MAX_PINNED_DOCK_ITEMS (3)
+            ],
+            ..Default::default()
+        };
 
         let part = partition_dock(&settings);
         let pinned_keys: Vec<String> = part.pinned.iter().map(PluginDockItem::key).collect();

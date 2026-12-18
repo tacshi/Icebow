@@ -121,12 +121,11 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     assert!(live_tunnel.scorecard.calls_ok >= 2);
 
     // 5. Disable preview-tunnel and verify EffectScope unwinds its tools cleanly, then remove it.
-    let disabled =
-        icebow_client::ask_once(
-            &home,
-            Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: false, local_only: false },
-        )
-            .unwrap();
+    let disabled = icebow_client::ask_once(
+        &home,
+        Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: false, local_only: false },
+    )
+    .unwrap();
     assert_eq!(disabled["plugin"]["enabled"], false);
     let tools_after = icebow_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     let names_after: Vec<String> = serde_json::from_value::<Vec<PluginToolSpec>>(tools_after["tools"].clone())
@@ -677,12 +676,11 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     assert!(tools["tools"].as_array().unwrap().is_empty(), "seeded disabled plugins expose no MCP tools");
     assert_eq!(tools["has_skills"], false, "no skills advertised before enabling a skill-bearing plugin");
 
-    let enabled =
-        icebow_client::ask_once(
-            &home,
-            Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true, local_only: false },
-        )
-            .unwrap();
+    let enabled = icebow_client::ask_once(
+        &home,
+        Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true, local_only: false },
+    )
+    .unwrap();
     let summary: PluginSummary = serde_json::from_value(enabled["plugin"].clone()).unwrap();
     assert_eq!(summary.id, "preview-tunnel");
     assert!(summary.built_in);

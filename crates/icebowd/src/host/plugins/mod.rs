@@ -5,23 +5,21 @@
 //! JSON-RPC 2.0, runs bounded synchronous `plugin.intercept` pre-hooks with a 5-strike circuit
 //! breaker, executes durable schedules, and drains `Seq` post-hooks from `state.sqlite`.
 
-mod builtin;
+mod assets;
 mod connectors;
 mod extensions;
 mod intercept;
+mod lifecycle;
 mod manifest;
-mod mcp_bridge;
 mod outbox;
+mod runtime;
 mod sandbox;
 mod scope;
 mod skills;
 mod sources;
-mod subprocess;
-mod sync;
 #[cfg(test)]
 mod tests;
 mod triggers;
-mod updates;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -37,10 +35,9 @@ use anyhow::{Context, Result, anyhow, bail};
 #[cfg(test)]
 use icebow_proto::PluginProposal;
 use icebow_proto::{
-    BuiltInPlugin, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasScope, MAX_CANVAS_HTML, MAX_CANVAS_MCP_PAYLOAD,
-    PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSummary, PluginSyncState,
-    PluginTier, PluginToolSpec, PluginUpdateStatus, SessionId, valid_canvas_slug, valid_plugin_id,
-    valid_source_item_id,
+    BuiltInPlugin, CanvasDisplay, CanvasScope, PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo,
+    PluginSourceItem, PluginSummary, PluginSyncState, PluginTier, PluginToolSpec, PluginUpdateStatus, SessionId,
+    valid_plugin_id, valid_source_item_id,
 };
 use serde_json::{Value, json};
 
@@ -51,29 +48,33 @@ pub(crate) use self::{
     connectors::{HostConnectors, discover_oauth, identify_key},
     extensions::{McpSpec, PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
     intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
-    subprocess::{BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt},
+    runtime::subprocess::{
+        BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt,
+    },
 };
 use self::{
     extensions::ProviderQuotaStore,
-    intercept::{
-        CLASSIFY_INTERCEPT_TIMEOUT, COMPACT_INTERCEPT_TIMEOUT, CompactInterceptPatch, SPAWN_INTERCEPT_TIMEOUT,
-        TURN_INTERCEPT_TIMEOUT, WORKTREE_SETUP_TIMEOUT, WORKTREE_TEARDOWN_TIMEOUT, parse_verdict,
+    intercept::TURN_INTERCEPT_TIMEOUT,
+    lifecycle::{
+        builtin, sync,
+        updates::{self, copy_plugin_source_to_staging, hash_plugin_dir},
     },
     manifest::{
         CachedUpdateCheck, MANIFEST_FILE, McpTransport, PluginManifest, PluginSource, PluginsState, ResolvedSeedCanvas,
         read_plugin_asset,
     },
-    mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
     outbox::Outbox,
+    runtime::{
+        mcp_bridge::{McpBridgeProcess, StreamableHttpMcpClient},
+        subprocess::{
+            self, CALL_TIMEOUT, DeclaredToolPolicy, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess,
+            RpcCallError, is_plugin_peer, sanitize_plugin_link,
+        },
+    },
     scope::{BreakerToken, EffectScope, PluginStorage},
     skills::{format_skill_index, read_plugin_skill_file},
     sources::{expand_spell_template, extract_source_refs, parse_leading_spell},
-    subprocess::{
-        CALL_TIMEOUT, DeclaredToolPolicy, HOOK_TIMEOUT, HostContext, PgidRegistry, PluginProcess, RpcCallError,
-        is_plugin_peer, sanitize_plugin_link,
-    },
     triggers::{Schedules, StoredSchedule, now_unix_ms},
-    updates::{copy_plugin_source_to_staging, hash_plugin_dir},
 };
 
 const AUTOCOMPLETE_TIMEOUT: Duration = Duration::from_millis(1_200);
@@ -200,11 +201,7 @@ impl PluginSlot {
             .iter()
             .map(|sec| {
                 let configured = self.secrets.is_configured(&self.manifest.id, &sec.key);
-                let secret_version = if configured {
-                    secret_versions.get(&sec.key).copied().unwrap_or(0)
-                } else {
-                    0
-                };
+                let secret_version = if configured { secret_versions.get(&sec.key).copied().unwrap_or(0) } else { 0 };
                 PluginSecretStatus {
                     key: sec.key.clone(),
                     label: sec.label.clone(),
@@ -1140,7 +1137,9 @@ impl PluginManager {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(why);
         }
-        let res = self.install_from_dir_inner(&staging, PluginSource::BuiltIn, target_enabled, Some(trimmed), record_sync).await;
+        let res = self
+            .install_from_dir_inner(&staging, PluginSource::BuiltIn, target_enabled, Some(trimmed), record_sync)
+            .await;
         let _ = std::fs::remove_dir_all(&staging);
         res
     }
@@ -1247,7 +1246,7 @@ impl PluginManager {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             st.set_enabled(&cur.manifest.id, enabled);
             if local_only {
-                let desired_enabled = st.synced_desired.get(&cur.manifest.id).filter(|p| !p.deleted).map(|p| p.enabled);
+                let desired_enabled = st.desired(&cur.manifest.id).filter(|p| !p.deleted).map(|p| p.enabled);
                 st.record_mut(&cur.manifest.id).local_enabled_override =
                     if desired_enabled == Some(enabled) { None } else { Some(enabled) };
             } else if record_sync {
@@ -1636,359 +1635,6 @@ impl PluginManager {
         self.get_slot(id).is_ok_and(|slot| self.resolved_source(&slot) == PluginSource::BuiltIn)
     }
 
-    fn resolved_folders_for(&self, session: Option<&SessionId>) -> Vec<String> {
-        if let Some(sid) = session {
-            let folders = self.bridge.session_folders(sid);
-            if !folders.is_empty() {
-                return folders.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
-            }
-        }
-        let bare_worktrees = self.icebow_home.join("worktrees");
-        let canon_bare = std::fs::canonicalize(&bare_worktrees).unwrap_or_else(|_| bare_worktrees.clone());
-        self.bridge
-            .workspace_roots()
-            .into_iter()
-            .filter(|p| {
-                if *p == bare_worktrees {
-                    return false;
-                }
-                std::fs::canonicalize(p).map_or(true, |c| c != canon_bare)
-            })
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect()
-    }
-
-    fn resolved_projects_for(&self, session: Option<&SessionId>) -> Vec<Value> {
-        match session {
-            Some(sid) => self.bridge.session_projects(sid),
-            None => Vec::new(),
-        }
-    }
-
-    pub(crate) async fn call_plugin(
-        &self,
-        id: &str,
-        session: Option<&SessionId>,
-        canvas: Option<&str>,
-        method: &str,
-        params: Value,
-    ) -> Result<Value> {
-        let slot = self.get_slot(id)?;
-        let method = method.trim();
-        if method.is_empty() {
-            bail!("Plugin RPC `method` cannot be empty.");
-        }
-        if slot.manifest.tier == PluginTier::Mcp {
-            return self.call_mcp_app_host_method(&slot, method, params).await;
-        }
-        let folders_str = self.resolved_folders_for(session);
-        let projects = self.resolved_projects_for(session);
-        let all_projects = self.bridge.all_projects();
-        slot.call_subprocess_bounded(
-            &self.icebow_home,
-            &self.bridge,
-            &self.triggers,
-            "plugin.call",
-            json!({
-                "method": method,
-                "params": params,
-                "session": session.map(|s| s.0.as_str()),
-                "canvas": canvas,
-                "folders": folders_str,
-                "projects": projects,
-                "all_projects": all_projects,
-            }),
-            CALL_TIMEOUT,
-        )
-        .await
-    }
-
-    async fn call_mcp_app_host_method(&self, slot: &Arc<PluginSlot>, method: &str, params: Value) -> Result<Value> {
-        let id = slot.manifest.id.as_str();
-        let Some(guard) = CallGuard::acquire(&slot.scope) else {
-            bail!("Plugin `{id}` circuit breaker is open after repeated transport errors.");
-        };
-        let started = Instant::now();
-        let fut = async {
-            let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
-            match method {
-                "tools/call" => {
-                    let raw_name = params["name"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| RpcCallError::App("`tools/call` requires a non-empty `name`.".into()))?;
-                    let wire_name = mcp.resolve_app_tool(raw_name).ok_or_else(|| {
-                        RpcCallError::App(format!("MCP plugin `{id}` does not allow app tool `{raw_name}`."))
-                    })?;
-                    let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    mcp.call_tool_raw(&wire_name, arguments, CALL_TIMEOUT).await
-                }
-                "resources/read" => {
-                    let uri = params["uri"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| RpcCallError::App("`resources/read` requires a non-empty `uri`.".into()))?;
-                    mcp.read_resource_raw(uri, CALL_TIMEOUT).await
-                }
-                other => Err(RpcCallError::App(format!("Unsupported MCP App method `{other}`."))),
-            }
-        };
-        match tokio::time::timeout(CALL_TIMEOUT, fut).await {
-            Ok(Ok(res)) => {
-                guard.finish_ok(started.elapsed().as_millis() as u64);
-                Ok(res)
-            }
-            Ok(Err(rpc_err)) => {
-                let msg = rpc_err.to_string();
-                guard.finish_err(started.elapsed().as_millis() as u64, &rpc_err);
-                Err(anyhow!("{msg}"))
-            }
-            Err(_) => {
-                let err = RpcCallError::Transport(format!(
-                    "MCP plugin `{id}` timed out after {}ms on `{method}`.",
-                    CALL_TIMEOUT.as_millis()
-                ));
-                let msg = err.to_string();
-                guard.finish_err(started.elapsed().as_millis() as u64, &err);
-                Err(anyhow!("{msg}"))
-            }
-        }
-    }
-
-    pub(crate) async fn call_tool(&self, session: &SessionId, id: &str, tool: &str, arguments: Value) -> Result<Value> {
-        let slot = self.get_slot(id)?;
-        if slot.manifest.tier == PluginTier::Mcp {
-            let Some(guard) = CallGuard::acquire(&slot.scope) else {
-                bail!("Plugin `{id}` circuit breaker is open after repeated transport errors.");
-            };
-            let started = Instant::now();
-            let call_args = arguments.clone();
-            let fut = async {
-                if slot.manifest.runtime.transport == McpTransport::StreamableHttp {
-                    let mcp = slot.ensure_mcp_http(&self.bridge, &self.triggers).await?;
-                    let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
-                    if !is_registered {
-                        return Err(RpcCallError::App(format!(
-                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
-                        )));
-                    }
-                    let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
-                    Ok((None, res))
-                } else {
-                    let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
-                    let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
-                    if !is_registered {
-                        return Err(RpcCallError::App(format!(
-                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
-                        )));
-                    }
-                    let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
-                    Ok((Some(mcp), res))
-                }
-            };
-            return match tokio::time::timeout(CALL_TIMEOUT, fut).await {
-                Ok(Ok((mcp_opt, res))) => {
-                    guard.finish_ok(started.elapsed().as_millis() as u64);
-                    if let Some(mcp) = mcp_opt {
-                        self.maybe_open_mcp_app_canvas(&slot, &mcp, session, tool, &arguments, &res).await;
-                    }
-                    Ok(res)
-                }
-                Ok(Err(rpc_err)) => {
-                    let msg = rpc_err.to_string();
-                    guard.finish_err(started.elapsed().as_millis() as u64, &rpc_err);
-                    Err(anyhow!("{msg}"))
-                }
-                Err(_) => {
-                    let err = RpcCallError::Transport(format!(
-                        "MCP plugin `{id}` timed out after {}ms on `{tool}`.",
-                        CALL_TIMEOUT.as_millis()
-                    ));
-                    let msg = err.to_string();
-                    guard.finish_err(started.elapsed().as_millis() as u64, &err);
-                    Err(anyhow!("{msg}"))
-                }
-            };
-        }
-        let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
-        if !is_registered {
-            bail!("Plugin `{id}` does not expose a tool named `{tool}`.");
-        }
-        let folders_str = self.resolved_folders_for(Some(session));
-        let projects = self.resolved_projects_for(Some(session));
-        slot.call_subprocess_bounded(
-            &self.icebow_home,
-            &self.bridge,
-            &self.triggers,
-            "plugin.tool_call",
-            json!({
-                "tool": tool,
-                "arguments": arguments,
-                "session": session.0,
-                "folders": folders_str,
-                "projects": projects,
-            }),
-            CALL_TIMEOUT,
-        )
-        .await
-    }
-
-    async fn maybe_open_mcp_app_canvas(
-        &self,
-        slot: &Arc<PluginSlot>,
-        mcp: &Arc<McpBridgeProcess>,
-        session: &SessionId,
-        tool: &str,
-        arguments: &Value,
-        wrapped_res: &Value,
-    ) {
-        let raw_result = wrapped_res.get("raw").unwrap_or(wrapped_res);
-        let declared_ui = mcp.tool_ui(tool);
-        let resolved = if let Some(embedded) = mcp_bridge::extract_embedded_ui_resource(raw_result) {
-            Some(embedded)
-        } else {
-            let uri = mcp_bridge::extract_meta_resource_uri(raw_result)
-                .or_else(|| declared_ui.as_ref().map(|u| u.resource_uri.clone()));
-            if let Some(uri) = uri {
-                match mcp.read_resource_raw(&uri, CALL_TIMEOUT).await {
-                    Ok(fetched) => mcp_bridge::parse_mcp_app_resource(&uri, &fetched).map(|parsed| (uri, parsed)),
-                    Err(why) => {
-                        crate::host_log!("mcp-app {}: failed reading UI resource `{uri}`: {why}", slot.manifest.id);
-                        None
-                    }
-                }
-            } else {
-                None
-            }
-        };
-        let Some((resource_uri, resource)) = resolved else {
-            return;
-        };
-        if resource.html.len() > MAX_CANVAS_HTML {
-            crate::host_log!(
-                "mcp-app {}: skipping UI resource `{resource_uri}` ({} bytes exceeds {} KB limit)",
-                slot.manifest.id,
-                resource.html.len(),
-                MAX_CANVAS_HTML / 1024
-            );
-            return;
-        }
-        let wire_name = declared_ui.as_ref().map(|u| u.wire_name.clone()).unwrap_or_else(|| mcp.wire_tool_name(tool));
-        let fallback_title =
-            declared_ui.as_ref().map(|u| u.title.as_str()).filter(|s| !s.is_empty()).unwrap_or(wire_name.as_str());
-        let title = mcp_bridge::extract_mcp_app_title(raw_result, arguments, fallback_title);
-        let app_name = mcp.server_name().unwrap_or_else(|| slot.manifest.name.clone());
-        let view_url = mcp_bridge::extract_view_url(raw_result);
-        let (tool_input, tool_result) = bound_mcp_app_payload(arguments.clone(), raw_result.clone());
-        let mcp_app = CanvasMcpApp {
-            app_name,
-            resource_uri,
-            tool_name: wire_name,
-            tool_input,
-            tool_result,
-            csp: resource.csp,
-            view_url,
-            prefers_border: resource.prefers_border,
-        };
-        let canvas_id = next_mcp_app_canvas_id(tool);
-        let scope = CanvasScope::session(session.clone());
-        match self.bridge.canvas_open(CanvasUpsert {
-            scope: &scope,
-            producer: &slot.manifest.id,
-            id: &canvas_id,
-            title: &title,
-            html: &resource.html,
-            state: &json!({}),
-            focus: CanvasFocus::Passive,
-            display: CanvasDisplay::Inline,
-            height: None,
-            mcp_app: Some(&mcp_app),
-        }) {
-            Ok(opened) => {
-                slot.scope.lock().unwrap_or_else(|p| p.into_inner()).track_canvas(scope, opened.id);
-            }
-            Err(why) => {
-                crate::host_log!("mcp-app {}: could not open inline canvas `{canvas_id}`: {why:#}", slot.manifest.id);
-            }
-        }
-    }
-
-    pub(crate) fn on_canvas_event(
-        self: &Arc<Self>,
-        id: &str,
-        scope: CanvasScope,
-        canvas_id: String,
-        action: String,
-        payload: Value,
-    ) {
-        let Ok(slot) = self.get_slot(id) else { return };
-        if !slot.enabled || slot.manifest.tier != PluginTier::Subprocess {
-            return;
-        }
-        let home = self.icebow_home.clone();
-        let bridge = self.bridge.clone();
-        let triggers = self.triggers.clone();
-        tokio::spawn(async move {
-            let session = scope.session_id().map(|s| s.0.clone());
-            let _ = slot
-                .call_subprocess_bounded(
-                    &home,
-                    &bridge,
-                    &triggers,
-                    "plugin.canvas_event",
-                    json!({
-                        "session": session,
-                        "canvas": canvas_id,
-                        "action": action,
-                        "payload": payload,
-                    }),
-                    HOOK_TIMEOUT,
-                )
-                .await;
-        });
-    }
-
-    /// Persists a post-hook event to `state.sqlite`'s `plugin_outbox` (enriching session-scoped
-    /// events with `origin_plugin` when unset) and wakes the outbox drainer.
-    pub(crate) fn emit_hook(&self, event: &str, session: Option<&SessionId>, mut payload: Value) {
-        if let Some(s) = session
-            && payload.is_object()
-            && payload.get("origin_plugin").is_none_or(Value::is_null)
-            && let Some(origin) = self.last_session_origin(s)
-        {
-            payload["origin_plugin"] = Value::String(origin);
-        }
-        let active_hook_plugins: Vec<String> =
-            self.hook_subscribed_slots().into_iter().map(|s| s.manifest.id.clone()).collect();
-        let _ = self.outbox.add(event, session, &payload, &active_hook_plugins);
-    }
-
-    pub(super) async fn drain_outbox_once(&self) {
-        for slot in self.hook_subscribed_slots() {
-            let home = &self.icebow_home;
-            let bridge = &self.bridge;
-            let triggers = &self.triggers;
-            self.outbox
-                .drain(&slot.manifest.id, &slot.decommissioned, &slot.scope, |rpc_payload| {
-                    let slot = slot.clone();
-                    async move {
-                        let fut = async {
-                            let proc = slot.ensure_process(home, bridge, triggers).await?;
-                            proc.request("plugin.hook", rpc_payload, HOOK_TIMEOUT).await.map(|_| ())
-                        };
-                        match tokio::time::timeout(HOOK_TIMEOUT, fut).await {
-                            Ok(Ok(())) => Ok(()),
-                            Ok(Err(why)) => Err(anyhow!("{why}")),
-                            Err(_) => bail!("plugin `{}` hook timed out", slot.manifest.id),
-                        }
-                    }
-                })
-                .await;
-        }
-    }
-
     /// Executes any due durable schedules from `plugin_schedules` (`every_secs` or `cron`).
     pub(crate) async fn tick_due_schedules_once(&self) {
         let now = now_unix_ms();
@@ -2066,266 +1712,6 @@ impl PluginManager {
         }
     }
 
-    pub(crate) async fn intercept_worktree_setup(
-        &self,
-        session: &SessionId,
-        origin: &Path,
-        worktree: &Path,
-        branch: &str,
-    ) -> Result<WorktreeSetupPatch> {
-        let mut out = WorktreeSetupPatch::default();
-        let payload = json!({
-            "session": session.0,
-            "origin": origin.to_string_lossy(),
-            "worktree": worktree.to_string_lossy(),
-            "branch": branch,
-        });
-        for slot in self.interceptor_slots("worktree.setup") {
-            match slot
-                .run_intercept(
-                    &self.icebow_home,
-                    &self.bridge,
-                    &self.triggers,
-                    "worktree.setup",
-                    &payload,
-                    WORKTREE_SETUP_TIMEOUT,
-                )
-                .await
-            {
-                Ok(Some(res)) => {
-                    out.merge_response(&slot.manifest.id, &res);
-                    if let Some(abort) = &out.abort {
-                        bail!("{abort}");
-                    }
-                }
-                Ok(None) if slot.manifest.strict => {
-                    bail!("Strict plugin `{}` circuit breaker is open during `worktree.setup`.", slot.manifest.id);
-                }
-                Ok(None) => {}
-                Err(why) if slot.manifest.strict => return Err(why),
-                Err(_) => {}
-            }
-        }
-        Ok(out)
-    }
-
-    pub(crate) async fn intercept_worktree_teardown(
-        &self,
-        session: &SessionId,
-        origin: &Path,
-        worktree: &Path,
-        branch: &str,
-        landed: bool,
-    ) -> Option<String> {
-        let payload = json!({
-            "session": session.0,
-            "origin": origin.to_string_lossy(),
-            "worktree": worktree.to_string_lossy(),
-            "branch": branch,
-            "landed": landed,
-        });
-        for slot in self.interceptor_slots("worktree.teardown") {
-            match slot
-                .run_intercept(
-                    &self.icebow_home,
-                    &self.bridge,
-                    &self.triggers,
-                    "worktree.teardown",
-                    &payload,
-                    WORKTREE_TEARDOWN_TIMEOUT,
-                )
-                .await
-            {
-                Ok(Some(res)) => {
-                    if let Some(reason) = res["block_reason"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        return Some(format!("Plugin `{}` blocked teardown: {reason}", slot.manifest.id));
-                    }
-                }
-                Err(why) if slot.manifest.strict => {
-                    return Some(format!("Strict plugin `{}` teardown failed: {why:#}", slot.manifest.id));
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
-    pub(crate) async fn intercept_agent_spawn(
-        &self,
-        session: &SessionId,
-        agent: &str,
-        folders: &[PathBuf],
-        read_only: bool,
-    ) -> SpawnInterceptPatch {
-        let mut out = SpawnInterceptPatch::default();
-        let slots = self.interceptor_slots("agent.spawn.before");
-        if slots.is_empty() {
-            return out;
-        }
-        let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
-        let payload = json!({
-            "session": session.0,
-            "agent": agent,
-            "folders": folders_str,
-            "read_only": read_only,
-        });
-        for slot in slots {
-            if let Ok(Some(res)) = slot
-                .run_intercept(
-                    &self.icebow_home,
-                    &self.bridge,
-                    &self.triggers,
-                    "agent.spawn.before",
-                    &payload,
-                    SPAWN_INTERCEPT_TIMEOUT,
-                )
-                .await
-            {
-                out.merge_response(&res);
-            }
-        }
-        out
-    }
-
-    pub(crate) async fn intercept_turn_before(
-        &self,
-        session: &SessionId,
-        turn: u64,
-        text: &str,
-        folders: &[PathBuf],
-        origin_plugin: Option<&str>,
-    ) -> TurnInterceptPatch {
-        let mut out = TurnInterceptPatch::default();
-        let slots = self.interceptor_slots("session.turn.before");
-        if slots.is_empty() {
-            return out;
-        }
-        let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
-        let projects = self.bridge.session_projects(session);
-        let payload = json!({
-            "session": session.0,
-            "turn": turn,
-            "text": text,
-            "folders": folders_str,
-            "projects": projects,
-            "origin_plugin": origin_plugin,
-        });
-        for slot in slots {
-            if origin_plugin == Some(slot.manifest.id.as_str()) {
-                continue;
-            }
-            if let Ok(Some(res)) = slot
-                .run_intercept(
-                    &self.icebow_home,
-                    &self.bridge,
-                    &self.triggers,
-                    "session.turn.before",
-                    &payload,
-                    TURN_INTERCEPT_TIMEOUT,
-                )
-                .await
-            {
-                out.merge_response(&slot.manifest.id, &res);
-            }
-        }
-        out
-    }
-
-    pub(crate) async fn intercept_compact_before(
-        &self,
-        session: &SessionId,
-        mode: icebow_proto::CompactMode,
-        instructions: Option<&str>,
-        used_tokens: Option<u64>,
-        context_window: Option<u64>,
-        folders: &[PathBuf],
-    ) -> CompactInterceptPatch {
-        let mut out = CompactInterceptPatch::default();
-        let slots = self.interceptor_slots("session.compact.before");
-        if slots.is_empty() {
-            return out;
-        }
-        let folders_str: Vec<String> = folders.iter().map(|f| f.to_string_lossy().into_owned()).collect();
-        let projects = self.bridge.session_projects(session);
-        let payload = json!({
-            "session": session.0,
-            "mode": mode,
-            "instructions": instructions,
-            "used_tokens": used_tokens,
-            "context_window": context_window,
-            "folders": folders_str,
-            "projects": projects,
-        });
-        for slot in slots {
-            if let Ok(Some(res)) = slot
-                .run_intercept(
-                    &self.icebow_home,
-                    &self.bridge,
-                    &self.triggers,
-                    "session.compact.before",
-                    &payload,
-                    COMPACT_INTERCEPT_TIMEOUT,
-                )
-                .await
-            {
-                out.merge_response(&slot.manifest.id, &res);
-            }
-        }
-        out
-    }
-
-    pub(crate) async fn intercept_permission_classify(
-        &self,
-        params: &Value,
-        allowed_roots: &[PathBuf],
-    ) -> Option<PluginVerdict> {
-        let slots = self.interceptor_slots("permission.classify");
-        if slots.is_empty() {
-            return None;
-        }
-        let roots: Vec<String> = allowed_roots.iter().map(|r| r.to_string_lossy().into_owned()).collect();
-        let payload = json!({
-            "toolCall": params["toolCall"],
-            "allowedRoots": roots,
-        });
-        let mut strict_failed = false;
-        let mut allow_reason: Option<String> = None;
-        for slot in slots {
-            match slot
-                .run_intercept(
-                    &self.icebow_home,
-                    &self.bridge,
-                    &self.triggers,
-                    "permission.classify",
-                    &payload,
-                    CLASSIFY_INTERCEPT_TIMEOUT,
-                )
-                .await
-            {
-                Ok(Some(res)) => match parse_verdict(&slot.manifest.id, &res) {
-                    PluginVerdict::Deny(reason) => return Some(PluginVerdict::Deny(reason)),
-                    // `Ask` means "no opinion / abstain", allowing another classifier plugin to decide.
-                    PluginVerdict::Ask => {}
-                    PluginVerdict::Allow(reason) => {
-                        if allow_reason.is_none() {
-                            allow_reason = Some(reason);
-                        }
-                    }
-                },
-                Ok(None) | Err(_) => {
-                    if slot.manifest.strict {
-                        strict_failed = true;
-                    }
-                }
-            }
-        }
-        if strict_failed {
-            Some(PluginVerdict::Ask)
-        } else {
-            Some(allow_reason.map(PluginVerdict::Allow).unwrap_or(PluginVerdict::Ask))
-        }
-    }
-
     /// Gracefully stops background loops and terminates every plugin subprocess group concurrently.
     pub(crate) async fn shutdown(&self) {
         self.update_stop.store(true, Ordering::SeqCst);
@@ -2345,73 +1731,6 @@ impl PluginManager {
             tokio::time::timeout(Duration::from_secs(2), async move { while stopping.join_next().await.is_some() {} })
                 .await;
     }
-}
-
-static MCP_APP_CANVAS_SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn next_mcp_app_canvas_id(tool: &str) -> String {
-    let seq = MCP_APP_CANVAS_SEQ.fetch_add(1, Ordering::Relaxed);
-    let ts = now_unix_ms() % 1_000_000;
-    let clean: String = tool
-        .trim()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
-                c
-            } else if c.is_ascii_uppercase() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .take(36)
-        .collect();
-    let suffix = format!("-{ts}-{seq}");
-    let stem = clean.trim_matches(['-', '_']);
-    let candidate = if stem.is_empty() { format!("app{suffix}") } else { format!("app-{stem}{suffix}") };
-    if valid_canvas_slug(&candidate) { candidate } else { format!("app-{ts}-{seq}") }
-}
-
-fn bound_mcp_app_payload(mut input: Value, mut result: Value) -> (Value, Value) {
-    let total_len = |a: &Value, b: &Value| -> usize {
-        serde_json::to_string(a).map_or(0, |s| s.len()) + serde_json::to_string(b).map_or(0, |s| s.len())
-    };
-    if total_len(&input, &result) <= MAX_CANVAS_MCP_PAYLOAD {
-        return (input, result);
-    }
-    // First strip inline HTML/blob resource items from `result.content` since the HTML is already
-    // stored on `Canvas.html`.
-    if let Some(arr) = result.get_mut("content").and_then(Value::as_array_mut) {
-        for item in arr.iter_mut() {
-            if item["type"].as_str() == Some("resource")
-                && let Some(res) = item.get_mut("resource").and_then(Value::as_object_mut)
-            {
-                res.remove("text");
-                res.remove("blob");
-            }
-        }
-    }
-    if total_len(&input, &result) <= MAX_CANVAS_MCP_PAYLOAD {
-        return (input, result);
-    }
-    if serde_json::to_string(&input).map_or(0, |s| s.len()) > MAX_CANVAS_MCP_PAYLOAD / 2 {
-        input = json!({ "_truncated": true });
-    }
-    if total_len(&input, &result) > MAX_CANVAS_MCP_PAYLOAD {
-        let structured = result.get("structuredContent").cloned();
-        let is_error = result.get("isError").cloned();
-        let mut compact = json!({ "_truncated": true });
-        if let Some(sc) = structured
-            && serde_json::to_string(&sc).map_or(usize::MAX, |s| s.len()) <= MAX_CANVAS_MCP_PAYLOAD / 2
-        {
-            compact["structuredContent"] = sc;
-        }
-        if let Some(err) = is_error {
-            compact["isError"] = err;
-        }
-        result = compact;
-    }
-    (input, result)
 }
 
 #[cfg(test)]

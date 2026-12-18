@@ -64,7 +64,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.doing = Doing::Idle;
         self.opened().await?;
         self.choose().await;
-        let has_rpc = self.session.as_ref().is_some_and(|s| s.wire.dialect.native_compact_rpc);
+        let has_rpc = self.session.as_ref().is_some_and(|s| s.wire.dialect().native_compact_rpc);
         let has_slash = self.has_compact_command();
         match mode {
             CompactMode::FreshHandoff => self.start_handoff_compact(turn, compaction_id, instructions).await,
@@ -278,9 +278,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         };
         let said = Said { turn, of: None, text, files: Vec::new(), wakes: false };
         let session = self.session.as_mut().context("an agent session was just opened")?;
-        let is_v2 = session.wire.dialect.is_v2();
+        let is_v2 = session.wire.dialect().is_v2();
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
-        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
+        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
         self.stopping = None;
         self.start.words.clear();
         self.doing = Doing::Compacting {
@@ -311,7 +311,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let said = Said { turn, of: None, text: prompt, files, wakes: false };
         let session = self.session.as_mut().context("an agent session was just opened")?;
-        let is_v2 = session.wire.dialect.is_v2();
+        let is_v2 = session.wire.dialect().is_v2();
         (self.did)(
             turn,
             Did::Compaction(CompactionEvent {
@@ -323,7 +323,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }),
         );
         (self.did)(turn, Did::Busy(Some("Compacting context\u{2026}".into())));
-        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect.images)).await?;
+        let asked = session.wire.say(&session.id, said.prompt(session.wire.dialect().images)).await?;
         self.stopping = None;
         self.start.words.clear();
         self.doing = Doing::Compacting {

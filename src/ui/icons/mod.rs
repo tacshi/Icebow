@@ -149,6 +149,13 @@ impl Icon {
         FileIcon::from_path(path).map_or(Icon::File, Icon::FileKind)
     }
 
+    /// Maps an input plugin's decoupled icon hint to a native Icebow vector glyph.
+    pub(crate) fn of_input_plugin(kind: crate::keybindings::InputPluginIcon) -> Icon {
+        match kind {
+            crate::keybindings::InputPluginIcon::Remote => Icon::Remote,
+        }
+    }
+
     /// Maps a curated plugin `dock` icon name to a native Icebow vector glyph.
     pub fn of_dock(kind: icebow_proto::PluginDockIcon) -> Icon {
         use icebow_proto::PluginDockIcon as D;
@@ -196,39 +203,49 @@ impl Icon {
     }
 
     pub fn of_agent(called: &str) -> Icon {
-        let called = called.to_lowercase();
-        let has_word = |needle: &str| called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == needle);
-        if called.contains("claude") {
-            Icon::Claude
-        } else if called.contains("codex") {
-            Icon::OpenAi
-        } else if called.contains("antigravity") || has_word("agy") {
-            Icon::Antigravity
-        } else if called.contains("opencode") {
-            Icon::OpenCode
-        } else if called.contains("gemini") {
-            Icon::Gemini
-        } else if called.contains("copilot") {
-            Icon::Copilot
-        } else if called.contains("oh-my-pi") || called.contains("oh my pi") || has_word("omp") {
-            Icon::Omp
-        } else if has_word("pi") {
-            Icon::Pi
-        } else if called.contains("droid") {
-            Icon::FactoryDroid
-        } else if has_word("amp") {
-            Icon::Amp
-        } else if called.contains("trae") {
-            Icon::Trae
-        } else {
-            Icon::Agent
+        match ToolIcon::from_agent_name(called) {
+            Some(ToolIcon::Claude) => Icon::Claude,
+            Some(ToolIcon::Codex) => Icon::OpenAi,
+            Some(ToolIcon::Antigravity) => Icon::Antigravity,
+            Some(ToolIcon::OpenCode) => Icon::OpenCode,
+            Some(ToolIcon::Gemini) => Icon::Gemini,
+            Some(ToolIcon::Copilot) => Icon::Copilot,
+            Some(ToolIcon::Omp) => Icon::Omp,
+            Some(ToolIcon::Pi) => Icon::Pi,
+            Some(ToolIcon::FactoryDroid) => Icon::FactoryDroid,
+            Some(ToolIcon::Amp) => Icon::Amp,
+            Some(ToolIcon::Trae) => Icon::Trae,
+            _ => Icon::Agent,
+        }
+    }
+
+    fn tool_header_body(tool: ToolIcon) -> &'static str {
+        if let Some(body) = tool.custom_header_body() {
+            return body;
+        }
+        match tool {
+            ToolIcon::Claude => Icon::Claude.body(),
+            ToolIcon::Codex => Icon::OpenAi.body(),
+            ToolIcon::Antigravity => Icon::Antigravity.body(),
+            ToolIcon::OpenCode => Icon::OpenCode.body(),
+            ToolIcon::Gemini => Icon::Gemini.body(),
+            ToolIcon::Copilot => Icon::Copilot.body(),
+            ToolIcon::Pi => Icon::Pi.body(),
+            ToolIcon::FactoryDroid => Icon::FactoryDroid.body(),
+            ToolIcon::Amp => Icon::Amp.body(),
+            ToolIcon::Trae => Icon::Trae.body(),
+            ToolIcon::Omp => Icon::Omp.body(),
+            ToolIcon::Git => Icon::Branch.body(),
+            ToolIcon::GitHub => Icon::PullRequest.body(),
+            ToolIcon::Monitor => Icon::Gauge.body(),
+            _ => Icon::Terminal.body(),
         }
     }
 
     fn body(self) -> &'static str {
         match self {
             Icon::Terminal => r#"<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>"#,
-            Icon::Tool(tool) => tool.header_body(),
+            Icon::Tool(tool) => Self::tool_header_body(tool),
             Icon::Stop => r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#,
             Icon::Folder => {
                 r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
@@ -741,7 +758,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{tool:?} header raster: {e}"));
             assert_eq!((raster.width, raster.height), (24, 24));
             assert!(
-                raster.pixels.chunks_exact(4).any(|px| px[3] > 180),
+                raster.pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 180),
                 "{tool:?} header icon should produce visible pixels"
             );
 
@@ -811,7 +828,7 @@ mod tests {
             // The mark itself must render in its brand colors: a gradient or empty tile alone
             // cannot satisfy these (white-mark logos need near-white pixels on their dark or
             // saturated tile; the rest need their signature hue).
-            let has_mark_color = raster.pixels.chunks_exact(4).any(|px| {
+            let has_mark_color = raster.pixels.as_chunks::<4>().0.iter().any(|px| {
                 let (r, g, b) = (px[0], px[1], px[2]);
                 match logo {
                     ProviderLogo::GitHub

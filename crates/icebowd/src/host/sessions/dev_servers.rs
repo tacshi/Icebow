@@ -1,5 +1,4 @@
 use std::{
-    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -11,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use icebow_proto::{Cells, Choice, ChoiceKind, Ran, Request, Saying, SessionId, Shell};
 use serde_json::{Value, json};
 
-use super::{Sessions, first_repository};
+use super::Sessions;
 use crate::{host::shared::Screen, machine::terminals::run};
 
 static DEV_SERVER_APPROVALS: AtomicU64 = AtomicU64::new(1);
@@ -48,28 +47,6 @@ impl Sessions {
         let said =
             Saying { text: run::said(&ran), session: Some(session.clone()), ran: Some(ran), ..Saying::default() };
         self.send(&said, screen).map(drop)
-    }
-
-    /// Resolves and validates a dev server working directory inside `session`'s workspace folders.
-    pub(in crate::host) fn dev_server_folder(&self, session: &SessionId, requested: Option<&str>) -> Result<PathBuf> {
-        let roots = self.folders(session)?;
-        let base = first_repository(roots.clone(), |folder| folder.join(".git").exists());
-        let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(base);
-        };
-        let path = Path::new(raw);
-        let candidate = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
-        let canonical = std::fs::canonicalize(&candidate)
-            .with_context(|| format!("Dev server folder does not exist: {}", candidate.display()))?;
-        if !canonical.is_dir() {
-            bail!("Dev server folder is not a directory: {}", canonical.display());
-        }
-        let allowed =
-            roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).any(|root| canonical.starts_with(&root));
-        if !allowed {
-            bail!("Dev server folder must stay inside this session's workspace folders.");
-        }
-        Ok(canonical)
     }
 
     #[allow(clippy::too_many_arguments)]

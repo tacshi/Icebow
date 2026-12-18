@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use icebow_proto::{
-    PluginSecretRef, PluginSyncState, SharedConfig, SyncedPlugin, SyncedPluginSource,
-};
+use icebow_proto::{PluginSecretRef, PluginSyncState, SharedConfig, SyncedPlugin, SyncedPluginSource};
 
 use super::*;
 
@@ -45,8 +43,7 @@ async fn builtin_plugin_config_secrets_and_removal_sync_between_two_hosts() {
     mac.set_secret("linear", "LINEAR_API_KEY", Some("lin_api_secret_123")).unwrap();
 
     // SharedConfig snapshot must never contain the secret value.
-    let mut cfg = SharedConfig::default();
-    cfg.plugins = mac.synced_snapshot();
+    let cfg = SharedConfig { plugins: mac.synced_snapshot(), ..Default::default() };
     let wire = serde_json::to_string(&cfg).unwrap();
     assert!(!wire.contains("lin_api_secret_123"));
     assert_eq!(cfg.plugins["linear"].secrets["LINEAR_API_KEY"].secret_version, 1);
@@ -335,8 +332,11 @@ async fn hash_mismatch_sticks_until_hash_changes_and_ignore_list_matches_hash() 
     let src = tmp.join("pack");
     std::fs::create_dir_all(src.join(".git")).unwrap();
     std::fs::create_dir_all(src.join("target")).unwrap();
-    std::fs::write(src.join("icebow-plugin.json"), r#"{"id":"pack","name":"Pack","version":"0.1.0","tier":"declarative"}"#)
-        .unwrap();
+    std::fs::write(
+        src.join("icebow-plugin.json"),
+        r#"{"id":"pack","name":"Pack","version":"0.1.0","tier":"declarative"}"#,
+    )
+    .unwrap();
     std::fs::write(src.join(".git/config"), "ignored").unwrap();
     std::fs::write(src.join("target/big.bin"), vec![0u8; 1024 * 1024]).unwrap();
     std::fs::write(src.join(".DS_Store"), "ignored").unwrap();
@@ -411,7 +411,7 @@ async fn unset_schedule_host_is_claimed_by_first_host_and_ensure_desired_fills_m
         Some("host-mac"),
         true,
     );
-    let created = &st.synced_desired["scheduled-pack"];
+    let created = st.desired("scheduled-pack").unwrap();
     assert_eq!(created.platforms, vec!["macos"]);
     assert_eq!(created.schedule_host.as_deref(), Some("host-mac"));
 

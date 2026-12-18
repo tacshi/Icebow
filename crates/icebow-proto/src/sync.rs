@@ -485,8 +485,7 @@ impl SharedConfig {
         );
         changed |= merge_lww_map(&mut self.forges, &incoming.forges, |f| f.updated_ms, |_, f| f.updated_ms > 0);
         changed |= merge_lww_map(&mut self.oauth_apps, &incoming.oauth_apps, |a| a.updated_ms, |_, a| a.updated_ms > 0);
-        changed |=
-            merge_lww_map(&mut self.connectors, &incoming.connectors, |c| c.updated_ms, |_, c| c.updated_ms > 0);
+        changed |= merge_lww_map(&mut self.connectors, &incoming.connectors, |c| c.updated_ms, |_, c| c.updated_ms > 0);
         for (id, value) in &incoming.plugins {
             if !valid_plugin_id(id) || value.updated_ms == 0 {
                 continue;

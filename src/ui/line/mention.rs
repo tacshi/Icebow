@@ -118,13 +118,11 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
         None => shaped,
     };
     match open {
-        Some(open) => {
-            shaped
-                .hover(|s| s.bg(|| theme().border))
-                .cursor(Cursor::Pointer)
-                .role(AccessibilityRole::Button)
-                .on_press(move || open())
-        }
+        Some(open) => shaped
+            .hover(|s| s.bg(|| theme().border))
+            .cursor(Cursor::Pointer)
+            .role(AccessibilityRole::Button)
+            .on_press(move || open()),
         None => shaped,
     }
 }

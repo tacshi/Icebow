@@ -52,12 +52,15 @@ use crate::{
     },
 };
 
+/// Callback that renders an inline Canvas card with a reactive card signal and fallback builder.
+pub type InlineCanvasRenderFn = Rc<dyn Fn(Rc<dyn Fn() -> CanvasCard>, Rc<dyn Fn() -> AnyElement>) -> AnyElement>;
+
 /// Optional context provided by a live session screen so [`history`] can render inline interactive
 /// Canvas / MCP App cards directly in the timeline (falling back to the compact Stage launcher
 /// card when absent or when a Canvas is Stage-only).
 #[derive(Clone)]
 pub struct InlineCanvasRenderer {
-    pub render: Rc<dyn Fn(Rc<dyn Fn() -> CanvasCard>, Rc<dyn Fn() -> AnyElement>) -> AnyElement>,
+    pub render: InlineCanvasRenderFn,
 }
 
 fn canvas_card(shown: impl Fn() -> CanvasCard + Copy + 'static, on_go: impl Fn(Going) + Copy + 'static) -> View {

@@ -16,14 +16,14 @@ use icebow_proto::{RexAddMode, RexSplitDirection, clean_rex_pwd};
 use nsh_base::{TerminalApi, TerminalEvent, theme};
 use nsh_core::{keymap::When, platform::Lifecycle, prelude::*};
 
+pub(super) use self::chrome::rex_fit_chip;
 #[cfg(test)]
 pub(super) use self::chrome::{PaneHeaderActions, pane_actions_view};
 #[cfg(not(test))]
 use self::chrome::{PaneHeaderActions, pane_actions_view};
-pub(super) use self::chrome::{empty_state_with_action, rex_fit_chip};
 use super::{
     DEFAULT_READ_LINES, DropTarget, Open, PaneSlot, RexRowState, RexTarget, RexWindowView, SplitDivider,
-    compute_window_slots, continue_in_icebow, hit_test_drop_target, layout::Rect,
+    compute_window_slots, continue_in_icebow, helpers::empty_state_with_action, hit_test_drop_target, layout::Rect,
 };
 pub(super) use crate::ui::pane_stage::{SPLIT_GUTTER, StageDragLock, pane_head_height};
 use crate::{
@@ -965,7 +965,7 @@ fn rex_split_pane(
 
             let show_continue = computed(move || {
                 stage_slot
-                    .with(|s| super::view::pane_shows_continue_button(&s.slot.pane.target, Some(&s.slot.pane), None))
+                    .with(|s| super::helpers::pane_shows_continue_button(&s.slot.pane.target, Some(&s.slot.pane), None))
             });
             let header_actions = PaneHeaderActions {
                 block_id: block_for_drag.clone(),

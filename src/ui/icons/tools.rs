@@ -5,7 +5,7 @@
 //! `<filter>`, or `<text>`) so NSH's vector renderer draws them crisply at 12–32pt across
 //! macOS, Windows, Linux, iOS, and Android in light and dark themes.
 
-use super::{Icon, data_url};
+use super::data_url;
 
 /// Recognized program, package manager, runtime, or coding agent running inside a Rex terminal pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,21 +136,34 @@ impl ToolIcon {
         )
     }
 
-    /// Maps an existing agent [`Icon`] variant to its matching [`ToolIcon`].
-    pub const fn from_agent_icon(icon: Icon) -> Option<Self> {
-        match icon {
-            Icon::Claude => Some(Self::Claude),
-            Icon::OpenAi => Some(Self::Codex),
-            Icon::Antigravity => Some(Self::Antigravity),
-            Icon::OpenCode => Some(Self::OpenCode),
-            Icon::Gemini => Some(Self::Gemini),
-            Icon::Copilot => Some(Self::Copilot),
-            Icon::Pi => Some(Self::Pi),
-            Icon::FactoryDroid => Some(Self::FactoryDroid),
-            Icon::Amp => Some(Self::Amp),
-            Icon::Trae => Some(Self::Trae),
-            Icon::Omp => Some(Self::Omp),
-            _ => None,
+    /// Recognizes a coding agent from a display name, binary name, or OSC 7501 `program_kind`.
+    pub(super) fn from_agent_name(called: &str) -> Option<Self> {
+        let called = called.to_lowercase();
+        let has_word = |needle: &str| called.split(|letter: char| !letter.is_alphanumeric()).any(|word| word == needle);
+        if called.contains("claude") {
+            Some(Self::Claude)
+        } else if called.contains("codex") {
+            Some(Self::Codex)
+        } else if called.contains("antigravity") || has_word("agy") {
+            Some(Self::Antigravity)
+        } else if called.contains("opencode") {
+            Some(Self::OpenCode)
+        } else if called.contains("gemini") {
+            Some(Self::Gemini)
+        } else if called.contains("copilot") {
+            Some(Self::Copilot)
+        } else if called.contains("oh-my-pi") || called.contains("oh my pi") || has_word("omp") {
+            Some(Self::Omp)
+        } else if has_word("pi") {
+            Some(Self::Pi)
+        } else if called.contains("droid") {
+            Some(Self::FactoryDroid)
+        } else if has_word("amp") {
+            Some(Self::Amp)
+        } else if called.contains("trae") {
+            Some(Self::Trae)
+        } else {
+            None
         }
     }
 
@@ -188,7 +201,7 @@ impl ToolIcon {
         let is_explicit_shell = process.is_some_and(is_shell_command);
 
         if let Some(kind) = program_kind.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(agent) = Self::from_agent_icon(Icon::of_agent(kind)) {
+            if let Some(agent) = Self::from_agent_name(kind) {
                 return Some(agent);
             }
             if !is_explicit_shell && let Some(tool) = Self::from_command_any(kind) {
@@ -204,7 +217,7 @@ impl ToolIcon {
             if looks_like_shell_prompt_title(trimmed) {
                 continue;
             }
-            if let Some(agent) = Self::from_agent_icon(Icon::of_agent(trimmed)) {
+            if let Some(agent) = Self::from_agent_name(trimmed) {
                 return Some(agent);
             }
             if !is_explicit_shell
@@ -285,20 +298,10 @@ impl ToolIcon {
         }
     }
 
-    /// Monochrome `currentColor` SVG body (`24x24` viewBox) for split pane headers and top-bar tabs.
-    pub fn header_body(self) -> &'static str {
-        match self {
-            Self::Claude => Icon::Claude.body(),
-            Self::Codex => Icon::OpenAi.body(),
-            Self::Antigravity => Icon::Antigravity.body(),
-            Self::OpenCode => Icon::OpenCode.body(),
-            Self::Gemini => Icon::Gemini.body(),
-            Self::Copilot => Icon::Copilot.body(),
-            Self::Pi => Icon::Pi.body(),
-            Self::FactoryDroid => Icon::FactoryDroid.body(),
-            Self::Amp => Icon::Amp.body(),
-            Self::Trae => Icon::Trae.body(),
-            Self::Omp => Icon::Omp.body(),
+    /// Tool-specific monochrome `currentColor` SVG body (`24x24` viewBox) for split pane headers
+    /// and top-bar tabs. Returns `None` for variants that reuse an existing [`super::Icon`] glyph.
+    pub(super) fn custom_header_body(self) -> Option<&'static str> {
+        let body = match self {
             // Crisp beer mug with foamy head (matches Rex's Homebrew header icon)
             Self::Homebrew => {
                 r#"<path d="M5 10h11v8.5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V10Z"/><path d="M16 11.5h2.2a2.3 2.3 0 0 1 0 4.6H16"/><path d="M5.2 10a2.6 2.6 0 0 1 .4-4.8 3 3 0 0 1 5.4-1.2 2.8 2.8 0 0 1 4.6 1.5 2.4 2.4 0 0 1 .4 4.5"/><path d="M8.5 13v4.5"/><path d="M12.5 13v4.5"/>"#
@@ -306,8 +309,6 @@ impl ToolIcon {
             Self::Cargo => {
                 r#"<path d="M12 2.5 20.5 7.2v9.6L12 21.5 3.5 16.8V7.2Z"/><path d="M12 12 20.5 7.2"/><path d="M12 12v9.5"/><path d="M12 12 3.5 7.2"/>"#
             }
-            Self::Git => Icon::Branch.body(),
-            Self::GitHub => Icon::PullRequest.body(),
             Self::Docker => {
                 r#"<rect x="4" y="9" width="3.5" height="3" rx="0.5"/><rect x="8.5" y="9" width="3.5" height="3" rx="0.5"/><rect x="13" y="9" width="3.5" height="3" rx="0.5"/><rect x="8.5" y="5" width="3.5" height="3" rx="0.5"/><path d="M2.5 13.5h15.5c1.5 0 2.8-.7 3.5-2-.4 3.5-3 7.5-9.5 7.5-5.8 0-9.2-2.6-9.5-5.5Z"/>"#
             }
@@ -349,8 +350,22 @@ impl ToolIcon {
             Self::Make => {
                 r#"<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.1-3.1a5.5 5.5 0 0 1-7.4 7.4l-6.6 6.6a2.1 2.1 0 0 1-3-3l6.6-6.6a5.5 5.5 0 0 1 7.4-7.4Z"/>"#
             }
-            Self::Monitor => Icon::Gauge.body(),
-        }
+            Self::Claude
+            | Self::Codex
+            | Self::Antigravity
+            | Self::OpenCode
+            | Self::Gemini
+            | Self::Copilot
+            | Self::Pi
+            | Self::FactoryDroid
+            | Self::Amp
+            | Self::Trae
+            | Self::Omp
+            | Self::Git
+            | Self::GitHub
+            | Self::Monitor => return None,
+        };
+        Some(body)
     }
 
     /// Full-bleed `24x24` app-badge tile SVG `data:` URL for Rex's sidebar stacked icon deck.

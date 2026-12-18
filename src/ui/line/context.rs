@@ -11,11 +11,9 @@ use super::menu::card;
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{
-            BarButton, NavFocusable, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button,
-        },
+        button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button},
         icons::{Icon, data_url},
-        layout::{PageBar, stack, stacked},
+        layout::{BarButton, PageBar, stack, stacked},
         motion,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},

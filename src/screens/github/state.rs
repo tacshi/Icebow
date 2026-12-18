@@ -1,8 +1,8 @@
 //! GitHub browser navigation state, link-to-project resolution, cache lookups, and detail fetching.
 
 use icebow_proto::{
-    Call, CiState, ForgeKind, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer, Project, ProjectId,
-    PullDetail, SessionId, SessionSummary,
+    Call, CheckItem, CiState, ForgeKind, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer, Project,
+    ProjectId, PullDetail, SessionId, SessionSummary,
 };
 use nsh_core::prelude::*;
 
@@ -246,10 +246,10 @@ impl DetailMode {
     pub(super) fn after_session_open(self, host: Host) {
         match self {
             Self::Browser(open) => close(host, open),
-            Self::Stage(_, ctx) => match ctx.presentation.get_untracked() {
-                Presentation::Sheet => ctx.stage.close_surface(&SurfaceId::github()),
+            Self::Stage(desk, ctx) => match ctx.presentation.get_untracked() {
+                Presentation::Sheet => desk.stage().close_surface(&SurfaceId::github()),
                 Presentation::Full => {
-                    ctx.stage.exit_full();
+                    desk.stage().exit_full();
                     if is_desktop() {
                         ctx.field.focus();
                     }
@@ -443,13 +443,25 @@ pub(super) fn pr_live_signal(sessions: &[SessionSummary], repo: &str, number: u6
     PrLiveSignal { entries }
 }
 
+pub(super) fn check_sort_rank(item: &CheckItem) -> u8 {
+    if item.awaiting_approval {
+        return 1;
+    }
+    match item.conclusion.as_str() {
+        "failure" | "timed_out" | "startup_failure" | "error" => 0,
+        "success" => 3,
+        "skipped" | "neutral" | "cancelled" => 4,
+        _ => 2,
+    }
+}
+
 /// Whether an open pull request detail view should periodically poll GitHub for updated check or
 /// mergeability status.
 pub(super) fn pull_needs_auto_poll(detail: &PullDetail, live: &PrLiveSignal) -> bool {
     if !detail.summary.state.eq_ignore_ascii_case("open") {
         return false;
     }
-    detail.checks.iter().any(|c| super::detail::check_sort_rank(c) == 2)
+    detail.checks.iter().any(|c| check_sort_rank(c) == 2)
         || detail.summary.mergeable == Mergeability::Unknown
         || live.has_running_ci()
         || live.head_sha_differs_from(&detail.summary.head_sha)
