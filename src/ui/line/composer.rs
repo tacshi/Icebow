@@ -116,6 +116,15 @@ impl LineField {
         }
     }
 
+    /// Drops keyboard focus (and any pending autofocus/restore) from the Line.
+    pub fn blur(&self) {
+        self.wants_focus.set(false);
+        self.returns.set(false);
+        if let Some(editor) = self.editor.api::<RichEditorApi>().filter(|_| self.focused.get_untracked()) {
+            editor.blur();
+        }
+    }
+
     /// Whether the Line has the keyboard.
     pub fn is_focused(&self) -> bool {
         self.focused.get()

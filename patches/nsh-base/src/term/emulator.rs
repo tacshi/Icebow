@@ -153,14 +153,15 @@ pub trait TerminalEmulator {
     fn feed(&mut self, bytes: &[u8]);
     /// Makes the screen `size`.
     fn resize(&mut self, size: TerminalSize);
-    /// The screen's current size in cells.
-    fn size(&self) -> TerminalSize {
-        TerminalSize::default()
-    }
     /// How many lines, scrollback and screen.
     fn line_count(&self) -> usize;
     /// Line `index`; past the last, an empty one.
     fn line(&self, index: usize) -> TerminalLine;
+    /// The actual screen size when it can differ from the last requested
+    /// size (a remote program still at its previous size, for example).
+    fn screen_size(&self) -> Option<TerminalSize> {
+        None
+    }
     /// The cursor, `None` while the program hides it.
     fn cursor(&self) -> Option<TerminalCursor>;
     /// Where the cursor is, shown or hidden: where an input method's

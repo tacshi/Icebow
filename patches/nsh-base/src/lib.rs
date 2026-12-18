@@ -121,10 +121,10 @@ pub use crate::emoji_picker::{
 };
 #[cfg(feature = "term")]
 pub use crate::term::{
-    Terminal, TerminalApi, TerminalColor, TerminalCursor, TerminalCursorBlink, TerminalElement,
-    TerminalEmulator, TerminalEmulatorEvent, TerminalEmulatorFactory, TerminalEvent, TerminalLine,
-    TerminalModes, TerminalProps, TerminalRun, TerminalSize, TerminalStyle, VtEmulator, terminal,
-    terminal_url_range,
+    Terminal, TerminalAnsi, TerminalApi, TerminalColor, TerminalCursor, TerminalCursorBlink,
+    TerminalElement, TerminalEmulator, TerminalEmulatorEvent, TerminalEmulatorFactory,
+    TerminalEvent, TerminalLine, TerminalModes, TerminalPalette, TerminalProps, TerminalRun,
+    TerminalSize, TerminalStyle, VtEmulator, terminal, terminal_url_range,
 };
 pub use crate::{
     accordion::{
@@ -926,7 +926,7 @@ mod web_gates {
 
     use crate::parts::{self, Part};
 
-    thread_local! {
+    nsh_core::pooled_thread_local! {
         static GATED: RefCell<Vec<Part>> = const { RefCell::new(Vec::new()) };
     }
 
