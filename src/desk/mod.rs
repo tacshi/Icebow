@@ -167,7 +167,7 @@ pub(crate) struct Desk {
     plugins: DesktopPlugins,
     stage: Stage,
     sidecar_draft: Signal<Option<SidecarDraft>>,
-    asked: Signal<Option<String>>,
+    asked: Signal<Option<crate::ui::Asked>>,
     offered: Signal<usize>,
     pending_request: Signal<Option<DeskRequest>>,
     shared_config: Signal<SharedConfig>,
@@ -352,7 +352,7 @@ impl Desk {
         effect(move || {
             let asked = desk.asked.get();
             desk.offered.set(0);
-            if let Some(asked) = asked {
+            if let Some(crate::ui::Asked::Mention(asked)) = asked {
                 untracked(|| desk.current().find(&asked));
             }
         });

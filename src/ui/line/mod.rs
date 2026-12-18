@@ -17,7 +17,7 @@ pub use along::{
     Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, this_device_label, went_along,
 };
 pub use branch::{BranchChoice, BranchMenu};
-pub use composer::LineField;
+pub use composer::{Asked, LineField};
 pub use context::{ContextMeter, ContextNudgeBar, ContextSnapshot, context_nudge_reason};
 pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
 pub(crate) use mention::ChipSurface;

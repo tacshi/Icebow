@@ -8,7 +8,7 @@ use super::{
         ProviderOffer, artifact_asked, asked_for, finish_staged, found_by, fresh_slot, merge_non_empty_offers,
         named_offer_rank, parse_artifact_slash, pasted_name, pick_bare_session, pick_empty_at_offers,
         pick_empty_offers, picked_name, provider_offer_rank, session_mention_rank, session_offer_tier,
-        without_active_at_query, written_in,
+        without_active_query, written_in,
     },
     found_in,
     hosts::{
@@ -582,12 +582,14 @@ fn what_is_picked_is_written_in_place_of_the_at_that_asked_for_it() {
     assert_eq!(written_in("@", "[@moon.rs](src/moon.rs)"), "[@moon.rs](src/moon.rs) ");
     assert_eq!(written_in("Check", "w7 on The studio PC"), "Check w7 on The studio PC ");
     assert_eq!(written_in("mail ada@example.com ", "w4"), "mail ada@example.com w4 ");
-    assert_eq!(without_active_at_query("Do the same for Staithes @w1", "w1"), "Do the same for Staithes ");
-    assert_eq!(without_active_at_query("Check w1 and @w2 next", "w2"), "Check w1 and  next");
-    assert_eq!(without_active_at_query("Check @w179, please", "w179"), "Check , please");
-    assert_eq!(without_active_at_query("Check @w179.", "w179"), "Check .");
-    assert_eq!(without_active_at_query("Check @w179", "w17"), "Check @w179");
-    assert_eq!(without_active_at_query("mail user@w1", "w1"), "mail user@w1");
+    assert_eq!(without_active_query("Do the same for Staithes @w1", "@w1"), "Do the same for Staithes ");
+    assert_eq!(without_active_query("Check w1 and @w2 next", "@w2"), "Check w1 and  next");
+    assert_eq!(without_active_query("Check @w179, please", "@w179"), "Check , please");
+    assert_eq!(without_active_query("Check @w179.", "@w179"), "Check .");
+    assert_eq!(without_active_query("Check @w179", "@w17"), "Check @w179");
+    assert_eq!(without_active_query("mail user@w1", "@w1"), "mail user@w1");
+    assert_eq!(without_active_query("Ask w-4k9m2x", "w-4k9m2x"), "Ask ");
+    assert_eq!(without_active_query("Ask @", "@"), "Ask @");
 }
 
 #[test]

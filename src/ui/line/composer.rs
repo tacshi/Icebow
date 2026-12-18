@@ -68,7 +68,7 @@ pub struct LineField {
     editor: ComponentRef<RichEditor>,
     session: Stored<Option<EditorSession>>,
     sync_draft: Stored<Option<Rc<dyn Fn()>>>,
-    asked: Signal<Option<String>>,
+    asked: Signal<Option<Asked>>,
     focused: Signal<bool>,
     composing: Signal<bool>,
     returns: Signal<bool>,
@@ -126,12 +126,12 @@ impl LineField {
         self.composing.get()
     }
 
-    /// The `@` query immediately before the caret, if any.
-    pub fn asked(&self) -> Option<String> {
+    /// What the words immediately before the caret ask to be offered, if anything.
+    pub fn asked(&self) -> Option<Asked> {
         self.asked.get()
     }
 
-    /// Replaces the `@` query at the caret (or inserts at the caret) with a session chip.
+    /// Replaces the `@` query or bare `w-` id at the caret (or inserts at the caret) with a session chip.
     pub fn insert_session(&self, id: &str, on: Option<&str>) -> bool {
         let Some(session) = self.session.get() else { return false };
         let on = on.map(|on| (ON, on));
@@ -426,11 +426,36 @@ fn utf16_to_byte(text: &str, units: usize) -> usize {
     text.len()
 }
 
+/// What the words just before the caret ask the Line to offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// `@<query>`: anything that can be named (providers, plugin sources, files, sessions).
+    Mention(String),
+    /// A bare session id being typed (`w-`, `w-4k`, as written): sessions only, by id.
+    Session(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MentionAt {
     from: usize,
     to: usize,
-    query: String,
+    asked: Asked,
+}
+
+/// Whether `c` may stand right before a bare `w-` session id that is being typed.
+fn opens_word(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '\u{201c}' | '\u{2018}' | '\u{fffc}')
+}
+
+/// The byte offset in `before` where a bare session id being typed (`w-` then up to six id
+/// characters, at the start of a word) begins, if `before` ends in one. A capital `W` counts too,
+/// since phones capitalise the first letter of a sentence.
+fn bare_session_at(before: &str) -> Option<usize> {
+    let start = before.char_indices().rev().find(|(_, c)| opens_word(*c)).map_or(0, |(at, c)| at + c.len_utf8());
+    let code = before[start..].strip_prefix(['w', 'W'])?.strip_prefix('-')?;
+    let fits = code.len() <= icebow_proto::SESSION_ID_RANDOM_LEN
+        && code.bytes().all(|b| icebow_proto::is_session_id_char(b.to_ascii_lowercase()));
+    fits.then_some(start)
 }
 
 fn text_before_caret(block: &Node, offset: usize, hard_break: &str) -> String {
@@ -495,14 +520,18 @@ fn asked_at(state: &EditorState) -> Option<MentionAt> {
     let start = rp.start(rp.depth);
     let offset = selection.head().saturating_sub(start);
     let before = text_before_caret(parent, offset, &names.hard_break);
-    let at = before.rfind('@')?;
-    let (prefix, query) = (&before[..at], &before[at + 1..]);
-    let begins = prefix.chars().next_back().is_none_or(char::is_whitespace);
-    if !begins || query.contains(char::is_whitespace) {
-        return None;
+    let to = selection.head();
+    if let Some(at) = before.rfind('@') {
+        let (prefix, query) = (&before[..at], &before[at + 1..]);
+        let begins = prefix.chars().next_back().is_none_or(char::is_whitespace);
+        if begins && !query.contains(char::is_whitespace) {
+            let from = start + utf16_len(prefix);
+            return Some(MentionAt { from, to, asked: Asked::Mention(query.to_owned()) });
+        }
     }
-    let from = start + utf16_len(prefix);
-    Some(MentionAt { from, to: selection.head(), query: query.to_owned() })
+    let at = bare_session_at(&before)?;
+    let from = start + utf16_len(&before[..at]);
+    Some(MentionAt { from, to, asked: Asked::Session(before[at..].to_owned()) })
 }
 
 /// Replaces the `@` query at the caret (or inserts at the selection) with a chip node and leaves
@@ -1096,7 +1125,7 @@ impl Composer {
         let look = move || blank.set(untouched(looked.state().doc()) && !looked.composing());
         let asked_from = session.clone();
         let sync_asked = move || {
-            let next = asked_at(&asked_from.state()).map(|found| found.query);
+            let next = asked_at(&asked_from.state()).map(|found| found.asked);
             if handle.asked.get_untracked() != next {
                 handle.asked.set(next);
             }
@@ -1686,7 +1715,7 @@ mod tests {
         // Paragraph 1: pos 0..10 ("Line one" is 1..9), Paragraph 2: starts at 10, content at 11.
         // "Take care of the issue in @" is 27 UTF-16 units, so caret right after '@' is 11 + 27 = 38.
         move_caret(&session, 38);
-        assert_eq!(asked_at(&session.state()), Some(MentionAt { from: 37, to: 38, query: String::new() }));
+        assert_eq!(asked_at(&session.state()), Some(MentionAt { from: 37, to: 38, asked: Asked::Mention(String::new()) }));
 
         // Moving the caret onto line 3 clears the mention query.
         move_caret(&session, 45);
@@ -1695,12 +1724,44 @@ mod tests {
         // Query with characters in the middle of a line.
         let mid = editor_with("Check @w2 and then continue");
         move_caret(&mid, 1 + 9); // right after "@w2"
-        assert_eq!(asked_at(&mid.state()), Some(MentionAt { from: 1 + 6, to: 1 + 9, query: "w2".into() }));
+        assert_eq!(asked_at(&mid.state()), Some(MentionAt { from: 1 + 6, to: 1 + 9, asked: Asked::Mention("w2".into()) }));
 
         // Email address does not trigger.
         let mail = editor_with("mail ada@example.com");
         move_caret(&mail, 1 + 9); // right after '@'
         assert_eq!(asked_at(&mail.state()), None);
+    }
+
+    #[test]
+    fn a_bare_session_id_being_typed_asks_for_sessions_only() {
+        let at_end = |text: &str| {
+            let session = editor_with(text);
+            move_caret(&session, 1 + text.encode_utf16().count());
+            asked_at(&session.state())
+        };
+        assert_eq!(at_end("w-"), Some(MentionAt { from: 1, to: 3, asked: Asked::Session("w-".into()) }));
+        assert_eq!(
+            at_end("ask w-4k9"),
+            Some(MentionAt { from: 1 + 4, to: 1 + 9, asked: Asked::Session("w-4k9".into()) })
+        );
+        // Phones capitalise a sentence's first letter.
+        assert_eq!(at_end("W-4k").map(|found| found.asked), Some(Asked::Session("W-4k".into())));
+        assert_eq!(at_end("see (w-4").map(|found| found.asked), Some(Asked::Session("w-4".into())));
+        // An `@` mention still wins.
+        assert_eq!(at_end("@w-4k").map(|found| found.asked), Some(Asked::Mention("w-4k".into())));
+        // Not inside a word, past six id characters, with letters ids never use, or without the dash.
+        assert_eq!(at_end("new-w-"), None);
+        assert_eq!(at_end("a/w-4k"), None);
+        assert_eq!(at_end("w-4k9m2xy"), None);
+        assert_eq!(at_end("w-ill"), None);
+        assert_eq!(at_end("w"), None);
+        assert_eq!(at_end("w-4k "), None);
+
+        // Picking replaces what was typed with the chip.
+        let session = editor_with("ask w-4k please");
+        move_caret(&session, 1 + 8);
+        assert!(insert_chip(&session, SESSION, &[(ID, "w-4k9m2x")]));
+        assert_eq!(markdown_of(session.state().doc()), "ask w-4k9m2x please");
     }
 
     #[test]

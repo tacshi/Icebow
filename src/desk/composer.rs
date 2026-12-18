@@ -18,6 +18,7 @@ use super::{Desk, Listed};
 use crate::{
     host::{Host, Pointed, off_thread},
     timeline::naming,
+    ui::Asked,
 };
 
 const OFFERED: usize = 6;
@@ -439,16 +440,15 @@ pub(super) fn asked_for(draft: &str) -> Option<&str> {
     (begins && !after.contains(char::is_whitespace)).then_some(after)
 }
 
-/// Strips active `@<typed>` autocomplete tokens from `draft` so an in-progress `@w1` query does
-/// not mark session `w1` as already taken before the person picks from the `@` menu.
-pub(super) fn without_active_at_query(draft: &str, typed: &str) -> String {
-    if typed.is_empty() {
+/// Strips the active autocomplete `token` (`@w1`, or a bare `w-4k9m2x`) from `draft` so an
+/// in-progress query does not mark that session as already taken before the person picks it.
+pub(super) fn without_active_query(draft: &str, token: &str) -> String {
+    if token.is_empty() || token == "@" {
         return draft.to_owned();
     }
-    let token = format!("@{typed}");
     let mut out = String::with_capacity(draft.len());
     let mut rest = draft;
-    while let Some(pos) = rest.find(&token) {
+    while let Some(pos) = rest.find(token) {
         let before_ok = rest[..pos].chars().next_back().is_none_or(char::is_whitespace);
         let after = &rest[pos + token.len()..];
         let after_ok = after.chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_');
@@ -852,10 +852,10 @@ impl Desk {
         }
     }
 
-    pub(crate) fn set_asked(&self, asked: Option<String>) {
+    pub(crate) fn set_asked(&self, asked: Option<Asked>) {
         if self.asked.get_untracked() != asked {
             self.asked.set(asked.clone());
-            if let Some(typed) = asked
+            if let Some(Asked::Mention(typed)) = asked
                 && let Some((prefix, sub_query)) = typed.split_once(':')
             {
                 self.current().query_plugin_source(prefix, sub_query);
@@ -864,7 +864,11 @@ impl Desk {
     }
 
     pub(crate) fn offers(&self) -> Vec<Offered> {
-        let Some(typed) = self.asked.get() else { return Vec::new() };
+        let typed = match self.asked.get() {
+            None => return Vec::new(),
+            Some(Asked::Session(token)) => return self.bare_session_offers(&token),
+            Some(Asked::Mention(typed)) => typed,
+        };
         if let Some((prefix, sub_query)) = typed.split_once(':')
             && let Some(items) = self.current().read_plugin_source(prefix, sub_query)
         {
@@ -886,29 +890,7 @@ impl Desk {
             .flat_map(|p| p.sources)
             .filter_map(|src| Some((named_offer_rank(&src.prefix, &src.label, &asked)?, Offered::SourceTrigger(src))));
         let extras: Vec<(u8, Offered)> = providers.chain(source_triggers).collect();
-        let current_home = self.current().place().home().clone();
-        let committed_draft = without_active_at_query(&draft, &typed);
-        let pointed = self.pointed_in(&committed_draft, self.current());
-        let offered = |listed: &Listed| {
-            let home = listed.host.place().home().clone();
-            let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
-            let shown = !listed.session.archived
-                && listed.session.role.is_none()
-                && !self.is_open(&listed.host, &listed.session.id);
-            if taken || !shown {
-                return None;
-            }
-            session_mention_rank(&listed.session.id.0, &asked)
-        };
-        // Order sessions by lifecycle tier (working -> done -> settled), preferring the current
-        // computer when filtering by id, and most recently started first within each tier.
-        let mut sessions = self.sessions();
-        sessions.sort_by_key(|listed| {
-            let tier = session_offer_tier(&listed.session);
-            let elsewhere = !asked.is_empty() && listed.host.place().home() != &current_home;
-            (tier, elsewhere, std::cmp::Reverse(super::begun(&listed.session)))
-        });
-        let sessions = sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed)));
+        let sessions = self.sessions_matching(&draft, &format!("@{typed}"), &asked).into_iter();
         let files = self.current().found(&typed).into_iter();
         if asked.is_empty() {
             let mut ready_providers = Vec::new();
@@ -930,6 +912,52 @@ impl Desk {
             .map(|(rank, listed)| (session_offer_tier(&listed.session), rank, Offered::Session(Box::new(listed))))
             .collect();
         merge_non_empty_offers(extras, files, sessions, OFFERED)
+    }
+
+    /// Sessions a bare `w-<code>` being typed may name: with only `w-` written, the ones working
+    /// now and then the done ones not yet settled; once some of the code is written, any whose id
+    /// starts with it, working ones first.
+    fn bare_session_offers(&self, token: &str) -> Vec<Offered> {
+        let draft = self.drafts.draft().get();
+        let asked = token.to_lowercase();
+        let only_unsettled = asked == "w-";
+        let mut sessions: Vec<_> = self
+            .sessions_matching(&draft, token, &asked)
+            .into_iter()
+            .map(|(rank, listed)| (session_offer_tier(&listed.session), rank, listed))
+            .filter(|(tier, ..)| !only_unsettled || *tier <= 1)
+            .collect();
+        // Stable: within one tier and match rank, the order `sessions_matching` gave stays.
+        sessions.sort_by_key(|(tier, rank, _)| (*tier, *rank));
+        sessions.into_iter().take(OFFERED).map(|(.., listed)| Offered::Session(Box::new(listed))).collect()
+    }
+
+    /// The sessions `asked` (lowercased) names by id, with their match rank, that can still be
+    /// pointed at from `draft`: not archived, not a sidecar, not the one open here, and not already
+    /// named in `draft` outside the `token` being typed. Ordered by lifecycle tier (working -> done
+    /// -> settled), the current computer first when filtering by id, then most recently started.
+    fn sessions_matching(&self, draft: &str, token: &str, asked: &str) -> Vec<(u8, Listed)> {
+        let current_home = self.current().place().home().clone();
+        let committed_draft = without_active_query(draft, token);
+        let pointed = self.pointed_in(&committed_draft, self.current());
+        let offered = |listed: &Listed| {
+            let home = listed.host.place().home().clone();
+            let taken = pointed.iter().any(|at| at.home == home && at.session == listed.session.id);
+            let shown = !listed.session.archived
+                && listed.session.role.is_none()
+                && !self.is_open(&listed.host, &listed.session.id);
+            if taken || !shown {
+                return None;
+            }
+            session_mention_rank(&listed.session.id.0, asked)
+        };
+        let mut sessions = self.sessions();
+        sessions.sort_by_key(|listed| {
+            let tier = session_offer_tier(&listed.session);
+            let elsewhere = !asked.is_empty() && listed.host.place().home() != &current_home;
+            (tier, elsewhere, std::cmp::Reverse(super::begun(&listed.session)))
+        });
+        sessions.into_iter().filter_map(|listed| Some((offered(&listed)?, listed))).collect()
     }
 
     pub(crate) fn take(&self, offered: &Offered) {
@@ -971,9 +999,14 @@ impl Desk {
         self.write_in(&naming::session_written(&offered.session.id.0, on.as_deref()));
     }
 
-    /// The draft with `named` written where its `@` asks for something, or at its end.
+    /// The draft with `named` written where its `@` (or a bare `w-` being typed at its end) asks
+    /// for something, or at its end.
     fn write_in(&self, named: &str) {
         let draft = self.drafts.draft().get_untracked();
+        let draft = match self.asked.get_untracked() {
+            Some(Asked::Session(token)) => draft.strip_suffix(token.as_str()).unwrap_or(&draft).to_owned(),
+            _ => draft,
+        };
         self.drafts.draft().set(written_in(&draft, named));
     }
 
