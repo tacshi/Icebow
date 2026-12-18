@@ -10,15 +10,18 @@ fn a_turn_cut_off_by_the_host_waits_to_be_retried_and_a_phone_can_call_the_retry
     let mut app = bench.app(PHONE);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Something cut off")?;
+    let _ = bench.session_id_by_title("Something cut off");
+    app.wait_for("id:files-button")?;
     app.wait_for(LIVE)?;
     drop(host);
     let _host = bench.host(3000);
-    app.wait_for("text:/the host stopped while this was running\\. Icebow retries in a moment \\(1 of 2\\)\\.$/")?;
+    app.wait_for("text:/^The host stopped while this was running\\. Icebow retries in a moment \\(1 of 2\\)\\.$/")?;
     app.wait_for("id:retry-now")?;
     app.press("id:call-off-retry")?;
     app.wait_for_gone("id:retry-now", GONE)?;
     app.wait_for("id:resume-session")?;
-    app.wait_for("text:Interrupted: the host stopped while this was running.")?;
+    app.wait_for("text:/^Turn interrupted$/")?;
+    app.wait_for("text:/^The host stopped while this was running\\.$/")?;
     Ok(())
 }
 
@@ -29,7 +32,9 @@ fn a_turn_that_keeps_failing_is_left_to_the_person_after_its_retries() -> Result
     let mut app = bench.app(PHONE);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Overloaded? fail always")?;
-    app.wait_for("text:/Overloaded\\. It stopped again after 2 retries\\.$/")?;
+    app.wait_for("text:/^Agent service is busy$/")?;
+    app.wait_for("text:/^Overloaded$/")?;
+    app.wait_for("text:/It stopped again after 2 retries\\.$/")?;
     app.wait_for("id:resume-session")?;
     app.back()?;
     app.wait_for("text:/^Needs you$/")?;
@@ -44,6 +49,10 @@ fn verified_completion_keeps_changed_and_delivered_files_across_a_retried_turn()
     let mut app = bench.app(PHONE);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "deliver and note before crash")?;
-    app.wait_for("text:/1 changed file · Session files · 1/")?;
+    app.wait_for(FOLDED)?;
+    app.wait_for("id:files-button")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:files-surface >> label:Changes, 1")?;
+    app.wait_for("id:files-surface >> label:Handed, 1")?;
     Ok(())
 }

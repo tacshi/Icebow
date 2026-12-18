@@ -95,6 +95,7 @@ fn a_session_that_finishes_while_glanced_at_takes_its_tile_away() -> Result<(), 
     app.wait_for("Nothing here yet")?;
     say(&mut app, "A quick one")?;
     app.wait_for(WORKING)?;
+    app.wait_for("id:files-button")?;
     app.press(GLANCE)?;
     app.wait_for(&tile("A quick one"))?;
     app.wait_for_gone(&tile("A quick one"), Duration::from_secs(10))?;

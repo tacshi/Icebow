@@ -70,11 +70,12 @@ fn the_github_view_stays_in_place_as_it_turns_to_another_repository_list_or_item
     on_github(&bench, "tide-tables", true);
     on_github(&bench, "harbour-lights", false);
     app.wait_for("label:Work in harbour-lights")?;
+    app.wait_for("id:open-github")?;
     let faded = fades(&mut app);
     app.press("id:open-github")?;
     app.wait_for(&format!("{VIEW} >> label:Project: All projects"))?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
-    app.wait_for(&format!("{VIEW} >> text:Pick a pull request to see it here."))?;
+    app.wait_for(&format!("{VIEW} >> text:No pull request selected"))?;
     let view = app.screen().id(VIEW)?;
     assert!(faded.lock().unwrap().contains(&view), "the GitHub view fades in as it opens");
     faded.lock().unwrap().clear();
@@ -128,6 +129,7 @@ fn a_pull_request_merged_in_the_github_view_stays_there_to_delete_its_branch_or_
     on_github(&bench, "tide-tables", true);
     let folder = bench.home.join("code").join("tide-tables");
     git(&folder, &["branch", "tide-fix"]);
+    app.wait_for("id:open-github")?;
     let faded = fades(&mut app);
     app.press("id:open-github")?;
     app.wait_for(&format!("{VIEW} >> label:Pull request #12: Fix the Tuesday times"))?;
@@ -320,9 +322,9 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
     let _host = bench.host_with_agent();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    on_github(&bench, "tide-tables", true);
-    app.wait_for("label:Work in tide-tables")?;
-    app.press("label:Work in tide-tables")?;
+    on_github(&bench, "storefront", true);
+    app.wait_for("label:Work in storefront")?;
+    app.press("label:Work in storefront")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look over the tide times")?;
     let s1 = bench.session_id(1);
@@ -333,9 +335,9 @@ fn all_pull_requests_linked_to_a_session_display_under_the_line_and_open_individ
             kind: icebow_proto::GitHubKind::PullRequest,
             number,
             title: title.into(),
-            url: format!("https://github.com/ada/tide-tables/pull/{number}"),
+            url: format!("https://github.com/ada/storefront/pull/{number}"),
             state: "open".into(),
-            repo: "ada/tide-tables".into(),
+            repo: "ada/storefront".into(),
             head_sha: None,
             draft: false,
             ..icebow_proto::GitHubLink::default()

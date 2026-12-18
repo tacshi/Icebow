@@ -352,6 +352,7 @@ pub(crate) struct Host {
     /// The folders where the agents' own apps kept sessions not brought in yet, once asked.
     kept: Signal<Option<Vec<KeptFolder>>>,
     found: Signal<Option<Found>>,
+    found_query: Stored<Option<String>>,
     patched: Signal<Option<Patched>>,
     steps: Stored<HashMap<SessionId, Signal<Option<Vec<Step>>>>>,
     fleeting: Stored<HashMap<SessionId, Signal<Fleeting>>>,
@@ -555,6 +556,7 @@ impl Host {
                 rex_text_rev: signal(0),
                 kept: signal(None),
                 found: signal(None),
+                found_query: stored(None),
                 patched: signal(None),
                 steps: stored(initial_steps),
                 fleeting: stored(HashMap::new()),
@@ -820,6 +822,7 @@ impl Host {
         self.listing.set(None);
         self.kept.set(None);
         self.found.set(None);
+        self.found_query.replace(None);
         self.patched.set(None);
         self.background.set(None);
         self.tray.set(None);

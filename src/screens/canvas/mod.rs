@@ -201,7 +201,8 @@ pub(crate) fn bridge_script_full(
     let state_js = js_json(initial_state);
     let theme_js = js_json(initial_theme);
     let fit_js = if mobile_fit { canvas_mobile_fit_script(true) } else { String::new() };
-    let platform_str = if is_desktop() { "desktop" } else { "mobile" };
+    let desktop = !mobile_fit;
+    let platform_str = if desktop { "desktop" } else { "mobile" };
     let host_version = env!("CARGO_PKG_VERSION");
     let resize_js = if report_height {
         r#"
@@ -278,7 +279,7 @@ pub(crate) fn bridge_script_full(
             "displayMode": display_mode,
             "platform": platform_str,
             "hostVersion": host_version,
-            "maxHeight": if is_desktop() { 560 } else { 440 },
+            "maxHeight": if desktop { 560 } else { 440 },
         });
         let meta_js = js_json(&meta);
         format!(
