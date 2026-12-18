@@ -6,4 +6,4 @@ out/
 .DS_Store
 .cloudflare/
 .wrangler/
-services/push/node_modules/
+node_modules/
