@@ -603,8 +603,10 @@ fn editing(desk: Desk) -> impl IntoElement {
     )
 }
 
+/// What a session offer says under its id: its title first, so a narrow phone row truncates the
+/// computer and age before the title, then the computer when there are several, then when it ran.
 pub(super) fn session_offer_under(title: &str, computer: Option<&str>, when: &str) -> SharedString {
-    let parts = [computer.unwrap_or_default().trim(), title.trim(), when.trim()];
+    let parts = [title.trim(), computer.unwrap_or_default().trim(), when.trim()];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ").into()
 }
 
