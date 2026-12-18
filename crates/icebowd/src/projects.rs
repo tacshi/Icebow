@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -296,7 +297,8 @@ pub(crate) fn matches_checkout(stored: &Path, canonical: &Path) -> bool {
     stored == canonical || stored.canonicalize().map(plain).is_ok_and(|path| path == canonical)
 }
 
-pub(crate) fn look(path: &str) -> Result<Folder> {
+/// The folder `path` names on this host, written as a person writes it. Asks git nothing.
+fn resolved(path: &str) -> Result<PathBuf> {
     let asked = path.trim();
     let rest = asked.strip_prefix("~/").or_else(|| asked.strip_prefix("~\\"));
     let asked = match (rest, home_dir()) {
@@ -311,6 +313,11 @@ pub(crate) fn look(path: &str) -> Result<Folder> {
     if !path.is_dir() {
         bail!("{} is a file. A project is a folder.", path.display())
     }
+    Ok(path)
+}
+
+pub(crate) fn look(path: &str) -> Result<Folder> {
+    let path = resolved(path)?;
     let repository = path.join(".git").exists();
     let branch = if repository { files::checked_out(&path) } else { None };
     let slug = repository.then(|| files::repo_slug(&path)).flatten();
@@ -363,12 +370,12 @@ fn kept(name: &str, at_root: bool) -> bool {
 }
 
 pub(crate) fn listed(path: &str, projects: &[String]) -> Result<FolderListing> {
-    let folder = look(path)?;
-    let at_root = folder.path.parent().is_none();
-    let not_project = project_rejection(&folder.path).is_some();
-    let at = Some(folder.path.to_string_lossy().into_owned());
-    let up = folder.path.parent().map(|up| up.to_string_lossy().into_owned());
-    let read = match std::fs::read_dir(&folder.path) {
+    let folder = resolved(path)?;
+    let at_root = folder.parent().is_none();
+    let not_project = project_rejection(&folder).is_some();
+    let at = Some(folder.to_string_lossy().into_owned());
+    let up = folder.parent().map(|up| up.to_string_lossy().into_owned());
+    let read = match std::fs::read_dir(&folder) {
         Ok(read) => read,
         Err(why) if why.kind() == std::io::ErrorKind::PermissionDenied => {
             let unreadable = if cfg!(target_os = "macos") {
@@ -385,7 +392,7 @@ pub(crate) fn listed(path: &str, projects: &[String]) -> Result<FolderListing> {
                 not_project,
             });
         }
-        Err(why) => bail!("Icebow could not look in {}: {why}", folder.path.display()),
+        Err(why) => bail!("Icebow could not look in {}: {why}", folder.display()),
     };
     let mut folders: Vec<FolderEntry> = read
         .filter_map(|found| {
@@ -473,11 +480,11 @@ pub(crate) fn browse_files(
     show_hidden: bool,
     sort: BrowseSort,
 ) -> Result<FileListing> {
-    let folder = look(path)?;
-    let at_root = folder.path.parent().is_none();
-    let at = Some(folder.path.to_string_lossy().into_owned());
-    let up = folder.path.parent().map(|up| up.to_string_lossy().into_owned());
-    let read = match std::fs::read_dir(&folder.path) {
+    let folder = resolved(path)?;
+    let at_root = folder.parent().is_none();
+    let at = Some(folder.to_string_lossy().into_owned());
+    let up = folder.parent().map(|up| up.to_string_lossy().into_owned());
+    let read = match std::fs::read_dir(&folder) {
         Ok(read) => read,
         Err(why) if why.kind() == std::io::ErrorKind::PermissionDenied => {
             let unreadable = if cfg!(target_os = "macos") {
@@ -488,7 +495,7 @@ pub(crate) fn browse_files(
             };
             return Ok(FileListing { at, up, entries: Vec::new(), unreadable: Some(unreadable.to_owned()) });
         }
-        Err(why) => bail!("Icebow could not look in {}: {why}", folder.path.display()),
+        Err(why) => bail!("Icebow could not look in {}: {why}", folder.display()),
     };
     let mut entries: Vec<FileEntry> = read
         .filter_map(|found| {
@@ -498,7 +505,10 @@ pub(crate) fn browse_files(
                 return None;
             }
             let path = found.path();
-            let meta = std::fs::metadata(&path).ok()?;
+            // What the folder's listing already says, which on Windows costs no further look at
+            // the disk; a link is followed to what it points at.
+            let meta = found.metadata().ok()?;
+            let meta = if meta.file_type().is_symlink() { std::fs::metadata(&path).ok()? } else { meta };
             if !meta.is_dir() && !meta.is_file() {
                 return None;
             }
@@ -539,11 +549,15 @@ pub(crate) fn browse_files(
     Ok(FileListing { at, up, entries, unreadable: None })
 }
 
-/// Marks each entry of `listing` with what git says changed under it. Kept apart from listing
-/// itself because git can be slow on a cold repository, and the entries should not wait for it.
-pub(crate) fn mark_changed(listing: &mut FileListing) {
-    let Some(at) = listing.at.as_deref() else { return };
-    let changed = files::changed_within(Path::new(at));
+/// What git says changed within the folder at `path`, by the name of each entry under it. Kept
+/// apart from listing the folder because git can be slow on a cold repository, so the two run side
+/// by side and the entries need not wait for it.
+pub(crate) fn changed_within(path: &str) -> HashMap<String, icebow_proto::FileStatus> {
+    resolved(path).map(|folder| files::changed_within(&folder)).unwrap_or_default()
+}
+
+/// Marks each entry of `listing` with what `changed` says changed under it.
+pub(crate) fn mark_changed(listing: &mut FileListing, changed: &HashMap<String, icebow_proto::FileStatus>) {
     for entry in &mut listing.entries {
         if let Some(status) = changed.get(&entry.name) {
             entry.status = *status;

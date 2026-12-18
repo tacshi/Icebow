@@ -395,24 +395,23 @@ impl Sessions {
             Some(path) => projects::browse_files(&path, &projects, show_hidden, sort),
             None => Ok(projects::file_places(&session_folders, &projects)),
         });
+        // Git is asked while the folder is listed, so a listing waits for the slower of the two
+        // rather than both.
+        let changed = path.clone().map(|path| tokio::task::spawn_blocking(move || projects::changed_within(&path)));
         let mut listing = match tokio::time::timeout(LOOKING, looked).await {
             Ok(looked) => looked??,
             Err(_) => {
                 return Ok(FileListing { at: path, unreadable: Some(TOO_SLOW.to_owned()), ..FileListing::default() });
             }
         };
-        if listing.at.is_none() || listing.unreadable.is_some() {
+        let Some(changed) = changed else { return Ok(listing) };
+        if listing.unreadable.is_some() {
             return Ok(listing);
         }
-        let unmarked = listing.clone();
-        let marked = tokio::task::spawn_blocking(move || {
-            projects::mark_changed(&mut listing);
-            listing
-        });
-        Ok(match tokio::time::timeout(MARKING, marked).await {
-            Ok(Ok(marked)) => marked,
-            _ => unmarked,
-        })
+        if let Ok(Ok(changed)) = tokio::time::timeout(MARKING, changed).await {
+            projects::mark_changed(&mut listing, &changed);
+        }
+        Ok(listing)
     }
 
     pub(in crate::host) fn remove_project(&self, project: &ProjectId) -> Result<()> {
