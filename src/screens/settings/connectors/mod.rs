@@ -6,9 +6,7 @@
 
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
-use icebow_proto::{
-    Call, ConnectorAccountSummary, ConnectorStatus, ForgeCliStatus, ForgeKind, StartedConnectorAuth,
-};
+use icebow_proto::{Call, ConnectorAccountSummary, ConnectorStatus, ForgeCliStatus, ForgeKind, StartedConnectorAuth};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -34,7 +32,7 @@ use super::sync::{primary_connected_host, primary_host};
 pub(super) use catalog::provider_display_name;
 use catalog::{
     api_key_url, default_host_for_forge, default_scopes_for_provider, forge_for_provider, forge_label, forge_logo,
-    logo_tile, parse_oauth_callback_input, plain_scope_summary, provider_logo,
+    logo_tile, oauth_supported, parse_oauth_callback_input, plain_scope_summary, provider_logo,
 };
 use connect::{add_modal, connect_forge_modal, connect_oauth_modal, custom_modal, github_modal};
 pub(super) use fleet::{MergedAccount, merged_accounts, refresh_primary_forge_clis};
@@ -239,7 +237,8 @@ impl ConnectorsState {
             Modal::ConnectOAuth { provider } => {
                 let defaults: BTreeSet<String> = default_scopes_for_provider(provider).into_iter().collect();
                 self.selected_scopes.set(defaults);
-                let default_key = api_key_url(provider).is_some() && !untracked(|| provider_ready(self.desk, provider));
+                let default_key = api_key_url(provider).is_some()
+                    && (!oauth_supported(provider) || !untracked(|| provider_ready(self.desk, provider)));
                 self.use_api_key.set(default_key);
                 if let Some(app) = untracked(|| merged_apps(self.desk)).get(provider) {
                     self.app_id_draft.set(app.client_id.clone());
@@ -1042,7 +1041,7 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
         let message = if cli_loading {
             "Checking connectors\u{2026}"
         } else {
-            "Nothing yet. Add GitHub, GitLab, Google, Slack, and more."
+            "Nothing yet. Add GitHub, GitLab, Linear, Slack, and more."
         };
         rows = rows.child(view().py_2().child(note(message)));
     }

@@ -1370,7 +1370,18 @@ impl Setup {
             forge_connections: self.forges.list(),
             connectors: self.connectors.list_accounts(),
             oauth_apps: self.connectors.list_apps(),
-            builtin_oauth_providers: self.connectors.builtin_ready_providers(),
+            builtin_oauth_providers: {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    let conns = self.connectors.clone();
+                    let shared = self.shared.clone();
+                    rt.spawn(async move {
+                        if conns.refresh_broker_providers().await {
+                            shared.tell(crate::host::Change::Settings);
+                        }
+                    });
+                }
+                self.connectors.builtin_ready_providers()
+            },
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
             prefer_managed_agents: !self.prefer_global_agents(),

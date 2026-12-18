@@ -934,10 +934,33 @@ impl Desk {
                 let link = next_url_scheme_open().await;
                 if is_quota_link(&link) {
                     self.request_quota();
+                } else if let Some((code, state)) = parse_oauth_callback_link(&link) {
+                    self.finish_oauth_callback(code, state);
                 } else {
                     self.first().opened(link);
                 }
             }
+        });
+    }
+
+    fn finish_oauth_callback(self, code: String, state: String) {
+        let hosts: Vec<Host> = untracked(|| self.hosts()).into_iter().filter(|h| h.connected()).collect();
+        self.owner.run(|| {
+            drop(spawn(async move {
+                for host in hosts {
+                    let asker = host.asker();
+                    let code = code.clone();
+                    let state = state.clone();
+                    let done = off_thread(move || {
+                        asker.ask(Call::FinishConnectorAuth { state, code, label: None }, Duration::from_secs(20))
+                    })
+                    .await;
+                    if matches!(done, Some(Ok(_))) {
+                        host.look_settings();
+                        return;
+                    }
+                }
+            }));
         });
     }
 
@@ -1505,6 +1528,49 @@ fn is_quota_link(link: &str) -> bool {
     let Some(head) = link.get(..QUOTA_LINK.len()) else { return false };
     head.eq_ignore_ascii_case(QUOTA_LINK)
         && link.as_bytes().get(QUOTA_LINK.len()).is_none_or(|b| matches!(b, b'?' | b'/' | b'#'))
+}
+
+fn parse_oauth_callback_link(link: &str) -> Option<(String, String)> {
+    let trimmed = link.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let prefix = ["icebow1://oauth/callback", "icebow://oauth/callback"].into_iter().find(|p| lower.starts_with(p))?;
+    let rest = &trimmed[prefix.len()..];
+    let query = rest.strip_prefix('?')?.split('#').next().unwrap_or_default();
+    let (mut code, mut state) = (None, None);
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        if let Some((k, v)) = pair.split_once('=') {
+            let decoded = percent_decode_query(v);
+            match k {
+                "code" if !decoded.is_empty() => code = Some(decoded),
+                "state" if !decoded.is_empty() => state = Some(decoded),
+                _ => {}
+            }
+        }
+    }
+    Some((code?, state?))
+}
+
+fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Some(val) =
+                std::str::from_utf8(&bytes[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn non_empty_repo(project: &Project) -> Option<&str> {

@@ -118,6 +118,25 @@ npx cf deploy
 npx cf workers secrets update APNS_KEY --worker icebow-push --type secret_text < AuthKey_<id>.p8  # once: the key, from Apple's developer site
 ```
 
+## One-click OAuth broker
+
+Connector sign-in uses a stateless Cloudflare Worker in `services/auth`, reached at
+`https://auth.icebow.dev`. It holds confidential OAuth client secrets and gives each provider a
+single fixed callback URL (`https://auth.icebow.dev/v1/callback/<provider>`), then bounces the
+one-time code straight back to `http://127.0.0.1:<port>/oauth/callback` or
+`icebow1://oauth/callback` with PKCE preserved. Tokens are never stored or logged.
+`ICEBOW_AUTH=off` disables the broker, and `ICEBOW_AUTH=<url>` points hosts at your own deployment.
+Optionally lock down a private deployment with `AUTH_TOKEN` on the worker and `ICEBOW_AUTH_TOKEN` on each host.
+
+```sh
+cd services/auth
+node --test .
+npm install
+npx cf deploy
+openssl rand -base64 32 | npx cf workers secrets update STATE_SECRET --worker icebow-auth --type secret_text
+# Repeat <PROVIDER>_CLIENT_ID (and <PROVIDER>_CLIENT_SECRET when needed) for each provider you register.
+```
+
 An iPhone build receives pushes only when signed with a profile for `dev.icebow.app` itself
 that grants Push Notifications and the group `group.dev.icebow.app`, and opens them with one
 for `dev.icebow.app.notices` that grants the group; Xcode makes both for the team. With a
