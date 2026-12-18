@@ -1096,8 +1096,27 @@ impl Stage {
         host.opened_file().map(|file| (host, file))
     }
 
+    /// The host whose opened linked file is currently bound to the Right Stage, if any.
+    pub(crate) fn file_host(&self) -> Option<Host> {
+        self.file_host.get()
+    }
+
     /// Reads `path` (a linked file of `session` on `host`) and opens it in the Right Stage.
     pub(crate) fn open_file_in_stage(&self, host: Host, session: &SessionId, path: &str) {
+        batch(|| {
+            if let Some(prev) = self.file_host.get_untracked()
+                && prev != host
+            {
+                prev.close_file();
+            }
+            host.read_file(session, path);
+            self.sync_file_in_stage(host);
+        });
+    }
+
+    /// Syncs an active `host.opened_file()` into the Right Stage (for file reads initiated
+    /// directly on `Host`, such as `/artifact [query]` resolving asynchronously).
+    pub(crate) fn sync_file_in_stage(&self, host: Host) {
         batch(|| {
             self.dismiss_glance();
             if let Some(prev) = self.file_host.get_untracked()
@@ -1105,7 +1124,6 @@ impl Stage {
             {
                 prev.close_file();
             }
-            host.read_file(session, path);
             if untracked(|| host.opened_file().is_some()) {
                 self.file_host.set(Some(host));
                 self.open(SurfaceId::file());
