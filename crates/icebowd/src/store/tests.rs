@@ -355,6 +355,30 @@ fn a_project_carries_when_it_was_added_and_the_branch_last_seen_and_a_switch_is_
 }
 
 #[test]
+fn a_project_carries_the_logo_its_folder_gives_it_and_a_change_is_told_once() {
+    let (folder, mut store) = fresh("logos");
+    let tide = Folder {
+        path: "/code/tide-tables".into(),
+        repository: false,
+        branch: None,
+        slug: None,
+        forge: None,
+        forge_host: None,
+    };
+    store.add_project("tide-tables", &tide).unwrap();
+    assert_eq!(store.projects().unwrap()[0].logo, None);
+    let seen = |logo: &str| HashMap::from([("/code/tide-tables".to_owned(), logo.to_owned())]);
+    let Some(Event::Projects { projects, .. }) = store.logos_seen(seen("data:image/png;base64,AA")).unwrap() else {
+        panic!("a logo found is told")
+    };
+    assert_eq!(projects[0].logo.as_deref(), Some("data:image/png;base64,AA"));
+    assert!(store.logos_seen(seen("data:image/png;base64,AA")).unwrap().is_none(), "the same logo tells nothing");
+    assert!(store.logos_seen(HashMap::new()).unwrap().is_some(), "a logo gone is told");
+    assert_eq!(store.projects().unwrap()[0].logo, None);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_session_tracks_agents_that_ran_turns_in_order_and_deduplicates() {
     let (folder, mut store) = fresh("agents-history");
     let Event::Session { session, .. } = store
@@ -499,6 +523,7 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
         forge_host: None,
         forge_repo: None,
         added_ms: 0,
+        logo: None,
     };
     let Event::Session { session, .. } =
         store.start("Ship it", "Starting", &[project], Taken { agent: "a", choice: "auto", hops: 0 }, None).unwrap()
@@ -910,6 +935,7 @@ fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_b
         forge_host: None,
         forge_repo: None,
         added_ms: 0,
+        logo: None,
     };
     let Event::Session { session, .. } =
         store.start("Multi-PR work", "Running", &[project], Taken { agent: "a", choice: "", hops: 0 }, None).unwrap()

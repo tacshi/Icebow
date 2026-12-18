@@ -634,6 +634,9 @@ pub struct Project {
     /// When its host added it: 0 for one added before hosts kept that.
     #[serde(default)]
     pub added_ms: u64,
+    /// The picture its own files give it, an app's icon or a logo, as a `data:` URL of a small PNG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

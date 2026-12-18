@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use icebow_proto::SessionState;
 use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::{
     button::NavFocusable,
@@ -542,6 +542,18 @@ pub fn tell_projects_apart(names: impl Fn() -> Vec<String> + 'static) {
     provide_context(Worn(computed(move || worn(&names()))));
 }
 
+/// The logos the person's projects' folders give them, by their names in lower case.
+#[derive(Clone, Copy)]
+struct Logos(Memo<HashMap<String, SharedString>>);
+
+/// Shows the logo `logos` gives a project, as `(name, data URL)`, on its tile in the marks made from
+/// now on, in place of its initials. A project with none keeps its initials.
+pub fn show_project_logos(logos: impl Fn() -> Vec<(String, String)> + 'static) {
+    provide_context(Logos(computed(move || {
+        logos().into_iter().map(|(name, logo)| (name.to_lowercase(), SharedString::from(logo))).collect()
+    })));
+}
+
 fn hue_degrees(told: Option<Worn>, name: &str) -> f32 {
     let lower = name.to_lowercase();
     let hue =
@@ -573,23 +585,35 @@ fn tint(name: &str) -> (impl Fn() -> AdaptiveColor + Copy + use<>, impl Fn() -> 
     (ink, wash)
 }
 
-/// A project's tile: a picture of its initials, painted over it rather than set in its flow, so that
-/// a tile in a line of words (a session's chip) leaves the line's baseline to the words.
+/// A project's tile: its logo, or else a picture of its initials, painted over it rather than set in
+/// its flow, so that a tile in a line of words (a session's chip) leaves the line's baseline to the
+/// words.
 fn tile(name: Option<&SharedString>, side: f32) -> View {
     let tile = view().size(px(side)).flex_shrink_0().items_center().justify_center().rounded(px(side * 0.3));
     match name {
         Some(name) => {
             let (ink, wash) = tint(name);
-            tile.bg(wash).child(
-                label(initials(name), Type::Micro)
-                    .absolute()
-                    .inset_0()
-                    .text_center()
-                    .text_size(px(side * 0.5))
-                    .line_height(px(side))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink),
-            )
+            let lower = name.to_lowercase();
+            let logos = use_context::<Logos>();
+            let logo = computed(move || logos.and_then(|Logos(all)| all.with(|all| all.get(&lower).cloned())));
+            let initials = label(initials(name), Type::Micro)
+                .absolute()
+                .inset_0()
+                .text_center()
+                .text_size(px(side * 0.5))
+                .line_height(px(side))
+                .font_weight(FontWeight::BOLD)
+                .text_color(ink);
+            let pictured = move || logo.with(Option::is_some);
+            tile.bg(move || if pictured() { theme().muted } else { wash() })
+                .style_when(pictured, |tile| tile.overflow_hidden())
+                .child(initials.style_when(pictured, |initials| initials.opacity(0.0)))
+                .child(when(pictured, move || {
+                    image(move || ImageSrc::from(logo.get().unwrap_or_default()))
+                        .absolute()
+                        .inset(px(side * 0.06))
+                        .object_fit(ResizeMode::Contain)
+                }))
         }
         None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Agent, side * 0.6)),
     }

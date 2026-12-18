@@ -977,6 +977,7 @@ mod tests {
                     forge_host: None,
                     forge_repo: None,
                     added_ms: 0,
+                    logo: None,
                 })
                 .collect(),
             ..Described::default()

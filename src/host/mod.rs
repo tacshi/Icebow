@@ -1509,6 +1509,12 @@ impl Host {
         names
     }
 
+    /// The logo each of its projects' folders gives it, by the project's name.
+    pub(crate) fn project_logos(&self) -> Vec<(String, String)> {
+        self.projects
+            .with(|all| all.iter().filter_map(|project| Some((project.name.clone(), project.logo.clone()?))).collect())
+    }
+
     pub(crate) fn show_pictures(
         &self,
         all: Vec<(SharedString, SharedString)>,

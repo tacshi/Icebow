@@ -283,6 +283,7 @@ mod tests {
             forge_host: None,
             forge_repo: None,
             added_ms: 10,
+            logo: None,
         }
     }
 

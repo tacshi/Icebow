@@ -477,6 +477,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         forge_host: None,
         forge_repo: None,
         added_ms,
+        logo: None,
     };
     let session = |id: &str, projects: &[&str], updated_ms: u64| SessionSummary {
         pinned: false,
@@ -1088,6 +1089,7 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
             forge_host: None,
             forge_repo: None,
             added_ms: 100,
+            logo: None,
         };
         let cached_step = Step {
             text: "Cached reply".into(),
