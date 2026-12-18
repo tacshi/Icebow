@@ -99,12 +99,15 @@ impl ChipSurface {
 
 /// A chip's box: one line high, it stands on the line's baseline by its first words, as the words
 /// around it do. Pressed, `open` opens what it names; `None` leaves it still, part of the words.
+/// It is never wider than its line: laid out as its own root, a flex row would otherwise keep its
+/// content's full width in a narrow bubble and run out of it, where it should cut its title short.
 fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc<dyn Fn()>>) -> View {
     let surface = use_context::<ChipSurface>();
     let shaped = view()
         .flex_row()
         .items_center()
         .gap_1()
+        .max_w(relative(1.0))
         .h(px(CHIP))
         .px_1p5()
         .rounded(|| tokens::corner(Corner::Small))
@@ -589,5 +592,35 @@ mod tests {
         let title_size = app.screen().layout("text:/^Deadlock Settled$/").unwrap().unwrap().bounds.size;
         assert!(id_size.width.0 > 0.0 && id_size.height.0 > 0.0, "id bounds: {id_size:?}");
         assert!(title_size.width.0 > 0.0 && title_size.height.0 > 0.0, "title bounds: {title_size:?}");
+    }
+
+    #[test]
+    fn inline_session_chip_fits_inside_a_narrow_content_sized_bubble() {
+        #[component]
+        fn NarrowBubbleHarness() -> impl IntoElement {
+            let naming: Naming = Rc::new(StubMentions);
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                let chip_layout = ChipSurface::provide();
+                view().p_2().items_end().child(
+                    view().test_id("bubble").max_w(relative(0.8)).px_4().py_3().on_layout(chip_layout).child(
+                        text("")
+                            .child(session_chip("w173", None, true, Fill::Bubble, &naming, true).test_id("chip"))
+                            .child(text(" review")),
+                    ),
+                )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<NarrowBubbleHarness>());
+        config.environment.os = Os::Windows;
+        config.viewport = Size::new(Points(240.0), Points(240.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:chip").unwrap();
+        let bubble = app.screen().layout("id:bubble").unwrap().unwrap().bounds;
+        let chip = app.screen().layout("id:chip").unwrap().unwrap().bounds;
+        let title = app.screen().layout("text:/^Debug Screen Recording Issue$/").unwrap().unwrap().bounds;
+        let right = |b: &nsh_engine::Bounds<Points>| b.origin.x.0 + b.size.width.0;
+        assert!(right(&chip) <= right(&bubble) - 16.0 + 0.5, "chip {chip:?} overflows bubble {bubble:?}");
+        assert!(right(&title) <= right(&chip) + 0.5, "title {title:?} overflows chip {chip:?}");
     }
 }
