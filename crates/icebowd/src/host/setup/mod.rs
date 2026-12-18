@@ -15,8 +15,8 @@ use anyhow::{Result, bail};
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
     KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, OptionKind, ProxyMode, ProxySettings, SessionId, SessionState,
-    SharedConfig, Shell, SyncedPiece, SyncedStringList, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState,
-    provider_handles, valid_plugin_id, valid_plugin_tool_name,
+    SharedConfig, Shell, SyncedAgentPrefs, SyncedBool, SyncedPiece, SyncedStringList, SyncedText, SyncedU64,
+    THIS_COMPUTER, TailscaleLoginRequest, TaskState, provider_handles, valid_plugin_id, valid_plugin_tool_name,
 };
 
 mod told;
@@ -48,15 +48,24 @@ const PROXY_MODE: &str = "proxy_mode";
 const PROXY_URL: &str = "proxy_url";
 const PROXY_NO_PROXY: &str = "proxy_no_proxy";
 const AGENT: &str = "agent";
+const AGENT_AT: &str = "agent-at";
+/// Synced default agent id kept when the chosen provider is not installed/enabled on this host.
+const AGENT_SYNCED: &str = "agent-synced";
 const COMMAND: &str = "command";
 const GUARDIAN: &str = "guardian";
+const GUARDIAN_AT: &str = "guardian-at";
 const KEEP_AWAKE: &str = "keep_awake";
 const ALLOW_TUNNELS: &str = "allow_tunnels";
 const AUTO_FAILOVER: &str = "auto_failover";
+const AUTO_FAILOVER_AT: &str = "auto-failover-at";
 const FAILOVER_ORDER: &str = "failover_order";
+const FAILOVER_ORDER_AT: &str = "failover-order-at";
 const COMPACT_AT: &str = "compact_at";
+const COMPACT_AT_TS: &str = "compact-at-ts";
 const PINNED_DOCK: &str = "pinned_dock";
 const PINNED_DOCK_AT: &str = "pinned-dock-at";
+const OPTION_AT: &str = "option-at:";
+const MAX_SYNCED_OPTION_BYTES: usize = 256;
 const BRING_IN_NEW: &str = "bring_in_new";
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
 const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
@@ -116,6 +125,14 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
         }
     }
     config.pinned_dock.updated_ms = config.pinned_dock.updated_ms.min(max_ms);
+    config.agents.default_agent.updated_ms = config.agents.default_agent.updated_ms.min(max_ms);
+    config.agents.auto_failover.updated_ms = config.agents.auto_failover.updated_ms.min(max_ms);
+    config.agents.failover_order.updated_ms = config.agents.failover_order.updated_ms.min(max_ms);
+    config.agents.compact_at.updated_ms = config.agents.compact_at.updated_ms.min(max_ms);
+    config.agents.guardian.updated_ms = config.agents.guardian.updated_ms.min(max_ms);
+    for opt in config.agents.options.values_mut() {
+        opt.updated_ms = opt.updated_ms.min(max_ms);
+    }
 }
 
 const HOST_NAME: usize = 40;
@@ -449,9 +466,89 @@ impl Setup {
         self.agent_env_by(&self.choice_for(session))
     }
 
+    fn read_synced_agent_prefs(s: &Settings<'_>) -> Result<SyncedAgentPrefs> {
+        let ts = |key: &str| -> Result<Option<u64>> { Ok(s.get(key)?.and_then(|v| v.parse::<u64>().ok())) };
+        let raw_agent = s.get(AGENT)?;
+        let synced_agent = s.get(AGENT_SYNCED)?;
+        let default_agent = match (raw_agent.as_deref(), synced_agent.as_deref(), ts(AGENT_AT)?) {
+            (_, Some(saved), Some(updated_ms)) if !saved.is_empty() && saved != AGENT_CUSTOM => {
+                SyncedText { updated_ms, text: saved.to_owned() }
+            }
+            (Some(AGENT_CUSTOM), _, _) => SyncedText::default(),
+            (Some(cur), _, Some(updated_ms)) => SyncedText { updated_ms, text: cur.to_owned() },
+            (Some(cur), _, None) if cur != AGENT_AUTO => SyncedText { updated_ms: 1, text: cur.to_owned() },
+            (None, _, Some(updated_ms)) => SyncedText { updated_ms, text: AGENT_AUTO.to_owned() },
+            _ => SyncedText::default(),
+        };
+        let failover_on = s.get(AUTO_FAILOVER)?.as_deref() == Some("true");
+        let auto_failover = match ts(AUTO_FAILOVER_AT)? {
+            Some(updated_ms) => SyncedBool { updated_ms, value: failover_on },
+            None if failover_on => SyncedBool { updated_ms: 1, value: true },
+            None => SyncedBool::default(),
+        };
+        let order_items: Vec<String> = s
+            .get(FAILOVER_ORDER)?
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let failover_order = match ts(FAILOVER_ORDER_AT)? {
+            Some(updated_ms) => SyncedStringList { updated_ms, items: order_items },
+            None if !order_items.is_empty() => SyncedStringList { updated_ms: 1, items: order_items },
+            None => SyncedStringList::default(),
+        };
+        let compact_val = s.get(COMPACT_AT)?.and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let compact_at = match ts(COMPACT_AT_TS)? {
+            Some(updated_ms) => SyncedU64 { updated_ms, value: compact_val },
+            None if compact_val > 0 => SyncedU64 { updated_ms: 1, value: compact_val },
+            None => SyncedU64::default(),
+        };
+        let guardian_off = s.get(GUARDIAN)?.as_deref() == Some("false");
+        let guardian = match ts(GUARDIAN_AT)? {
+            Some(updated_ms) => SyncedBool { updated_ms, value: !guardian_off },
+            None if guardian_off => SyncedBool { updated_ms: 1, value: false },
+            None => SyncedBool::default(),
+        };
+        let mut options = BTreeMap::new();
+        for (key, value) in s.under(OPTION)? {
+            let Some(rest) = key.strip_prefix(OPTION) else { continue };
+            if rest.is_empty() || rest.len() > MAX_SYNCED_OPTION_BYTES || value.len() > MAX_SYNCED_OPTION_BYTES {
+                continue;
+            }
+            let updated_ms = ts(&format!("{OPTION_AT}{rest}"))?.unwrap_or(1);
+            options.insert(rest.to_owned(), SyncedText { updated_ms, text: value });
+        }
+        for (key, raw_ts) in s.under(OPTION_AT)? {
+            let Some(rest) = key.strip_prefix(OPTION_AT) else { continue };
+            if options.contains_key(rest) || rest.is_empty() || rest.len() > MAX_SYNCED_OPTION_BYTES {
+                continue;
+            }
+            if let Ok(updated_ms) = raw_ts.parse::<u64>()
+                && updated_ms > 0
+            {
+                options.insert(rest.to_owned(), SyncedText { updated_ms, text: String::new() });
+            }
+        }
+        Ok(SyncedAgentPrefs { default_agent, auto_failover, failover_order, compact_at, guardian, options })
+    }
+
+    fn write_stamped(&self, key: &str, ts_key: &str, value: Option<&str>) -> Result<()> {
+        let prev = self.setting(ts_key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let next = bump_ms(prev);
+        Settings::write(&self.shared, |s| {
+            match value {
+                Some(v) => s.set(key, v)?,
+                None => s.unset(key)?,
+            }
+            s.set(ts_key, &next.to_string())
+        })
+    }
+
     /// Builds the full cross-device LWW snapshot for this host (instructions + own_words).
     pub(super) fn shared_config(&self) -> SharedConfig {
-        let (instructions, own_words, pinned_dock) = Settings::read(&self.shared, |s| {
+        let (instructions, own_words, pinned_dock, agents) = Settings::read(&self.shared, |s| {
             let mut instructions = BTreeMap::new();
             for id in told::changeable_ids() {
                 let raw_words = s.get(&format!("{INSTRUCTION}{id}"))?;
@@ -495,7 +592,8 @@ impl Setup {
                 None if !pinned_items.is_empty() => SyncedStringList { updated_ms: 1, items: pinned_items },
                 None => SyncedStringList::default(),
             };
-            Ok((instructions, own_words, pinned_dock))
+            let agents = Self::read_synced_agent_prefs(s)?;
+            Ok((instructions, own_words, pinned_dock, agents))
         })
         .unwrap_or_default();
 
@@ -507,6 +605,7 @@ impl Setup {
             connections: self.connections.synced_accounts(),
             plugins: self.plugins.get().map(|m| m.synced_snapshot()).unwrap_or_default(),
             pinned_dock,
+            agents,
         }
     }
 
@@ -609,6 +708,9 @@ impl Setup {
                 Ok(())
             })?;
             any_applied = true;
+        }
+        if merged.agents != before.agents {
+            any_applied |= self.apply_synced_agent_prefs(&before.agents, &merged.agents)?;
         }
         if merged.plugins != before.plugins
             && let Some(plugins) = self.plugins.get()
@@ -858,6 +960,99 @@ impl Setup {
         self.set_setting(&format!("{COMMANDS}{agent}"), &serde_json::to_string(said)?)
     }
 
+    fn apply_synced_agent_prefs(&self, before: &SyncedAgentPrefs, merged: &SyncedAgentPrefs) -> Result<bool> {
+        let incoming_default = merged.default_agent.text.trim();
+        let default_install_present = !incoming_default.is_empty()
+            && incoming_default != AGENT_AUTO
+            && incoming_default != AGENT_CUSTOM
+            && (self.agents.start(incoming_default).is_some() || self.profile(incoming_default).is_some());
+        Settings::write(&self.shared, |s| {
+            let mut wrote = false;
+            if merged.default_agent != before.default_agent && merged.default_agent.updated_ms > 0 {
+                let text = merged.default_agent.text.trim();
+                if text != AGENT_CUSTOM {
+                    if text.is_empty() || text == AGENT_AUTO {
+                        s.set(AGENT, AGENT_AUTO)?;
+                        s.unset(AGENT_SYNCED)?;
+                    } else if default_install_present && s.get(&format!("{AGENT_DISABLED}{text}"))?.is_none() {
+                        s.set(AGENT, text)?;
+                        s.unset(AGENT_SYNCED)?;
+                    } else {
+                        s.set(AGENT_SYNCED, text)?;
+                    }
+                    s.set(AGENT_AT, &merged.default_agent.updated_ms.to_string())?;
+                    wrote = true;
+                }
+            }
+            if merged.auto_failover != before.auto_failover && merged.auto_failover.updated_ms > 0 {
+                if merged.auto_failover.value {
+                    s.set(AUTO_FAILOVER, "true")?;
+                } else {
+                    s.unset(AUTO_FAILOVER)?;
+                }
+                s.set(AUTO_FAILOVER_AT, &merged.auto_failover.updated_ms.to_string())?;
+                wrote = true;
+            }
+            if merged.failover_order != before.failover_order && merged.failover_order.updated_ms > 0 {
+                let mut ids = Vec::new();
+                for part in merged.failover_order.items.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+                    if !ids.iter().any(|existing: &String| existing == part) {
+                        ids.push(part.to_owned());
+                    }
+                }
+                if ids.is_empty() {
+                    s.unset(FAILOVER_ORDER)?;
+                } else {
+                    s.set(FAILOVER_ORDER, &ids.join(","))?;
+                }
+                s.set(FAILOVER_ORDER_AT, &merged.failover_order.updated_ms.to_string())?;
+                wrote = true;
+            }
+            if merged.compact_at != before.compact_at && merged.compact_at.updated_ms > 0 {
+                let v = merged.compact_at.value;
+                if v == 0 || (100_000..=1_000_000).contains(&v) {
+                    if v == 0 {
+                        s.unset(COMPACT_AT)?;
+                    } else {
+                        s.set(COMPACT_AT, &v.to_string())?;
+                    }
+                    s.set(COMPACT_AT_TS, &merged.compact_at.updated_ms.to_string())?;
+                    wrote = true;
+                }
+            }
+            if merged.guardian != before.guardian && merged.guardian.updated_ms > 0 {
+                if merged.guardian.value {
+                    s.unset(GUARDIAN)?;
+                } else {
+                    s.set(GUARDIAN, "false")?;
+                }
+                s.set(GUARDIAN_AT, &merged.guardian.updated_ms.to_string())?;
+                wrote = true;
+            }
+            for (opt_key, entry) in &merged.options {
+                if before.options.get(opt_key) == Some(entry) || entry.updated_ms == 0 {
+                    continue;
+                }
+                if opt_key.is_empty()
+                    || opt_key.len() > MAX_SYNCED_OPTION_BYTES
+                    || entry.text.len() > MAX_SYNCED_OPTION_BYTES
+                {
+                    continue;
+                }
+                let val_key = format!("{OPTION}{opt_key}");
+                let at_key = format!("{OPTION_AT}{opt_key}");
+                if entry.text.is_empty() {
+                    s.unset(&val_key)?;
+                } else {
+                    s.set(&val_key, &entry.text)?;
+                }
+                s.set(&at_key, &entry.updated_ms.to_string())?;
+                wrote = true;
+            }
+            Ok(wrote)
+        })
+    }
+
     /// Chooses an option of the agent new sessions start with, given as `id`, or of another agent
     /// installed here, as `agent:id`.
     fn choose_option(&self, key: &str, value: &str) -> Result<()> {
@@ -877,13 +1072,14 @@ impl Setup {
             bail!("The agent on this host has not offered that to choose.")
         };
         let key = format!("{OPTION}{agent}:{id}");
+        let ts_key = format!("{OPTION_AT}{agent}:{id}");
         if value.is_empty() {
-            self.unset_setting(&key)?;
+            self.write_stamped(&key, &ts_key, None)?;
         } else {
             if !option.choices.iter().any(|choice| choice.value == value) {
                 bail!("{} cannot be set to that.", option.name)
             }
-            self.set_setting(&key, value)?;
+            self.write_stamped(&key, &ts_key, Some(value))?;
         }
         self.tell(Change::Settings);
         Ok(())
@@ -1695,11 +1891,15 @@ impl Setup {
             return Ok(());
         }
         if key == AUTO_FAILOVER {
-            return match value {
-                "true" | "1" | "on" => self.set_setting(AUTO_FAILOVER, "true"),
-                "false" | "0" | "off" | "" => self.unset_setting(AUTO_FAILOVER),
+            let res = match value {
+                "true" | "1" | "on" => self.write_stamped(AUTO_FAILOVER, AUTO_FAILOVER_AT, Some("true")),
+                "false" | "0" | "off" | "" => self.write_stamped(AUTO_FAILOVER, AUTO_FAILOVER_AT, None),
                 other => bail!("Auto failover must be on or off, not {other}."),
             };
+            if res.is_ok() {
+                self.tell(Change::Settings);
+            }
+            return res;
         }
         if key == GITHUB {
             match value {
@@ -1712,8 +1912,10 @@ impl Setup {
         }
         if key == COMPACT_AT {
             match value.parse::<u64>() {
-                Ok(0) => self.unset_setting(COMPACT_AT)?,
-                Ok(at @ 100_000..=1_000_000) => self.set_setting(COMPACT_AT, &at.to_string())?,
+                Ok(0) => self.write_stamped(COMPACT_AT, COMPACT_AT_TS, None)?,
+                Ok(at @ 100_000..=1_000_000) => {
+                    self.write_stamped(COMPACT_AT, COMPACT_AT_TS, Some(&at.to_string()))?;
+                }
                 _ => bail!("Compaction must be 100000 to 1000000 tokens, or 0 to leave it to the agent, not {value}."),
             }
             self.tell(Change::Settings);
@@ -1729,11 +1931,16 @@ impl Setup {
                     ids.push(part.to_owned());
                 }
             }
-            return if ids.is_empty() {
-                self.unset_setting(FAILOVER_ORDER)
+            let joined = ids.join(",");
+            let res = if joined.is_empty() {
+                self.write_stamped(FAILOVER_ORDER, FAILOVER_ORDER_AT, None)
             } else {
-                self.set_setting(FAILOVER_ORDER, &ids.join(","))
+                self.write_stamped(FAILOVER_ORDER, FAILOVER_ORDER_AT, Some(&joined))
             };
+            if res.is_ok() {
+                self.tell(Change::Settings);
+            }
+            return res;
         }
         if key == PINNED_DOCK {
             let mut keys = Vec::new();
@@ -1798,8 +2005,8 @@ impl Setup {
         }
         if key == GUARDIAN {
             match value {
-                "true" | "1" | "on" => self.unset_setting(GUARDIAN)?,
-                "false" | "0" | "off" | "" => self.set_setting(GUARDIAN, "false")?,
+                "true" | "1" | "on" => self.write_stamped(GUARDIAN, GUARDIAN_AT, None)?,
+                "false" | "0" | "off" | "" => self.write_stamped(GUARDIAN, GUARDIAN_AT, Some("false"))?,
                 other => bail!("Guardian must be on or off, not {other}."),
             }
             self.tell(Change::Settings);
@@ -1853,7 +2060,21 @@ impl Setup {
                 if !known && !self.agents.knows(value) && self.profile(value).is_none() {
                     bail!("This host does not know an agent called {value}.")
                 }
-                self.set_setting(AGENT, value)
+                if value == AGENT_CUSTOM {
+                    self.set_setting(AGENT, value)
+                } else {
+                    let prev = self.setting(AGENT_AT).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+                    let next = bump_ms(prev);
+                    let res = Settings::write(&self.shared, |s| {
+                        s.set(AGENT, value)?;
+                        s.unset(AGENT_SYNCED)?;
+                        s.set(AGENT_AT, &next.to_string())
+                    });
+                    if res.is_ok() {
+                        self.tell(Change::Settings);
+                    }
+                    res
+                }
             }
             COMMAND => self.set_setting(COMMAND, value),
             PREFER_GLOBAL_AGENTS => {

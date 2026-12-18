@@ -51,8 +51,8 @@ pub(crate) use layout::{
     toast, waiting,
 };
 pub(crate) use line::{
-    Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, ChatMachine, Choosable, Choosing, Computer, ContextMeter,
-    ContextNudgeBar, ContextSnapshot, Given, Line, LineField, MachinePicker, Offer, PhoneComposerMenu,
+    AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
+    ContextMeter, ContextNudgeBar, ContextSnapshot, Given, Line, LineField, MachinePicker, Offer, PhoneComposerMenu,
     PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker, SessionPlace, Shown, SidecarOptionChoice,
     SidecarRouteBar, Stop, Taker, WherePicker, add_menu, along_row, context_nudge_reason, file_size, just_chat_row,
     offer_list, quotes_going, this_device_label,

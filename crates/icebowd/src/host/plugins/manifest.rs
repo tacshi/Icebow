@@ -758,13 +758,13 @@ impl PluginManifest {
                 bail!("Plugin `{}` lists `{perm_auth}` in `permissions.auth` without declaring it in `auth`.", self.id);
             }
         }
-        if let Some(rt_auth) = self.runtime.auth.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if !seen_auth.contains(rt_auth) || !self.permissions.auth.iter().any(|a| a == rt_auth) {
-                bail!(
-                    "Plugin `{}` `runtime.auth` references `{rt_auth}` without declaring it in `auth` and `permissions.auth`.",
-                    self.id
-                );
-            }
+        if let Some(rt_auth) = self.runtime.auth.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && (!seen_auth.contains(rt_auth) || !self.permissions.auth.iter().any(|a| a == rt_auth))
+        {
+            bail!(
+                "Plugin `{}` `runtime.auth` references `{rt_auth}` without declaring it in `auth` and `permissions.auth`.",
+                self.id
+            );
         }
         let mut seen_canvases = BTreeSet::new();
         for canvas in &self.canvases {

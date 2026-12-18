@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use icebow_proto::{Instruction, SyncedPiece, SyncedText};
+use icebow_proto::{Instruction, SyncedAgentPrefs, SyncedPiece, SyncedText};
 use nsh_core::prelude::*;
 
 use crate::{desk::Desk, host::Host};
@@ -11,8 +11,14 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |since| (since.as_millis() as u64).max(1))
 }
 
-fn bump_ms(prev: u64) -> u64 {
+pub(super) fn bump_ms(prev: u64) -> u64 {
     now_ms().max(prev.saturating_add(1))
+}
+
+/// Updates the shared cross-computer agent preferences (`SharedConfig.agents`) and triggers
+/// `Call::SyncConfig` push to all connected paired hosts.
+pub(super) fn update_agent_prefs(desk: Desk, edit: impl FnOnce(&mut SyncedAgentPrefs)) {
+    desk.update_shared_config(|cfg| edit(&mut cfg.agents));
 }
 
 /// Asks every known host for its latest settings so cross-device config can reconcile.

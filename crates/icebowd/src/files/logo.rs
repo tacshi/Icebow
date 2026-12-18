@@ -152,9 +152,7 @@ fn resolve_icon(base: &Path, raw: &str, strip_leading_slash: bool) -> Option<Pat
         return None;
     }
     let rel_path = Path::new(rel);
-    if rel_path.is_absolute()
-        || rel_path.components().any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if rel_path.is_absolute() || rel_path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return None;
     }
 
@@ -221,12 +219,7 @@ fn extract_config_values(text: &str, keys: &[&str]) -> Vec<String> {
             let Some((lhs, rhs)) = segment.split_once(':').or_else(|| segment.split_once('=')) else {
                 continue;
             };
-            let key = lhs
-                .rsplit(',')
-                .next()
-                .unwrap_or(lhs)
-                .trim()
-                .trim_matches(|c| c == '"' || c == '\'');
+            let key = lhs.rsplit(',').next().unwrap_or(lhs).trim().trim_matches(|c| c == '"' || c == '\'');
             if !keys.contains(&key) {
                 continue;
             }
@@ -267,11 +260,8 @@ fn manifest_icon(folder: &Path) -> Option<PathBuf> {
         let Some(text) = read_manifest(&manifest_path) else { continue };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
         let base = manifest_path.parent().unwrap_or(folder);
-        let paths = v
-            .pointer("/bundle/icon")
-            .or_else(|| v.pointer("/tauri/bundle/icon"))
-            .map(json_strings)
-            .unwrap_or_default();
+        let paths =
+            v.pointer("/bundle/icon").or_else(|| v.pointer("/tauri/bundle/icon")).map(json_strings).unwrap_or_default();
         if let Some(best) = best_candidate(paths.into_iter().filter_map(|p| resolve_icon(base, p, false))) {
             return Some(best);
         }
@@ -298,8 +288,10 @@ fn manifest_icon(folder: &Path) -> Option<PathBuf> {
     }
     for rel_manifest in ["electron-builder.yml", "electron-builder.yaml"] {
         let Some(text) = read_manifest(&folder.join(rel_manifest)) else { continue };
-        let found: Vec<_> =
-            extract_config_values(&text, &["icon"]).into_iter().filter_map(|p| resolve_icon(folder, &p, false)).collect();
+        let found: Vec<_> = extract_config_values(&text, &["icon"])
+            .into_iter()
+            .filter_map(|p| resolve_icon(folder, &p, false))
+            .collect();
         if let Some(best) = best_candidate(found) {
             return Some(best);
         }
@@ -335,8 +327,10 @@ fn manifest_icon(folder: &Path) -> Option<PathBuf> {
     }
     for rel_manifest in ["mygo.config.ts", "mygo.config.js"] {
         let Some(text) = read_manifest(&folder.join(rel_manifest)) else { continue };
-        let found: Vec<_> =
-            extract_config_values(&text, &["icon"]).into_iter().filter_map(|p| resolve_icon(folder, &p, false)).collect();
+        let found: Vec<_> = extract_config_values(&text, &["icon"])
+            .into_iter()
+            .filter_map(|p| resolve_icon(folder, &p, false))
+            .collect();
         if let Some(best) = best_candidate(found) {
             return Some(best);
         }
@@ -358,12 +352,9 @@ fn manifest_icon(folder: &Path) -> Option<PathBuf> {
     if let Some(text) = read_manifest(&folder.join("wails.json"))
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
         && let Some(raw) = v.get("iconName").and_then(|v| v.as_str())
+        && let Some(path) = resolve_icon(&folder.join("build"), raw, false).or_else(|| resolve_icon(folder, raw, false))
     {
-        if let Some(path) = resolve_icon(&folder.join("build"), raw, false)
-            .or_else(|| resolve_icon(folder, raw, false))
-        {
-            return Some(path);
-        }
+        return Some(path);
     }
 
     // 8. Expo / React Native (`app.json`)
@@ -390,13 +381,9 @@ fn manifest_icon(folder: &Path) -> Option<PathBuf> {
     }
 
     // 9. Web / PWA manifest (`manifest.json`, `site.webmanifest`)
-    for rel_manifest in [
-        "public/manifest.json",
-        "public/site.webmanifest",
-        "static/manifest.json",
-        "manifest.json",
-        "site.webmanifest",
-    ] {
+    for rel_manifest in
+        ["public/manifest.json", "public/site.webmanifest", "static/manifest.json", "manifest.json", "site.webmanifest"]
+    {
         let manifest_path = folder.join(rel_manifest);
         let Some(text) = read_manifest(&manifest_path) else { continue };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
@@ -611,11 +598,8 @@ mod tests {
             }
         }
         big.save_with_format(kept.0.join("src-tauri/art/big.png"), ImageFormat::Png).unwrap();
-        fs::write(
-            kept.0.join("src-tauri/tauri.conf.json"),
-            r#"{"bundle":{"icon":["art/small.png","art/big.png"]}}"#,
-        )
-        .unwrap();
+        fs::write(kept.0.join("src-tauri/tauri.conf.json"), r#"{"bundle":{"icon":["art/small.png","art/big.png"]}}"#)
+            .unwrap();
         let found = find(&kept.0).unwrap();
         assert!(found.ends_with("src-tauri/art/big.png"), "{found:?}");
     }
@@ -660,11 +644,8 @@ mod tests {
 
         // PWA manifest
         let pwa = folder(&["public/brand/pwa-mark.png"]);
-        fs::write(
-            pwa.0.join("public/manifest.json"),
-            r#"{"icons":[{"src":"/brand/pwa-mark.png","sizes":"512x512"}]}"#,
-        )
-        .unwrap();
+        fs::write(pwa.0.join("public/manifest.json"), r#"{"icons":[{"src":"/brand/pwa-mark.png","sizes":"512x512"}]}"#)
+            .unwrap();
         assert!(find(&pwa.0).unwrap().ends_with("public/brand/pwa-mark.png"));
     }
 }

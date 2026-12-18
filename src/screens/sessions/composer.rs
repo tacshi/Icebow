@@ -23,13 +23,13 @@ use crate::{
     keybindings::NavZone,
     timeline::{self, is_picture, is_video, naming},
     ui::{
-        Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer, ContextMeter,
-        ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing, MachinePicker,
-        NavFocusable, Offer, PhoneComposerMenu, Pick, PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker,
-        SessionPlace, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop, Taker, Type, Variant,
-        WherePicker, add_menu, along_row, branch_mark, button, compact, context_nudge_reason, file_size, fingers,
-        icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted, session_place_chip, small_icon_button,
-        this_device_label, todos_card, where_chip, where_chip_group, worktree_check,
+        AUTO_MACHINE_KEY, Adding, AgentMenu, Along, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
+        ContextMeter, ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing,
+        MachinePicker, NavFocusable, Offer, PhoneComposerMenu, Pick, PickedRemoteFile, Place, RemoteFilePicker,
+        SessionContextPicker, SessionPlace, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop,
+        Taker, Type, Variant, WherePicker, add_menu, along_row, branch_mark, button, compact, context_nudge_reason,
+        file_size, fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted, session_place_chip,
+        small_icon_button, this_device_label, todos_card, where_chip, where_chip_group, worktree_check,
     },
     voice,
 };
@@ -216,7 +216,7 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
                 }
             }
         },
-        on_chat: move || desk.current().work_in_no_folder(),
+        on_chat: move || desk.chat_auto(),
         on_add: move || desk.current().add_project(),
         browser: FolderBrowser {
             listing: move || desk.current().listing().map(Listing::from),
@@ -231,11 +231,52 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
     let machine = when(
         move || several_machines.get(),
         move || {
+            let picker_machines = move || {
+                let mut list = machines();
+                let current = desk.current();
+                let show_auto =
+                    current.open_session().is_none() && current.chose_none() && desk.remote_attachment_host().is_none();
+                if show_auto {
+                    let auto_active = desk.is_auto_routing();
+                    if auto_active {
+                        for item in &mut list {
+                            item.chosen = false;
+                        }
+                    }
+                    let requested = current.next_agent().or_else(|| desk.synced_default_agent());
+                    let routed = desk.routed_host_for(requested.as_deref()).unwrap_or(current);
+                    let name = if routed.connected() {
+                        SharedString::from(format!("Auto \u{00b7} {}", routed.computer_name()))
+                    } else {
+                        SharedString::from("Auto")
+                    };
+                    let says = if routed.connected() {
+                        SharedString::from("Best health, load & quota")
+                    } else {
+                        SharedString::from("Waiting for an online computer")
+                    };
+                    list.insert(
+                        0,
+                        Computer {
+                            key: AUTO_MACHINE_KEY.into(),
+                            name,
+                            here: routed.connected(),
+                            says,
+                            chosen: auto_active,
+                            browsed: false,
+                            places: Vec::new(),
+                        },
+                    );
+                }
+                list
+            };
             MachinePicker {
-                computers: machines,
+                computers: picker_machines,
                 on_choose: move |computer: &SharedString| {
-                    if let Some(host) = host_of(computer) {
-                        desk.work_on(&host);
+                    if computer.as_str() == AUTO_MACHINE_KEY {
+                        desk.chat_auto();
+                    } else if let Some(host) = host_of(computer) {
+                        desk.pin_machine(&host);
                     }
                 },
             }
@@ -247,11 +288,8 @@ fn where_to_work(desk: Desk) -> impl IntoElement {
         move || desk.current().chosen_names(),
         move || (!desk.current().chooses_branches()).then(|| desk.current().chosen_branch()).flatten(),
     );
-    let folder_chip = where_chip_group(
-        picker.build(chip),
-        move || !desk.current().chose_none(),
-        move || desk.current().work_in_no_folder(),
-    );
+    let folder_chip =
+        where_chip_group(picker.build(chip), move || !desk.current().chose_none(), move || desk.chat_auto());
     view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap(px(CHIP_GAP)).child(machine).child(folder_chip)
 }
 
@@ -829,9 +867,51 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
     }
     let usual = host.settings().and_then(|settings| settings.taking);
     let next = host.next_agent();
+    let synced_default = desk.synced_default_agent();
+    let is_chosen = |agent: &icebow_proto::AgentOffer| -> bool {
+        if let Some(next_id) = next.as_ref() {
+            return *next_id == agent.id;
+        }
+        if let Some(default_id) = synced_default.as_ref()
+            && desk.is_auto_routing()
+        {
+            return *default_id == agent.id;
+        }
+        usual.as_deref() == Some(agent.name.as_str())
+    };
+    if desk.is_auto_routing() {
+        let current_home = host.place().home().clone();
+        return desk
+            .fleet_agents()
+            .into_iter()
+            .map(|entry| {
+                let agent = entry.offer;
+                let chosen = is_chosen(&agent);
+                let base_quota = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default();
+                let quota_note = if entry.best_home != current_home {
+                    if base_quota.is_empty() {
+                        entry.best_name
+                    } else {
+                        SharedString::from(format!("{} \u{00b7} {base_quota}", entry.best_name))
+                    }
+                } else {
+                    base_quota.into()
+                };
+                let (model_option, models) = model_picks(&agent.options);
+                Taker {
+                    key: agent.id.into(),
+                    name: agent.name.into(),
+                    chosen,
+                    quota: agent.quota,
+                    quota_note,
+                    model_option,
+                    models,
+                }
+            })
+            .collect();
+    }
     let taker = |agent: icebow_proto::AgentOffer| {
-        let is_usual = usual.as_deref() == Some(agent.name.as_str());
-        let chosen = next.as_ref().map_or(is_usual, |next| *next == agent.id);
+        let chosen = is_chosen(&agent);
         let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
         let (model_option, models) = model_picks(&agent.options);
         Taker {
@@ -848,9 +928,16 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
 }
 
 fn take_agent(desk: Desk, key: &SharedString) {
-    let host = desk.current();
+    let mut host = desk.current();
     if host.open_session().is_some() {
         return host.switch_agent(key);
+    }
+    if untracked(|| desk.is_auto_routing())
+        && let Some(target) = untracked(|| desk.routed_host_for(Some(key.as_str())))
+        && target != host
+    {
+        desk.chat_on(&target);
+        host = target;
     }
     let usual = host.settings().and_then(|settings| settings.taking);
     let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);

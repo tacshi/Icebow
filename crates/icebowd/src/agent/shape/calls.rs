@@ -1962,16 +1962,16 @@ fn extract_output(update: &Value, is_read: bool) -> (Option<OutputChunk>, Option
         if !body.trim().is_empty() {
             return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
         }
-    } else if raw.is_object() {
-        if let Some(extracted) = extract_mcp_or_object_output(raw, update["status"].as_str() == Some("failed")) {
-            let cleaned = strip_ansi(&extracted);
-            let (parsed_code, body) = parse_exit_code_preamble(&cleaned);
-            if exit_code.is_none() {
-                exit_code = parsed_code;
-            }
-            if !body.trim().is_empty() {
-                return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
-            }
+    } else if raw.is_object()
+        && let Some(extracted) = extract_mcp_or_object_output(raw, update["status"].as_str() == Some("failed"))
+    {
+        let cleaned = strip_ansi(&extracted);
+        let (parsed_code, body) = parse_exit_code_preamble(&cleaned);
+        if exit_code.is_none() {
+            exit_code = parsed_code;
+        }
+        if !body.trim().is_empty() {
+            return (Some(OutputChunk::Replace(body.to_owned())), exit_code);
         }
     }
     if let Some(top_err) = extract_error_value(&update["error"]) {

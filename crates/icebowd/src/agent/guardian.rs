@@ -1407,13 +1407,12 @@ fn forge_cli_subcommand<'a>(
             i += 1;
             continue;
         }
-        if sub_idx.is_none() {
-            sub_idx = Some(i);
-            i += 1;
-        } else {
-            let s = sub_idx.unwrap();
+        if let Some(s) = sub_idx {
+            let s: usize = s;
             return (Some(command[s].as_str()), Some(arg), &command[s + 1..]);
         }
+        sub_idx = Some(i);
+        i += 1;
     }
     match sub_idx {
         Some(s) => (Some(command[s].as_str()), None, &command[s + 1..]),

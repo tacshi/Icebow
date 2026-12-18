@@ -694,7 +694,21 @@ impl Desk {
     /// Sends what the Line says to the computer it speaks to, routing leading `@provider` directly
     /// to its Right Stage sidecar and forwarding mid-sentence `@provider` mentions to Main.
     pub(crate) fn send(&self, text: String) {
-        let host = self.current();
+        let mut host = self.current();
+        if untracked(|| self.is_auto_routing()) {
+            let requested = untracked(|| host.next_agent().or_else(|| self.synced_default_agent()));
+            if let Some(target) = untracked(|| self.routed_host_for(requested.as_deref()))
+                && target != host
+            {
+                let preferred = untracked(|| host.preferred());
+                self.chat_on(&target);
+                target.choose_agent(requested);
+                for chosen in preferred {
+                    self.drafts.prefer(&chosen.id, &chosen.value);
+                }
+                host = target;
+            }
+        }
         if let Some(query) = parse_artifact_slash(&text) {
             if let Some(session) = untracked(|| host.open_session()) {
                 host.open_artifact(&session.id, query);
@@ -766,7 +780,17 @@ impl Desk {
     }
 
     pub(crate) fn attach_remote(&self, items: Vec<crate::drafts::RemoteAttachment>) {
+        let first_home = items.first().map(|item| item.host.clone());
         self.drafts.attach_remote(items);
+        if let Some(home) = first_home
+            && untracked(|| {
+                let current = self.current();
+                current.open_session().is_none() && current.chose_none() && current.place().home() != &home
+            })
+            && let Some(target) = untracked(|| self.hosts().into_iter().find(|h| h.place().home() == &home))
+        {
+            self.chat_on(&target);
+        }
     }
 
     pub(crate) fn take_off(&self, key: &str) {

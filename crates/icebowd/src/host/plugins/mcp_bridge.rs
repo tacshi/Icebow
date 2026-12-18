@@ -575,11 +575,10 @@ pub(super) fn parse_mcp_app_resource(uri: &str, value: &Value) -> Option<McpAppR
     }
     let html = if let Some(text) = entry["text"].as_str() {
         text.to_owned()
-    } else if let Some(blob) = entry["blob"].as_str() {
+    } else {
+        let blob = entry["blob"].as_str()?;
         let decoded = Bytes::from_base64(blob.trim())?;
         String::from_utf8(decoded.0).ok()?
-    } else {
-        return None;
     };
     if html.trim().is_empty() {
         return None;
