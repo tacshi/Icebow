@@ -25,7 +25,7 @@ pub(super) use told::Has;
 
 use super::{
     devices::Pairing,
-    plugins::HostConnections,
+    plugins::HostConnectors,
     shared::{Change, NAME, Screen, Settings, Shared},
 };
 use crate::{
@@ -111,7 +111,7 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
     for app in config.oauth_apps.values_mut() {
         app.updated_ms = app.updated_ms.min(max_ms);
     }
-    for conn in config.connections.values_mut() {
+    for conn in config.connectors.values_mut() {
         conn.updated_ms = conn.updated_ms.min(max_ms);
     }
     for plugin in config.plugins.values_mut() {
@@ -157,7 +157,7 @@ enum Probe {
 pub(super) struct Setup {
     shared: Arc<Shared>,
     forges: Arc<ForgeConnections>,
-    connections: Arc<HostConnections>,
+    connectors: Arc<HostConnectors>,
     pairing: Arc<Pairing>,
     given: Option<Vec<String>>,
     agents: Arc<Agents>,
@@ -181,7 +181,7 @@ impl Setup {
     pub(super) fn new(
         shared: Arc<Shared>,
         forges: Arc<ForgeConnections>,
-        connections: Arc<HostConnections>,
+        connectors: Arc<HostConnectors>,
         pairing: Arc<Pairing>,
         given: Option<Vec<String>>,
         agents: Arc<Agents>,
@@ -192,7 +192,7 @@ impl Setup {
         let setup = Arc::new(Self {
             shared,
             forges,
-            connections,
+            connectors,
             pairing,
             given,
             agents,
@@ -601,8 +601,8 @@ impl Setup {
             instructions,
             own_words,
             forges: self.forges.synced_snapshot(),
-            oauth_apps: self.connections.synced_apps(),
-            connections: self.connections.synced_accounts(),
+            oauth_apps: self.connectors.synced_apps(),
+            connectors: self.connectors.synced_accounts(),
             plugins: self.plugins.get().map(|m| m.synced_snapshot()).unwrap_or_default(),
             pinned_dock,
             agents,
@@ -678,10 +678,10 @@ impl Setup {
             any_applied |= self.forges.apply_synced(&merged.forges)?;
         }
         if merged.oauth_apps != before.oauth_apps {
-            any_applied |= self.connections.apply_synced_apps(&merged.oauth_apps)?;
+            any_applied |= self.connectors.apply_synced_apps(&merged.oauth_apps)?;
         }
-        if merged.connections != before.connections {
-            any_applied |= self.connections.apply_synced_accounts(&merged.connections)?;
+        if merged.connectors != before.connectors {
+            any_applied |= self.connectors.apply_synced_accounts(&merged.connectors)?;
         }
         if merged.pinned_dock != before.pinned_dock {
             let mut valid = Vec::new();
@@ -1368,9 +1368,9 @@ impl Setup {
             bringing: *self.bringing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
             github_disabled: !self.github(),
             forge_connections: self.forges.list(),
-            connections: self.connections.list_accounts(),
-            oauth_apps: self.connections.list_apps(),
-            builtin_oauth_providers: self.connections.builtin_ready_providers(),
+            connectors: self.connectors.list_accounts(),
+            oauth_apps: self.connectors.list_apps(),
+            builtin_oauth_providers: self.connectors.builtin_ready_providers(),
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
             prefer_managed_agents: !self.prefer_global_agents(),

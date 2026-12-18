@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConnectionCredential, ConnectionStatus, ForgeKind, valid_plugin_id};
+use crate::{ConnectorCredential, ConnectorStatus, ForgeKind, valid_plugin_id};
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -81,7 +81,7 @@ pub struct SyncedOAuthApp {
 
 /// Synced non-secret LWW metadata for one connected OAuth account (keyed by account id).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct SyncedConnection {
+pub struct SyncedConnector {
     #[serde(default)]
     pub updated_ms: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -91,9 +91,9 @@ pub struct SyncedConnection {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
     #[serde(default)]
-    pub status: ConnectionStatus,
-    #[serde(default, skip_serializing_if = "ConnectionCredential::is_oauth")]
-    pub credential: ConnectionCredential,
+    pub status: ConnectorStatus,
+    #[serde(default, skip_serializing_if = "ConnectorCredential::is_oauth")]
+    pub credential: ConnectorCredential,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub expires_at_ms: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -315,7 +315,7 @@ pub struct SharedConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub oauth_apps: BTreeMap<String, SyncedOAuthApp>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub connections: BTreeMap<String, SyncedConnection>,
+    pub connectors: BTreeMap<String, SyncedConnector>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<String, SyncedPlugin>,
     #[serde(default, skip_serializing_if = "is_default_synced_string_list")]
@@ -450,17 +450,17 @@ impl SharedConfig {
         let before = self.instructions.len()
             + self.forges.len()
             + self.oauth_apps.len()
-            + self.connections.len()
+            + self.connectors.len()
             + self.plugins.len();
         self.instructions.retain(|id, p| is_active_instruction_piece(id, p));
         self.forges.retain(|id, f| !id.trim().is_empty() && f.updated_ms > 0);
         self.oauth_apps.retain(|id, a| !id.trim().is_empty() && a.updated_ms > 0);
-        self.connections.retain(|id, c| !id.trim().is_empty() && c.updated_ms > 0);
+        self.connectors.retain(|id, c| !id.trim().is_empty() && c.updated_ms > 0);
         self.plugins.retain(|id, p| valid_plugin_id(id) && p.updated_ms > 0);
         let mut changed = self.instructions.len()
             + self.forges.len()
             + self.oauth_apps.len()
-            + self.connections.len()
+            + self.connectors.len()
             + self.plugins.len()
             != before;
         for plugin in self.plugins.values_mut() {
@@ -482,7 +482,7 @@ impl SharedConfig {
         changed |= merge_lww_map(&mut self.forges, &incoming.forges, |f| f.updated_ms, |_, f| f.updated_ms > 0);
         changed |= merge_lww_map(&mut self.oauth_apps, &incoming.oauth_apps, |a| a.updated_ms, |_, a| a.updated_ms > 0);
         changed |=
-            merge_lww_map(&mut self.connections, &incoming.connections, |c| c.updated_ms, |_, c| c.updated_ms > 0);
+            merge_lww_map(&mut self.connectors, &incoming.connectors, |c| c.updated_ms, |_, c| c.updated_ms > 0);
         for (id, value) in &incoming.plugins {
             if !valid_plugin_id(id) || value.updated_ms == 0 {
                 continue;
@@ -563,7 +563,7 @@ mod tests {
         assert_eq!(parsed.own_words.updated_ms, 3_000);
         assert!(parsed.forges.is_empty());
         assert!(parsed.oauth_apps.is_empty());
-        assert!(parsed.connections.is_empty());
+        assert!(parsed.connectors.is_empty());
     }
 
     #[test]

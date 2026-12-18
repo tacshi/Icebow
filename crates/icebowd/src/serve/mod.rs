@@ -1774,6 +1774,8 @@ mod tests {
                 command: vec!["sh".into()],
                 env: Default::default(),
                 secret_env: Default::default(),
+                url: None,
+                auth_provider: None,
             },
             Call::RemovePlugin { plugin: "repo-memory".into() },
             Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: false, local_only: false },

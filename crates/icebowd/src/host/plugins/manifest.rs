@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::connections::describe_scope_warnings;
+use super::connectors::describe_scope_warnings;
 use super::{
     intercept::is_valid_manifest_env_key,
     skills::{ResolvedSkill, load_plugin_skills},

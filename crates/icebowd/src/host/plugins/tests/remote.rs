@@ -133,8 +133,8 @@ async fn approval_always_untrusted_framing_auth_rpc_and_streamable_http_mcp_work
     });
 
     let shared = Shared::open(&home).unwrap();
-    let connections = HostConnections::open(&home).unwrap();
-    connections
+    let connectors = HostConnectors::open(&home).unwrap();
+    connectors
         .configure_app(
             "google",
             "byo-client",
@@ -143,7 +143,7 @@ async fn approval_always_untrusted_framing_auth_rpc_and_streamable_http_mcp_work
             Some(&format!("http://127.0.0.1:{oauth_port}/token")),
         )
         .unwrap();
-    let started = connections
+    let started = connectors
         .start_auth(
             "google",
             vec![
@@ -155,7 +155,7 @@ async fn approval_always_untrusted_framing_auth_rpc_and_streamable_http_mcp_work
         )
         .await
         .unwrap();
-    let _ = connections.finish_auth(&started.state, "code_123", Some("ada@acme.com")).await.unwrap();
+    let _ = connectors.finish_auth(&started.state, "code_123", Some("ada@acme.com")).await.unwrap();
     oauth_server.await.unwrap();
 
     // 4. Install a Streamable HTTP MCP plugin declaring `auth`, `approval: "always"`, and `untrusted_output: true`.
@@ -201,7 +201,7 @@ async fn approval_always_untrusted_framing_auth_rpc_and_streamable_http_mcp_work
 
     let bridge = Arc::new(FakeBridge::default());
     *bridge.approval_answer.lock().unwrap() = true;
-    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnections::open(&home).unwrap()).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnectors::open(&home).unwrap()).unwrap();
     let installed = mgr.add_from_dir(&remote_dir).await.unwrap();
     assert_eq!(installed.auth.len(), 1);
     assert!(
@@ -414,9 +414,8 @@ async fn a_remote_mcp_server_is_followed_through_ended_sessions_and_open_streams
     )
     .unwrap();
     let shared = Shared::open(&home).unwrap();
-    let mgr =
-        PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, HostConnections::open(&home).unwrap())
-            .unwrap();
+    let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, HostConnectors::open(&home).unwrap())
+        .unwrap();
     mgr.add_from_dir(&src).await.unwrap();
     let session = SessionId("w1".into());
     let call = || tokio::time::timeout(Duration::from_secs(8), mgr.call_tool(&session, "remote", "look", json!({})));
@@ -425,6 +424,545 @@ async fn a_remote_mcp_server_is_followed_through_ended_sessions_and_open_streams
     assert!(mixed.contains("does not answer the request"), "{mixed}");
     let refused = call().await.unwrap().unwrap_err().to_string();
     assert!(refused.contains("401"), "{refused}");
+    server.abort();
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn auth_header_for_respects_credential_and_provider() {
+    use super::super::connectors::auth_header_for;
+    use icebow_proto::ConnectorCredential::{ApiKey, OAuth};
+
+    assert_eq!(auth_header_for("linear", OAuth, "tok_1"), ("Authorization", "Bearer tok_1".into()));
+    assert_eq!(auth_header_for("figma", OAuth, "tok_2"), ("Authorization", "Bearer tok_2".into()));
+    assert_eq!(auth_header_for("google", OAuth, "tok_3"), ("Authorization", "Bearer tok_3".into()));
+
+    assert_eq!(auth_header_for("linear", ApiKey, " lin_api_1 "), ("Authorization", "lin_api_1".into()));
+    assert_eq!(auth_header_for("Linear", ApiKey, "lin_api_2"), ("Authorization", "lin_api_2".into()));
+    assert_eq!(auth_header_for("figma", ApiKey, " figd_1 "), ("X-Figma-Token", "figd_1".into()));
+    assert_eq!(auth_header_for("notion", ApiKey, "ntn_1"), ("Authorization", "Bearer ntn_1".into()));
+    assert_eq!(auth_header_for("slack", ApiKey, "xoxb-1"), ("Authorization", "Bearer xoxb-1".into()));
+    assert_eq!(auth_header_for("discord", ApiKey, "disc_1"), ("Authorization", "Bot disc_1".into()));
+    assert_eq!(auth_header_for("discord", ApiKey, "Bot disc_2"), ("Authorization", "Bot disc_2".into()));
+    assert_eq!(auth_header_for("discord", OAuth, "disc_oauth"), ("Authorization", "Bearer disc_oauth".into()));
+    assert_eq!(
+        auth_header_for("atlassian", ApiKey, "ada@acme.com:secret"),
+        ("Authorization", "Basic YWRhQGFjbWUuY29tOnNlY3JldA==".into())
+    );
+    assert_eq!(auth_header_for("atlassian", ApiKey, "dc_pat_1"), ("Authorization", "Bearer dc_pat_1".into()));
+    assert_eq!(auth_header_for("github", ApiKey, "ghp_1"), ("Authorization", "Bearer ghp_1".into()));
+}
+
+#[test]
+fn synthesize_mcp_manifest_for_streamable_http_and_spec_validation() {
+    use super::super::extensions::{McpSpec, synthesize_mcp_manifest_json};
+
+    let empty_cmd: Vec<String> = Vec::new();
+    let one_cmd = vec!["echo".to_owned()];
+    let empty_map = BTreeMap::new();
+
+    assert!(McpSpec::from_call(&one_cmd, &empty_map, &empty_map, Some("https://mcp.example/mcp"), None).is_err());
+    assert!(McpSpec::from_call(&empty_cmd, &empty_map, &empty_map, None, Some("linear")).is_err());
+    assert!(
+        synthesize_mcp_manifest_json(
+            "bad",
+            None,
+            McpSpec::StreamableHttp { url: "http://example.com", auth_provider: None }
+        )
+        .is_err()
+    );
+    assert!(
+        synthesize_mcp_manifest_json(
+            "bad",
+            None,
+            McpSpec::StreamableHttp { url: "https://mcp.example", auth_provider: Some("bad__prov") }
+        )
+        .is_err()
+    );
+
+    let raw = synthesize_mcp_manifest_json(
+        "linear-mcp",
+        Some("Linear MCP"),
+        McpSpec::StreamableHttp { url: "https://mcp.linear.app/mcp", auth_provider: Some("Linear") },
+    )
+    .unwrap();
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(doc["runtime"]["transport"], json!("streamable_http"));
+    assert_eq!(doc["runtime"]["url"], json!("https://mcp.linear.app/mcp"));
+    assert_eq!(doc["runtime"]["auth"], json!("linear"));
+    assert_eq!(doc["permissions"]["filesystem"], json!("none"));
+    assert_eq!(doc["permissions"]["auth"], json!(["linear"]));
+    assert_eq!(doc["auth"][0]["id"], json!("linear"));
+    assert_eq!(doc["auth"][0]["provider"], json!("linear"));
+    assert_eq!(doc["auth"][0]["label"], json!("Linear"));
+
+    let pub_raw = synthesize_mcp_manifest_json(
+        "pub-mcp",
+        None,
+        McpSpec::StreamableHttp { url: "https://mcp.example/mcp", auth_provider: None },
+    )
+    .unwrap();
+    let pub_doc: Value = serde_json::from_str(&pub_raw).unwrap();
+    assert!(pub_doc["runtime"].get("auth").is_none());
+    assert_eq!(pub_doc["permissions"]["auth"], json!([]));
+    assert_eq!(pub_doc["auth"], json!([]));
+}
+
+#[tokio::test]
+async fn remote_mcp_uses_provider_specific_api_key_headers() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    let spawn_mcp = |expected_header: &'static str, forbidden_substr: &'static str| async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let lower = req.to_ascii_lowercase();
+                assert!(
+                    lower.contains(&expected_header.to_ascii_lowercase()),
+                    "missing `{expected_header}` in:\n{req}"
+                );
+                if !forbidden_substr.is_empty() {
+                    assert!(
+                        !lower.contains(&forbidden_substr.to_ascii_lowercase()),
+                        "unexpected `{forbidden_substr}` in:\n{req}"
+                    );
+                }
+                let body = req.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or_default();
+                let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                let id = parsed["id"].clone();
+                let resp_body = match parsed["method"].as_str().unwrap_or_default() {
+                    "initialize" => json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": "2025-06-18", "capabilities": {} } }).to_string(),
+                    "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [{ "name": "ping", "inputSchema": {} }] } }).to_string(),
+                    _ => "{}".to_owned(),
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+        });
+        (port, handle)
+    };
+
+    let tmp = std::env::temp_dir().join(format!("icebow-mcp-apikey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("linear", "lin_api_secret_1", Some("ada@acme.com")).unwrap();
+    conns.add_key("figma", "figd_secret_2", Some("ada@acme.com")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, conns).unwrap();
+
+    let (lin_port, lin_srv) = spawn_mcp("authorization: lin_api_secret_1", "bearer").await;
+    let lin_url = format!("http://127.0.0.1:{lin_port}/mcp");
+    mgr.add_mcp_plugin(
+        "linear-remote",
+        Some("Linear Remote"),
+        McpSpec::StreamableHttp { url: &lin_url, auth_provider: Some("linear") },
+    )
+    .await
+    .unwrap();
+    lin_srv.await.unwrap();
+
+    let (fig_port, fig_srv) = spawn_mcp("x-figma-token: figd_secret_2", "authorization:").await;
+    let fig_url = format!("http://127.0.0.1:{fig_port}/mcp");
+    mgr.add_mcp_plugin(
+        "figma-remote",
+        Some("Figma Remote"),
+        McpSpec::StreamableHttp { url: &fig_url, auth_provider: Some("figma") },
+    )
+    .await
+    .unwrap();
+    fig_srv.await.unwrap();
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn identify_key_verifies_and_labels_linear_notion_and_figma() {
+    use super::super::connectors::{identify_key, identify_key_at};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    assert_eq!(identify_key("google", "anything").await.unwrap(), None);
+
+    let serve_once = |status: &'static str, body: &'static str| async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let out = captured.clone();
+        let task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            *out.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        });
+        (format!("http://{addr}/check"), captured, task)
+    };
+
+    // Linear: POST with bare Authorization, returns email; rejects GraphQL errors.
+    let (url, req, task) = serve_once("200 OK", r#"{"data":{"viewer":{"email":"ada@acme.com","name":"Ada"}}}"#).await;
+    assert_eq!(identify_key_at("linear", Some(&url), "lin_k").await.unwrap().as_deref(), Some("ada@acme.com"));
+    task.await.unwrap();
+    let r = req.lock().unwrap().to_ascii_lowercase();
+    assert!(r.starts_with("post ") && r.contains("authorization: lin_k") && !r.contains("bearer"), "{r}");
+
+    let (url, _, task) = serve_once("200 OK", r#"{"errors":[{"message":"Authentication required"}]}"#).await;
+    assert!(identify_key_at("linear", Some(&url), "bad").await.is_err());
+    task.await.unwrap();
+
+    // Notion: GET with Bearer + Notion-Version, prefers person.email -> bot.workspace_name -> name.
+    let (url, req, task) =
+        serve_once("200 OK", r#"{"type":"bot","name":"Icebow","bot":{"workspace_name":"Acme HQ"}}"#).await;
+    assert_eq!(identify_key_at("notion", Some(&url), "ntn_k").await.unwrap().as_deref(), Some("Acme HQ"));
+    task.await.unwrap();
+    let r = req.lock().unwrap().to_ascii_lowercase();
+    assert!(
+        r.starts_with("get ") && r.contains("authorization: bearer ntn_k") && r.contains("notion-version: 2022-06-28"),
+        "{r}"
+    );
+
+    let (url, _, task) = serve_once("401 Unauthorized", r#"{"message":"API token is invalid."}"#).await;
+    assert!(identify_key_at("notion", Some(&url), "bad").await.is_err());
+    task.await.unwrap();
+
+    // Figma: GET with X-Figma-Token, prefers email -> handle.
+    let (url, req, task) = serve_once("200 OK", r#"{"handle":"Ada","email":"ada@figma.test"}"#).await;
+    assert_eq!(identify_key_at("figma", Some(&url), "figd_k").await.unwrap().as_deref(), Some("ada@figma.test"));
+    task.await.unwrap();
+    let r = req.lock().unwrap().to_ascii_lowercase();
+    assert!(r.starts_with("get ") && r.contains("x-figma-token: figd_k") && !r.contains("authorization:"), "{r}");
+
+    let (url, _, task) = serve_once("200 OK", r#"{"handle":"AdaHandle"}"#).await;
+    assert_eq!(identify_key_at("figma", Some(&url), "figd_k").await.unwrap().as_deref(), Some("AdaHandle"));
+    task.await.unwrap();
+
+    let (url, _, task) = serve_once("403 Forbidden", r#"{"err":"Invalid token"}"#).await;
+    assert!(identify_key_at("figma", Some(&url), "bad").await.is_err());
+    task.await.unwrap();
+
+    // Slack: POST with Bearer; HTTP 200 with ok:false must still be rejected.
+    let (url, req, task) = serve_once("200 OK", r#"{"ok":true,"user":"ada","team":"Acme"}"#).await;
+    assert_eq!(identify_key_at("slack", Some(&url), "xoxb-k").await.unwrap().as_deref(), Some("ada"));
+    task.await.unwrap();
+    let r = req.lock().unwrap().to_ascii_lowercase();
+    assert!(r.starts_with("post ") && r.contains("authorization: bearer xoxb-k"), "{r}");
+
+    let (url, _, task) = serve_once("200 OK", r#"{"ok":false,"error":"invalid_auth"}"#).await;
+    assert!(identify_key_at("slack", Some(&url), "bad").await.is_err());
+    task.await.unwrap();
+
+    // Discord: GET with Bot prefix; rejects 401.
+    let (url, req, task) = serve_once("200 OK", r#"{"username":"icebow_bot","global_name":"Icebow"}"#).await;
+    assert_eq!(identify_key_at("discord", Some(&url), "disc_k").await.unwrap().as_deref(), Some("icebow_bot"));
+    task.await.unwrap();
+    let r = req.lock().unwrap().to_ascii_lowercase();
+    assert!(r.starts_with("get ") && r.contains("authorization: bot disc_k"), "{r}");
+
+    let (url, _, task) = serve_once("401 Unauthorized", r#"{"message":"401: Unauthorized"}"#).await;
+    assert!(identify_key_at("discord", Some(&url), "bad").await.is_err());
+    task.await.unwrap();
+
+    // Atlassian: email:token extracts email without network; malformed rejected; bare PAT returns None.
+    assert_eq!(
+        identify_key_at("atlassian", None, "ada@acme.com:ATATT123").await.unwrap().as_deref(),
+        Some("ada@acme.com")
+    );
+    assert!(identify_key_at("atlassian", None, ":ATATT123").await.is_err());
+    assert!(identify_key_at("atlassian", None, "ada@acme.com:").await.is_err());
+    assert_eq!(identify_key_at("atlassian", None, "dc_pat_only").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn bundled_notion_and_figma_plugins_use_connector_auth() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            if n == 0 {
+                continue;
+            }
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let lower = req.to_ascii_lowercase();
+            let target = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or_default();
+            let (status, body) = match target {
+                "/v1/search" => {
+                    assert!(lower.contains("authorization: bearer ntn_live"), "{req}");
+                    assert!(lower.contains("notion-version: 2022-06-28"), "{req}");
+                    (
+                        "200 OK",
+                        json!({
+                            "results": [{
+                                "object": "page",
+                                "id": "page-123",
+                                "url": "https://www.notion.so/page-123",
+                                "properties": { "title": { "type": "title", "title": [{ "plain_text": "Roadmap" }] } }
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }
+                "/v1/pages/page-123" => (
+                    "200 OK",
+                    json!({
+                        "object": "page",
+                        "id": "page-123",
+                        "url": "https://www.notion.so/page-123",
+                        "last_edited_time": "2026-12-18T00:00:00Z",
+                        "properties": { "Name": { "type": "title", "title": [{ "plain_text": "Roadmap" }] } }
+                    })
+                    .to_string(),
+                ),
+                "/v1/blocks/page-123/children?page_size=50" => (
+                    "200 OK",
+                    json!({
+                        "results": [{
+                            "type": "heading_1",
+                            "heading_1": { "rich_text": [{ "plain_text": "Q1 Goals" }] }
+                        }, {
+                            "type": "to_do",
+                            "to_do": { "checked": true, "rich_text": [{ "plain_text": "Ship connectors" }] }
+                        }]
+                    })
+                    .to_string(),
+                ),
+                "/v1/files/AbC123XyZ?depth=2" => {
+                    assert!(lower.contains("x-figma-token: figd_live"), "{req}");
+                    assert!(!lower.contains("authorization:"), "{req}");
+                    (
+                        "200 OK",
+                        json!({
+                            "name": "Mobile App",
+                            "version": "7",
+                            "document": {
+                                "children": [{
+                                    "id": "0:1",
+                                    "name": "Home",
+                                    "type": "CANVAS",
+                                    "children": [{ "id": "1:2", "name": "Hero Frame", "type": "FRAME" }]
+                                }]
+                            }
+                        })
+                        .to_string(),
+                    )
+                }
+                "/v1/files/AbC123XyZ/comments" => {
+                    assert!(lower.contains("x-figma-token: figd_live"), "{req}");
+                    (
+                        "200 OK",
+                        json!({
+                            "comments": [{
+                                "id": "c1",
+                                "message": "Looks sharp!",
+                                "user": { "handle": "Ada" }
+                            }]
+                        })
+                        .to_string(),
+                    )
+                }
+                other => panic!("unexpected mock request: {other}\n{req}"),
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let tmp = std::env::temp_dir().join(format!("icebow-notion-figma-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("notion", "ntn_live", Some("Acme")).unwrap();
+    conns.add_key("figma", "figd_live", Some("ada@acme.com")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, conns).unwrap();
+
+    for (id, env_key) in [("notion", "NOTION_API_URL"), ("figma", "FIGMA_API_URL")] {
+        let dir = tmp.join(id);
+        builtin::stage(id, &dir).unwrap();
+        let manifest_path = dir.join(MANIFEST_FILE);
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["runtime"]["env"] = json!({ env_key: base_url });
+        std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+        mgr.add_from_dir(&dir).await.unwrap();
+    }
+
+    let session = SessionId("w-nf".into());
+    let found = mgr.call_tool(&session, "notion", "search", json!({ "query": "road" })).await.unwrap();
+    assert!(found["text"].as_str().unwrap().contains("Roadmap"), "{found}");
+    let page = mgr.call_tool(&session, "notion", "get_page", json!({ "page_id": "page-123" })).await.unwrap();
+    let page_text = page["text"].as_str().unwrap();
+    assert!(page_text.contains("# Q1 Goals") && page_text.contains("[x] Ship connectors"), "{page_text}");
+
+    let file = mgr
+        .call_tool(&session, "figma", "get_file", json!({ "file_key": "https://www.figma.com/design/AbC123XyZ/App" }))
+        .await
+        .unwrap();
+    let file_text = file["text"].as_str().unwrap();
+    assert!(file_text.contains("Mobile App") && file_text.contains("Hero Frame"), "{file_text}");
+    let comments = mgr.call_tool(&session, "figma", "get_comments", json!({ "file_key": "AbC123XyZ" })).await.unwrap();
+    assert!(comments["text"].as_str().unwrap().contains("Looks sharp!"), "{comments}");
+
+    server.abort();
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn bundled_slack_discord_and_atlassian_plugins_use_connector_auth() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            if n == 0 {
+                continue;
+            }
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let lower = req.to_ascii_lowercase();
+            let target = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or_default();
+            let (status, body) = match target {
+                t if t.starts_with("/conversations.list") => {
+                    assert!(lower.contains("authorization: bearer xoxb_live"), "{req}");
+                    (
+                        "200 OK",
+                        json!({
+                            "ok": true,
+                            "channels": [
+                                { "id": "C1", "name": "engineering", "is_private": false, "topic": { "value": "Builds" } },
+                                { "id": "C2", "name": "random", "is_private": false }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                }
+                "/users/@me/guilds" => {
+                    assert!(lower.contains("authorization: bot disc_live"), "{req}");
+                    ("200 OK", json!([{ "id": "100", "name": "Icebow HQ" }]).to_string())
+                }
+                t if t.starts_with("/channels/200/messages") => {
+                    assert!(lower.contains("authorization: bot disc_live"), "{req}");
+                    (
+                        "200 OK",
+                        json!([{ "id": "m1", "content": "Hello team", "author": { "username": "ada" } }]).to_string(),
+                    )
+                }
+                t if t.starts_with("/rest/api/3/issue/ENG-42") => {
+                    assert!(lower.contains("authorization: basic ywrhqgfjbwuuy29tonnly3jlda=="), "{req}");
+                    (
+                        "200 OK",
+                        json!({
+                            "key": "ENG-42",
+                            "fields": {
+                                "summary": "Rename connectors",
+                                "status": { "name": "In Progress" },
+                                "description": { "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Pure and clean" }] }] }
+                            }
+                        })
+                        .to_string(),
+                    )
+                }
+                t if t.starts_with("/wiki/rest/api/content/search") => {
+                    assert!(lower.contains("authorization: basic ywrhqgfjbwuuy29tonnly3jlda=="), "{req}");
+                    (
+                        "200 OK",
+                        json!({
+                            "results": [{ "id": "99", "title": "Architecture", "_links": { "webui": "/spaces/ENG/pages/99" } }]
+                        })
+                        .to_string(),
+                    )
+                }
+                other => panic!("unexpected mock request: {other}\n{req}"),
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let tmp = std::env::temp_dir().join(format!("icebow-sda-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.add_key("slack", "xoxb_live", Some("ada")).unwrap();
+    conns.add_key("discord", "disc_live", Some("icebow_bot")).unwrap();
+    conns.add_key("atlassian", "ada@acme.com:secret", Some("ada@acme.com")).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, Arc::new(FakeBridge::default()), shared, conns).unwrap();
+
+    for (id, env_key) in
+        [("slack", "SLACK_API_URL"), ("discord", "DISCORD_API_URL"), ("atlassian", "ATLASSIAN_SITE_URL")]
+    {
+        let dir = tmp.join(id);
+        builtin::stage(id, &dir).unwrap();
+        let manifest_path = dir.join(MANIFEST_FILE);
+        let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["runtime"]["env"] = json!({ env_key: base_url });
+        std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+        mgr.add_from_dir(&dir).await.unwrap();
+    }
+
+    let session = SessionId("w-sda".into());
+    let ch = mgr.call_tool(&session, "slack", "list_channels", json!({ "query": "eng" })).await.unwrap();
+    let ch_text = ch["text"].as_str().unwrap();
+    assert!(ch_text.contains("#engineering") && !ch_text.contains("#random"), "{ch_text}");
+
+    let guilds = mgr.call_tool(&session, "discord", "list_guilds", json!({})).await.unwrap();
+    assert!(guilds["text"].as_str().unwrap().contains("Icebow HQ"), "{guilds}");
+    let msgs = mgr.call_tool(&session, "discord", "read_messages", json!({ "channel_id": "200" })).await.unwrap();
+    assert!(msgs["text"].as_str().unwrap().contains("Hello team"), "{msgs}");
+
+    let issue = mgr.call_tool(&session, "atlassian", "get_issue", json!({ "issue_key": "ENG-42" })).await.unwrap();
+    let issue_text = issue["text"].as_str().unwrap();
+    assert!(issue_text.contains("Rename connectors") && issue_text.contains("Pure and clean"), "{issue_text}");
+    let wiki = mgr.call_tool(&session, "atlassian", "search_confluence", json!({ "query": "arch" })).await.unwrap();
+    assert!(wiki["text"].as_str().unwrap().contains("Architecture"), "{wiki}");
+
     server.abort();
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);

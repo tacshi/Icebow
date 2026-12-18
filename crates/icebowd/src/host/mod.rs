@@ -44,7 +44,7 @@ use self::{
     },
     github::GitHub,
     jobs::{Jobs, StartRequest},
-    plugins::{CanvasMutation, CanvasUpsert, HostBridge, HostConnections, PluginManager},
+    plugins::{CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager},
     preview::PreviewHub,
     results::Results,
     sessions::Sessions,
@@ -283,7 +283,7 @@ fn fence_untrusted(plugin: &str, tool: &str, raw: &str) -> String {
 fn open_plugins_with_bridge(
     home: &Path,
     shared: &Arc<Shared>,
-    connections: Arc<HostConnections>,
+    connectors: Arc<HostConnectors>,
 ) -> Result<(Arc<PluginManager>, Arc<HostPluginBridge>)> {
     let bridge = Arc::new(HostPluginBridge {
         shared: shared.clone(),
@@ -291,21 +291,21 @@ fn open_plugins_with_bridge(
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
     });
-    let plugins = PluginManager::open(home, bridge.clone(), shared.clone(), connections)?;
+    let plugins = PluginManager::open(home, bridge.clone(), shared.clone(), connectors)?;
     let _ = bridge.plugins.set(Arc::downgrade(&plugins));
     Ok((plugins, bridge))
 }
 
 #[cfg(test)]
 pub(in crate::host) fn open_plugins(home: &Path, shared: &Arc<Shared>) -> Result<Arc<PluginManager>> {
-    open_plugins_with_bridge(home, shared, HostConnections::open(home)?).map(|(p, _)| p)
+    open_plugins_with_bridge(home, shared, HostConnectors::open(home)?).map(|(p, _)| p)
 }
 
 pub(crate) struct Host {
     shared: Arc<Shared>,
     forges: Arc<ForgeConnections>,
     forge: Arc<ForgeRegistry>,
-    connections: Arc<HostConnections>,
+    connectors: Arc<HostConnectors>,
     sessions: Arc<Sessions>,
     plugins: Arc<PluginManager>,
     pairing: Arc<Pairing>,
@@ -343,8 +343,8 @@ impl Host {
         let shared = Shared::open(home)?;
         let forges = ForgeConnections::open(home)?;
         let forge = ForgeRegistry::new(forges.clone());
-        let connections = HostConnections::open(home)?;
-        forges.attach_oauth(connections.clone());
+        let connectors = HostConnectors::open(home)?;
+        forges.attach_oauth(connectors.clone());
         let pairing = Pairing::new(shared.clone());
         let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
         {
@@ -354,7 +354,7 @@ impl Host {
         let setup = Setup::new(
             shared.clone(),
             forges.clone(),
-            connections.clone(),
+            connectors.clone(),
             pairing.clone(),
             given,
             Agents::open(home, agents),
@@ -366,7 +366,7 @@ impl Host {
         let ci = CiWatch::new(shared.clone(), forge.clone());
         let github = GitHub::new(shared.clone(), forge.clone());
         let simulators = Simulators::new(shared.clone());
-        let (plugins, plugin_bridge) = open_plugins_with_bridge(home, &shared, connections.clone())?;
+        let (plugins, plugin_bridge) = open_plugins_with_bridge(home, &shared, connectors.clone())?;
         setup.attach_plugins(plugins.clone());
         results.attach_plugins(plugins.clone());
         let activity = Activity::new(shared.clone());
@@ -463,7 +463,7 @@ impl Host {
             shared,
             forges,
             forge,
-            connections,
+            connectors,
             sessions,
             plugins,
             pairing,
@@ -869,9 +869,11 @@ impl Host {
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
-            Call::AddMcpPlugin { id, name, command, env, secret_env } => {
+            Call::AddMcpPlugin { id, name, command, env, secret_env, url, auth_provider } => {
                 own_screen(screen, "MCP plugins are installed")?;
-                let summary = self.plugins.add_mcp_plugin(&id, name.as_deref(), &command, &env, &secret_env).await?;
+                let spec =
+                    plugins::McpSpec::from_call(&command, &env, &secret_env, url.as_deref(), auth_provider.as_deref())?;
+                let summary = self.plugins.add_mcp_plugin(&id, name.as_deref(), spec).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
@@ -948,12 +950,12 @@ impl Host {
                 let result = self.plugins.card_action(&session, &plugin, &card_id, &action_id, payload).await?;
                 Ok(json!({ "result": result }))
             }
-            Call::ListConnections {} => Ok(json!({
-                "connections": self.connections.list_accounts(),
-                "oauth_apps": self.connections.list_apps(),
+            Call::ListConnectors {} => Ok(json!({
+                "connectors": self.connectors.list_accounts(),
+                "oauth_apps": self.connectors.list_apps(),
             })),
             Call::ConfigureOAuthApp { provider, client_id, client_secret, authorize_url, token_url } => {
-                let apps = self.connections.configure_app(
+                let apps = self.connectors.configure_app(
                     &provider,
                     &client_id,
                     client_secret.as_deref(),
@@ -967,56 +969,56 @@ impl Host {
                 let (authorize_url, token_url) = plugins::discover_oauth(&issuer).await?;
                 Ok(json!({ "authorize_url": authorize_url, "token_url": token_url }))
             }
-            Call::ExportConnectionSecrets { forges, oauth_apps, accounts, plugins } => {
-                let bundle = icebow_proto::ConnectionSecretBundle {
+            Call::ExportConnectorSecrets { forges, oauth_apps, accounts, plugins } => {
+                let bundle = icebow_proto::ConnectorSecretBundle {
                     forges: self.forges.export_secrets(&forges),
-                    oauth_apps: self.connections.export_app_secrets(&oauth_apps),
-                    accounts: self.connections.export_account_secrets(&accounts),
+                    oauth_apps: self.connectors.export_app_secrets(&oauth_apps),
+                    accounts: self.connectors.export_account_secrets(&accounts),
                     plugins: self.plugins.export_secrets(&plugins),
                 };
                 Ok(json!({ "bundle": bundle }))
             }
-            Call::ImportConnectionSecrets { bundle } => {
+            Call::ImportConnectorSecrets { bundle } => {
                 let mut imported = false;
                 imported |= self.forges.import_secrets(&bundle.forges)?;
-                imported |= self.connections.import_app_secrets(&bundle.oauth_apps)?;
-                imported |= self.connections.import_account_secrets(&bundle.accounts)?;
+                imported |= self.connectors.import_app_secrets(&bundle.oauth_apps)?;
+                imported |= self.connectors.import_account_secrets(&bundle.accounts)?;
                 imported |= self.plugins.import_secrets(&bundle.plugins)?;
                 if imported {
                     self.shared.tell(Change::Settings);
                 }
                 Ok(json!({ "imported": imported }))
             }
-            Call::StartConnectionAuth { provider, scopes, mobile_callback } => {
+            Call::StartConnectorAuth { provider, scopes, mobile_callback } => {
                 let shared = self.shared.clone();
                 let on_done = Arc::new(move || shared.tell(Change::Settings));
-                let started = self.connections.start_auth(&provider, scopes, mobile_callback, Some(on_done)).await?;
+                let started = self.connectors.start_auth(&provider, scopes, mobile_callback, Some(on_done)).await?;
                 Ok(json!({ "auth": started }))
             }
-            Call::AddConnectionKey { provider, key, label } => {
+            Call::AddConnectorKey { provider, key, label } => {
                 let label = match label {
                     Some(label) => Some(label),
                     None => plugins::identify_key(&provider, &key).await?,
                 };
-                let account = self.connections.add_key(&provider, &key, label.as_deref())?;
+                let account = self.connectors.add_key(&provider, &key, label.as_deref())?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({
                     "account": account,
-                    "connections": self.connections.list_accounts(),
+                    "connectors": self.connectors.list_accounts(),
                 }))
             }
-            Call::FinishConnectionAuth { state, code, label } => {
-                let account = self.connections.finish_auth(&state, &code, label.as_deref()).await?;
+            Call::FinishConnectorAuth { state, code, label } => {
+                let account = self.connectors.finish_auth(&state, &code, label.as_deref()).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({
                     "account": account,
-                    "connections": self.connections.list_accounts(),
+                    "connectors": self.connectors.list_accounts(),
                 }))
             }
-            Call::RemoveConnection { id } => {
-                let connections = self.connections.remove_account(&id)?;
+            Call::RemoveConnector { id } => {
+                let connectors = self.connectors.remove_account(&id)?;
                 self.shared.tell(Change::Settings);
-                Ok(json!({ "connections": connections }))
+                Ok(json!({ "connectors": connectors }))
             }
             Call::PluginCall { plugin, session, canvas, method, params, .. } => {
                 if let Some(ref s) = session {
@@ -1242,9 +1244,9 @@ impl Host {
                 Ok(json!({ "told": told }))
             }
             Call::SetForgeConnection { kind, host, token, account } => {
-                let connections = self.forges.set(kind, &host, token.as_deref(), account.as_deref())?;
+                let connectors = self.forges.set(kind, &host, token.as_deref(), account.as_deref())?;
                 self.shared.tell(Change::Settings);
-                Ok(json!({ "forge_connections": connections }))
+                Ok(json!({ "forge_connections": connectors }))
             }
             Call::VerifyForgeConnection { kind, host, token } => {
                 let account = self.forges.verify_connection(kind, &host, token.as_deref()).await?;
@@ -1255,9 +1257,9 @@ impl Host {
                 Ok(json!({ "clis": clis }))
             }
             Call::ImportForgeCli { kind, host } => {
-                let (connections, account) = self.forges.import_cli(kind, &host).await?;
+                let (connectors, account) = self.forges.import_cli(kind, &host).await?;
                 self.shared.tell(Change::Settings);
-                Ok(json!({ "forge_connections": connections, "account": account }))
+                Ok(json!({ "forge_connections": connectors, "account": account }))
             }
             Call::StartForgeCliLogin { kind } => {
                 let (code, url) = self.forges.start_cli_login(kind).await?;
@@ -1270,9 +1272,9 @@ impl Host {
                 Ok(json!({ "clis": clis }))
             }
             Call::RemoveForgeConnection { kind, host } => {
-                let connections = self.forges.remove(kind, &host)?;
+                let connectors = self.forges.remove(kind, &host)?;
                 self.shared.tell(Change::Settings);
-                Ok(json!({ "forge_connections": connections }))
+                Ok(json!({ "forge_connections": connectors }))
             }
             Call::InFront {} => {
                 self.in_front();
@@ -1997,6 +1999,8 @@ mod tests {
                     command: vec!["echo".into()],
                     env: Default::default(),
                     secret_env: Default::default(),
+                    url: None,
+                    auth_provider: None,
                 },
                 None,
                 Screen::Elsewhere,

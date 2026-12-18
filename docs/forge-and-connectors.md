@@ -3,7 +3,7 @@
 This document defines the unified design for:
 
 1. **Multi-forge code hosting** (GitHub, GitLab, Bitbucket, Gitea, Codeberg) backed by a native `Forge` UI/lifecycle layer and a pluggable `ForgeProvider` trait in `icebowd`.
-2. **External SaaS connectors** (Gmail, Google Calendar, Linear, Slack, LinkedIn, etc.) built as **Icebow plugins** (`icebow-plugin/1` or Streamable HTTP MCP) on top of a shared **Host Connections / Auth Vault**, **Plugin Dock**, and **host-enforced Approval Cards**.
+2. **External SaaS connectors** (Gmail, Google Calendar, Linear, Slack, LinkedIn, etc.) built as **Icebow plugins** (`icebow-plugin/1` or Streamable HTTP MCP) on top of a shared **Host Connectors / Auth Vault**, **Plugin Dock**, and **host-enforced Approval Cards**.
 
 ---
 
@@ -201,13 +201,13 @@ Two distinct threat boundaries must both be respected:
      - If a plugin receives an OAuth token directly (`auth.get_token`), the install & OAuth consent UI **must truthfully state the scope's full capability** (e.g., *"Can create drafts and send email as you"*).
      - When strict send-gating is required against untrusted third-party plugins, restrict the plugin to read-only scopes (`gmail.readonly`) or execute the approved outbound action inside the host rather than handing a send-capable token to the subprocess.
 
-### 3.3 Host Connections Vault & OAuth (`crates/icebowd/src/host/plugins/connections.rs`)
+### 3.3 Host Connectors Vault & OAuth (`crates/icebowd/src/host/plugins/connectors/mod.rs`)
 
 Connections are owned by the **host** (`google:work@acme.com`, `gitlab:git.acme.io`), not siloed per plugin ID, so one Google account serves Gmail + Calendar + Drive and self-hosted forges share the same `Settings → Connectors` Keychain UI.
 
-- **Self-hosted forges:** Default to **Personal Access Tokens (PATs)** stored in the Host Connections Vault (each self-hosted instance would otherwise need its own registered OAuth app).
+- **Self-hosted forges:** Default to **Personal Access Tokens (PATs)** stored in the Host Connectors Vault (each self-hosted instance would otherwise need its own registered OAuth app).
 - **Google OAuth verification:** `gmail.readonly` and `gmail.compose` are Google Restricted Scopes requiring CASA security assessment for public multi-user OAuth apps. Ship **Google Calendar** and/or **user-supplied (BYO) OAuth client credentials** first.
-- **Phone-to-host sign-in (dedicated follow-up spec before OAuth coding):** Loopback (`127.0.0.1`) lands on the phone rather than the host, and Google Device Flow does not cover Gmail/Calendar scopes. Remote mobile sign-in requires native `ASWebAuthenticationSession` / Android Custom Tabs with an app callback (`icebow://oauth/callback`) that forwards only the one-time PKCE `(code, state)` over encrypted `icebow/2` (`connections.finish_auth`), leaving token exchange and refresh-token storage strictly on `icebowd`.
+- **Phone-to-host sign-in (dedicated follow-up spec before OAuth coding):** Loopback (`127.0.0.1`) lands on the phone rather than the host, and Google Device Flow does not cover Gmail/Calendar scopes. Remote mobile sign-in requires native `ASWebAuthenticationSession` / Android Custom Tabs with an app callback (`icebow://oauth/callback`) that forwards only the one-time PKCE `(code, state)` over encrypted `icebow/2` (`connectors.finishAuth`), leaving token exchange and refresh-token storage strictly on `icebowd`.
 - **Subprocess RPC (`"inject": ["auth"]`, gated by `permissions.auth`):**
   - `auth.list_accounts({ auth_id })`
   - `auth.get_token({ auth_id, account_id?, scopes? })` → returns only the short-lived `access_token` + `expires_at_ms` (and registers it with `SecretVault`'s stderr scrubber); refresh tokens never leave `icebowd`.

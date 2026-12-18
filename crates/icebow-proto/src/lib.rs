@@ -40,9 +40,9 @@ pub use id::{
     DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_generated_session_id,
     is_legacy_session_id, is_session_id_char, parse_legacy_session_id, valid_session_id,
 };
-pub use plugin::ConnectionCredential;
+pub use plugin::ConnectorCredential;
 pub use plugin::{
-    BuiltInPlugin, ConnectionAccountSummary, ConnectionSecretBundle, ConnectionSecretEntry, ConnectionStatus,
+    BuiltInPlugin, ConnectorAccountSummary, ConnectorSecretBundle, ConnectorSecretEntry, ConnectorStatus,
     ForgeSecretEntry, MAX_PINNED_DOCK_ITEMS, MAX_PLUGIN_BUNDLE_BYTES, MAX_PLUGIN_BUNDLE_FILES, MAX_PLUGIN_CARD_ACTIONS,
     MAX_PLUGIN_DOCK_ITEMS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, MAX_SYNCED_MCP_MANIFEST_BYTES,
     OAuthAppSecretEntry, OAuthAppSummary, PluginAuthSpec, PluginBundle, PluginCardAction, PluginCardTone,
@@ -50,7 +50,7 @@ pub use plugin::{
     PluginDockIcon, PluginDockItem, PluginLink, PluginOpenerSpec, PluginProposal, PluginProposalAction,
     PluginScheduleSummary, PluginScorecard, PluginSecretEntry, PluginSecretRef, PluginSecretStatus, PluginSourceInfo,
     PluginSourceItem, PluginSourceKind, PluginSourceSpec, PluginSummary, PluginSyncState, PluginTier,
-    PluginToolApproval, PluginToolSpec, PluginUpdatePreview, PluginUpdateStatus, StartedConnectionAuth,
+    PluginToolApproval, PluginToolSpec, PluginUpdatePreview, PluginUpdateStatus, StartedConnectorAuth,
     decode_plugin_tool_name, encode_plugin_tool_name, valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use session::error as session_error;
@@ -91,7 +91,7 @@ pub use stage::{
     },
 };
 pub use sync::{
-    SharedConfig, SyncedAgentPrefs, SyncedBool, SyncedConfigValue, SyncedConnection, SyncedForge, SyncedOAuthApp,
+    SharedConfig, SyncedAgentPrefs, SyncedBool, SyncedConfigValue, SyncedConnector, SyncedForge, SyncedOAuthApp,
     SyncedPiece, SyncedPlugin, SyncedPluginSource, SyncedSecretMeta, SyncedStringList, SyncedText, SyncedU64,
 };
 pub use terminal::{Cells, DevServer, ProgramStatus, Ran, Shell, TerminalId, compact_viewport_repaints};

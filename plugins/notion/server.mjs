@@ -1,0 +1,274 @@
+import { createInterface } from 'node:readline';
+
+const NOTION_API_URL = (process.env.NOTION_API_URL || 'https://api.notion.com').replace(/\/+$/, '');
+const NOTION_VERSION = '2022-06-28';
+const NOT_CONNECTED_MSG = 'Notion is not connected. Connect your Notion account in Settings → Connectors.';
+
+let nextRpcId = 1;
+const pendingHostCalls = new Map();
+
+function hostCall(method, params) {
+  return new Promise((resolve, reject) => {
+    const id = nextRpcId++;
+    pendingHostCalls.set(id, { resolve, reject });
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
+}
+
+async function readAuth() {
+  try {
+    const res = await hostCall('auth.get_token', { auth_id: 'notion' });
+    const token = typeof res?.access_token === 'string' ? res.access_token.trim() : '';
+    return token ? `Bearer ${token}` : null;
+  } catch {
+    return null;
+  }
+}
+
+async function requireAuth() {
+  const auth = await readAuth();
+  if (!auth) throw new Error(NOT_CONNECTED_MSG);
+  return auth;
+}
+
+async function notionRequest(auth, method, path, body) {
+  const headers = {
+    authorization: auth,
+    'notion-version': NOTION_VERSION,
+  };
+  const init = { method, headers, signal: AbortSignal.timeout(10000) };
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  const resp = await fetch(`${NOTION_API_URL}${path}`, init);
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {
+    // Handled via resp.ok below.
+  }
+  if (!resp.ok) {
+    const detail = data?.message || '';
+    throw new Error(detail ? `Notion API HTTP ${resp.status}: ${detail}` : `Notion API HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+function richText(arr) {
+  if (!Array.isArray(arr)) return '';
+  return arr.map((part) => String(part?.plain_text || '')).join('').trim();
+}
+
+function extractTitle(item) {
+  if (!item || typeof item !== 'object') return 'Untitled';
+  if (item.object === 'database') {
+    return richText(item.title) || 'Untitled database';
+  }
+  const props = item.properties;
+  if (props && typeof props === 'object') {
+    for (const prop of Object.values(props)) {
+      if (prop?.type === 'title') {
+        const text = richText(prop.title);
+        if (text) return text;
+      }
+    }
+  }
+  return 'Untitled page';
+}
+
+function renderBlocks(blocks) {
+  if (!Array.isArray(blocks)) return '';
+  const lines = [];
+  for (const block of blocks) {
+    const kind = block?.type;
+    const payload = kind ? block[kind] : null;
+    if (!payload) continue;
+    const text = richText(payload.rich_text);
+    if (!text) continue;
+    if (kind === 'heading_1') lines.push(`# ${text}`);
+    else if (kind === 'heading_2') lines.push(`## ${text}`);
+    else if (kind === 'heading_3') lines.push(`### ${text}`);
+    else if (kind === 'bulleted_list_item') lines.push(`- ${text}`);
+    else if (kind === 'numbered_list_item') lines.push(`1. ${text}`);
+    else if (kind === 'to_do') lines.push(`- [${payload.checked ? 'x' : ' '}] ${text}`);
+    else if (kind === 'quote' || kind === 'callout') lines.push(`> ${text}`);
+    else if (kind === 'code') lines.push(`\`\`\`\n${text}\n\`\`\``);
+    else lines.push(text);
+  }
+  return lines.join('\n');
+}
+
+function toParagraphBlocks(content) {
+  return String(content || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 100)
+    .map((line) => ({
+      object: 'block',
+      type: 'paragraph',
+      paragraph: { rich_text: [{ type: 'text', text: { content: line.slice(0, 2000) } }] },
+    }));
+}
+
+function cleanId(raw, label) {
+  const id = String(raw || '').trim();
+  if (!id || id.length > 64 || !/^[a-zA-Z0-9-]+$/.test(id)) {
+    throw new Error(`Invalid Notion ${label}.`);
+  }
+  return id;
+}
+
+async function searchNotion(auth, query = '', filter = '') {
+  const body = { page_size: 10 };
+  const q = String(query || '').trim();
+  if (q) body.query = q;
+  if (filter === 'page' || filter === 'database') {
+    body.filter = { property: 'object', value: filter };
+  }
+  const data = await notionRequest(auth, 'POST', '/v1/search', body);
+  return Array.isArray(data?.results) ? data.results : [];
+}
+
+async function fetchPageWithContent(auth, rawId) {
+  const id = cleanId(rawId, 'page ID');
+  const page = await notionRequest(auth, 'GET', `/v1/pages/${encodeURIComponent(id)}`);
+  const children = await notionRequest(auth, 'GET', `/v1/blocks/${encodeURIComponent(id)}/children?page_size=50`);
+  const title = extractTitle(page);
+  const content = renderBlocks(children?.results);
+  return { id, title, url: page?.url || '', lastEdited: page?.last_edited_time || '', content };
+}
+
+async function handleTool(tool, args = {}) {
+  const auth = await requireAuth();
+  if (tool === 'search') {
+    const results = await searchNotion(auth, args.query, args.filter);
+    if (results.length === 0) return { text: 'No matching Notion pages or databases found.', results: [] };
+    const lines = results.map((item) => {
+      const kind = item.object === 'database' ? 'Database' : 'Page';
+      const title = extractTitle(item);
+      const url = item.url ? ` — ${item.url}` : '';
+      return `- [${kind}] ${title} (${item.id})${url}`;
+    });
+    return { text: lines.join('\n') };
+  }
+  if (tool === 'get_page') {
+    const page = await fetchPageWithContent(auth, args.page_id);
+    const header = [`# ${page.title}`, page.url ? `URL: ${page.url}` : '', page.lastEdited ? `Updated: ${page.lastEdited}` : '']
+      .filter(Boolean)
+      .join('\n');
+    return { text: page.content ? `${header}\n\n${page.content}` : `${header}\n\n(No text blocks)` };
+  }
+  if (tool === 'append_blocks') {
+    const id = cleanId(args.page_id, 'page ID');
+    const children = toParagraphBlocks(args.content);
+    if (children.length === 0) throw new Error('`content` must contain at least one non-empty line.');
+    await notionRequest(auth, 'PATCH', `/v1/blocks/${encodeURIComponent(id)}/children`, { children });
+    return { text: `Appended ${children.length} block(s) to Notion page ${id}.` };
+  }
+  if (tool === 'create_page') {
+    const parentId = cleanId(args.parent_page_id, 'parent page ID');
+    const title = String(args.title || '').trim();
+    if (!title) throw new Error('`title` is required.');
+    const payload = {
+      parent: { page_id: parentId },
+      properties: { title: { title: [{ text: { content: title.slice(0, 2000) } }] } },
+    };
+    const children = toParagraphBlocks(args.content);
+    if (children.length > 0) payload.children = children;
+    const created = await notionRequest(auth, 'POST', '/v1/pages', payload);
+    const url = created?.url ? ` (${created.url})` : '';
+    return { text: `Created Notion page "${title}" with id ${created?.id || 'unknown'}${url}.` };
+  }
+  throw new Error(`Unknown notion tool: ${tool}`);
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+let inFlight = 0;
+let stdinClosed = false;
+const maybeExit = () => {
+  if (stdinClosed && inFlight === 0) process.exit(0);
+};
+rl.on('close', () => {
+  stdinClosed = true;
+  maybeExit();
+});
+process.stdin.on('end', () => {
+  stdinClosed = true;
+  maybeExit();
+});
+
+rl.on('line', async (line) => {
+  if (!line.trim()) return;
+  let frame;
+  try {
+    frame = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
+    const pending = pendingHostCalls.get(frame.id);
+    pendingHostCalls.delete(frame.id);
+    if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+    else pending.resolve(frame.result);
+    return;
+  }
+  inFlight += 1;
+  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+  const fail = (err) =>
+    process.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: frame.id,
+        error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
+      }) + '\n',
+    );
+  try {
+    if (frame.method === 'plugin.initialize') {
+      reply({ protocol: 'icebow-plugin/1' });
+    } else if (frame.method === 'plugin.tool_call') {
+      reply(await handleTool(frame.params?.tool, frame.params?.arguments));
+    } else if (frame.method === 'plugin.source_query') {
+      const auth = await readAuth();
+      if (!auth) {
+        reply({ items: [] });
+        return;
+      }
+      const results = await searchNotion(auth, frame.params?.query || '');
+      reply({
+        items: results.map((item) => ({
+          id: String(item.id || ''),
+          title: extractTitle(item),
+          subtitle: item.object === 'database' ? 'Database' : 'Page',
+          url: item.url || '',
+        })),
+      });
+    } else if (frame.method === 'plugin.source_resolve') {
+      const auth = await readAuth();
+      const id = String(frame.params?.id || '').trim();
+      if (!auth || !id) {
+        reply({});
+        return;
+      }
+      const page = await fetchPageWithContent(auth, id);
+      const lines = [`Notion Page: ${page.title}`];
+      if (page.url) lines.push(`URL: ${page.url}`);
+      if (page.content) lines.push('', page.content);
+      reply({
+        prepend_context: lines.join('\n'),
+        link: { title: page.title, kind_label: 'Notion', url: page.url },
+      });
+    } else if (frame.method === 'plugin.shutdown') {
+      reply({ ok: true });
+      process.exit(0);
+    } else {
+      reply({ ok: true });
+    }
+  } catch (err) {
+    fail(err);
+  } finally {
+    inFlight -= 1;
+    maybeExit();
+  }
+});

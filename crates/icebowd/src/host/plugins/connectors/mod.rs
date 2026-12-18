@@ -1,4 +1,4 @@
-//! Host-owned OAuth 2.0 PKCE Connections Vault (`<ICEBOW_HOME>/connections/`).
+//! Host-owned OAuth 2.0 PKCE Connections Vault (`<ICEBOW_HOME>/connectors/`).
 //!
 //! Accounts (such as `google:work@acme.com`) belong to the host rather than individual plugins so
 //! one account can serve multiple plugins (e.g. Calendar + Gmail + Drive) and refresh tokens never
@@ -8,7 +8,7 @@
 //! - **Desktop loopback PKCE** (`http://127.0.0.1:<ephemeral>/oauth/callback` hosted by `icebowd`)
 //! - **Remote mobile callback PKCE** (`icebow://oauth/callback` where `ASWebAuthenticationSession`
 //!   or Android Custom Tabs forwards only the one-time `(code, state)` back over encrypted `icebow/2`
-//!   via `Call::FinishConnectionAuth`).
+//!   via `Call::FinishConnectorAuth`).
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -19,8 +19,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ConnectionAccountSummary, ConnectionCredential, ConnectionSecretEntry, ConnectionStatus, OAuthAppSecretEntry,
-    OAuthAppSummary, StartedConnectionAuth, SyncedConnection, SyncedOAuthApp, valid_plugin_id,
+    ConnectorAccountSummary, ConnectorCredential, ConnectorSecretEntry, ConnectorStatus, OAuthAppSecretEntry,
+    OAuthAppSummary, StartedConnectorAuth, SyncedConnector, SyncedOAuthApp, valid_plugin_id,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,8 +31,14 @@ use tokio::{
 
 use crate::{http, machine::vault::SecretVault};
 
+mod keys;
+pub(super) use keys::auth_header_for;
+pub(crate) use keys::identify_key;
+#[cfg(test)]
+pub(super) use keys::identify_key_at;
+
 const STATE_FILE: &str = "state.json";
-const VAULT_NAMESPACE: &str = "host_connections";
+const VAULT_NAMESPACE: &str = "host_connectors";
 const MOBILE_REDIRECT_URI: &str = "icebow://oauth/callback";
 const AUTH_FLOW_TTL_MS: u64 = 10 * 60 * 1000;
 const REFRESH_SKEW_MS: u64 = 60 * 1000;
@@ -40,14 +46,14 @@ const OAUTH_HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_CALLBACK_REQUEST: usize = 16 * 1024;
 
 /// Short-lived access token returned to a plugin subprocess (`auth.get_token`) or remote HTTP MCP
-/// client. Refresh tokens never leave [`HostConnections`].
+/// client. Refresh tokens never leave [`HostConnectors`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IssuedAccessToken {
     pub(crate) account_id: String,
     pub(crate) access_token: String,
     /// Whether `access_token` is an OAuth bearer token or a personal API key; services such as
     /// Linear take the two in different `Authorization` forms.
-    pub(crate) credential: ConnectionCredential,
+    pub(crate) credential: ConnectorCredential,
     pub(crate) expires_at_ms: u64,
     pub(crate) scopes: Vec<String>,
 }
@@ -273,9 +279,9 @@ struct StoredAccount {
     #[serde(default)]
     scopes: Vec<String>,
     #[serde(default)]
-    status: ConnectionStatus,
+    status: ConnectorStatus,
     #[serde(default)]
-    credential: ConnectionCredential,
+    credential: ConnectorCredential,
     #[serde(default)]
     expires_at_ms: u64,
     /// Stable secret key suffix inside `SecretVault` (alphanumeric + `_` only).
@@ -289,7 +295,7 @@ struct StoredAccount {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ConnectionsFile {
+struct ConnectorsFile {
     #[serde(default)]
     apps: BTreeMap<String, StoredOAuthApp>,
     #[serde(default)]
@@ -312,10 +318,10 @@ struct PendingAuthFlow {
     created_at_ms: u64,
 }
 
-pub(crate) struct HostConnections {
+pub(crate) struct HostConnectors {
     root: PathBuf,
     vault: SecretVault,
-    state: Mutex<ConnectionsFile>,
+    state: Mutex<ConnectorsFile>,
     pending: Mutex<HashMap<String, PendingAuthFlow>>,
     /// Held by account while its tokens are being replaced: a provider that rotates refresh tokens
     /// takes a second use of the same one for a theft, and revokes them all.
@@ -378,12 +384,12 @@ impl StoredAccount {
     }
 }
 
-impl HostConnections {
+impl HostConnectors {
     pub(crate) fn open(home: &Path) -> Result<Arc<Self>> {
-        let root = home.join("connections");
+        let root = home.join("connectors");
         std::fs::create_dir_all(&root).with_context(|| format!("could not create {}", root.display()))?;
         let vault = SecretVault::open(&root)?;
-        let mut state: ConnectionsFile = crate::machine::read_json_or_set_aside(&root.join(STATE_FILE));
+        let mut state: ConnectorsFile = crate::machine::read_json_or_set_aside(&root.join(STATE_FILE));
         for app in state.apps.values_mut() {
             if app.updated_ms == 0 {
                 app.updated_ms = 1;
@@ -423,18 +429,18 @@ impl HostConnections {
             .collect()
     }
 
-    pub(crate) fn list_accounts(&self) -> Vec<ConnectionAccountSummary> {
+    pub(crate) fn list_accounts(&self) -> Vec<ConnectorAccountSummary> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.accounts.values().map(|acc| self.account_summary(acc)).collect()
     }
 
-    pub(crate) fn list_accounts_for_provider(&self, provider: &str) -> Vec<ConnectionAccountSummary> {
+    pub(crate) fn list_accounts_for_provider(&self, provider: &str) -> Vec<ConnectorAccountSummary> {
         let prov = normalize_provider(provider);
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.accounts.values().filter(|a| a.provider == prov).map(|acc| self.account_summary(acc)).collect()
     }
 
-    fn account_summary(&self, acc: &StoredAccount) -> ConnectionAccountSummary {
+    fn account_summary(&self, acc: &StoredAccount) -> ConnectorAccountSummary {
         let has_tok = self.vault.is_configured(VAULT_NAMESPACE, &access_key(&acc.vault_slug))
             || self.vault.is_configured(VAULT_NAMESPACE, &refresh_key(&acc.vault_slug));
         let mut summary = account_summary(acc);
@@ -544,7 +550,7 @@ impl HostConnections {
         scopes: Vec<String>,
         mobile_callback: bool,
         on_completed: Option<Arc<dyn Fn() + Send + Sync>>,
-    ) -> Result<StartedConnectionAuth> {
+    ) -> Result<StartedConnectorAuth> {
         let prov = normalize_provider(provider);
         let (client_id, endpoints) = self.resolve_provider(&prov)?;
         let normalized_scopes: Vec<String> =
@@ -613,7 +619,7 @@ impl HostConnections {
             });
         }
 
-        Ok(StartedConnectionAuth {
+        Ok(StartedConnectorAuth {
             auth_id,
             provider: prov,
             authorize_url,
@@ -630,7 +636,7 @@ impl HostConnections {
         state: &str,
         code: &str,
         label_override: Option<&str>,
-    ) -> Result<ConnectionAccountSummary> {
+    ) -> Result<ConnectorAccountSummary> {
         let state = state.trim();
         let code = code.trim();
         if state.is_empty() || code.is_empty() {
@@ -693,8 +699,8 @@ impl HostConnections {
             provider: flow.provider,
             label,
             scopes: grant.scopes.unwrap_or(flow.scopes),
-            status: ConnectionStatus::Connected,
-            credential: ConnectionCredential::OAuth,
+            status: ConnectorStatus::Connected,
+            credential: ConnectorCredential::OAuth,
             expires_at_ms: grant.expires_at_ms,
             vault_slug,
             updated_ms: bump_ms(prev_ts),
@@ -710,7 +716,7 @@ impl HostConnections {
     /// Connects `provider` with a personal API key the user pasted instead of signing in through
     /// OAuth. The key is kept in the Keychain like a token, never expires, and is never refreshed.
     /// Saving a key again under the same label replaces the old one.
-    pub(crate) fn add_key(&self, provider: &str, key: &str, label: Option<&str>) -> Result<ConnectionAccountSummary> {
+    pub(crate) fn add_key(&self, provider: &str, key: &str, label: Option<&str>) -> Result<ConnectorAccountSummary> {
         let prov = normalize_provider(provider);
         if !valid_plugin_id(&prov) {
             bail!("`{provider}` is not a service Icebow can connect to.");
@@ -734,8 +740,8 @@ impl HostConnections {
             provider: prov,
             label,
             scopes: Vec::new(),
-            status: ConnectionStatus::Connected,
-            credential: ConnectionCredential::ApiKey,
+            status: ConnectorStatus::Connected,
+            credential: ConnectorCredential::ApiKey,
             expires_at_ms: 0,
             vault_slug,
             updated_ms: bump_ms(prev_ts),
@@ -754,7 +760,7 @@ impl HostConnections {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let taken = |label: &str| {
             let known = guard.accounts.get(&account_id_of(provider, label));
-            known.is_some_and(|account| account.status == ConnectionStatus::Connected)
+            known.is_some_and(|account| account.status == ConnectorStatus::Connected)
         };
         let first = format!("{provider} account");
         if !taken(&first) {
@@ -771,7 +777,7 @@ impl HostConnections {
     fn needs_reauth(&self, account_id: &str) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = guard.accounts.get_mut(account_id) {
-            entry.status = ConnectionStatus::NeedsReauth;
+            entry.status = ConnectorStatus::NeedsReauth;
             entry.updated_ms = bump_ms(entry.updated_ms);
             let _ = self.save_locked(&guard);
         }
@@ -779,7 +785,7 @@ impl HostConnections {
 
     /// Removes a connected account and wipes its access and refresh tokens from Keychain,
     /// recording a tombstone so paired hosts remove it too.
-    pub(crate) fn remove_account(&self, id: &str) -> Result<Vec<ConnectionAccountSummary>> {
+    pub(crate) fn remove_account(&self, id: &str) -> Result<Vec<ConnectorAccountSummary>> {
         let key = id.trim();
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(removed) = guard.accounts.remove(key) {
@@ -831,7 +837,7 @@ impl HostConnections {
         let found = match id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(explicit) => of_provider().find(|a| a.id == explicit),
             None => of_provider()
-                .find(|a| a.status == ConnectionStatus::Connected && scopes.iter().all(|s| a.is_granted(s)))
+                .find(|a| a.status == ConnectorStatus::Connected && scopes.iter().all(|s| a.is_granted(s)))
                 .or_else(|| of_provider().next()),
         };
         found.cloned().with_context(|| {
@@ -886,7 +892,7 @@ impl HostConnections {
             bail!("`{}` was disconnected.", account.id);
         };
         entry.expires_at_ms = grant.expires_at_ms;
-        entry.status = ConnectionStatus::Connected;
+        entry.status = ConnectorStatus::Connected;
         if let Some(scopes) = grant.scopes {
             entry.scopes = scopes;
         }
@@ -943,7 +949,7 @@ impl HostConnections {
         Ok((app.client_id, endpoints))
     }
 
-    fn save_locked(&self, state: &ConnectionsFile) -> Result<()> {
+    fn save_locked(&self, state: &ConnectorsFile) -> Result<()> {
         let dst = self.root.join(STATE_FILE);
         let tmp = self.root.join(format!("state.json.tmp.{}", std::process::id()));
         let text = serde_json::to_string_pretty(state)?;
@@ -978,13 +984,13 @@ impl HostConnections {
     }
 
     /// Builds the non-secret LWW snapshot of connected OAuth accounts for `SharedConfig`.
-    pub(crate) fn synced_accounts(&self) -> BTreeMap<String, SyncedConnection> {
+    pub(crate) fn synced_accounts(&self) -> BTreeMap<String, SyncedConnector> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut out = BTreeMap::new();
         for acc in guard.accounts.values() {
             out.insert(
                 acc.id.clone(),
-                SyncedConnection {
+                SyncedConnector {
                     updated_ms: acc.updated_ms.max(1),
                     provider: acc.provider.clone(),
                     label: acc.label.clone(),
@@ -999,7 +1005,7 @@ impl HostConnections {
         }
         for (id, ts) in &guard.account_tombstones {
             if !out.contains_key(id) && *ts > 0 {
-                out.insert(id.clone(), SyncedConnection { updated_ms: *ts, deleted: true, ..Default::default() });
+                out.insert(id.clone(), SyncedConnector { updated_ms: *ts, deleted: true, ..Default::default() });
             }
         }
         out
@@ -1073,7 +1079,7 @@ impl HostConnections {
     }
 
     /// Applies incoming non-secret OAuth account metadata and tombstones using LWW timestamps.
-    pub(crate) fn apply_synced_accounts(&self, incoming: &BTreeMap<String, SyncedConnection>) -> Result<bool> {
+    pub(crate) fn apply_synced_accounts(&self, incoming: &BTreeMap<String, SyncedConnector>) -> Result<bool> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut changed = false;
         for (id, entry) in incoming {
@@ -1182,7 +1188,7 @@ impl HostConnections {
     }
 
     /// Exports requested OAuth account token pairs for encrypted in-memory sync to a paired host.
-    pub(crate) fn export_account_secrets(&self, account_ids: &[String]) -> Vec<ConnectionSecretEntry> {
+    pub(crate) fn export_account_secrets(&self, account_ids: &[String]) -> Vec<ConnectorSecretEntry> {
         let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut out = Vec::new();
         for id in account_ids {
@@ -1197,7 +1203,7 @@ impl HostConnections {
             if access.is_empty() && refresh.is_none() {
                 continue;
             }
-            out.push(ConnectionSecretEntry {
+            out.push(ConnectorSecretEntry {
                 id: acc.id.clone(),
                 secret_version: acc.local_secret_version,
                 access_token: access,
@@ -1210,7 +1216,7 @@ impl HostConnections {
     }
 
     /// Imports OAuth account token pairs received from a paired host when newer than the local copy.
-    pub(crate) fn import_account_secrets(&self, entries: &[ConnectionSecretEntry]) -> Result<bool> {
+    pub(crate) fn import_account_secrets(&self, entries: &[ConnectorSecretEntry]) -> Result<bool> {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut changed = false;
         for entry in entries {
@@ -1248,7 +1254,7 @@ impl HostConnections {
     }
 }
 
-impl crate::files::forge::ForgeOAuthSource for HostConnections {
+impl crate::files::forge::ForgeOAuthSource for HostConnectors {
     fn access_token<'a>(
         &'a self,
         provider: &'a str,
@@ -1322,7 +1328,7 @@ async fn ask_for_token(url: &str, form: &[(&str, String)]) -> Result<(reqwest::S
 /// Waits for the browser to come back from signing in. It may open connections it says nothing on, or
 /// ask for an icon first, so all it opens are answered until one brings the sign-in's `state`.
 async fn run_loopback_callback(
-    conns: Arc<HostConnections>,
+    conns: Arc<HostConnectors>,
     listener: TcpListener,
     expected_state: String,
     on_completed: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -1359,7 +1365,7 @@ enum Callback {
     Other,
 }
 
-async fn answer_callback(conns: Arc<HostConnections>, mut stream: TcpStream, expected_state: String) -> Callback {
+async fn answer_callback(conns: Arc<HostConnectors>, mut stream: TcpStream, expected_state: String) -> Callback {
     let mut req = Vec::new();
     let read = async {
         let mut buf = [0u8; 4096];
@@ -1428,41 +1434,13 @@ async fn fetch_userinfo_label(client: &reqwest::Client, url: &str, access_token:
         .map(str::to_owned)
 }
 
-/// Asks `provider` whose personal API key `key` is, so a mistyped key fails at once instead of on
-/// first use, and the account is named after its owner. `Ok(None)` for services Icebow cannot ask.
-pub(crate) async fn identify_key(provider: &str, key: &str) -> Result<Option<String>> {
-    if normalize_provider(provider) != "linear" {
-        return Ok(None);
-    }
-    let resp = http::client(OAUTH_HTTP_TIMEOUT)?
-        .post("https://api.linear.app/graphql")
-        .header("User-Agent", "Icebow")
-        .header("Authorization", key.trim())
-        .json(&serde_json::json!({ "query": "{ viewer { email name } }" }))
-        .send()
-        .await
-        .context("Could not reach Linear to check the key.")?;
-    let status = resp.status();
-    let body: serde_json::Value = resp.json().await.unwrap_or_default();
-    if !status.is_success() || body["errors"].is_array() {
-        bail!("Linear did not accept that key. Check that you copied all of it.");
-    }
-    let viewer = &body["data"]["viewer"];
-    Ok(viewer["email"]
-        .as_str()
-        .or_else(|| viewer["name"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned))
-}
-
-fn account_summary(acc: &StoredAccount) -> ConnectionAccountSummary {
-    let status = if acc.status == ConnectionStatus::Connected && acc.is_stale() {
-        ConnectionStatus::Expiring
+fn account_summary(acc: &StoredAccount) -> ConnectorAccountSummary {
+    let status = if acc.status == ConnectorStatus::Connected && acc.is_stale() {
+        ConnectorStatus::Expiring
     } else {
         acc.status
     };
-    ConnectionAccountSummary {
+    ConnectorAccountSummary {
         id: acc.id.clone(),
         provider: acc.provider.clone(),
         label: acc.label.clone(),
@@ -1689,7 +1667,7 @@ mod tests {
             }
         });
 
-        let conns = HostConnections::open(&tmp).unwrap();
+        let conns = HostConnectors::open(&tmp).unwrap();
         conns
             .configure_app(
                 "google",
@@ -1713,7 +1691,7 @@ mod tests {
         assert_eq!(summary.provider, "google");
 
         // Verify raw tokens NEVER appear in `state.json`.
-        let disk_state = std::fs::read_to_string(tmp.join("connections/state.json")).unwrap();
+        let disk_state = std::fs::read_to_string(tmp.join("connectors/state.json")).unwrap();
         assert!(!disk_state.contains("tok_initial_123456"), "access token must never be written to state.json");
         assert!(!disk_state.contains("ref_secret_999999"), "refresh token must never be written to state.json");
         assert!(!disk_state.contains("my-byo-secret"), "client secret must never be written to state.json");
@@ -1769,16 +1747,16 @@ mod tests {
         (url, asked)
     }
 
-    fn connections_for(name: &str, token_url: &str) -> (PathBuf, Arc<HostConnections>) {
+    fn connections_for(name: &str, token_url: &str) -> (PathBuf, Arc<HostConnectors>) {
         let home = std::env::temp_dir().join(format!("icebow-oauth-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
-        let conns = HostConnections::open(&home).unwrap();
+        let conns = HostConnectors::open(&home).unwrap();
         conns.configure_app("acme", "client", None, Some("https://acme.example/auth"), Some(token_url)).unwrap();
         (home, conns)
     }
 
-    async fn connect(conns: &Arc<HostConnections>, label: Option<&str>) -> ConnectionAccountSummary {
+    async fn connect(conns: &Arc<HostConnectors>, label: Option<&str>) -> ConnectorAccountSummary {
         let started = conns.start_auth("acme", vec!["read".into()], true, None).await.unwrap();
         conns.finish_auth(&started.state, "code", label).await.unwrap()
     }
@@ -1826,9 +1804,9 @@ mod tests {
 
         let status = || conns.list_accounts().into_iter().find(|a| a.id == short.id).unwrap().status;
         assert!(conns.get_access_token("acme", Some(&short.id), &[]).await.is_err());
-        assert_eq!(status(), ConnectionStatus::Expiring);
+        assert_eq!(status(), ConnectorStatus::Expiring);
         assert!(conns.get_access_token("acme", Some(&short.id), &[]).await.is_err());
-        assert_eq!(status(), ConnectionStatus::NeedsReauth);
+        assert_eq!(status(), ConnectorStatus::NeedsReauth);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1891,8 +1869,8 @@ mod tests {
         let pc_home = std::env::temp_dir().join(format!("icebow-oauth-sync-pc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&mac_home);
         let _ = std::fs::remove_dir_all(&pc_home);
-        let mac = HostConnections::open(&mac_home).unwrap();
-        let pc = HostConnections::open(&pc_home).unwrap();
+        let mac = HostConnectors::open(&mac_home).unwrap();
+        let pc = HostConnectors::open(&pc_home).unwrap();
 
         mac.configure_app("linear", "lin-client", Some("lin-secret"), None, Some(&url)).unwrap();
         let started = mac.start_auth("linear", vec!["read".into()], true, None).await.unwrap();
@@ -1927,16 +1905,16 @@ mod tests {
         let pc_home = std::env::temp_dir().join(format!("icebow-key-pc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&mac_home);
         let _ = std::fs::remove_dir_all(&pc_home);
-        let mac = HostConnections::open(&mac_home).unwrap();
-        let pc = HostConnections::open(&pc_home).unwrap();
+        let mac = HostConnectors::open(&mac_home).unwrap();
+        let pc = HostConnectors::open(&pc_home).unwrap();
 
         assert!(mac.add_key("linear", "   ", None).is_err());
         let acc = mac.add_key("Linear", " lin_api_123 ", None).unwrap();
         assert_eq!(acc.id, "linear:api_key");
-        assert_eq!(acc.credential, ConnectionCredential::ApiKey);
+        assert_eq!(acc.credential, ConnectorCredential::ApiKey);
         let issued = mac.get_access_token("linear", None, &["read".into(), "write".into()]).await.unwrap();
         assert_eq!(issued.access_token, "lin_api_123");
-        assert_eq!(issued.credential, ConnectionCredential::ApiKey);
+        assert_eq!(issued.credential, ConnectorCredential::ApiKey);
         assert_eq!(issued.expires_at_ms, 0);
 
         let again = mac.add_key("linear", "lin_api_456", None).unwrap();
@@ -1944,11 +1922,11 @@ mod tests {
         assert_eq!(mac.list_accounts().len(), 1);
 
         assert!(pc.apply_synced_accounts(&mac.synced_accounts()).unwrap());
-        assert_eq!(pc.list_accounts()[0].credential, ConnectionCredential::ApiKey);
+        assert_eq!(pc.list_accounts()[0].credential, ConnectorCredential::ApiKey);
         assert!(pc.import_account_secrets(&mac.export_account_secrets(&[acc.id.clone()])).unwrap());
         let synced = pc.get_access_token("linear", None, &["write".into()]).await.unwrap();
         assert_eq!(synced.access_token, "lin_api_456");
-        assert_eq!(synced.credential, ConnectionCredential::ApiKey);
+        assert_eq!(synced.credential, ConnectorCredential::ApiKey);
 
         let _ = std::fs::remove_dir_all(&mac_home);
         let _ = std::fs::remove_dir_all(&pc_home);

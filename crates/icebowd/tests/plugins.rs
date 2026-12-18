@@ -186,7 +186,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     .unwrap();
     let started = icebow_client::ask_once(
         &home,
-        Call::StartConnectionAuth {
+        Call::StartConnectorAuth {
             provider: "linear".into(),
             scopes: vec!["read".into(), "write".into()],
             mobile_callback: true,
@@ -195,7 +195,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     .unwrap();
     icebow_client::ask_once(
         &home,
-        Call::FinishConnectionAuth {
+        Call::FinishConnectorAuth {
             state: started["auth"]["state"].as_str().unwrap().to_owned(),
             code: "code_lin".into(),
             label: Some("ada@acme.com".into()),
@@ -306,6 +306,8 @@ rl.on('line', (line) => {
             command: vec!["node".into(), mock_mcp_js.to_string_lossy().into_owned()],
             env: BTreeMap::new(),
             secret_env: BTreeMap::new(),
+            url: None,
+            auth_provider: None,
         },
     )
     .unwrap();
@@ -658,7 +660,7 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     let listed = icebow_client::ask_once(&home, Call::ListPlugins {}).unwrap();
     let installed: Vec<PluginSummary> = serde_json::from_value(listed["plugins"].clone()).unwrap();
     let built_ins: Vec<BuiltInPlugin> = serde_json::from_value(listed["built_in_plugins"].clone()).unwrap();
-    assert_eq!(built_ins.len(), 4);
+    assert_eq!(built_ins.len(), 9);
     assert!(
         !built_ins
             .iter()

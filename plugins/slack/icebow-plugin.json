@@ -1,0 +1,86 @@
+{
+  "id": "slack",
+  "name": "Slack Channels & Messages",
+  "version": "0.1.0",
+  "description": "List Slack channels, read channel history, search messages, and post messages using your Slack connector.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["tools", "auth"],
+  "permissions": {
+    "network": true,
+    "filesystem": "none",
+    "auth": ["slack"]
+  },
+  "auth": [
+    {
+      "id": "slack",
+      "provider": "slack",
+      "label": "Slack"
+    }
+  ],
+  "tools": [
+    {
+      "name": "list_channels",
+      "description": "Lists public and private Slack channels accessible to the connected token.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Optional substring filter on channel name or topic." },
+          "limit": { "type": "integer", "description": "Maximum channels to fetch (1-200, default 100)." }
+        }
+      }
+    },
+    {
+      "name": "read_messages",
+      "description": "Reads recent messages from a Slack channel by channel ID.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "channel": { "type": "string", "description": "Slack channel ID (e.g. C01234567)." },
+          "limit": { "type": "integer", "description": "Number of recent messages (1-100, default 20)." }
+        },
+        "required": ["channel"]
+      }
+    },
+    {
+      "name": "post_message",
+      "description": "Posts a message to a Slack channel or replies in a thread.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "channel": { "type": "string", "description": "Slack channel ID (e.g. C01234567)." },
+          "text": { "type": "string", "description": "Message text to post." },
+          "thread_ts": { "type": "string", "description": "Optional parent message timestamp to reply in a thread." }
+        },
+        "required": ["channel", "text"]
+      }
+    },
+    {
+      "name": "search_messages",
+      "description": "Searches Slack messages (requires a user token with search:read scope).",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Slack search query." },
+          "count": { "type": "integer", "description": "Maximum matches (1-50, default 20)." }
+        },
+        "required": ["query"]
+      }
+    }
+  ]
+}

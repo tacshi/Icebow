@@ -707,11 +707,16 @@ pub enum Call {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         command: Vec<String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         env: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         secret_env: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_provider: Option<String>,
     },
     #[serde(rename = "plugins.propose")]
     ProposePlugin {
@@ -814,10 +819,10 @@ pub enum Call {
         payload: Value,
     },
     /// Lists host-owned OAuth connection accounts and configured BYO OAuth apps.
-    #[serde(rename = "connections.list")]
-    ListConnections {},
+    #[serde(rename = "connectors.list")]
+    ListConnectors {},
     /// Configures or clears a user-supplied (BYO) OAuth 2.0 client app for `provider` (e.g. `google`).
-    #[serde(rename = "connections.configureApp")]
+    #[serde(rename = "connectors.configureApp")]
     ConfigureOAuthApp {
         provider: String,
         client_id: String,
@@ -829,9 +834,9 @@ pub enum Call {
         token_url: Option<String>,
     },
     /// Starts a PKCE OAuth 2.0 flow on the host (loopback on desktop, or `icebow://oauth/callback`
-    /// for remote mobile clients that forward only `(code, state)` back via `connections.finishAuth`).
-    #[serde(rename = "connections.startAuth")]
-    StartConnectionAuth {
+    /// for remote mobile clients that forward only `(code, state)` back via `connectors.finishAuth`).
+    #[serde(rename = "connectors.startAuth")]
+    StartConnectorAuth {
         provider: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         scopes: Vec<String>,
@@ -839,8 +844,8 @@ pub enum Call {
         mobile_callback: bool,
     },
     /// Completes a pending PKCE OAuth flow on the host after receiving `(code, state)`.
-    #[serde(rename = "connections.finishAuth")]
-    FinishConnectionAuth {
+    #[serde(rename = "connectors.finishAuth")]
+    FinishConnectorAuth {
         state: String,
         code: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -848,23 +853,23 @@ pub enum Call {
     },
     /// Connects `provider` with a personal API key instead of an OAuth sign-in. The key goes
     /// straight into the host's Keychain and syncs to paired hosts like a token.
-    #[serde(rename = "connections.addKey")]
-    AddConnectionKey {
+    #[serde(rename = "connectors.addKey")]
+    AddConnectorKey {
         provider: String,
         key: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
     /// Removes a host-owned OAuth connection and deletes its Keychain tokens.
-    #[serde(rename = "connections.remove")]
-    RemoveConnection { id: String },
+    #[serde(rename = "connectors.remove")]
+    RemoveConnector { id: String },
     /// Discovers `authorize_url` and `token_url` from a domain's OIDC well-known configuration.
-    #[serde(rename = "connections.discoverOAuth")]
+    #[serde(rename = "connectors.discoverOAuth")]
     DiscoverOAuth { issuer: String },
     /// Exports requested connection secrets so a paired client can sync them into another host's
     /// Keychain vault over encrypted `icebow/2`.
-    #[serde(rename = "connections.exportSecrets")]
-    ExportConnectionSecrets {
+    #[serde(rename = "connectors.exportSecrets")]
+    ExportConnectorSecrets {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         forges: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -875,8 +880,8 @@ pub enum Call {
         plugins: Vec<crate::PluginSecretRef>,
     },
     /// Imports connection secrets synced from a paired host into this host's Keychain vault.
-    #[serde(rename = "connections.importSecrets")]
-    ImportConnectionSecrets { bundle: crate::ConnectionSecretBundle },
+    #[serde(rename = "connectors.importSecrets")]
+    ImportConnectorSecrets { bundle: crate::ConnectorSecretBundle },
     #[serde(rename = "sessions.busy")]
     Busy {
         session: SessionId,

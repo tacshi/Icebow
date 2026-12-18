@@ -105,7 +105,7 @@ mod tests {
             agent::{Agents, KnownAgent},
             files::forge::{ForgeConnections, ForgeRegistry},
             host::{
-                devices::Pairing, git::ci_watch::CiWatch, plugins::HostConnections, results::Results, setup::Setup,
+                devices::Pairing, git::ci_watch::CiWatch, plugins::HostConnectors, results::Results, setup::Setup,
                 shared::Shared,
             },
             machine::terminals::Terminals,
@@ -130,7 +130,7 @@ mod tests {
         let setup = Setup::new(
             shared.clone(),
             ForgeConnections::open(&home).unwrap(),
-            HostConnections::open(&home).unwrap(),
+            HostConnectors::open(&home).unwrap(),
             pairing,
             None,
             agents,

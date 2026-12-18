@@ -1,0 +1,91 @@
+{
+  "id": "notion",
+  "name": "Notion Pages & Search",
+  "version": "0.1.0",
+  "description": "Search @notion: pages and databases in the Line, read page content, append notes, and create pages using your Notion connector.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["tools", "sources", "auth"],
+  "permissions": {
+    "network": true,
+    "filesystem": "none",
+    "auth": ["notion"]
+  },
+  "auth": [
+    {
+      "id": "notion",
+      "provider": "notion",
+      "label": "Notion"
+    }
+  ],
+  "sources": [
+    {
+      "prefix": "notion",
+      "label": "Notion Pages",
+      "placeholder": "Search Notion pages and databases..."
+    }
+  ],
+  "tools": [
+    {
+      "name": "search",
+      "description": "Searches Notion pages and databases shared with your integration or account.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Search text." },
+          "filter": { "type": "string", "enum": ["page", "database"], "description": "Optional object type filter." }
+        }
+      }
+    },
+    {
+      "name": "get_page",
+      "description": "Reads a Notion page's title, metadata, and top-level block text.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page_id": { "type": "string", "description": "Notion page ID (UUID or 32-char hex)." }
+        },
+        "required": ["page_id"]
+      }
+    },
+    {
+      "name": "append_blocks",
+      "description": "Appends paragraph text lines to the end of a Notion page.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page_id": { "type": "string", "description": "Target Notion page ID." },
+          "content": { "type": "string", "description": "Text to append (each non-empty line becomes a paragraph block)." }
+        },
+        "required": ["page_id", "content"]
+      }
+    },
+    {
+      "name": "create_page",
+      "description": "Creates a new child page inside an existing Notion parent page.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "parent_page_id": { "type": "string", "description": "Parent Notion page ID." },
+          "title": { "type": "string", "description": "Title of the new page." },
+          "content": { "type": "string", "description": "Optional body text (each non-empty line becomes a paragraph block)." }
+        },
+        "required": ["parent_page_id", "title"]
+      }
+    }
+  ]
+}

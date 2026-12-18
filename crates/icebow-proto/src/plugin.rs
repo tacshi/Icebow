@@ -308,7 +308,7 @@ pub struct PluginAuthSpec {
 /// Live health status of a host-owned OAuth connection account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ConnectionStatus {
+pub enum ConnectorStatus {
     #[default]
     Connected,
     Expiring,
@@ -322,7 +322,7 @@ pub enum ConnectionStatus {
 /// pasted, which never expires and carries every permission its owner gave it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ConnectionCredential {
+pub enum ConnectorCredential {
     ApiKey,
     /// Also what an older or newer host's unknown kind reads as.
     #[default]
@@ -330,7 +330,7 @@ pub enum ConnectionCredential {
     OAuth,
 }
 
-impl ConnectionCredential {
+impl ConnectorCredential {
     pub fn is_api_key(&self) -> bool {
         *self == Self::ApiKey
     }
@@ -343,7 +343,7 @@ impl ConnectionCredential {
 /// Write-only summary of one host-owned OAuth connection (`google:work@acme.com`, etc.).
 /// Access and refresh tokens are stored strictly in the host OS Keychain and never cross `icebow/2`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConnectionAccountSummary {
+pub struct ConnectorAccountSummary {
     pub id: String,
     pub provider: String,
     pub label: String,
@@ -352,9 +352,9 @@ pub struct ConnectionAccountSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scope_warnings: Vec<String>,
     #[serde(default)]
-    pub status: ConnectionStatus,
-    #[serde(default, skip_serializing_if = "ConnectionCredential::is_oauth")]
-    pub credential: ConnectionCredential,
+    pub status: ConnectorStatus,
+    #[serde(default, skip_serializing_if = "ConnectorCredential::is_oauth")]
+    pub credential: ConnectorCredential,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub expires_at_ms: u64,
     /// Local token version stored in this host's vault (`0` when not yet synced locally).
@@ -378,16 +378,16 @@ pub struct OAuthAppSummary {
     pub secret_version: u64,
 }
 
-/// Pending PKCE OAuth authorization session returned by `Call::StartConnectionAuth`.
+/// Pending PKCE OAuth authorization session returned by `Call::StartConnectorAuth`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StartedConnectionAuth {
+pub struct StartedConnectorAuth {
     pub auth_id: String,
     pub provider: String,
     pub authorize_url: String,
     pub state: String,
     pub redirect_uri: String,
     /// True when `icebowd` is listening on a local `127.0.0.1` callback port; false when a remote
-    /// device (phone/tablet) must intercept `icebow://oauth/callback` and call `connections.finishAuth`.
+    /// device (phone/tablet) must intercept `icebow://oauth/callback` and call `connectors.finishAuth`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loopback: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -440,7 +440,7 @@ impl std::fmt::Debug for OAuthAppSecretEntry {
 
 /// One OAuth account token pair transferred between paired hosts over encrypted `icebow/2`.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConnectionSecretEntry {
+pub struct ConnectorSecretEntry {
     pub id: String,
     #[serde(default)]
     pub secret_version: u64,
@@ -453,9 +453,9 @@ pub struct ConnectionSecretEntry {
     pub scopes: Vec<String>,
 }
 
-impl std::fmt::Debug for ConnectionSecretEntry {
+impl std::fmt::Debug for ConnectorSecretEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConnectionSecretEntry")
+        f.debug_struct("ConnectorSecretEntry")
             .field("id", &self.id)
             .field("secret_version", &self.secret_version)
             .field("access_token", &"<redacted>")
@@ -466,7 +466,7 @@ impl std::fmt::Debug for ConnectionSecretEntry {
     }
 }
 
-/// Identifier pair referencing one synced plugin secret key for `connections.exportSecrets`.
+/// Identifier pair referencing one synced plugin secret key for `connectors.exportSecrets`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PluginSecretRef {
     pub plugin: String,
@@ -497,18 +497,18 @@ impl std::fmt::Debug for PluginSecretEntry {
 /// Bundle of connection secrets relayed strictly in memory over encrypted `icebow/2` between
 /// paired hosts' Keychain vaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConnectionSecretBundle {
+pub struct ConnectorSecretBundle {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forges: Vec<ForgeSecretEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub oauth_apps: Vec<OAuthAppSecretEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub accounts: Vec<ConnectionSecretEntry>,
+    pub accounts: Vec<ConnectorSecretEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PluginSecretEntry>,
 }
 
-impl ConnectionSecretBundle {
+impl ConnectorSecretBundle {
     pub fn is_empty(&self) -> bool {
         self.forges.is_empty() && self.oauth_apps.is_empty() && self.accounts.is_empty() && self.plugins.is_empty()
     }
@@ -894,18 +894,18 @@ mod tests {
         let unknown_approval: PluginToolApproval = serde_json::from_str("\"biometric\"").unwrap();
         assert_eq!(unknown_approval, PluginToolApproval::Unknown);
 
-        let conn = ConnectionAccountSummary {
+        let conn = ConnectorAccountSummary {
             id: "google:work@acme.com".into(),
             provider: "google".into(),
             label: "work@acme.com".into(),
             scopes: vec!["https://www.googleapis.com/auth/calendar.readonly".into()],
             scope_warnings: Vec::new(),
-            status: ConnectionStatus::Connected,
-            credential: ConnectionCredential::OAuth,
+            status: ConnectorStatus::Connected,
+            credential: ConnectorCredential::OAuth,
             expires_at_ms: 1_800_000_000_000,
             secret_version: 1,
         };
-        let decoded_conn: ConnectionAccountSummary =
+        let decoded_conn: ConnectorAccountSummary =
             serde_json::from_str(&serde_json::to_string(&conn).unwrap()).unwrap();
         assert_eq!(decoded_conn, conn);
     }

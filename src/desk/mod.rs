@@ -15,7 +15,7 @@ use std::{
 
 use icebow_client::Link;
 use icebow_proto::{
-    AGENT_AUTO, AGENT_CUSTOM, Call, ConnectionSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef,
+    AGENT_AUTO, AGENT_CUSTOM, Call, ConnectorSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef,
     Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig, SyncedPluginSource,
 };
 use nsh_core::prelude::*;
@@ -177,7 +177,7 @@ pub(crate) struct Desk {
     shared_config: Signal<SharedConfig>,
     last_pushed_config: Stored<HashMap<PathBuf, SharedConfig>>,
     /// Tracks recent/in-flight `(target_home, kind:id, secret_version)` secret relays so we don't
-    /// issue duplicate `ExportConnectionSecrets` / `ImportConnectionSecrets` calls while waiting
+    /// issue duplicate `ExportConnectorSecrets` / `ImportConnectorSecrets` calls while waiting
     /// for `Change::Settings` or a transient failure to settle.
     secret_sync_attempts: Stored<HashMap<(PathBuf, String, u64), Instant>>,
     client_tsnet: tsnet::ClientTsnet,
@@ -546,7 +546,7 @@ impl Desk {
                     }
                 }
 
-                self.relay_missing_connection_secrets(&merged, &snapshots);
+                self.relay_missing_connector_secrets(&merged, &snapshots);
                 self.relay_missing_plugin_bundles(&merged, &snapshots);
             });
         });
@@ -554,14 +554,14 @@ impl Desk {
 
     /// Relays missing forge/OAuth secrets between connected paired hosts strictly in memory over
     /// encrypted `icebow/2`. Secrets are never persisted to `shared_config.json` or logged.
-    fn relay_missing_connection_secrets(
+    fn relay_missing_connector_secrets(
         self,
         merged: &SharedConfig,
         snapshots: &[(Host, PathBuf, bool, Option<HostSettings>)],
     ) {
         if merged.forges.is_empty()
             && merged.oauth_apps.is_empty()
-            && merged.connections.is_empty()
+            && merged.connectors.is_empty()
             && merged.plugins.is_empty()
         {
             return;
@@ -630,7 +630,7 @@ impl Desk {
                 if dst_home == src_home {
                     continue;
                 }
-                // Wait until `SyncConfig` metadata has landed on `dst` so `ImportConnectionSecrets` accepts it.
+                // Wait until `SyncConfig` metadata has landed on `dst` so `ImportConnectorSecrets` accepts it.
                 let Some(local) = dst_s.forge_connections.iter().find(|f| f.host == *host_key && f.kind == meta.kind)
                 else {
                     continue;
@@ -667,12 +667,12 @@ impl Desk {
             }
         }
 
-        for (account_id, meta) in &merged.connections {
+        for (account_id, meta) in &merged.connectors {
             if meta.deleted || meta.secret_version == 0 {
                 continue;
             }
             let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
-                s.connections.iter().any(|c| c.id == *account_id && c.secret_version >= meta.secret_version)
+                s.connectors.iter().any(|c| c.id == *account_id && c.secret_version >= meta.secret_version)
             }) else {
                 continue;
             };
@@ -680,7 +680,7 @@ impl Desk {
                 if dst_home == src_home {
                     continue;
                 }
-                let Some(local) = dst_s.connections.iter().find(|c| c.id == *account_id) else { continue };
+                let Some(local) = dst_s.connectors.iter().find(|c| c.id == *account_id) else { continue };
                 if local.secret_version < meta.secret_version
                     && claim(dst_home, format!("acc:{account_id}"), meta.secret_version)
                 {
@@ -711,7 +711,7 @@ impl Desk {
                     if dst_home == src_home {
                         continue;
                     }
-                    // Wait until the plugin is installed on `dst` so `ImportConnectionSecrets` accepts it.
+                    // Wait until the plugin is installed on `dst` so `ImportConnectorSecrets` accepts it.
                     let Some(local_plugin) = dst_s.plugins.iter().find(|p| p.id == *plugin_id) else {
                         continue;
                     };
@@ -735,7 +735,7 @@ impl Desk {
             spawn(async move {
                 let _ = off_thread(move || {
                     let raw = src_asker.ask(
-                        Call::ExportConnectionSecrets {
+                        Call::ExportConnectorSecrets {
                             forges: batch.forges,
                             oauth_apps: batch.oauth_apps,
                             accounts: batch.accounts,
@@ -744,10 +744,10 @@ impl Desk {
                         Duration::from_secs(15),
                     )?;
                     let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
-                    let bundle: ConnectionSecretBundle =
+                    let bundle: ConnectorSecretBundle =
                         serde_json::from_value(bundle_val).map_err(|e| format!("bad secret bundle: {e}"))?;
                     if !bundle.is_empty() {
-                        let _ = dst_asker.ask(Call::ImportConnectionSecrets { bundle }, Duration::from_secs(15))?;
+                        let _ = dst_asker.ask(Call::ImportConnectorSecrets { bundle }, Duration::from_secs(15))?;
                     }
                     Ok::<(), String>(())
                 })

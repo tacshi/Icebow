@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::{
     AgentOffer, AgentQuota, CanvasDisplay, CanvasFocus, CanvasScope, Choice, ChoiceKind, FileChangeKind, Opener,
     PluginProposal, PluginSummary, PluginTier, Request, RequestDetail, SessionId, valid_plugin_id,
+    valid_plugin_tool_name,
 };
 use serde_json::{Value, json};
 
@@ -256,49 +257,129 @@ pub(super) fn build_canvas_opener_state(
     })
 }
 
+/// Transport configuration for a synthesized `"tier": "mcp"` plugin.
+pub(crate) enum McpSpec<'a> {
+    Stdio { command: &'a [String], env: &'a BTreeMap<String, String>, secret_env: &'a BTreeMap<String, String> },
+    StreamableHttp { url: &'a str, auth_provider: Option<&'a str> },
+}
+
+impl<'a> McpSpec<'a> {
+    pub(crate) fn from_call(
+        command: &'a [String],
+        env: &'a BTreeMap<String, String>,
+        secret_env: &'a BTreeMap<String, String>,
+        url: Option<&'a str>,
+        auth_provider: Option<&'a str>,
+    ) -> Result<Self> {
+        let url = url.map(str::trim).filter(|s| !s.is_empty());
+        let auth_provider = auth_provider.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(url) = url {
+            if !command.is_empty() {
+                bail!("Specify either a stdio `command` or a remote `url`, not both.");
+            }
+            return Ok(Self::StreamableHttp { url, auth_provider });
+        }
+        if auth_provider.is_some() {
+            bail!("Connector auth is only supported for remote Streamable HTTP MCP servers.");
+        }
+        Ok(Self::Stdio { command, env, secret_env })
+    }
+}
+
+fn default_connector_label(provider: &str) -> String {
+    let mut chars = provider.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 /// Synthesizes an `icebow-plugin.json` manifest for `"tier": "mcp"` (`icebowd plugin add-mcp`).
-pub(super) fn synthesize_mcp_manifest_json(
-    id: &str,
-    name: Option<&str>,
-    command: &[String],
-    env: &BTreeMap<String, String>,
-    secret_env: &BTreeMap<String, String>,
-) -> Result<String> {
+pub(super) fn synthesize_mcp_manifest_json(id: &str, name: Option<&str>, spec: McpSpec<'_>) -> Result<String> {
     if !valid_plugin_id(id) {
         bail!("Invalid plugin id `{id}`.");
     }
-    if command.is_empty() || command[0].trim().is_empty() {
-        bail!("MCP server command cannot be empty.");
-    }
     let display_name = name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
-    let mut secret_keys: Vec<String> = secret_env.values().cloned().collect();
-    secret_keys.sort();
-    secret_keys.dedup();
-    let secrets_decl: Vec<Value> = secret_keys
-        .iter()
-        .map(|k| json!({ "key": k, "label": k, "description": format!("Injected into MCP server `{id}` environment") }))
-        .collect();
-    let doc = json!({
-        "id": id,
-        "name": display_name,
-        "version": "0.1.0",
-        "description": format!("Bridged stdio MCP server (`{}`)", command.join(" ")),
-        "tier": "mcp",
-        "strict": true,
-        "runtime": {
-            "command": command,
-            "persistent": true,
-            "env": env,
-            "secret_env": secret_env,
-        },
-        "inject": ["tools"],
-        "permissions": {
-            "network": ["*"],
-            "filesystem": "worktree_read",
-            "secrets": secret_keys,
-        },
-        "secrets": secrets_decl,
-    });
+    let doc = match spec {
+        McpSpec::Stdio { command, env, secret_env } => {
+            if command.is_empty() || command[0].trim().is_empty() {
+                bail!("MCP server command cannot be empty.");
+            }
+            let mut secret_keys: Vec<String> = secret_env.values().cloned().collect();
+            secret_keys.sort();
+            secret_keys.dedup();
+            let secrets_decl: Vec<Value> = secret_keys
+                .iter()
+                .map(|k| json!({ "key": k, "label": k, "description": format!("Injected into MCP server `{id}` environment") }))
+                .collect();
+            json!({
+                "id": id,
+                "name": display_name,
+                "version": "0.1.0",
+                "description": format!("Bridged stdio MCP server (`{}`)", command.join(" ")),
+                "tier": "mcp",
+                "strict": true,
+                "runtime": {
+                    "command": command,
+                    "persistent": true,
+                    "env": env,
+                    "secret_env": secret_env,
+                },
+                "inject": ["tools"],
+                "permissions": {
+                    "network": ["*"],
+                    "filesystem": "worktree_read",
+                    "secrets": secret_keys,
+                },
+                "secrets": secrets_decl,
+            })
+        }
+        McpSpec::StreamableHttp { url, auth_provider } => {
+            let url = url.trim();
+            let lower = url.to_ascii_lowercase();
+            if !lower.starts_with("https://")
+                && !lower.starts_with("http://127.0.0.1:")
+                && !lower.starts_with("http://localhost:")
+            {
+                bail!("Remote MCP server URL must use `https://` (or loopback `http://127.0.0.1`).");
+            }
+            let mut runtime = json!({
+                "transport": "streamable_http",
+                "url": url,
+            });
+            let mut perm_auth: Vec<String> = Vec::new();
+            let mut auth_decl: Vec<Value> = Vec::new();
+            if let Some(raw) = auth_provider.map(str::trim).filter(|s| !s.is_empty()) {
+                let prov = raw.to_ascii_lowercase();
+                if !valid_plugin_id(&prov) || !valid_plugin_tool_name(&prov) {
+                    bail!("Invalid connector provider `{raw}`.");
+                }
+                runtime["auth"] = json!(prov);
+                perm_auth.push(prov.clone());
+                auth_decl.push(json!({
+                    "id": prov,
+                    "provider": prov,
+                    "label": default_connector_label(&prov),
+                }));
+            }
+            json!({
+                "id": id,
+                "name": display_name,
+                "version": "0.1.0",
+                "description": format!("Remote Streamable HTTP MCP server (`{url}`)"),
+                "tier": "mcp",
+                "strict": true,
+                "runtime": runtime,
+                "inject": ["tools"],
+                "permissions": {
+                    "network": ["*"],
+                    "filesystem": "none",
+                    "auth": perm_auth,
+                },
+                "auth": auth_decl,
+            })
+        }
+    };
     Ok(format!("{}\n", serde_json::to_string_pretty(&doc)?))
 }
 
@@ -757,11 +838,9 @@ impl PluginManager {
         &self,
         id: &str,
         name: Option<&str>,
-        command: &[String],
-        env: &BTreeMap<String, String>,
-        secret_env: &BTreeMap<String, String>,
+        spec: McpSpec<'_>,
     ) -> Result<PluginSummary> {
-        let manifest_text = synthesize_mcp_manifest_json(id, name, command, env, secret_env)?;
+        let manifest_text = synthesize_mcp_manifest_json(id, name, spec)?;
         std::fs::create_dir_all(&self.plugins_root)?;
         let seq = INSTALL_SEQ.fetch_add(1, Ordering::Relaxed);
         let staging = self.plugins_root.join(format!(".mcp-stage-{id}-{}-{seq}", std::process::id()));

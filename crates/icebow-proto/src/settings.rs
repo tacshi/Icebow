@@ -749,7 +749,7 @@ pub struct HostSettings {
     pub forge_connections: Vec<crate::ForgeConnectionSummary>,
     /// Host-owned OAuth connection accounts (Google, Linear, Slack, etc.) with write-only status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub connections: Vec<crate::ConnectionAccountSummary>,
+    pub connectors: Vec<crate::ConnectorAccountSummary>,
     /// User-supplied OAuth client app configurations on this host (client secrets never leave Keychain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub oauth_apps: Vec<crate::OAuthAppSummary>,

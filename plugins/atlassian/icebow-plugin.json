@@ -1,0 +1,95 @@
+{
+  "id": "atlassian",
+  "name": "Atlassian Jira & Confluence",
+  "version": "0.1.0",
+  "description": "Search and read Jira issues, create issues, and search Confluence pages using your Atlassian connector.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["tools", "auth"],
+  "permissions": {
+    "network": true,
+    "filesystem": "none",
+    "auth": ["atlassian"]
+  },
+  "auth": [
+    {
+      "id": "atlassian",
+      "provider": "atlassian",
+      "label": "Atlassian"
+    }
+  ],
+  "config": [
+    {
+      "key": "site_url",
+      "label": "Atlassian Site URL",
+      "description": "Your Jira/Confluence site URL (e.g. https://your-team.atlassian.net).",
+      "kind": "string",
+      "default_value": ""
+    }
+  ],
+  "tools": [
+    {
+      "name": "search_issues",
+      "description": "Searches Jira issues with JQL.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "jql": { "type": "string", "description": "JQL query (e.g. project = ENG ORDER BY updated DESC)." },
+          "max_results": { "type": "integer", "description": "Maximum issues to return (1-50, default 20)." }
+        }
+      }
+    },
+    {
+      "name": "get_issue",
+      "description": "Fetches details for a Jira issue by key (e.g. ENG-42).",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "issue_key": { "type": "string", "description": "Jira issue key (e.g. ENG-42)." }
+        },
+        "required": ["issue_key"]
+      }
+    },
+    {
+      "name": "create_issue",
+      "description": "Creates a new Jira issue in a project.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_key": { "type": "string", "description": "Jira project key (e.g. ENG)." },
+          "summary": { "type": "string", "description": "Issue summary/title." },
+          "issue_type": { "type": "string", "description": "Issue type name (default Task)." },
+          "description": { "type": "string", "description": "Optional plain-text description." }
+        },
+        "required": ["project_key", "summary"]
+      }
+    },
+    {
+      "name": "search_confluence",
+      "description": "Searches Confluence pages by text or CQL.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "Search text (wrapped into CQL `text ~ \"...\"`)." },
+          "cql": { "type": "string", "description": "Optional raw CQL query (overrides `query`)." },
+          "limit": { "type": "integer", "description": "Maximum pages to return (1-50, default 15)." }
+        }
+      }
+    }
+  ]
+}

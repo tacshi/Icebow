@@ -172,7 +172,7 @@ fn open_manager(tmp: &Path, bridge: Arc<FakeBridge>) -> (Arc<PluginManager>, Arc
     let home = tmp.join("home");
     std::fs::create_dir_all(&home).unwrap();
     let shared = Shared::open(&home).unwrap();
-    (PluginManager::open(&home, bridge, shared.clone(), HostConnections::open(&home).unwrap()).unwrap(), shared)
+    (PluginManager::open(&home, bridge, shared.clone(), HostConnectors::open(&home).unwrap()).unwrap(), shared)
 }
 
 use super::allow_unsandboxed_plugins_on_unsupported_os;
@@ -704,8 +704,8 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
     let bridge = Arc::new(FakeBridge::default());
     let home = tmp.join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let connections = HostConnections::open(&home).unwrap();
-    let mgr = PluginManager::open(&home, bridge.clone(), Shared::open(&home).unwrap(), connections.clone()).unwrap();
+    let connectors = HostConnectors::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), Shared::open(&home).unwrap(), connectors.clone()).unwrap();
 
     let rel_sum = mgr.add_from_dir(&fixtures.join("release-checklist")).await.unwrap();
     assert_eq!(rel_sum.tier, PluginTier::Declarative);
@@ -731,9 +731,9 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
     assert!(unconf_err.to_string().contains("Settings → Connectors"), "{unconf_err}");
 
     let token_url = api_url.replace("/graphql", "/token");
-    connections.configure_app("linear", "lin-client", None, Some(&token_url), Some(&token_url)).unwrap();
-    let started = connections.start_auth("linear", vec!["read".into(), "write".into()], true, None).await.unwrap();
-    let _ = connections.finish_auth(&started.state, "code_lin", Some("ada@acme.com")).await.unwrap();
+    connectors.configure_app("linear", "lin-client", None, Some(&token_url), Some(&token_url)).unwrap();
+    let started = connectors.start_auth("linear", vec!["read".into(), "write".into()], true, None).await.unwrap();
+    let _ = connectors.finish_auth(&started.state, "code_lin", Some("ada@acme.com")).await.unwrap();
 
     let items = mgr.query_source("linear", "412", Some(&w1)).await.unwrap();
     assert_eq!(items.len(), 1);
@@ -780,10 +780,10 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
     assert_eq!(created["issue"]["priority"], "High");
 
     // A pasted personal API key works in place of the OAuth sign-in, sent without `Bearer`.
-    for account in connections.list_accounts() {
-        connections.remove_account(&account.id).unwrap();
+    for account in connectors.list_accounts() {
+        connectors.remove_account(&account.id).unwrap();
     }
-    connections.add_key("linear", "lin_api_unit_key", None).unwrap();
+    connectors.add_key("linear", "lin_api_unit_key", None).unwrap();
     let by_key = mgr.query_source("linear", "ENG-412", Some(&w1)).await.unwrap();
     assert_eq!(by_key[0].id, "ENG-412");
 
@@ -956,13 +956,12 @@ rl.on('line', (line) => {
 
     let mut secret_env = BTreeMap::new();
     secret_env.insert("BRIDGED_API_KEY".into(), "MCP_SECRET".into());
+    let mcp_cmd = ["node".into(), mcp_script.to_string_lossy().into_owned()];
     let mcp_sum = mgr
         .add_mcp_plugin(
             "mock-mcp",
             Some("Mock MCP"),
-            &["node".into(), mcp_script.to_string_lossy().into_owned()],
-            &BTreeMap::new(),
-            &secret_env,
+            McpSpec::Stdio { command: &mcp_cmd, env: &BTreeMap::new(), secret_env: &secret_env },
         )
         .await
         .unwrap();
@@ -1020,10 +1019,10 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     std::fs::create_dir_all(&tmp).unwrap();
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 4);
+    assert_eq!(catalog.len(), 9);
     assert!(
         !catalog
             .iter()
@@ -1066,7 +1065,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     assert!(!mgr.list().iter().any(|p| p.id == "preview-tunnel"));
     mgr.shutdown().await;
 
-    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared, HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared, HostConnectors::open(&tmp).unwrap()).unwrap();
     assert!(mgr2.list().is_empty());
     assert!(!mgr2.list().iter().any(|p| p.id == "preview-tunnel"), "deleted built-in must not reappear on restart");
 
@@ -1104,7 +1103,7 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
 
     // Initial boot seeds preview-tunnel; enable it, save custom data in data/preview-tunnel, and
     // install `linear` disabled so we cover both enabled and disabled auto-updates.
-    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
     let _ = mgr.set_enabled("preview-tunnel", true).await.unwrap();
     let _ = mgr.install_built_in("linear").await.unwrap();
     let _ = mgr.set_enabled("linear", false).await.unwrap();
@@ -1133,7 +1132,7 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
     st.save(&tmp.join("plugins")).unwrap();
 
     // Reopening icebowd auto-updates BOTH unmodified built-ins while preserving enabled/disabled and data/.
-    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr2 = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
     let tun_after = mgr2.summary_of("preview-tunnel").unwrap();
     assert_eq!(tun_after.version, builtin::version("preview-tunnel").unwrap());
     assert!(tun_after.enabled, "enabled state must be preserved across auto-update");
@@ -1152,7 +1151,7 @@ async fn built_in_plugins_auto_update_when_unmodified_and_preserve_local_edits()
         .replace("\"Preview Tunnel\"", "\"My Custom Tunnel\"");
     std::fs::write(tun_dir.join(MANIFEST_FILE), &edited_manifest).unwrap();
 
-    let mgr3 = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr3 = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
     let tun_mod = mgr3.summary_of("preview-tunnel").unwrap();
     assert_eq!(tun_mod.name, "My Custom Tunnel", "locally edited built-in must not be clobbered on startup");
     let upd = tun_mod.update.as_ref().expect("modified built-in should surface a bundled reset update");
@@ -1195,7 +1194,7 @@ async fn third_party_local_folder_update_checks_previews_diffs_and_enforces_hash
     std::fs::create_dir_all(&home).unwrap();
     let shared = Shared::open(&home).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&home, bridge, shared, HostConnections::open(&home).unwrap()).unwrap();
+    let mgr = PluginManager::open(&home, bridge, shared, HostConnectors::open(&home).unwrap()).unwrap();
 
     let installed = mgr.add_from_dir(&src).await.unwrap();
     assert_eq!(installed.version, "0.1.0");
@@ -1318,7 +1317,7 @@ async fn third_party_remote_install_and_update_over_http() {
     std::fs::create_dir_all(&tmp).unwrap();
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp, bridge, shared, HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge, shared, HostConnectors::open(&tmp).unwrap()).unwrap();
 
     // 1. Direct remote install of v0.1.0.
     let release_url = format!("http://{addr}/release.json");
@@ -1390,7 +1389,7 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
 
     let shared = Shared::open(&tmp).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
 
     let ota = mgr.summary_of("ios-ota").expect("ios-ota should be installed");
     assert!(ota.enabled, "enabled built-in must stay enabled");
@@ -1416,7 +1415,7 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
     );
     mgr.shutdown().await;
 
-    let mgr2 = PluginManager::open(&tmp, bridge, shared, HostConnections::open(&tmp).unwrap()).unwrap();
+    let mgr2 = PluginManager::open(&tmp, bridge, shared, HostConnectors::open(&tmp).unwrap()).unwrap();
     assert!(mgr2.summary_of("ios-ota").unwrap().enabled);
     assert!(!mgr2.summary_of("tv-remote").unwrap().enabled);
     assert!(!mgr2.summary_of("linear").unwrap().enabled);
@@ -1485,7 +1484,7 @@ async fn seeding_existing_plugin_canvas_preserves_state_and_rev_across_restarts_
 
     mgr.shutdown().await;
     let home = tmp.join("home");
-    let mgr2 = PluginManager::open(&home, bridge.clone(), shared, HostConnections::open(&home).unwrap()).unwrap();
+    let mgr2 = PluginManager::open(&home, bridge.clone(), shared, HostConnectors::open(&home).unwrap()).unwrap();
     {
         let map = bridge.canvases.lock().unwrap();
         let cur = map.get(&key).unwrap();
@@ -1584,7 +1583,7 @@ async fn retired_built_in_plugins_are_removed_when_unmodified_and_detached_when_
     .unwrap();
 
     // Open PluginManager: unmodified retired built-ins must be removed; locally edited ones stay as Custom.
-    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnections::open(&home).unwrap()).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnectors::open(&home).unwrap()).unwrap();
 
     assert!(mgr.summary_of("ops-pulse").is_none(), "unmodified retired built-in `ops-pulse` must be removed");
     assert!(!ops_dst.exists(), "`ops-pulse` directory must be deleted");
@@ -1750,12 +1749,11 @@ rl.on('line', (line) => {
 
     let bridge = Arc::new(FakeBridge::default());
     let (mgr, _shared) = open_manager(&home, bridge.clone());
+    let open_cmd = ["node".to_owned(), script_path.to_string_lossy().into_owned()];
     mgr.add_mcp_plugin(
         "open-artifacts",
         Some("Open Artifacts"),
-        &["node".to_owned(), script_path.to_string_lossy().into_owned()],
-        &BTreeMap::new(),
-        &BTreeMap::new(),
+        McpSpec::Stdio { command: &open_cmd, env: &BTreeMap::new(), secret_env: &BTreeMap::new() },
     )
     .await
     .unwrap();
@@ -1904,7 +1902,7 @@ async fn manifest_validates_dock_items_and_badges_unwind_on_disable() {
 
     let shared = Shared::open(&home).unwrap();
     let bridge = Arc::new(FakeBridge::default());
-    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnections::open(&home).unwrap()).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnectors::open(&home).unwrap()).unwrap();
     let installed = mgr.add_from_dir(&src).await.unwrap();
     assert_eq!(installed.dock.len(), 1);
     assert_eq!(installed.dock[0].id, "inbox");
