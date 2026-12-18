@@ -9,6 +9,7 @@ use nsh_core::prelude::*;
 use crate::{
     desk::Desk,
     host::{GitHubCache, Host},
+    screens::settings,
     stage::{Presentation, SurfaceContext, SurfaceId},
     ui::{is_safe_http_url, panes},
 };
@@ -62,11 +63,22 @@ pub(in crate::screens) enum GitHubPage {
 pub(in crate::screens) struct Open {
     page: Signal<Option<GitHubPage>>,
     desk: Desk,
+    settings: settings::Opener,
 }
 
 impl Open {
-    pub(in crate::screens) fn new(desk: Desk) -> Self {
-        Self { page: signal(None), desk }
+    pub(in crate::screens) fn new(desk: Desk, settings: settings::Opener) -> Self {
+        Self { page: signal(None), desk, settings }
+    }
+
+    /// The Settings this view sends the user to, to connect GitHub.
+    pub(in crate::screens) fn settings(self) -> settings::Opener {
+        self.settings
+    }
+
+    /// Opens Settings → Connectors at GitHub's sign-in dialog.
+    pub(super) fn connect_github(self) {
+        self.settings.connect("github");
     }
 
     pub(in crate::screens) fn is_open(&self) -> bool {

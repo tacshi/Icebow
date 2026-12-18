@@ -16,10 +16,10 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     timeline,
     ui::{
-        BarButton, GH_READING, GitHubTone, Icon, NavFocusable, PageBar, Pick, PickStyle, SegmentedStyle, SwipeRule,
-        Type, for_form, gh_badge, gh_item_row, gh_meta_pill, gh_search_input, glides, label, note, panes,
-        pick as pick_one, result_frame_with, result_sheet_stack, segmented, sheet_page_body, small_icon_button,
-        stacked, swipe_committed, swipe_spring,
+        BarButton, GH_READING, GitHubTone, Icon, NavFocusable, PageBar, Pick, PickStyle, SegmentedStyle, Size,
+        SwipeRule, Type, Variant, button, for_form, gh_badge, gh_item_row, gh_meta_pill, gh_search_input, glides,
+        label, note, panes, pick as pick_one, result_frame_with, result_sheet_stack, segmented, sheet_page_body,
+        small_icon_button, stacked, swipe_committed, swipe_spring,
     },
 };
 
@@ -35,7 +35,7 @@ pub(super) use state::{
 };
 pub(in crate::screens) use surface::GitHubSurface;
 
-use detail::{issue_tone, item_detail_view, pr_glyph_tone, quiet};
+use detail::{empty_state, issue_tone, item_detail_view, pr_glyph_tone, quiet};
 use state::on_github;
 
 const READING: f32 = GH_READING;
@@ -118,6 +118,24 @@ fn no_repositories() -> View {
     )
 }
 
+/// Shown in place of the list when this computer's GitHub connector is signed out, instead of the
+/// sign-in hint `gh` itself prints: a button straight to GitHub's sign-in in Settings → Connectors.
+fn not_connected(open: Open) -> AnyElement {
+    let connect = button(Variant::Primary, Size::Md, "Connect GitHub")
+        .test_id("github-connect")
+        .on_press(move || open.connect_github())
+        .nav_focus_in_scope(2, 10, true, move || {
+            open.connect_github();
+            true
+        });
+    empty_state(
+        Icon::PullRequest,
+        "GitHub isn\u{2019}t connected",
+        "Sign in to GitHub on this computer to see its pull requests and issues.",
+        Some(connect.into_element()),
+    )
+}
+
 /// The list of pull requests or issues browsed, its filter and state above it. Its rows show which one is
 /// picked; a `chevron` on each says it opens instead of the list (no room beside it).
 fn list_pane(host: Host, open: Open, chevron: bool) -> View {
@@ -155,6 +173,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         );
 
     let listed = computed(move || host.github().with(|g| (g.list.clone(), g.list_loading, g.list_error.clone())));
+    let signed_out = computed(move || host.github_signed_in() == Some(false));
     let items = dynamic(move || {
         let (list, loading, list_error) = listed.get();
         let kind = kind.get();
@@ -163,6 +182,9 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
             return quiet("Loading from GitHub\u{2026}");
         }
         let Some(list) = list else {
+            if signed_out.get() {
+                return not_connected(open);
+            }
             if let Some(why) = list_error.filter(|w| !w.trim().is_empty()) {
                 return view()
                     .flex_1()
@@ -173,7 +195,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     .child(label(why, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
                     .into_element();
             }
-            return quiet("Could not load GitHub items. Make sure `gh auth login` is signed in.");
+            return quiet("Could not load GitHub items.");
         };
         let quota_note = (!list.note.is_empty()).then(|| {
             let text = SharedString::from(list.note.clone());
@@ -563,15 +585,28 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
     let picked = computed(move || open.picked_with_kind());
     let detail = computed(move || host.github().with(|g| g.detail.clone()));
     let loading = computed(move || host.github().with(|g| g.detail_loading));
+    let signed_out = computed(move || host.github_signed_in() == Some(false));
     dynamic(move || {
         let Some((picked, kind)) = picked.get() else { return quiet("") };
         let Some(picked) = picked else {
-            let says = if kind == GitHubKind::Issue {
-                "Pick an issue to see it here."
+            if signed_out.get() {
+                return quiet("");
+            }
+            return if kind == GitHubKind::Issue {
+                empty_state(
+                    Icon::Issue,
+                    "No issue selected",
+                    "Pick one from the list to read it and start a session on it.",
+                    None,
+                )
             } else {
-                "Pick a pull request to see it here."
+                empty_state(
+                    Icon::PullRequest,
+                    "No pull request selected",
+                    "Pick one from the list to read it, follow its checks, and review or merge it.",
+                    None,
+                )
             };
-            return quiet(says);
         };
         let (project, picked_kind, number) = picked.into_parts();
         item_detail_view(host, DetailMode::Browser(open), project, picked_kind, number, detail, loading)

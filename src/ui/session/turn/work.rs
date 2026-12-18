@@ -11,7 +11,7 @@ use super::{
     fallback_agent_error, note,
     step::{
         DOT_SLOT, StepGlyphKind, classify_step, command_summary, computer_chip, diff_badges, split_step_changes,
-        step_drawer, step_glyph, step_glyph_middle, step_key, step_row, step_status,
+        step_drawer, step_glyph, step_key, step_row, step_status,
     },
     subagents::{SubagentRun, extract_subagent_run, subagents_card},
     todos,
@@ -118,7 +118,6 @@ where
             .map(|(at, line)| ((at, line.look()), line))
             .collect::<Vec<_>>()
     });
-    let order = computed(move || keyed.with(|keyed| keyed.iter().map(|(key, _)| *key).collect::<Vec<_>>()));
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
         let arrives = motion().entering(motion::line_arrives());
         let words = move || line.with(|(_, line)| line.words());
@@ -206,17 +205,7 @@ where
         let key = move || step_key(work_at, entry_at, detail().as_ref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));
-        let me = line.with_untracked(|(key, _)| *key);
-        // The rail runs on into whatever comes next only if that is a step too (or the live row);
-        // otherwise it stops level with this row's glyph.
-        let reach = move || {
-            let runs_on = order.with(|order| match order.iter().position(|key| *key == me) {
-                Some(i) => order.get(i + 1).map_or_else(live, |(_, look)| *look == Look::Step),
-                None => false,
-            });
-            (!runs_on).then(|| RAIL_PAD + step_glyph_middle(&words(), detail().as_ref(), is_moment))
-        };
-        on_rail(step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go), reach).into_element()
+        on_rail(step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go)).into_element()
     };
     view().child(each(move || keyed.get(), |keyed: &((usize, Look), Line)| keyed.0, line))
 }
@@ -299,10 +288,9 @@ fn summed(stretch: &Work) -> SharedString {
 /// rail bridges.
 const RAIL_PAD: f32 = 2.0;
 
-/// A row on the rail that strings a stretch's steps together: a hairline down from the row's top,
-/// on through its bottom into the next row, or, where `reach` gives a height, only that far, so the
-/// last row's rail stops level with its glyph instead of trailing past it.
-fn on_rail(row: View, reach: impl Fn() -> Option<f32> + Copy + 'static) -> View {
+/// A row on the rail that strings a stretch's steps together: a hairline the row's full height,
+/// meeting the next row's so the rail runs unbroken from the first step to the bottom of the last.
+fn on_rail(row: View) -> View {
     view()
         .relative()
         .ml(px(DOT_SLOT / 2.0))
@@ -316,7 +304,6 @@ fn on_rail(row: View, reach: impl Fn() -> Option<f32> + Copy + 'static) -> View 
                 .bottom(px(0.0))
                 .test_id("step-rail")
                 .w(px(1.0))
-                .h(move || reach().map_or(auto(), |h| Length::from(px(h))))
                 .bg(|| theme().border),
         )
         .child(row)
@@ -404,13 +391,6 @@ fn head(
 
 fn live_line_height() -> f32 {
     if tokens::fingers() { 22.0 } else { 18.0 }
-}
-
-/// The live row's height while folded: its line between `py_1` padding, or, when it opens to
-/// details, the touch target on fingers, whichever is taller.
-fn live_row_height(tappable: bool) -> f32 {
-    let touch = if tappable && tokens::fingers() { tokens::small() } else { 0.0 };
-    (live_line_height() + 8.0).max(touch)
 }
 
 fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: Unfolded) -> View {
@@ -597,12 +577,7 @@ where
             move || {
                 view()
                     .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
-                    .child(when(live, move || {
-                        let tappable = move || stretch().doing_detail().is_some_and(|(_, d)| d.is_expandable());
-                        on_rail(going(work_at, stretch, unfolded), move || {
-                            Some(RAIL_PAD + live_row_height(tappable()) / 2.0)
-                        })
-                    }))
+                    .child(when(live, move || on_rail(going(work_at, stretch, unfolded))))
             },
         ))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))

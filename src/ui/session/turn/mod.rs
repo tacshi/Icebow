@@ -789,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn steps_rail_runs_unbroken_and_stops_level_with_the_last_row() -> Result<(), String> {
+    fn steps_rail_runs_unbroken_through_the_last_row() -> Result<(), String> {
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
         #[component]
@@ -828,17 +828,17 @@ mod tests {
                 pair[1].origin.y.0
             );
         }
-        let last = app
-            .screen()
-            .layout_nodes()
-            .into_iter()
-            .filter(|node| node.test_id.as_deref() == Some("step-status-dot"))
-            .map(|node| node.bounds)
-            .max_by(|a, b| a.origin.y.0.total_cmp(&b.origin.y.0))
-            .ok_or("no last glyph")?;
-        let middle = last.origin.y.0 + last.size.height.0 / 2.0;
+        let nodes = app.screen().layout_nodes();
+        let last_rail = nodes
+            .iter()
+            .filter(|node| node.test_id.as_deref() == Some("step-rail"))
+            .max_by(|a, b| a.bounds.origin.y.0.total_cmp(&b.bounds.origin.y.0))
+            .ok_or("no last rail")?;
+        let last_row =
+            nodes.iter().find(|node| node.id == last_rail.parent).map(|node| node.bounds).ok_or("no last row")?;
+        let row_end = last_row.origin.y.0 + last_row.size.height.0;
         let end = rails[2].origin.y.0 + rails[2].size.height.0;
-        assert!((end - middle).abs() < 0.5, "rail ends at {end}, last glyph's middle is {middle}");
+        assert!((end - row_end).abs() < 0.5, "rail ends at {end}, last row ends at {row_end}");
         Ok(())
     }
 

@@ -14,9 +14,10 @@ use icebow_link::{Given, Invitation};
 use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, Branches, Branching, Brought, BrowseSort, Call, Canvas,
     CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing,
-    ForgeCliStatus, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId, HostSettings,
-    KeptFolder, Opener, Patched, Permissions, PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request,
-    Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode,
+    ForgeCliStatus, ForgeKind, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId,
+    HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem, PluginSummary, Project, ProjectId, Quote,
+    Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile, SidecarAccess,
+    SidecarContextMode,
 };
 use nsh_core::{
     element::create_root,
@@ -915,7 +916,7 @@ pub(crate) struct Host {
     elsewhere: bool,
     settings: Signal<Option<HostSettings>>,
     /// Latest forge CLI (`gh`, `glab`) sign-in probe for this host; `None` until the first probe
-    /// answers. Kept across Settings tab switches so Connections opens already populated.
+    /// answers. Kept across Settings tab switches so Connectors opens already populated.
     forge_clis: Signal<Option<Vec<ForgeCliStatus>>>,
     /// Id of the probe currently in flight, if any. A completion applies only while it still
     /// owns this slot, so forget/sign-out supersede a stale probe instead of being overwritten by it.
@@ -1899,6 +1900,15 @@ impl Host {
     /// is still running. Reading subscribes the caller to updates.
     pub(crate) fn forge_clis(&self) -> Option<Vec<ForgeCliStatus>> {
         self.forge_clis.get()
+    }
+
+    /// Whether the GitHub connector (`gh` for github.com) is signed in on this host, or `None` while
+    /// its first sign-in probe is still running. Reading subscribes the caller to updates.
+    pub(crate) fn github_signed_in(&self) -> Option<bool> {
+        self.forge_clis().map(|clis| {
+            clis.iter()
+                .any(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com") && c.authenticated)
+        })
     }
 
     pub(crate) fn forge_clis_untracked(&self) -> Option<Vec<ForgeCliStatus>> {

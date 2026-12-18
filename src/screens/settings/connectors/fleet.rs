@@ -53,7 +53,7 @@ impl MergedAccount {
     }
 }
 
-/// Refreshes the GitHub/GitLab CLI sign-in probe for the primary connected host Connections reads from.
+/// Refreshes the GitHub/GitLab CLI sign-in probe for the primary connected host Connectors reads from.
 pub(in crate::screens::settings) fn refresh_primary_forge_clis(desk: Desk) {
     if let Some(host) = primary_connected_host(desk) {
         host.refresh_forge_clis();

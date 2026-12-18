@@ -31,7 +31,7 @@ use crate::{
         SwipeRule, Type, Variant, action_button, button, gh_badge, gh_check_log_row, gh_check_row, gh_comment_card,
         gh_comment_composer, gh_detail_foot, gh_detail_head, gh_detail_tabs, gh_detail_tabs_in_stage,
         gh_file_diff_card, gh_merge_summary, gh_meta_pill, gh_review_thread_card, gh_section_toggle, gh_session_link,
-        gh_state, gh_status, gh_status_when, ink, label, pick, swipe_committed, words_rise,
+        gh_state, gh_status, gh_status_when, icon, ink, label, pick, swipe_committed, words_rise,
     },
 };
 
@@ -120,6 +120,34 @@ pub(super) fn quiet(says: &'static str) -> AnyElement {
         .items_center()
         .justify_center()
         .child(label(says, Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
+        .into_element()
+}
+
+/// A pane with nothing in it yet: a large glyph, a title, a line of help, and, when there is
+/// something to do about it, a button.
+pub(super) fn empty_state(
+    glyph: Icon,
+    title: &'static str,
+    hint: &'static str,
+    action: Option<AnyElement>,
+) -> AnyElement {
+    view()
+        .flex_1()
+        .px_6()
+        .py_6()
+        .gap_2()
+        .items_center()
+        .justify_center()
+        .child(view().mb_1().text_color(|| theme().muted_foreground).child(icon(glyph, 28.0)))
+        .child(label(title, Type::Title).text_center().text_pretty())
+        .child(
+            label(hint, Type::Meta)
+                .text_center()
+                .text_pretty()
+                .max_w(px(320.0))
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(action.map(|action| view().mt_2().child(action)))
         .into_element()
 }
 

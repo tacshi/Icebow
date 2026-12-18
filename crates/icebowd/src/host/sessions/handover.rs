@@ -103,7 +103,7 @@ mod tests {
 
         use crate::{
             agent::{Agents, KnownAgent},
-            files::forge::{ForgeConnections, ForgeRegistry},
+            files::forge::{ForgeConnectors, ForgeRegistry},
             host::{
                 devices::Pairing, git::ci_watch::CiWatch, plugins::HostConnectors, results::Results, setup::Setup,
                 shared::Shared,
@@ -129,7 +129,7 @@ mod tests {
         let terminals = Arc::new(Terminals::default());
         let setup = Setup::new(
             shared.clone(),
-            ForgeConnections::open(&home).unwrap(),
+            ForgeConnectors::open(&home).unwrap(),
             HostConnectors::open(&home).unwrap(),
             pairing,
             None,

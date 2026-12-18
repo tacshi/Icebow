@@ -1,7 +1,7 @@
 //! Built-in Bitbucket Cloud `ForgeProvider` speaking Bitbucket REST API 2.0 over `reqwest`.
 //!
 //! Supports both Bearer tokens (Repository/Workspace Access Tokens & OAuth) and `username:app_password`
-//! HTTP Basic credentials stored in Icebow's OS Keychain [`ForgeConnections`] vault.
+//! HTTP Basic credentials stored in Icebow's OS Keychain [`ForgeConnectors`] vault.
 
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     ForgeCtx, ForgeFuture, ForgeProvider,
-    auth::ForgeConnections,
+    auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, encode_path_segment, ensure_head, merged_branch, parse_iso_ms, split_git_remote,
         split_unified_diff,
@@ -34,18 +34,18 @@ const API_TIMEOUT: Duration = Duration::from_secs(20);
 const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct BitbucketProvider {
-    connections: Arc<ForgeConnections>,
+    connections: Arc<ForgeConnectors>,
     /// Optional explicit API origin override (e.g. `http://127.0.0.1:<port>`) for hermetic tests.
     api_base_override: Option<String>,
 }
 
 impl BitbucketProvider {
-    pub(crate) fn new(connections: Arc<ForgeConnections>) -> Self {
+    pub(crate) fn new(connections: Arc<ForgeConnectors>) -> Self {
         Self { connections, api_base_override: None }
     }
 
     #[cfg(test)]
-    pub(crate) fn with_api_base(connections: Arc<ForgeConnections>, api_base: impl Into<String>) -> Self {
+    pub(crate) fn with_api_base(connections: Arc<ForgeConnectors>, api_base: impl Into<String>) -> Self {
         Self { connections, api_base_override: Some(api_base.into()) }
     }
 
@@ -1044,7 +1044,7 @@ mod tests {
     fn bitbucket_parses_remotes_and_pull_request_urls() {
         let home = std::env::temp_dir().join(format!("icebow-bb-parse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         let bb = BitbucketProvider::new(conns);
 
         assert_eq!(
@@ -1070,7 +1070,7 @@ mod tests {
         let repo_dir = home.join("repo");
         init_repo(&repo_dir, "https://bitbucket.org/acme/web.git");
 
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::Bitbucket, "bitbucket.org", Some("bb-bearer-token"), None).unwrap();
 
         let pr_json = json!({

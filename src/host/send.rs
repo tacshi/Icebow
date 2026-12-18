@@ -1381,10 +1381,13 @@ impl Host {
         !self.settings().is_some_and(|settings| settings.github_disabled)
     }
 
-    /// Whether the GitHub browser entry point should be shown for this host: enabled and at least
-    /// one project has a GitHub remote.
+    /// Whether the GitHub browser entry point should be shown for this host: enabled, its GitHub
+    /// connector not known to be signed out, and at least one project has a GitHub remote.
     pub(crate) fn github_shown(&self) -> bool {
-        self.has_host() && self.github_enabled() && self.projects().into_iter().any(|(project, _)| project.github)
+        self.has_host()
+            && self.github_enabled()
+            && self.github_signed_in() != Some(false)
+            && self.projects().into_iter().any(|(project, _)| project.github)
     }
 
     pub(crate) fn now_ms(&self) -> f64 {

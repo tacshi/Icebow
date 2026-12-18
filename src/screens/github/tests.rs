@@ -526,7 +526,7 @@ fn pull_detail_updates_checks_in_place_without_leaving_checks_tab() {
         let _ = std::fs::remove_dir_all(&home);
         let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
         let host = desk.hosts().into_iter().next().expect("test host");
-        let open = Open::new(desk);
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
         let initial = PullDetail {
             summary: PullSummary {

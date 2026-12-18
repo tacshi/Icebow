@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{
     ForgeCtx, ForgeFuture, ForgeProvider,
-    auth::ForgeConnections,
+    auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, encode_path_segment, ensure_head, merged_branch, parse_iso_ms, split_git_remote,
         split_unified_diff,
@@ -36,18 +36,18 @@ const API_TIMEOUT: Duration = Duration::from_secs(20);
 const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct ForgejoProvider {
-    connections: Arc<ForgeConnections>,
+    connections: Arc<ForgeConnectors>,
     /// Optional explicit API origin override (e.g. `http://127.0.0.1:<port>`) for hermetic tests.
     api_base_override: Option<String>,
 }
 
 impl ForgejoProvider {
-    pub(crate) fn new(connections: Arc<ForgeConnections>) -> Self {
+    pub(crate) fn new(connections: Arc<ForgeConnectors>) -> Self {
         Self { connections, api_base_override: None }
     }
 
     #[cfg(test)]
-    pub(crate) fn with_api_base(connections: Arc<ForgeConnections>, api_base: impl Into<String>) -> Self {
+    pub(crate) fn with_api_base(connections: Arc<ForgeConnectors>, api_base: impl Into<String>) -> Self {
         Self { connections, api_base_override: Some(api_base.into()) }
     }
 
@@ -1100,7 +1100,7 @@ mod tests {
     fn forgejo_parses_codeberg_and_registered_gitea_hosts() {
         let home = std::env::temp_dir().join(format!("icebow-fj-parse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::Gitea, "git.home.lan", Some("gt-tok"), None).unwrap();
         let fj = ForgejoProvider::new(conns);
 
@@ -1131,7 +1131,7 @@ mod tests {
         let repo_dir = home.join("repo");
         init_repo(&repo_dir, "https://codeberg.org/ada/icebow.git");
 
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::Codeberg, "codeberg.org", Some("cb-token"), None).unwrap();
 
         let pr_json = json!({

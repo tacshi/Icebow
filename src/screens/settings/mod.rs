@@ -211,12 +211,32 @@ fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<Strin
     }
 }
 
-pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
-    // Warm forge CLI sign-in status on the closed→open transition so Connections is already
+/// Opens Settings from elsewhere in the app, either on one of its parts or straight at one
+/// connector's sign-in dialog on the Connectors page.
+#[derive(Clone, Copy)]
+pub(crate) struct Opener {
+    open: Open,
+    connect: Signal<Option<String>>,
+}
+
+impl Opener {
+    pub(crate) fn new(open: Open) -> Self {
+        Self { open, connect: signal(None) }
+    }
+
+    /// Opens Settings → Connectors with `provider`'s (`"github"`, `"linear"`, …) dialog up.
+    pub(crate) fn connect(self, provider: &str) {
+        self.connect.set(Some(provider.to_owned()));
+        self.open.set(Some(CONNECTORS));
+    }
+}
+
+pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {
+    let Opener { open, connect } = opener;
+    // Warm forge CLI sign-in status on the closed→open transition so Connectors is already
     // populated when its tab is shown, instead of flashing the empty state behind the probe.
     // Tab switches while open don't re-warm; hear_link covers reconnects.
     let warmed = stored(false);
-    let connect: Signal<Option<String>> = signal(None);
     effect(move || {
         if open.with(Option::is_some) {
             if !warmed.replace(true) {
