@@ -389,6 +389,36 @@ fn sync_config_merges_instructions_and_own_words() {
 }
 
 #[test]
+fn sync_config_merges_agent_preferences_without_breaking_missing_default() {
+    let mac_home = home("sync-agents-mac");
+    let pc_home = home("sync-agents-pc");
+    let _mac = sidecar_host(&mac_home);
+    let _pc = sidecar_host(&pc_home);
+    let (mac, mac_updates) = device(&mac_home);
+    let (pc, pc_updates) = device(&pc_home);
+    connected(&mac_updates);
+    connected(&pc_updates);
+
+    assert!(mac.does(super::set("auto_failover", "true")));
+    assert!(mac.does(super::set("compact_at", "300000")));
+    assert!(mac.does(super::set("guardian", "false")));
+
+    let mac_settings =
+        super::settings_where(&mac_updates, |s| s.auto_failover && s.compact_at == 300_000 && !s.guardian);
+    let mut mac_cfg = mac_settings.shared_config.expect("host advertises shared_config");
+    // Simulate a default provider that is not installed on `pc`.
+    mac_cfg.agents.default_agent =
+        icebow_proto::SyncedText { updated_ms: 9_999_999_999_999, text: "missing-provider".into() };
+
+    assert!(pc.does(Call::SyncConfig { config: mac_cfg }));
+    let pc_settings = super::settings_where(&pc_updates, |s| s.auto_failover && s.compact_at == 300_000 && !s.guardian);
+    assert_ne!(pc_settings.agent, "missing-provider", "missing synced default must not overwrite local runnable agent");
+    let pc_cfg = pc_settings.shared_config.expect("pc advertises updated shared_config");
+    assert_eq!(pc_cfg.agents.default_agent.text, "missing-provider");
+    assert!(pc_cfg.agents.default_agent.updated_ms > 0);
+}
+
+#[test]
 fn quoting_sidecar_reply_with_multibyte_utf8_reaches_main_without_stalling() {
     let home = home("sidecars-quote-utf8");
     let plugin_dir = home.join("plugins").join("demo-src");

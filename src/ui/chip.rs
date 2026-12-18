@@ -96,7 +96,7 @@ pub fn machine_chip(
             .number_of_lines(1)
             .flex_shrink(1.0)
             .min_w(px(0.0))
-            .max_w(px(140.0))
+            .max_w(px(176.0))
             .text_color(move || if here() { theme().foreground } else { theme().muted_foreground }),
     );
     menu_chip(None, body, spoken)

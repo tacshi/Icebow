@@ -4,6 +4,7 @@ mod hosts;
 mod ios;
 pub(crate) mod order;
 pub(crate) mod plugins;
+pub(crate) mod routing;
 mod tsnet;
 
 use std::{
@@ -14,15 +15,15 @@ use std::{
 
 use icebow_client::Link;
 use icebow_proto::{
-    Call, ConnectionSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef, Project, ProjectId, Quote,
-    SessionId, SessionSummary, SyncedPluginSource,
-    SharedConfig,
+    AGENT_AUTO, AGENT_CUSTOM, Call, ConnectionSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef,
+    Project, ProjectId, Quote, SessionId, SessionSummary, SharedConfig, SyncedPluginSource,
 };
 use nsh_core::prelude::*;
 
 pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
 #[cfg(target_os = "ios")]
 pub(crate) use self::hosts::home_of;
+pub(crate) use self::routing::FleetAgent;
 use self::{
     composer::{PASTED, clear_pasted},
     hosts::{KEPT, LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index},
@@ -148,6 +149,8 @@ pub(crate) struct Desk {
     hosts: Signal<Vec<Host>>,
     shown: Signal<PathBuf>,
     pinned_offline: Stored<Option<PathBuf>>,
+    /// Explicit computer pin in `No project` mode; `None` means auto-route across paired hosts.
+    pinned_machine: Signal<Option<PathBuf>>,
     shared: Shared,
     drafts: Drafts,
     settled_open: Signal<bool>,
@@ -210,6 +213,7 @@ impl Desk {
             hosts: signal(hosts),
             shown,
             pinned_offline: stored(None),
+            pinned_machine: signal(None),
             shared,
             drafts: shared.drafts(),
             settled_open: signal(false),
@@ -263,6 +267,7 @@ impl Desk {
             hosts: signal(hosts),
             shown,
             pinned_offline: stored(None),
+            pinned_machine: signal(None),
             shared,
             drafts: shared.drafts(),
             settled_open: signal(false),
@@ -315,6 +320,7 @@ impl Desk {
             hosts: signal(hosts),
             shown,
             pinned_offline: stored(None),
+            pinned_machine: signal(None),
             shared,
             drafts: shared.drafts(),
             settled_open: signal(false),
@@ -835,10 +841,8 @@ impl Desk {
                 let expected_hash = meta.installed_hash.clone();
                 spawn(async move {
                     let _ = off_thread(move || {
-                        let raw = src_asker.ask(
-                            Call::ExportPluginBundle { plugin: pid, expected_hash },
-                            Duration::from_secs(20),
-                        )?;
+                        let raw = src_asker
+                            .ask(Call::ExportPluginBundle { plugin: pid, expected_hash }, Duration::from_secs(20))?;
                         let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
                         let bundle: PluginBundle =
                             serde_json::from_value(bundle_val).map_err(|e| format!("bad plugin bundle: {e}"))?;
@@ -1082,11 +1086,122 @@ impl Desk {
 
     /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
     pub(crate) fn start_in(&self, host: &Host, project: &ProjectId) {
+        self.pinned_machine.set(None);
         batch(|| {
             host.close_session();
             host.work_in(project);
             self.show(host);
         });
+    }
+
+    /// Host home directory of the first host-local attachment in the composer, if any.
+    pub(crate) fn remote_attachment_host(&self) -> Option<PathBuf> {
+        self.drafts.attached().into_iter().find_map(|item| match item {
+            crate::drafts::DraftAttachment::Remote(remote) => Some(remote.host),
+            crate::drafts::DraftAttachment::Local(_) => None,
+        })
+    }
+
+    /// The host home currently pinning routing, or `None` when `No project` auto-routing is active.
+    pub(crate) fn effective_pinned_home(&self) -> Option<PathBuf> {
+        let current = self.current();
+        if current.open_session().is_some() || !current.chose_none() {
+            return Some(current.place().home().clone());
+        }
+        if let Some(home) = self.remote_attachment_host() {
+            return Some(home);
+        }
+        self.pinned_machine.get()
+    }
+
+    /// Whether the composer is currently in `No project` fleet auto-routing mode.
+    pub(crate) fn is_auto_routing(&self) -> bool {
+        let current = self.current();
+        if current.open_session().is_some() || !current.chose_none() || self.effective_pinned_home().is_some() {
+            return false;
+        }
+        self.hosts().into_iter().filter(|h| h.has_host() || *h == current).count() > 1
+    }
+
+    /// Synced concrete default agent id (`None` when automatic or unset).
+    pub(crate) fn synced_default_agent(&self) -> Option<String> {
+        let text = self.shared_config.get().agents.default_agent.text;
+        let trimmed = text.trim();
+        (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(AGENT_AUTO) && trimmed != AGENT_CUSTOM)
+            .then(|| trimmed.to_owned())
+    }
+
+    fn routing_candidates(&self) -> (Vec<Host>, Vec<routing::CandidateHost>) {
+        let current = self.current();
+        let own_home = self.own().map(|h| h.place().home().clone());
+        let shared_order = self.shared_config.get().agents.failover_order;
+        let hosts: Vec<Host> = self.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
+        let candidates = hosts
+            .iter()
+            .map(|h| {
+                let settings = h.settings();
+                let failover_order = if shared_order.updated_ms > 0 {
+                    shared_order.items.clone()
+                } else {
+                    settings.as_ref().map(|s| s.failover_order.clone()).unwrap_or_default()
+                };
+                routing::CandidateHost {
+                    home: h.place().home().clone(),
+                    name: h.computer_name(),
+                    is_own: own_home.as_ref() == Some(h.place().home()),
+                    connected: h.connected(),
+                    agents: settings.map(|s| s.agents).unwrap_or_default(),
+                    sessions: h.sessions(),
+                    failover_order,
+                }
+            })
+            .collect();
+        (hosts, candidates)
+    }
+
+    /// Resolves the best host for `requested_agent` under the current pin/auto-routing state.
+    pub(crate) fn routed_host_for(&self, requested_agent: Option<&str>) -> Option<Host> {
+        let current = self.current();
+        let pinned = self.effective_pinned_home();
+        let (hosts, candidates) = self.routing_candidates();
+        routing::pick_host_for_agent(&candidates, requested_agent, pinned.as_deref(), Some(current.place().home()))
+            .and_then(|idx| hosts.get(idx).copied())
+    }
+
+    /// Merged enabled providers across all connected computers (used for `No project` auto-routing).
+    pub(crate) fn fleet_agents(&self) -> Vec<FleetAgent> {
+        let current = self.current();
+        let (_, candidates) = self.routing_candidates();
+        routing::merge_fleet_agents(&candidates, Some(current.place().home()))
+    }
+
+    /// Enters `No project` mode with automatic fleet routing (unless a remote attachment pins a host).
+    pub(crate) fn chat_auto(&self) {
+        self.pinned_machine.set(None);
+        let target = untracked(|| {
+            if let Some(remote_home) = self.remote_attachment_host()
+                && let Some(host) = self.hosts().into_iter().find(|h| h.place().home() == &remote_home)
+            {
+                return host;
+            }
+            let current = self.current();
+            let requested = current.next_agent().or_else(|| self.synced_default_agent());
+            let (hosts, candidates) = self.routing_candidates();
+            routing::pick_host_for_agent(&candidates, requested.as_deref(), None, Some(current.place().home()))
+                .and_then(|idx| hosts.get(idx).copied())
+                .unwrap_or(current)
+        });
+        self.chat_on(&target);
+    }
+
+    /// Explicitly switches the composer to `host` and pins it while in `No project` mode.
+    pub(crate) fn pin_machine(&self, host: &Host) {
+        if untracked(|| self.current().chose_none() && self.current().open_session().is_none()) {
+            self.pinned_machine.set(Some(host.place().home().clone()));
+        } else {
+            self.pinned_machine.set(None);
+        }
+        self.work_on(host);
     }
 
     /// Every computer's projects, in the order they were added, so that using one moves none.

@@ -1,12 +1,7 @@
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
-use nsh_core::{
-    ModalPresentation, SheetDetent,
-    keymap::When,
-    platform::{Idiom, Os},
-    prelude::*,
-};
+use nsh_core::{ModalPresentation, SheetDetent, keymap::When, platform::Os, prelude::*};
 
 use crate::{
     keybindings::{NavZone, focus_scope},
@@ -24,7 +19,9 @@ use crate::{
 };
 
 const SECTIONS: f32 = 420.0;
-const MAX_INLINE_MACHINES: usize = 3;
+
+/// Synthetic `Computer.key` representing automatic fleet computer routing in `MachinePicker`.
+pub const AUTO_MACHINE_KEY: &str = "__auto__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -51,15 +48,6 @@ pub struct Computer {
     pub chosen: bool,
     pub browsed: bool,
     pub places: Vec<Place>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChatMachine {
-    pub key: SharedString,
-    pub name: SharedString,
-    pub here: bool,
-    pub says: SharedString,
-    pub chosen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,8 +254,15 @@ fn computer_row(computer: ReadSignal<Computer>, on_pick: impl Fn(&SharedString) 
     let reach = move || if computer.with(|computer| computer.here) { Reach::Here } else { Reach::Away };
     let glyph =
         view().size(px(TILE)).flex_shrink_0().items_center().justify_center().child(computer_glyph(reach, 18.0));
-    let subtitle =
-        muted(move || computer.with(|computer| computer_subtitle(&computer.says, computer.places.len())), Type::Micro);
+    let is_auto = key.as_str() == AUTO_MACHINE_KEY;
+    let subtitle = muted(
+        move || {
+            computer.with(|computer| {
+                if is_auto { computer.says.clone() } else { computer_subtitle(&computer.says, computer.places.len()) }
+            })
+        },
+        Type::Micro,
+    );
     tile_row(glyph, name, subtitle, tick(ticked))
         .style_when(move || computer.with(|computer| computer.chosen), |s| s.bg(|| theme().muted.opacity(0.6)))
         .accessibility_label(move || spoken(name(), ticked()))
@@ -1046,390 +1041,26 @@ where
     }
 }
 
-/// Splits paired machines into `(inline, overflow)` for the `No project` row.
-/// Up to `max_inline` machines fit inline; when more exist, `max_inline - 1` stay inline
-/// (always keeping the currently chosen machine visible) and the rest move to `+N`.
-fn split_inline_machines(machines: &[ChatMachine], max_inline: usize) -> (Vec<ChatMachine>, Vec<ChatMachine>) {
-    if machines.len() <= max_inline || max_inline == 0 {
-        return (machines.to_vec(), Vec::new());
-    }
-    let keep = max_inline.saturating_sub(1);
-    if keep == 0 {
-        return (Vec::new(), machines.to_vec());
-    }
-    let chosen_at = machines.iter().position(|m| m.chosen);
-    let mut inline = Vec::with_capacity(keep);
-    let mut overflow = Vec::with_capacity(machines.len() - keep);
-    if let Some(at) = chosen_at
-        && at >= keep
-    {
-        for (idx, machine) in machines.iter().enumerate() {
-            if idx < keep - 1 || idx == at {
-                inline.push(machine.clone());
-            } else {
-                overflow.push(machine.clone());
-            }
-        }
-    } else {
-        inline.extend_from_slice(&machines[..keep]);
-        overflow.extend_from_slice(&machines[keep..]);
-    }
-    (inline, overflow)
-}
-
-fn spoken_chat_machine(name: &str, here: bool, says: &str, active: bool) -> SharedString {
-    let mut text = format!("No project on {name}");
-    if !here && !says.is_empty() {
-        text.push_str(", ");
-        text.push_str(says);
-    }
-    if active {
-        text.push_str(", chosen");
-    }
-    text.into()
-}
-
-fn chat_machine_tip(name: &str, here: bool, says: &str) -> SharedString {
-    if !here && !says.is_empty() {
-        format!("No project on {name} \u{00b7} {says}").into()
-    } else {
-        format!("No project on {name}").into()
-    }
-}
-
-fn wide_ios_chat_row() -> bool {
-    os() == Os::Ios && !tokens::compact()
-}
-
-fn hide_chat_machine_pills() -> bool {
-    !is_desktop() && (idiom() == Idiom::Phone || tokens::compact())
-}
-
-fn chat_machine_button() -> ButtonElement {
-    let button = nsh_base::button().flex_row().flex_shrink_0().items_center().px_2();
-    if wide_ios_chat_row() {
-        let height = crate::ui::button::Size::Xs.height();
-        let reach = px((tokens::touch_target() - height) / 2.0);
-        button.h(px(height)).hit_slop(EdgeInsets { top: reach, bottom: reach, ..Default::default() })
-    } else {
-        button.h(px(tokens::small()))
-    }
-}
-
-fn chat_machine_pill(
-    machine: ReadSignal<ChatMachine>,
-    picked: impl Fn() -> bool + Copy + 'static,
-    on_pick: impl Fn(&SharedString) + Copy + 'static,
-) -> ButtonElement {
-    let key = machine.with_untracked(|m| m.key.clone());
-    let key_nav = key.clone();
-    let name = move || machine.with(|m| m.name.clone());
-    let here = move || machine.with(|m| m.here);
-    let says = move || machine.with(|m| m.says.clone());
-    let active = move || picked() && machine.with(|m| m.chosen);
-    let scale = motion::press_scale(false);
-    let desktop = is_desktop();
-    let label_node =
-        label(name, Type::Meta).number_of_lines(1).max_w(px(120.0)).style_when(active, |s| s.font_weight(STRONG));
-    let check =
-        when(active, || view().flex_shrink_0().text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Check, 13.0)));
-    let mut pill = chat_machine_button()
-        .test_id(&format!("just-chat-machine-{key}"))
-        .gap_1p5()
-        .rounded(|| tokens::corner(Corner::Small))
-        .border_1()
-        .border_color(move || if active() { tokens::ink(Ink::Live) } else { theme().border })
-        .bg(move || if active() { tokens::ink(Ink::LiveWash) } else { theme().card.opacity(0.75) })
-        .text_color(move || if active() || here() { theme().foreground } else { theme().muted_foreground })
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(move |s| {
-            s.bg(move || if active() { tokens::ink(Ink::LiveWash) } else { theme().card }).border_color(move || {
-                if active() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
-            })
-        })
-        .active(move |s| s.bg(|| theme().border.opacity(0.7)).scale(scale))
-        .focus_visible(focus_ring)
-        .selected(active)
-        .accessibility_label(move || Some(spoken_chat_machine(&name(), here(), &says(), active())))
-        .on_press(move || on_pick(&key))
-        .nav_focus_scoped(NavZone::Session, 1, 12, false, move || {
-            on_pick(&key_nav);
-            true
-        })
-        .child(reach_dot(here))
-        .child(label_node)
-        .child(check);
-    if desktop {
-        pill = pill.child(hint_on(move || chat_machine_tip(&name(), here(), &says()), Placement::Top));
-    }
-    pill
-}
-
-fn chat_overflow_row(
-    machine: ReadSignal<ChatMachine>,
-    picked: impl Fn() -> bool + Copy + 'static,
-    on_pick: impl Fn(&SharedString) + Copy + 'static,
-) -> ButtonElement {
-    let key = machine.with_untracked(|m| m.key.clone());
-    let key_nav = key.clone();
-    let name = move || machine.with(|m| m.name.clone());
-    let here = move || machine.with(|m| m.here);
-    let says = move || machine.with(|m| m.says.clone());
-    let active = move || picked() && machine.with(|m| m.chosen);
-    let initial_active = untracked(active);
-    let reach = move || if here() { Reach::Here } else { Reach::Away };
-    let glyph =
-        view().size(px(TILE)).flex_shrink_0().items_center().justify_center().child(computer_glyph(reach, 18.0));
-    let subtitle = muted(
-        move || {
-            let note = says();
-            if note.is_empty() { SharedString::from("Connected") } else { note }
-        },
-        Type::Micro,
-    );
-    tile_row(glyph, name, subtitle, tick(active))
-        .selected(active)
-        .style_when(active, |s| s.bg(|| theme().muted.opacity(0.6)))
-        .accessibility_label(move || Some(spoken_chat_machine(&name(), here(), &says(), active())))
-        .on_press(move || on_pick(&key))
-        .nav_focus_in_trap(1, 10, initial_active, move || {
-            on_pick(&key_nav);
-            true
-        })
-}
-
-fn chat_machine_overflow(
-    overflow: impl Fn() -> Vec<ChatMachine> + Copy + 'static,
-    picked: impl Fn() -> bool + Copy + 'static,
-    on_pick: impl Fn(&SharedString) + Copy + 'static,
-) -> AnyElement {
-    let open = signal(false);
-    let close = move || open.set(false);
-    let pick = move |key: &SharedString| {
-        on_pick(key);
-        close();
-    };
-    let count = move || overflow().len();
-    let label_text = move || SharedString::from(format!("+{}", count()));
-    let spoken = move || {
-        let n = count();
-        SharedString::from(if n == 1 { "1 more machine".to_owned() } else { format!("{n} more machines") })
-    };
-    let scale = motion::press_scale(false);
-    let trigger = chat_machine_button()
-        .test_id("just-chat-machines-more")
-        .gap_1()
-        .rounded(|| tokens::corner(Corner::Small))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(move || if open.get() { theme().muted } else { theme().card.opacity(0.75) })
-        .text_color(|| theme().muted_foreground)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| {
-            s.bg(|| theme().card)
-                .border_color(|| theme().muted_foreground.opacity(0.45))
-                .text_color(|| theme().foreground)
-        })
-        .active(move |s| s.bg(|| theme().border.opacity(0.7)).scale(scale))
-        .focus_visible(focus_ring)
-        .selected(move || open.get())
-        .accessibility_label(move || Some(spoken()))
-        .child(label(label_text, Type::Meta).font_weight(STRONG).tabular_nums())
-        .child(icon(Icon::ChevronDown, 12.0));
-
-    let rows = move || {
-        scroll().max_h(px(SECTIONS)).label("More machines").child(view().gap_0p5().child(each(
-            overflow,
-            |m: &ChatMachine| m.key.clone(),
-            move |m: ReadSignal<ChatMachine>, _| chat_overflow_row(m, picked, pick),
-        )))
-    };
-
-    if !is_desktop() {
-        let sheet_view = move || {
-            let done = BarButton::new("done-chat-machines", Icon::Check, "checkmark", || "Done".into(), close);
-            let body = view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area().child(view().p_4().child(rows()));
-            let page =
-                stacked("chat-machines", Some(PageBar::new(|| "No project on".into()).trail([done])), || {}, body);
-            dialog()
-                .presentation(ModalPresentation::FormSheet)
-                .detents(vec![SheetDetent::Medium])
-                .grabber(true)
-                .on_cancel(close)
-                .child(stack(page, None::<View>))
-        };
-        return view()
-            .child(trigger.on_press(move || open.set(true)))
-            .child(when(move || open.get(), sheet_view))
-            .into_element();
-    }
-
-    let panel = move || {
-        view()
-            .w(px(tokens::floating(260.0)))
-            .p_1p5()
-            .gap_0p5()
-            .rounded(|| tokens::corner(Corner::Large))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_lg()
-            .child(muted("No project on", Type::Meta).font_weight(STRONG).px_1p5().py_1())
-            .child(rows())
-    };
-    super::motion::animate_popover(
-        popover()
-            .open(move || Some(open.get()))
-            .close_on_escape(true)
-            .on_open_change(move |event: &PopoverEvent| {
-                if let PopoverEvent::OpenChange(is_open, _) = event {
-                    open.set(*is_open);
-                }
-            })
-            .placement(Placement::Bottom)
-            .align(Align::End)
-            .offset(px(6.0))
-            .margin(px(tokens::MARGIN))
-            .trigger(trigger.nav_focus_scoped(NavZone::Session, 1, 15, false, move || {
-                open.update(|is_open| *is_open = !*is_open);
-                true
-            }))
-            .child(focus_scope(
-                NavZone::Session,
-                move || open.get(),
-                true,
-                Some(Rc::new(move || {
-                    close();
-                    true
-                })),
-                move || dynamic(panel),
-            )),
-        Placement::Bottom,
-        Align::End,
-    )
-    .into_element()
-}
-
 /// The `No project` row on the start page.
-/// With a single computer—or on phones and compact mobile views, where the machine dropdown sits
-/// directly below—it stays the classic single-tap row; on desktop and wide tablets with multiple
-/// paired computers it embeds direct 1-click machine pills on the right (collapsing 4+ machines
-/// into a `+N` overflow menu).
+/// Always stays a single-tap row; switching or pinning a computer lives in `MachinePicker` under
+/// the composer.
 pub fn just_chat_row(
-    machines: impl Fn() -> Vec<ChatMachine> + Copy + 'static,
+    subtitle: impl Fn() -> SharedString + Copy + 'static,
     picked: impl Fn() -> bool + Copy + 'static,
     shortcut: Option<&'static str>,
     on_chat: impl Fn() + Copy + 'static,
-    on_pick_machine: impl Fn(&SharedString) + Copy + 'static,
 ) -> AnyElement {
-    let show_pills = computed(move || machines().len() > 1 && !hide_chat_machine_pills());
-    let compact_layout = computed(|| tokens::fingers() && !wide_ios_chat_row());
-    dynamic(move || {
-        let with_pills = show_pills.get();
-        let is_compact = compact_layout.get();
-        untracked(move || {
-            let under = muted("Full agent, not tied to a folder", Type::Meta).number_of_lines(1);
-            let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
-            if !with_pills {
-                return picked_tile_row(glyph_tile(Icon::Agent), "No project", under, view().child(key_hint), picked)
-                    .test_id("just-chat-row")
-                    .accessibility_label("No project, full agent")
-                    .on_press(on_chat)
-                    .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
-                        on_chat();
-                        true
-                    })
-                    .into_element();
-            }
-
-            let split = computed(move || split_inline_machines(&machines(), MAX_INLINE_MACHINES));
-            let inline = move || split.with(|(inline, _)| inline.clone());
-            let overflow = computed(move || split.with(|(_, rest)| rest.clone()));
-            let has_overflow = move || overflow.with(|rest| !rest.is_empty());
-
-            let pressed = signal(false);
-            let main = nsh_base::button()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex_row()
-                .items_center()
-                .gap_2p5()
-                .p_1p5()
-                .rounded(|| tokens::corner(Corner::Small))
-                .focus_visible(focus_ring)
-                .selected(picked)
-                .accessibility_label("No project, full agent")
-                .on_press_down(move || pressed.set(true))
-                .on_press_up(move || pressed.set(false))
-                .on_press(on_chat)
-                .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
-                    on_chat();
-                    true
-                })
-                .child(glyph_tile(Icon::Agent))
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(label("No project", Type::Step).font_weight(STRONG).number_of_lines(1))
-                        .child(under),
-                );
-
-            let pills = view()
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .when(is_compact, |row| row.flex_wrap())
-                .when(!is_compact, |row| row.flex_shrink_0())
-                .child(each(
-                    inline,
-                    |m: &ChatMachine| m.key.clone(),
-                    move |m: ReadSignal<ChatMachine>, _| chat_machine_pill(m, picked, on_pick_machine),
-                ))
-                .child(when(has_overflow, move || {
-                    chat_machine_overflow(move || overflow.get(), picked, on_pick_machine)
-                }));
-
-            let row_surface = |v: View| {
-                v.test_id("just-chat-row")
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .transition_all()
-                    .duration(motion::INSTANT)
-                    .ease_out()
-                    .style_when(picked, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                    .style_when(move || !picked() && pressed.get(), |s| s.bg(|| theme().border))
-                    .hover(move |s| {
-                        s.bg(move || {
-                            if picked() {
-                                tokens::ink(Ink::Selection)
-                            } else if pressed.get() {
-                                theme().border
-                            } else {
-                                theme().muted
-                            }
-                        })
-                    })
-            };
-
-            if is_compact {
-                return row_surface(view().gap_1().pb_1p5())
-                    .child(
-                        view().flex_row().items_center().child(main).child(key_hint.map(|h| view().pr_1p5().child(h))),
-                    )
-                    .child(view().px_1p5().child(pills))
-                    .into_element();
-            }
-
-            let trail = view().flex_row().flex_shrink_0().items_center().gap_2().pr_1p5().child(pills).child(key_hint);
-
-            row_surface(view().flex_row().items_center().gap_2()).child(main).child(trail).into_element()
+    let under = muted(subtitle, Type::Meta).number_of_lines(1);
+    let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
+    picked_tile_row(glyph_tile(Icon::Agent), "No project", under, view().child(key_hint), picked)
+        .test_id("just-chat-row")
+        .accessibility_label("No project, full agent")
+        .on_press(on_chat)
+        .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
+            on_chat();
+            true
         })
-    })
-    .into_element()
+        .into_element()
 }
 
 #[cfg(test)]
@@ -1744,31 +1375,6 @@ mod tests {
     }
 
     #[test]
-    fn split_inline_machines_keeps_chosen_visible_when_overflowing() {
-        let mk = |key: &'static str, chosen: bool| ChatMachine {
-            key: key.into(),
-            name: key.into(),
-            here: true,
-            says: "".into(),
-            chosen,
-        };
-        let three = vec![mk("a", true), mk("b", false), mk("c", false)];
-        let (inline, rest) = split_inline_machines(&three, MAX_INLINE_MACHINES);
-        assert_eq!(inline.len(), 3);
-        assert!(rest.is_empty());
-
-        let four_first = vec![mk("a", true), mk("b", false), mk("c", false), mk("d", false)];
-        let (inline, rest) = split_inline_machines(&four_first, MAX_INLINE_MACHINES);
-        assert_eq!(inline.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
-        assert_eq!(rest.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["c", "d"]);
-
-        let four_last = vec![mk("a", false), mk("b", false), mk("c", false), mk("d", true)];
-        let (inline, rest) = split_inline_machines(&four_last, MAX_INLINE_MACHINES);
-        assert_eq!(inline.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["a", "d"]);
-        assert_eq!(rest.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), vec!["b", "c"]);
-    }
-
-    #[test]
     fn where_picker_just_chat_clears_selected_folder_and_closes() {
         let mut app = bench();
         app.wait_for("id:where-just-chat").unwrap();
@@ -1781,49 +1387,28 @@ mod tests {
     fn MachineAndChatBench() -> impl IntoElement {
         let computers = signal(vec![
             Computer {
+                key: AUTO_MACHINE_KEY.into(),
+                name: "Auto \u{00b7} This Mac".into(),
+                here: true,
+                says: "Best health, load & quota".into(),
+                chosen: true,
+                browsed: false,
+                places: vec![],
+            },
+            Computer {
                 key: "mac".into(),
                 name: "This Mac".into(),
                 here: true,
                 says: "".into(),
-                chosen: true,
+                chosen: false,
                 browsed: false,
-                places: vec![Place {
-                    key: "m1".into(),
-                    name: "Icebow".into(),
-                    path: "~/Code/Icebow".into(),
-                    repository: true,
-                    chosen: true,
-                }],
+                places: vec![],
             },
             Computer {
                 key: "pc".into(),
                 name: "ROCKYPC".into(),
                 here: true,
                 says: "".into(),
-                chosen: false,
-                browsed: true,
-                places: vec![Place {
-                    key: "p1".into(),
-                    name: "Icebow".into(),
-                    path: "E:\\projects\\Icebow".into(),
-                    repository: true,
-                    chosen: false,
-                }],
-            },
-            Computer {
-                key: "linux".into(),
-                name: "LinuxBox".into(),
-                here: true,
-                says: "".into(),
-                chosen: false,
-                browsed: true,
-                places: vec![],
-            },
-            Computer {
-                key: "mini".into(),
-                name: "Mac Mini".into(),
-                here: false,
-                says: "Disconnected".into(),
                 chosen: false,
                 browsed: true,
                 places: vec![],
@@ -1838,23 +1423,9 @@ mod tests {
                     c.chosen = c.key == target;
                 }
             });
-            folderless.set(true);
         };
 
         let content = move || {
-            let chat_machines = move || {
-                computers.with(|list| {
-                    list.iter()
-                        .map(|c| ChatMachine {
-                            key: c.key.clone(),
-                            name: c.name.clone(),
-                            here: c.here,
-                            says: c.says.clone(),
-                            chosen: c.chosen,
-                        })
-                        .collect::<Vec<_>>()
-                })
-            };
             let status = text(move || {
                 let active = computers.with(|list| active_computer(list).map(|c| c.name.clone())).unwrap_or_default();
                 let mode = if folderless.get() { "No project" } else { "Project" };
@@ -1862,11 +1433,10 @@ mod tests {
             });
             let machine = MachinePicker { computers: move || computers.get(), on_choose }.build();
             let row = just_chat_row(
-                chat_machines,
+                || SharedString::from("Full agent \u{00b7} routes to the best computer"),
                 move || folderless.get(),
                 Some("\u{2318}0"),
                 move || folderless.set(true),
-                on_choose,
             );
             view().size_full().p_6().gap_4().justify_end().child(status).child(machine).child(row)
         };
@@ -1874,7 +1444,7 @@ mod tests {
     }
 
     #[test]
-    fn just_chat_row_inline_pills_and_overflow_switch_machine_in_one_click() {
+    fn just_chat_row_stays_single_row_and_machine_picker_switches_between_auto_and_pinned() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
 
@@ -1883,138 +1453,19 @@ mod tests {
         config.viewport = Size { width: px(800.0), height: px(600.0) };
         let mut app = nsh_testing::Headless::start(config).unwrap();
 
-        app.wait_for("text:State: This Mac · Project").unwrap();
-        // Inline pills for first 2 machines + overflow `+2` for the rest.
-        app.wait_for("id:just-chat-machine-mac").unwrap();
-        app.wait_for("id:just-chat-machine-pc").unwrap();
-        app.wait_for("id:just-chat-machines-more").unwrap();
+        app.wait_for("text:State: Auto \u{00b7} This Mac · Project").unwrap();
+        assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
+        app.press("id:just-chat-row").unwrap();
+        app.wait_for("text:State: Auto \u{00b7} This Mac · No project").unwrap();
 
-        // One click on ROCKYPC switches both machine and No project immediately.
-        app.press("id:just-chat-machine-pc").unwrap();
-        app.wait_for("text:State: ROCKYPC · No project").unwrap();
-        app.wait_for("label:No project on ROCKYPC, chosen").unwrap();
-
-        // Overflow menu opens and lets the user pick an overflow machine (LinuxBox),
-        // which then stays visible as an inline pill.
-        app.press("id:just-chat-machines-more").unwrap();
-        app.wait_for("label:No project on LinuxBox").unwrap();
-        app.press("label:No project on LinuxBox").unwrap();
-        app.wait_for("text:State: LinuxBox · No project").unwrap();
-        app.wait_for("id:just-chat-machine-linux").unwrap();
-
-        // Split machine chip switches machine directly and closes immediately.
         app.press("id:machine-chip").unwrap();
-        app.wait_for("label:This Mac").unwrap();
-        app.press("label:This Mac").unwrap();
-        app.wait_for("text:State: This Mac · No project").unwrap();
-    }
-
-    #[test]
-    fn just_chat_row_hover_uses_unified_row_surface_and_reactive_pill_states() {
-        use nsh_core::platform::Os;
-        use nsh_engine::{EngineConfig, Root};
-
-        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
-        config.environment.os = Os::MacOs;
-        config.viewport = Size { width: px(800.0), height: px(600.0) };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("text:State: This Mac · Project").unwrap();
-
-        let is_transparent = |bg: Option<u32>| bg.is_none_or(|c| c & 0xff == 0);
-        let main = "label:No project, full agent";
-
-        // At rest while unselected, both the outer row and inner label button are transparent.
-        let rest_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
-        let rest_main = app.screen().view_style(main).unwrap().unwrap();
-        assert!(is_transparent(rest_row.background_color), "unselected row at rest should be transparent");
-        assert!(is_transparent(rest_main.background_color), "inner main button should stay transparent");
-
-        // Hovering the No project side tints the whole outer row without painting a split inner box.
-        app.hover(main).unwrap();
-        app.settle();
-        let hovered_unselected_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
-        let hovered_unselected_main = app.screen().view_style(main).unwrap().unwrap();
-        assert!(
-            hovered_unselected_row.background_color.is_some_and(|c| c & 0xff > 0),
-            "hovering unselected row should tint the unified outer row"
-        );
-        assert!(
-            is_transparent(hovered_unselected_main.background_color),
-            "inner main button must not paint a separate half-row hover box, got {:?}",
-            hovered_unselected_main.background_color
-        );
-
-        // Selecting No project while still hovering it switches the unified row to selection fill
-        // and leaves the inner main button transparent (no two-tone split seam).
-        app.press(main).unwrap();
-        app.wait_for("text:State: This Mac · No project").unwrap();
-        app.hover(main).unwrap();
-        app.settle();
-        let hovered_selected_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
-        let hovered_selected_main = app.screen().view_style(main).unwrap().unwrap();
-        assert!(
-            is_transparent(hovered_selected_main.background_color),
-            "selected main button must remain transparent under hover, got {:?}",
-            hovered_selected_main.background_color
-        );
-
-        // Moving the pointer off the row keeps the exact same selection surface.
-        app.hover("id:machine-chip").unwrap();
-        app.settle();
-        let rest_selected_row = app.screen().view_style("id:just-chat-row").unwrap().unwrap();
-        assert!(rest_selected_row.background_color.is_some_and(|c| c & 0xff > 0));
-        assert_eq!(
-            hovered_selected_row.background_color, rest_selected_row.background_color,
-            "hovering a selected No project row should preserve its unified selection fill"
-        );
-
-        // Switching to ROCKYPC updates both pills' hover styles reactively (no stale mount-time hover).
-        app.press("id:just-chat-machine-pc").unwrap();
+        app.wait_for("text:Best health, load & quota").unwrap();
+        app.press("label:ROCKYPC").unwrap();
         app.wait_for("text:State: ROCKYPC · No project").unwrap();
-        app.hover("id:machine-chip").unwrap();
-        app.settle();
-        let pc_active_rest = app.screen().view_style("id:just-chat-machine-pc").unwrap().unwrap();
 
-        app.hover("id:just-chat-machine-pc").unwrap();
-        app.settle();
-        let pc_active_hovered = app.screen().view_style("id:just-chat-machine-pc").unwrap().unwrap();
-        assert_eq!(
-            pc_active_hovered.background_color, pc_active_rest.background_color,
-            "hovering the newly active machine pill should keep its active fill"
-        );
-        assert_eq!(
-            pc_active_hovered.border_colors, pc_active_rest.border_colors,
-            "hovering the newly active machine pill should keep its active border"
-        );
-
-        app.hover("id:just-chat-machine-mac").unwrap();
-        app.settle();
-        let mac_inactive_hovered = app.screen().view_style("id:just-chat-machine-mac").unwrap().unwrap();
-        assert_ne!(
-            mac_inactive_hovered.border_colors, pc_active_rest.border_colors,
-            "hovering the previously active machine pill should use inactive hover border"
-        );
-    }
-
-    #[test]
-    fn just_chat_row_wide_ios_keeps_small_machine_buttons_on_the_right() {
-        use nsh_engine::{EngineConfig, Root};
-
-        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
-        config.environment.os = Os::Ios;
-        config.environment.idiom = Idiom::Pad;
-        config.viewport = Size { width: px(820.0), height: px(1024.0) };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-        app.wait_for("id:just-chat-machines-more").unwrap();
-        let row = app.screen().layout("id:just-chat-row").unwrap().unwrap().bounds;
-        for id in ["just-chat-machine-mac", "just-chat-machine-pc", "just-chat-machines-more"] {
-            let pill = app.screen().layout(&format!("id:{id}")).unwrap().unwrap().bounds;
-            assert_eq!(pill.size.height.0, 28.0);
-            assert!(pill.origin.x.0 > row.origin.x.0 + row.size.width.0 / 2.0);
-            assert!((pill.origin.y.0 + 14.0 - row.origin.y.0 - row.size.height.0 / 2.0).abs() < 1.0);
-        }
-        app.press("id:just-chat-machine-pc").unwrap();
-        app.wait_for("text:State: ROCKYPC · No project").unwrap();
+        app.press("id:machine-chip").unwrap();
+        app.press("label:Auto \u{00b7} This Mac").unwrap();
+        app.wait_for("text:State: Auto \u{00b7} This Mac · No project").unwrap();
     }
 
     #[test]
@@ -2028,101 +1479,15 @@ mod tests {
         config.viewport = Size { width: px(390.0), height: px(844.0) };
         let mut app = nsh_testing::Headless::start(config).unwrap();
 
-        // On iPhone, inline No-project machine pills are hidden because the machine dropdown sits
-        // directly below; tapping No project still switches to a folderless session.
         app.wait_for("id:just-chat-row").unwrap();
-        assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
-        assert_eq!(app.screen().count("id:just-chat-machine-pc").unwrap(), 0);
-        assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
         app.press("id:just-chat-row").unwrap();
-        app.wait_for("text:State: This Mac · No project").unwrap();
+        app.wait_for("text:State: Auto \u{00b7} This Mac · No project").unwrap();
 
-        app.wait_for("id:machine-chip").unwrap();
         app.press("id:machine-chip").unwrap();
         app.wait_for("id:done-machine").unwrap();
         app.press("label:ROCKYPC").unwrap();
         app.wait_for("text:State: ROCKYPC · No project").unwrap();
         app.wait_for_gone("id:done-machine", std::time::Duration::from_secs(2)).unwrap();
-
-        // On phones the machine chip stays 28pt visually compact above the capsule while keeping
-        // a 44pt touch target via vertical hit_slop.
-        let chip_bounds = app.screen().layout("id:machine-chip").unwrap().unwrap().bounds;
-        assert!(
-            (chip_bounds.size.height.0 - 28.0).abs() < 0.5 && chip_bounds.size.width.0 >= 44.0,
-            "machine chip should stay 28pt compact visually on phone, got {chip_bounds:?}"
-        );
-
-        // Staying on iPhone in landscape still keeps the machine pills hidden.
-        app.set_environment("iphone landscape", |env| {
-            env.window = Size::new(Points(844.0), Points(390.0));
-        })
-        .unwrap();
-        app.settle();
-        assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
-        assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
-    }
-
-    #[test]
-    fn machine_picker_escape_dismisses_and_offline_status_is_spoken() {
-        use nsh_core::platform::Os;
-        use nsh_engine::{EngineConfig, Root};
-
-        let mut config = EngineConfig::new(Root::of::<MachineAndChatBench>());
-        config.environment.os = Os::MacOs;
-        config.viewport = Size { width: px(800.0), height: px(600.0) };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-
-        // Open machine chip popover and dismiss with Escape without changing selection.
-        app.wait_for("id:machine-chip").unwrap();
-        app.press("id:machine-chip").unwrap();
-        app.wait_for("label:ROCKYPC").unwrap();
-        app.press_key("escape").unwrap();
-        app.wait_for_gone("label:Mac Mini", std::time::Duration::from_secs(2)).unwrap();
-        app.wait_for("text:State: This Mac · Project").unwrap();
-
-        // Offline machine inside the overflow menu exposes its status in its accessible label
-        // rather than relying on dot color alone.
-        app.press("id:just-chat-machines-more").unwrap();
-        app.wait_for("label:No project on Mac Mini, Disconnected").unwrap();
-        app.press_key("escape").unwrap();
-        app.wait_for_gone("label:No project on Mac Mini, Disconnected", std::time::Duration::from_secs(2)).unwrap();
-    }
-
-    #[component]
-    fn SingleMachineChatBench() -> impl IntoElement {
-        let folderless = signal(false);
-        let machines = move || {
-            vec![ChatMachine { key: "mac".into(), name: "This Mac".into(), here: true, says: "".into(), chosen: true }]
-        };
-        let content = move || {
-            let status = text(move || if folderless.get() { "Mode: No project" } else { "Mode: Project" });
-            let row = just_chat_row(
-                machines,
-                move || folderless.get(),
-                Some("\u{2318}0"),
-                move || folderless.set(true),
-                |_| {},
-            );
-            view().size_full().p_6().gap_4().child(status).child(row)
-        };
-        nsh_core::element::desktop::window().id("main").open(true).content(content)
-    }
-
-    #[test]
-    fn single_machine_just_chat_row_hides_machine_pills() {
-        use nsh_core::platform::Os;
-        use nsh_engine::{EngineConfig, Root};
-
-        let mut config = EngineConfig::new(Root::of::<SingleMachineChatBench>());
-        config.environment.os = Os::MacOs;
-        config.viewport = Size { width: px(800.0), height: px(600.0) };
-        let mut app = nsh_testing::Headless::start(config).unwrap();
-
-        app.wait_for("label:No project, full agent").unwrap();
-        assert_eq!(app.screen().count("id:just-chat-machine-mac").unwrap(), 0);
-        assert_eq!(app.screen().count("id:just-chat-machines-more").unwrap(), 0);
-        app.press("label:No project, full agent").unwrap();
-        app.wait_for("text:Mode: No project").unwrap();
     }
 
     #[component]

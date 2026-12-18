@@ -14,8 +14,8 @@ use super::super::{
 use super::{
     bars::Bars,
     chrome::{
-        Showing, WhereListed, agents_quota, any_rex_shown, link_note, offline_peers_banner, on_computer,
-        rex_filter_control, showing, sidebar_tab_bar,
+        Showing, WhereListed, agents_quota, any_rex_shown, offline_peers_banner, on_computer, rex_filter_control,
+        showing, sidebar_tab_bar,
     },
     feed::{opened, page_session_id},
     inbox::inbox,
@@ -28,10 +28,9 @@ use crate::{
     scanner::scans,
     timeline,
     ui::{
-        ChatMachine, LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list,
-        column_list_with_pull, connecting_notice, home, home_around_line, just_chat_row, label, listing_with, note,
-        notice, pairing, panes, path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack,
-        stacked, suggestion, waiting,
+        LineField, NavFocusable, STRONG, Size, TILE, Type, Variant, button, column_list, column_list_with_pull,
+        connecting_notice, home, home_around_line, just_chat_row, label, listing_with, note, notice, pairing, panes,
+        path_line, picked_tile_row, project_mark, row_button, rule, search_field, stack, stacked, suggestion, waiting,
     },
 };
 
@@ -475,14 +474,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         field.focus();
     };
     let choose_chat = move || {
-        let here = desk.current();
-        if !here.connected()
-            && let Some(online) = desk.hosts().into_iter().find(Host::connected)
-        {
-            desk.chat_on(&online);
-        } else {
-            here.work_in_no_folder();
-        }
+        desk.chat_auto();
         field.focus();
     };
     let looked = std::cell::Cell::new(false);
@@ -577,30 +569,19 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         }
     };
     let folderless = move || desk.current().chose_none();
-    let chat_machines = move || {
+    let chat_subtitle = move || {
         let current = desk.current();
-        desk.hosts()
-            .into_iter()
-            .filter(|host| host.has_host() || *host == current)
-            .map(|host| ChatMachine {
-                key: host.key(),
-                name: host.computer_name(),
-                here: host.connected(),
-                says: link_note(desk, &host.link(), host.offline_settled()).into(),
-                chosen: host == current,
-            })
-            .collect::<Vec<_>>()
-    };
-    let pick_chat_machine = move |key: &SharedString| {
-        if let Some(host) = desk.hosts().into_iter().find(|host| host.key() == *key) {
-            desk.chat_on(&host);
-            field.focus();
+        let multiple = desk.hosts().into_iter().filter(|h| h.has_host() || *h == current).count() > 1;
+        if multiple && desk.remote_attachment_host().is_none() {
+            SharedString::from("Full agent \u{00b7} routes to the best computer")
+        } else {
+            SharedString::from("Full agent, not tied to a folder")
         }
     };
     let listed = move || {
         let head = label("Where to run", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
         let chat_shortcut = desktop.then(|| if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" });
-        let just_chat = just_chat_row(chat_machines, folderless, chat_shortcut, choose_chat, pick_chat_machine);
+        let just_chat = just_chat_row(chat_subtitle, folderless, chat_shortcut, choose_chat);
         let pinned_row = dynamic(move || pinned.get().map(|entry| project(signal(entry).read_only()).into_element()));
         let rows = view()
             .gap_0p5()

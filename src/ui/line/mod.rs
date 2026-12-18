@@ -23,7 +23,7 @@ pub use file_browser::{PickedRemoteFile, RemoteFilePicker};
 pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use phone_menu::PhoneComposerMenu;
-pub use picker::{ChatMachine, Computer, MachinePicker, Place, WherePicker, just_chat_row};
+pub use picker::{AUTO_MACHINE_KEY, Computer, MachinePicker, Place, WherePicker, just_chat_row};
 pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarOptionChoice, SidecarRouteBar};
 

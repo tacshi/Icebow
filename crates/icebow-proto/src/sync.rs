@@ -100,7 +100,108 @@ pub struct SyncedConnection {
     pub deleted: bool,
 }
 
-/// Synced LWW string list (used for `pinned_dock`).
+/// Synced LWW boolean value. `updated_ms == 0` means untouched default.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedBool {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub value: bool,
+}
+
+fn is_default_synced_bool(v: &SyncedBool) -> bool {
+    v.updated_ms == 0 && !v.value
+}
+
+/// Synced LWW integer value. `updated_ms == 0` means untouched default.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedU64 {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub value: u64,
+}
+
+fn is_default_synced_u64(v: &SyncedU64) -> bool {
+    v.updated_ms == 0 && v.value == 0
+}
+
+/// Portable cross-device LWW agent preferences (default provider, failover policy, compaction,
+/// Guardian auto-review, and per-agent default options keyed by `"<agent_name>:<option_id>"`).
+/// Machine-local binaries, sign-in tokens, enable/disable overrides, and custom commands stay local.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedAgentPrefs {
+    #[serde(default, skip_serializing_if = "is_default_synced_text")]
+    pub default_agent: SyncedText,
+    #[serde(default, skip_serializing_if = "is_default_synced_bool")]
+    pub auto_failover: SyncedBool,
+    #[serde(default, skip_serializing_if = "is_default_synced_string_list")]
+    pub failover_order: SyncedStringList,
+    #[serde(default, skip_serializing_if = "is_default_synced_u64")]
+    pub compact_at: SyncedU64,
+    #[serde(default, skip_serializing_if = "is_default_synced_bool")]
+    pub guardian: SyncedBool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, SyncedText>,
+}
+
+impl SyncedAgentPrefs {
+    pub fn is_empty(&self) -> bool {
+        is_default_synced_text(&self.default_agent)
+            && is_default_synced_bool(&self.auto_failover)
+            && is_default_synced_string_list(&self.failover_order)
+            && is_default_synced_u64(&self.compact_at)
+            && is_default_synced_bool(&self.guardian)
+            && self.options.is_empty()
+    }
+
+    pub fn merge(&mut self, incoming: &Self) -> bool {
+        let mut changed = false;
+        let before = self.options.len();
+        self.options.retain(|k, v| !k.trim().is_empty() && v.updated_ms > 0);
+        changed |= self.options.len() != before;
+        if lww_wins(
+            self.default_agent.updated_ms,
+            &self.default_agent,
+            incoming.default_agent.updated_ms,
+            &incoming.default_agent,
+        ) {
+            self.default_agent = incoming.default_agent.clone();
+            changed = true;
+        }
+        if lww_wins(
+            self.auto_failover.updated_ms,
+            &self.auto_failover,
+            incoming.auto_failover.updated_ms,
+            &incoming.auto_failover,
+        ) {
+            self.auto_failover = incoming.auto_failover.clone();
+            changed = true;
+        }
+        if lww_wins(
+            self.failover_order.updated_ms,
+            &self.failover_order,
+            incoming.failover_order.updated_ms,
+            &incoming.failover_order,
+        ) {
+            self.failover_order = incoming.failover_order.clone();
+            changed = true;
+        }
+        if lww_wins(self.compact_at.updated_ms, &self.compact_at, incoming.compact_at.updated_ms, &incoming.compact_at)
+        {
+            self.compact_at = incoming.compact_at.clone();
+            changed = true;
+        }
+        if lww_wins(self.guardian.updated_ms, &self.guardian, incoming.guardian.updated_ms, &incoming.guardian) {
+            self.guardian = incoming.guardian.clone();
+            changed = true;
+        }
+        changed |= merge_lww_map(&mut self.options, &incoming.options, |v| v.updated_ms, |_, v| v.updated_ms > 0);
+        changed
+    }
+}
+
+/// Synced LWW string list (used for `pinned_dock` and `failover_order`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SyncedStringList {
     #[serde(default)]
@@ -217,6 +318,8 @@ pub struct SharedConfig {
     pub plugins: BTreeMap<String, SyncedPlugin>,
     #[serde(default, skip_serializing_if = "is_default_synced_string_list")]
     pub pinned_dock: SyncedStringList,
+    #[serde(default, skip_serializing_if = "SyncedAgentPrefs::is_empty")]
+    pub agents: SyncedAgentPrefs,
 }
 
 fn lww_wins<T: Serialize + PartialEq>(current_ms: u64, current: &T, incoming_ms: u64, incoming: &T) -> bool {
@@ -310,10 +413,8 @@ impl SyncedPlugin {
     /// Merges `incoming` into `self` associatively, commutatively, and idempotently.
     pub fn merge(&mut self, incoming: &SyncedPlugin) -> bool {
         let mut changed = self.normalize();
-        let next_purged = self
-            .purged_ms
-            .max(incoming.purged_ms)
-            .max(if incoming.deleted { incoming.updated_ms } else { 0 });
+        let next_purged =
+            self.purged_ms.max(incoming.purged_ms).max(if incoming.deleted { incoming.updated_ms } else { 0 });
         if next_purged > self.purged_ms {
             self.purged_ms = next_purged;
             changed = true;
@@ -336,8 +437,7 @@ impl SyncedPlugin {
         }
         let cutoff = self.purged_ms;
         changed |= merge_lww_map(&mut self.config, &incoming.config, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
-        changed |=
-            merge_lww_map(&mut self.secrets, &incoming.secrets, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
+        changed |= merge_lww_map(&mut self.secrets, &incoming.secrets, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
         changed |= self.normalize();
         changed
     }
@@ -410,6 +510,7 @@ impl SharedConfig {
             self.pinned_dock = incoming.pinned_dock.clone();
             changed = true;
         }
+        changed |= self.agents.merge(&incoming.agents);
         changed
     }
 }
@@ -569,6 +670,43 @@ mod tests {
         assert_eq!(ab_c.plugins["linear"].config["team_key"].value, serde_json::json!("ENG"));
         assert_eq!(ab_c.plugins["linear"].secrets["LINEAR_API_KEY"].secret_version, 2);
         assert_eq!(ab_c.pinned_dock.items, vec!["linear:board"]);
+    }
+
+    #[test]
+    fn shared_config_agent_prefs_merge_is_commutative_and_lww() {
+        let mut a = SharedConfig::default();
+        a.agents.default_agent = SyncedText { updated_ms: 100, text: "codex-acp".into() };
+        a.agents.auto_failover = SyncedBool { updated_ms: 200, value: true };
+        a.agents.compact_at = SyncedU64 { updated_ms: 150, value: 300_000 };
+        a.agents.guardian = SyncedBool { updated_ms: 100, value: false };
+        a.agents.failover_order = SyncedStringList { updated_ms: 100, items: vec!["codex-acp".into()] };
+        a.agents.options.insert("Claude Code:model".into(), SyncedText { updated_ms: 100, text: "sonnet".into() });
+        a.agents.options.insert("inert:model".into(), SyncedText { updated_ms: 0, text: "x".into() });
+
+        let mut b = SharedConfig::default();
+        b.agents.default_agent = SyncedText { updated_ms: 250, text: "claude-agent-acp".into() };
+        b.agents.auto_failover = SyncedBool { updated_ms: 150, value: false };
+        b.agents.guardian = SyncedBool { updated_ms: 300, value: true };
+        b.agents.failover_order =
+            SyncedStringList { updated_ms: 200, items: vec!["claude-agent-acp".into(), "codex-acp".into()] };
+        b.agents.options.insert("Claude Code:model".into(), SyncedText { updated_ms: 400, text: "opus".into() });
+
+        let mut ab = a.clone();
+        ab.merge(&b);
+        let mut ba = b.clone();
+        ba.merge(&a);
+        assert_eq!(ab, ba);
+        assert!(!ab.merge(&a));
+        assert_eq!(ab.agents.default_agent.text, "claude-agent-acp");
+        assert!(ab.agents.auto_failover.value);
+        assert_eq!(ab.agents.compact_at.value, 300_000);
+        assert!(ab.agents.guardian.value);
+        assert_eq!(ab.agents.failover_order.items, vec!["claude-agent-acp", "codex-acp"]);
+        assert_eq!(ab.agents.options["Claude Code:model"].text, "opus");
+        assert!(!ab.agents.options.contains_key("inert:model"));
+
+        let roundtrip: SharedConfig = serde_json::from_str(&serde_json::to_string(&ab).unwrap()).unwrap();
+        assert_eq!(roundtrip, ab);
     }
 
     #[test]
