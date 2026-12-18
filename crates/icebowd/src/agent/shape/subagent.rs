@@ -27,6 +27,20 @@ pub(super) struct Subagent {
     pub(super) close: Option<SubagentClose>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TaskStopKind {
+    Subagent,
+    Command,
+    Other,
+}
+
+pub(super) struct TaskStopReceipt {
+    pub(super) kind: TaskStopKind,
+    pub(super) label: &'static str,
+    pub(super) command: Option<String>,
+    pub(super) output: String,
+}
+
 pub(super) struct PollEntry {
     pub(super) id: String,
     pub(super) role: String,
@@ -305,9 +319,10 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
                 ids.push(id.to_owned());
             }
             let close = Some(if ids.is_empty() { SubagentClose::AllSubagents } else { SubagentClose::Ids(ids) });
+            let fallback = if tool == "TaskStop" { "Stop task" } else { "Stop subagent" };
             Some(Subagent {
-                label: Some("Stop subagent".to_owned()),
-                fallback: "Stop subagent",
+                label: Some(fallback.to_owned()),
+                fallback,
                 brief: None,
                 detail: None,
                 is_poll: false,
@@ -499,6 +514,75 @@ pub(super) fn parse_poll_output(output: &str) -> Option<Vec<PollEntry>> {
     let lower = trimmed.to_ascii_lowercase();
     if lower.contains("0 active subagent") || lower.contains("no active subagent") {
         return Some(Vec::new());
+    }
+    None
+}
+
+fn strip_trailing_parenthesized_command(message: &str, command: &str) -> String {
+    let trimmed = message.trim();
+    if let Some(prefix) = trimmed
+        .strip_suffix(')')
+        .map(str::trim_end)
+        .and_then(|s| s.strip_suffix(command))
+        .map(str::trim_end)
+        .and_then(|s| s.strip_suffix('('))
+    {
+        let head = prefix.trim_end();
+        if !head.is_empty() {
+            return head.to_owned();
+        }
+    }
+    trimmed.to_owned()
+}
+
+fn task_stop_receipt_from_value(value: &Value) -> Option<TaskStopReceipt> {
+    let obj = value.as_object()?;
+    let str_field = |key: &str| obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let task_id = str_field("task_id");
+    let task_type = str_field("task_type");
+    let command = str_field("command");
+    let message = str_field("message");
+    if task_id.is_none() && task_type.is_none() && command.is_none() {
+        return None;
+    }
+    let kind = match task_type.map(str::to_ascii_lowercase).as_deref() {
+        Some(t) if t.contains("agent") || t.contains("teammate") => TaskStopKind::Subagent,
+        Some("local_bash" | "bash" | "shell" | "local_shell" | "command" | "powershell") => TaskStopKind::Command,
+        None if command.is_some() => TaskStopKind::Command,
+        _ => TaskStopKind::Other,
+    };
+    let label = match kind {
+        TaskStopKind::Subagent => "Stop subagent",
+        TaskStopKind::Command => "Stop background command",
+        TaskStopKind::Other => "Stop task",
+    };
+    let summary = match (message, command) {
+        (Some(msg), Some(cmd)) if kind == TaskStopKind::Command => strip_trailing_parenthesized_command(msg, cmd),
+        (Some(msg), _) => msg.to_owned(),
+        (None, _) => match task_id {
+            Some(id) => format!("Stopped task: {id}"),
+            None => "Stopped task".to_owned(),
+        },
+    };
+    let (command, output) = match kind {
+        TaskStopKind::Command => (command.map(str::to_owned), summary),
+        TaskStopKind::Subagent | TaskStopKind::Other => (None, summary),
+    };
+    Some(TaskStopReceipt { kind, label, command, output })
+}
+
+/// Parses a structured `TaskStop` JSON receipt (either from `rawOutput` or serialized text output),
+/// deduplicating the repeated command inside `message` and classifying shell vs. subagent tasks.
+pub(super) fn parse_task_stop_receipt(update: &Value, output: &str) -> Option<TaskStopReceipt> {
+    if let Some(receipt) = task_stop_receipt_from_value(&update["rawOutput"]) {
+        return Some(receipt);
+    }
+    let trimmed = output.trim();
+    if trimmed.starts_with('{')
+        && trimmed.ends_with('}')
+        && let Ok(parsed) = serde_json::from_str::<Value>(trimmed)
+    {
+        return task_stop_receipt_from_value(&parsed);
     }
     None
 }

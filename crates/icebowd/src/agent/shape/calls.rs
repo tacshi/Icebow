@@ -7,7 +7,10 @@ use icebow_proto::{StepDetail, StepFile, StepKind, StepStatus, StepSubagent};
 use imara_diff::{Algorithm, Diff, InternedInput};
 use serde_json::Value;
 
-use super::{STEP, line, subagent::SubagentClose};
+use super::{
+    STEP, line,
+    subagent::{SubagentClose, TaskStopKind},
+};
 use crate::agent::tool;
 
 const MAX_STEP_OUTPUT: usize = 16 * 1024;
@@ -50,6 +53,7 @@ pub(super) struct Call {
     subagent_meta: Option<StepSubagent>,
     subagent_poll: bool,
     subagent_close: Option<SubagentClose>,
+    task_stop_kind: Option<TaskStopKind>,
     async_spawned: bool,
     /// Async background task id (e.g. a backgrounded `run_command`) linked to this non-subagent step.
     async_task_id: Option<String>,
@@ -523,17 +527,24 @@ impl Call {
         if is_codex_subagent_activity(update) {
             self.subagent = true;
         }
+        let is_task_stop = tool_name == "TaskStop";
         if let Some(sub) = super::subagent::describe(update, &self.name, self.bare_title()) {
-            self.subagent = true;
+            if !is_task_stop {
+                self.subagent = true;
+            }
             self.subagent_poll = sub.is_poll;
             self.async_spawned |= sub.async_launch;
-            if let Some(close) = sub.close {
+            if let Some(close) = sub.close
+                && (!is_task_stop || self.task_stop_kind != Some(TaskStopKind::Command))
+            {
                 self.subagent_close = Some(close);
             }
-            if let Some(label) = sub.label {
-                self.purpose = Some(label);
-            } else if self.purpose.is_none() {
-                self.purpose = Some(sub.fallback.to_owned());
+            if !is_task_stop || self.task_stop_kind.is_none() {
+                if let Some(label) = sub.label {
+                    self.purpose = Some(label);
+                } else if self.purpose.is_none() {
+                    self.purpose = Some(sub.fallback.to_owned());
+                }
             }
             if let Some(brief) = sub.brief {
                 self.brief = Some(brief);
@@ -673,6 +684,23 @@ impl Call {
             && let Some(task_id) = parse_background_task_id(&self.output)
         {
             self.async_task_id = Some(task_id);
+        }
+        if is_task_stop
+            && self.task_stop_kind.is_none()
+            && let Some(receipt) = super::subagent::parse_task_stop_receipt(update, &self.output)
+        {
+            self.task_stop_kind = Some(receipt.kind);
+            self.subagent = receipt.kind == TaskStopKind::Subagent;
+            self.purpose = Some(receipt.label.to_owned());
+            if receipt.kind == TaskStopKind::Command {
+                self.subagent_close = None;
+                if let Some(cmd) = receipt.command {
+                    self.command = Some(cmd);
+                }
+            }
+            let (capped, cut) = cap_output(&receipt.output);
+            self.output = capped;
+            self.output_cut = cut;
         }
         match status_str {
             Some("in_progress" | "pending") => self.status = StepStatus::Running,
@@ -2314,6 +2342,9 @@ fn call_kind(call: &Call) -> Option<StepKind> {
     }
     if call.subagent || call.subagent_meta.is_some() {
         return Some(StepKind::Subagent);
+    }
+    if call.task_stop_kind == Some(TaskStopKind::Command) {
+        return Some(StepKind::Command);
     }
     let tool = call.effective_tool();
     if call.is_skill || tool.eq_ignore_ascii_case("skill") {

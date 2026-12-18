@@ -355,6 +355,8 @@ fn classify_text(text: &str) -> StepGlyphKind {
         || text.starts_with("Reading terminal output")
         || text.starts_with("Checked on a command")
         || text.starts_with("Stopped a command")
+        || text.starts_with("Stop background")
+        || text.starts_with("Stop task")
         || text.starts_with("Run ")
         || text.starts_with("Ran ")
         || text.starts_with("Ran:")
