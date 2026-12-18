@@ -455,6 +455,27 @@ fn drawer_copy_button(text_to_copy: impl Fn() -> SharedString + Copy + 'static) 
         .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.5))
 }
 
+fn format_step_output(detail: &StepDetail) -> String {
+    let Some(raw) = detail.output.as_deref() else {
+        return String::new();
+    };
+    let is_command =
+        detail.kind == Some(StepKind::Command) || detail.command.as_deref().is_some_and(|c| !c.trim().is_empty());
+    if is_command {
+        return raw.to_owned();
+    }
+    let trimmed = raw.trim();
+    if !trimmed.contains('\n')
+        && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Ok(pretty) = serde_json::to_string_pretty(&value)
+    {
+        return pretty;
+    }
+    raw.to_owned()
+}
+
 pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> View {
     let arrives = motion().entering(motion::line_arrives());
     let has_command = move || detail().and_then(|d| d.command).is_some_and(|c| !c.trim().is_empty());
@@ -468,7 +489,9 @@ pub(super) fn step_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'stat
         }
         d.output.unwrap_or_default().into()
     };
-    let output_text = move || -> SharedString { detail().and_then(|d| d.output).unwrap_or_default().into() };
+    let formatted_output =
+        computed(move || -> SharedString { detail().as_ref().map(format_step_output).unwrap_or_default().into() });
+    let output_text = move || formatted_output.get();
     let is_cut = move || detail().is_some_and(|d| d.cut);
     let empty_note = move || -> SharedString {
         let Some(d) = detail() else { return SharedString::default() };
@@ -1691,5 +1714,33 @@ mod tests {
         app.press("label:/Run JavaScript in live preview.*Hide details/")?;
         app.wait_for("label:/Run JavaScript in live preview.*Show details/")?;
         Ok(())
+    }
+
+    #[test]
+    fn format_step_output_pretty_prints_minified_json_only_for_non_commands() {
+        let tool = StepDetail {
+            id: "t1".into(),
+            kind: Some(StepKind::Tool),
+            output: Some(r#"{"task_id":"bz26t37xq","ok":true}"#.into()),
+            ..StepDetail::default()
+        };
+        assert_eq!(format_step_output(&tool), "{\n  \"ok\": true,\n  \"task_id\": \"bz26t37xq\"\n}");
+
+        let cmd = StepDetail {
+            id: "c1".into(),
+            kind: Some(StepKind::Command),
+            command: Some("echo '{\"a\":1}'".into()),
+            output: Some(r#"{"a":1}"#.into()),
+            ..StepDetail::default()
+        };
+        assert_eq!(format_step_output(&cmd), r#"{"a":1}"#);
+
+        let multiline = StepDetail {
+            id: "t2".into(),
+            kind: Some(StepKind::Subagent),
+            output: Some("{\n\"a\":1\n}".into()),
+            ..StepDetail::default()
+        };
+        assert_eq!(format_step_output(&multiline), "{\n\"a\":1\n}");
     }
 }

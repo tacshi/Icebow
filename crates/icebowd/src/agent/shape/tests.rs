@@ -2997,3 +2997,98 @@ fn orphaned_running_command_step_settles_when_turn_ends_without_live_background_
             if d.id == "cmd_orphan" && d.status == StepStatus::Done
     )));
 }
+
+#[test]
+fn task_stop_formats_receipt_and_classifies_bash_vs_subagent() {
+    let mut turn = Turn::default();
+    let cmd = "git grep -n \"foo\"\nfind \"$HOME/.icebow\" -maxdepth 2";
+    let receipt = json!({
+        "message": format!("Successfully stopped task: bz26t37xq ({cmd})"),
+        "task_id": "bz26t37xq",
+        "task_type": "local_bash",
+        "command": cmd,
+    })
+    .to_string();
+
+    let started = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ts_bash",
+        "name": "TaskStop",
+        "title": "TaskStop",
+        "kind": "other",
+        "status": "in_progress",
+        "rawInput": { "task_id": "bz26t37xq" }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &started[0] else {
+        panic!("expected start step, got {started:?}")
+    };
+    assert_eq!(text, "Stop task");
+    assert_eq!(detail.kind, None);
+
+    let done = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "ts_bash",
+        "status": "completed",
+        "content": [{ "type": "content", "content": { "type": "text", "text": receipt } }]
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &done[0] else { panic!("expected done step, got {done:?}") };
+    assert_eq!(text, "Stop background command");
+    assert_eq!(detail.kind, Some(StepKind::Command));
+    assert_eq!(detail.command.as_deref(), Some(cmd));
+    assert_eq!(detail.output.as_deref(), Some("Successfully stopped task: bz26t37xq"));
+
+    // Structured `rawOutput` object without serialized `content` produces the same layout.
+    let raw_obj = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ts_bash_obj",
+        "name": "TaskStop",
+        "title": "TaskStop",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "task_id": "abc123" },
+        "rawOutput": {
+            "message": "Successfully stopped task: abc123 (sleep 60)",
+            "task_id": "abc123",
+            "task_type": "local_bash",
+            "command": "sleep 60"
+        }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &raw_obj[0] else {
+        panic!("expected obj step, got {raw_obj:?}")
+    };
+    assert_eq!(text, "Stop background command");
+    assert_eq!(detail.kind, Some(StepKind::Command));
+    assert_eq!(detail.command.as_deref(), Some("sleep 60"));
+    assert_eq!(detail.output.as_deref(), Some("Successfully stopped task: abc123"));
+
+    // A subagent task_type keeps the subagent label and kind.
+    let agent = turn.shown(&json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ts_agent",
+        "name": "TaskStop",
+        "title": "TaskStop",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "task_id": "ag_1" },
+        "rawOutput": {
+            "message": "Successfully stopped task: ag_1",
+            "task_id": "ag_1",
+            "task_type": "local_agent"
+        }
+    }));
+    let Shown::Step { text, detail: Some(detail), .. } = &agent[0] else {
+        panic!("expected agent step, got {agent:?}")
+    };
+    assert_eq!(text, "Stop subagent");
+    assert_eq!(detail.kind, Some(StepKind::Subagent));
+    assert_eq!(detail.command, None);
+    assert_eq!(detail.output.as_deref(), Some("Successfully stopped task: ag_1"));
+
+    // A duplicate trailing update does not revert the resolved label or kind.
+    let trailing = turn.shown(&json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "ts_bash",
+        "status": "completed"
+    }));
+    assert!(trailing.is_empty(), "expected no-op trailing update, got {trailing:?}");
+}
