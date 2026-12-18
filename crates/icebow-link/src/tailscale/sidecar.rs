@@ -446,13 +446,6 @@ impl TsnetSupervisor {
         *self.inbound.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    #[cfg(test)]
-    pub(crate) fn inject_test_inbound(&self, stream: BoxStream, remote_addr: String) {
-        if let Some(handler) = self.inbound.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            handler(stream, remote_addr);
-        }
-    }
-
     /// Starts (or reconfigures) `icebow-tsnet` for `cfg`. When `listen` is true, also opens the
     /// inbound tailnet TCP listener on port `ICEBOW_TSNET_PORT` (`44330`).
     pub async fn start(&self, cfg: TsnetConfig, auth_key: Option<String>, listen: bool) -> Result<()> {
