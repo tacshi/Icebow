@@ -31,6 +31,15 @@ const STEP_LINE: f32 = 18.0;
 const DRAWER_MAX_H: f32 = 260.0;
 const COPIED: Duration = Duration::from_millis(1500);
 
+/// How far down a [`step_row`] its glyph's middle sits: rows naming a file or opening to
+/// details center it on a row of [`step_row_height`]; plain rows set it on their first line,
+/// below `py_0p5` padding.
+pub(super) fn step_glyph_middle(words: &str, detail: Option<&StepDetail>, is_moment: bool) -> f32 {
+    let has_file = !is_moment && step_file_parts(words, detail).is_some();
+    let expandable = detail.is_some_and(StepDetail::is_expandable);
+    if has_file || expandable { step_row_height() / 2.0 } else { 2.0 + STEP_LINE / 2.0 }
+}
+
 fn step_row_height() -> f32 {
     if tokens::fingers() { 28.0 } else { 20.0 }
 }

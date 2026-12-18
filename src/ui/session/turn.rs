@@ -21,7 +21,7 @@ use super::{
     prose::{numbered_code_blocks, quotable, runnable},
     step::{
         DOT_SLOT, StepGlyphKind, classify_step, command_summary, computer_chip, diff_badges, split_step_changes,
-        step_drawer, step_glyph, step_key, step_row, step_status,
+        step_drawer, step_glyph, step_glyph_middle, step_key, step_row, step_status,
     },
     subagents::{SubagentRun, extract_subagent_run, subagents_card},
     words,
@@ -410,19 +410,20 @@ where
     Run: Fn(SharedString) + Copy + 'static,
     Read: Fn(SharedString) + Copy + 'static,
 {
-    let keyed = move || {
+    let keyed = computed(move || {
         gathered(work_at, all(), subagents_live())
             .into_iter()
             .map(|(at, line)| ((at, line.look()), line))
             .collect::<Vec<_>>()
-    };
+    });
+    let order = computed(move || keyed.with(|keyed| keyed.iter().map(|(key, _)| *key).collect::<Vec<_>>()));
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
         let arrives = motion().entering(motion::line_arrives());
         let words = move || line.with(|(_, line)| line.words());
         let entry_at = line.with_untracked(|((at, _), _)| *at);
         match line.with_untracked(|((_, look), _)| *look) {
             Look::Words => {
-                return view().bind_motion(&arrives).py_1().child(note(words, acts.ask, acts.run)).into_element();
+                return view().bind_motion(&arrives).py_1p5().child(note(words, acts.ask, acts.run)).into_element();
             }
             Look::Error => {
                 let err = move || {
@@ -431,7 +432,7 @@ where
                 };
                 return view()
                     .bind_motion(&arrives)
-                    .py_1()
+                    .py_1p5()
                     .child(executor_error_card(err, view(), signal(false)))
                     .into_element();
             }
@@ -442,7 +443,7 @@ where
                         Line::Entry(_) | Line::Subagents(_) => Vec::new(),
                     })
                 };
-                return view().bind_motion(&arrives).py_1().child(shots(run, acts.look)).into_element();
+                return view().bind_motion(&arrives).py_1p5().child(shots(run, acts.look)).into_element();
             }
             Look::Subagents => {
                 let runs = move || {
@@ -453,7 +454,7 @@ where
                 };
                 return view()
                     .bind_motion(&arrives)
-                    .py_1()
+                    .py_1p5()
                     .child(subagents_card(
                         runs,
                         subagents_live,
@@ -471,13 +472,13 @@ where
                 };
                 return view()
                     .bind_motion(&arrives)
-                    .py_1()
+                    .py_1p5()
                     .child(super::todos::todos_card(items, false, false))
                     .into_element();
             }
             Look::Proposal => {
                 let read = move || (acts.read)(words());
-                return view().bind_motion(&arrives).py_1().child(plan_tile(words, read)).into_element();
+                return view().bind_motion(&arrives).py_1p5().child(plan_tile(words, read)).into_element();
             }
             Look::Step => {}
         }
@@ -503,9 +504,19 @@ where
         let key = move || step_key(work_at, entry_at, detail().as_ref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));
-        grouped_step(step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go)).into_element()
+        let me = line.with_untracked(|(key, _)| *key);
+        // The rail runs on into whatever comes next only if that is a step too (or the live row);
+        // otherwise it stops level with this row's glyph.
+        let reach = move || {
+            let runs_on = order.with(|order| match order.iter().position(|key| *key == me) {
+                Some(i) => order.get(i + 1).map_or_else(live, |(_, look)| *look == Look::Step),
+                None => false,
+            });
+            (!runs_on).then(|| RAIL_PAD + step_glyph_middle(&words(), detail().as_ref(), is_moment))
+        };
+        on_rail(step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go), reach).into_element()
     };
-    view().gap_1().child(each(keyed, |keyed: &((usize, Look), Line)| keyed.0, line))
+    view().child(each(move || keyed.get(), |keyed: &((usize, Look), Line)| keyed.0, line))
 }
 
 const SHOT: f32 = 200.0;
@@ -582,8 +593,31 @@ fn summed(stretch: &Work) -> SharedString {
     }
 }
 
-fn grouped_step(row: View) -> View {
-    view().ml(px(DOT_SLOT / 2.0)).border_l(px(1.0)).border_color(|| theme().border).pl_2().child(row)
+/// Space above and below each row on the steps' rail; between two rows it adds up to the gap the
+/// rail bridges.
+const RAIL_PAD: f32 = 2.0;
+
+/// A row on the rail that strings a stretch's steps together: a hairline down from the row's top,
+/// on through its bottom into the next row, or, where `reach` gives a height, only that far, so the
+/// last row's rail stops level with its glyph instead of trailing past it.
+fn on_rail(row: View, reach: impl Fn() -> Option<f32> + Copy + 'static) -> View {
+    view()
+        .relative()
+        .ml(px(DOT_SLOT / 2.0))
+        .pl_2()
+        .py(px(RAIL_PAD))
+        .child(
+            view()
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .test_id("step-rail")
+                .w(px(1.0))
+                .h(move || reach().map_or(auto(), |h| Length::from(px(h))))
+                .bg(|| theme().border),
+        )
+        .child(row)
 }
 
 fn failed_steps(work: &Work) -> u32 {
@@ -666,6 +700,17 @@ fn head(
         ))
 }
 
+fn live_line_height() -> f32 {
+    if tokens::fingers() { 22.0 } else { 18.0 }
+}
+
+/// The live row's height while folded: its line between `py_1` padding, or, when it opens to
+/// details, the touch target on fingers, whichever is taller.
+fn live_row_height(tappable: bool) -> f32 {
+    let touch = if tappable && tokens::fingers() { tokens::small() } else { 0.0 };
+    (live_line_height() + 8.0).max(touch)
+}
+
 fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: Unfolded) -> View {
     let now = clock();
     let took = move || {
@@ -693,7 +738,7 @@ fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: 
         let classified = classify_step(&text, det.as_ref(), false);
         if classified == StepGlyphKind::Other && work.doing_is_todo() { StepGlyphKind::Plan } else { classified }
     };
-    let live_line_h = if tokens::fingers() { 22.0 } else { 18.0 };
+    let live_line_h = live_line_height();
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
     let key = move || {
         let work = stretch();
@@ -845,8 +890,19 @@ where
     view()
         .gap_1p5()
         .child(head(stretch, open, on_fold))
-        .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
-        .child(when(live, move || grouped_step(going(work_at, stretch, unfolded))))
+        .child(when(
+            move || any.get() || live(),
+            move || {
+                view()
+                    .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
+                    .child(when(live, move || {
+                        let tappable = move || stretch().doing_detail().is_some_and(|(_, d)| d.is_expandable());
+                        on_rail(going(work_at, stretch, unfolded), move || {
+                            Some(RAIL_PAD + live_row_height(tappable()) / 2.0)
+                        })
+                    }))
+            },
+        ))
         .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
 }
 
@@ -1884,6 +1940,60 @@ mod tests {
             sent_picture_label("Pasted image.png", &PictureLoad::Ready("http://h/a.png".into())),
             "Look at Pasted image.png"
         );
+    }
+
+    #[test]
+    fn steps_rail_runs_unbroken_and_stops_level_with_the_last_row() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+        #[component]
+        fn RailBench() -> impl IntoElement {
+            let blocks = signal(Rc::new(vec![Block::Work(work(Stands::Done, 1000, 72000, 3))]));
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().w(px(360.0)).child(history(
+                    move || blocks.get(),
+                    None,
+                    |_| {},
+                    |_, _| {},
+                    |_| {},
+                    |_| {},
+                    |_| {},
+                ))
+            })
+        }
+        let mut app = Headless::start(EngineConfig::new(Root::of::<RailBench>())).map_err(|e| e.to_string())?;
+        app.wait_for("label:/Show the steps/")?;
+        app.press("label:/Show the steps/")?;
+        app.wait_for("text:Step 2")?;
+        let mut rails: Vec<_> = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .filter(|node| node.test_id.as_deref() == Some("step-rail"))
+            .map(|node| node.bounds)
+            .collect();
+        rails.sort_by(|a, b| a.origin.y.0.total_cmp(&b.origin.y.0));
+        assert_eq!(rails.len(), 3);
+        for pair in rails.windows(2) {
+            let bottom = pair[0].origin.y.0 + pair[0].size.height.0;
+            assert!(
+                (bottom - pair[1].origin.y.0).abs() < 0.5,
+                "rail breaks between rows: {bottom} vs {}",
+                pair[1].origin.y.0
+            );
+        }
+        let last = app
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .filter(|node| node.test_id.as_deref() == Some("step-status-dot"))
+            .map(|node| node.bounds)
+            .max_by(|a, b| a.origin.y.0.total_cmp(&b.origin.y.0))
+            .ok_or("no last glyph")?;
+        let middle = last.origin.y.0 + last.size.height.0 / 2.0;
+        let end = rails[2].origin.y.0 + rails[2].size.height.0;
+        assert!((end - middle).abs() < 0.5, "rail ends at {end}, last glyph's middle is {middle}");
+        Ok(())
     }
 
     #[test]
