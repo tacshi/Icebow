@@ -32,6 +32,16 @@ const LOOKED: &str = "history-looked";
 /// A folder the person chose not to bring sessions from.
 const PASSED: &str = "history-passed:";
 const LOOKING: Duration = Duration::from_secs(3);
+/// How long a listing waits for git to say what changed in it before it goes out unmarked.
+const MARKING: Duration = Duration::from_secs(4);
+/// What a folder that took too long to list says. On a Mac the usual cause is the system asking
+/// whether Icebow may look there; elsewhere there is no such question to answer.
+const TOO_SLOW: &str = if cfg!(target_os = "macos") {
+    "This Mac may be asking, on its own screen, whether Icebow may look in this folder. Answer it there, then \
+     refresh."
+} else {
+    "This folder took too long to list. Refresh to try again."
+};
 
 /// Whether `path` sits inside `home` without passing through any hidden dot-folder (like
 /// `~/.claude` or `~/.codex/worktrees/…`). Paths outside `home` (displayed starting with `/`)
@@ -364,15 +374,7 @@ impl Sessions {
         });
         match tokio::time::timeout(LOOKING, looked).await {
             Ok(looked) => looked?,
-            Err(_) => Ok(FolderListing {
-                at: path,
-                unreadable: Some(
-                    "This computer is asking, on its own screen, whether Icebow may look in this folder. Answer it \
-                     there, then try again."
-                        .to_owned(),
-                ),
-                ..FolderListing::default()
-            }),
+            Err(_) => Ok(FolderListing { at: path, unreadable: Some(TOO_SLOW.to_owned()), ..FolderListing::default() }),
         }
     }
 
@@ -393,18 +395,24 @@ impl Sessions {
             Some(path) => projects::browse_files(&path, &projects, show_hidden, sort),
             None => Ok(projects::file_places(&session_folders, &projects)),
         });
-        match tokio::time::timeout(LOOKING, looked).await {
-            Ok(looked) => looked?,
-            Err(_) => Ok(FileListing {
-                at: path,
-                unreadable: Some(
-                    "This computer is asking, on its own screen, whether Icebow may look in this folder. Answer it \
-                     there, then try again."
-                        .to_owned(),
-                ),
-                ..FileListing::default()
-            }),
+        let mut listing = match tokio::time::timeout(LOOKING, looked).await {
+            Ok(looked) => looked??,
+            Err(_) => {
+                return Ok(FileListing { at: path, unreadable: Some(TOO_SLOW.to_owned()), ..FileListing::default() });
+            }
+        };
+        if listing.at.is_none() || listing.unreadable.is_some() {
+            return Ok(listing);
         }
+        let unmarked = listing.clone();
+        let marked = tokio::task::spawn_blocking(move || {
+            projects::mark_changed(&mut listing);
+            listing
+        });
+        Ok(match tokio::time::timeout(MARKING, marked).await {
+            Ok(Ok(marked)) => marked,
+            _ => unmarked,
+        })
     }
 
     pub(in crate::host) fn remove_project(&self, project: &ProjectId) -> Result<()> {

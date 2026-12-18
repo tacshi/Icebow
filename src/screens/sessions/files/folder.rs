@@ -44,6 +44,17 @@ fn lines(tree: &FileTree, open: &HashSet<String>) -> Vec<Line> {
     all
 }
 
+/// Whether two paths on a host name the same file, as the tree lists it and as the host read it
+/// (which may be canonical: verbatim on Windows, or with other slashes).
+fn same_path(shown: &str, listed: &str) -> bool {
+    let plain = |path: &str| {
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/");
+        let drive = path.as_bytes().get(1) == Some(&b':');
+        if drive { path.to_lowercase() } else { path }
+    };
+    shown == listed || plain(shown) == plain(listed)
+}
+
 fn status_kind(status: FileStatus) -> Option<FileChangeKind> {
     match status {
         FileStatus::Clean => None,
@@ -121,8 +132,72 @@ impl FolderTab {
         }
     }
 
+    /// The session's own folders, as the tree lists them.
+    fn roots(&self) -> Vec<String> {
+        let roots = self.host().and_then(|host| host.file_tree().roots).unwrap_or_default();
+        roots.into_iter().map(|root| root.path).collect()
+    }
+
+    /// Whether this desktop can open the session's folders in an editor: on the computer the
+    /// session runs on through its daemon, or from another one over SSH.
+    fn can_open_in_editor(&self) -> bool {
+        let Some(host) = self.host() else { return false };
+        if self.roots().is_empty() {
+            return false;
+        }
+        if !host.elsewhere() {
+            return true;
+        }
+        let prefs = self.desk.prefs();
+        is_desktop()
+            && host
+                .host_id()
+                .and_then(|id| prefs.ssh_host(&id.0))
+                .is_some_and(|ssh| prefs.remote_editor_ssh_uri(&ssh, "/", None).is_some())
+    }
+
+    fn open_in_editor_name(&self) -> SharedString {
+        match self.host() {
+            Some(host) if host.elsewhere() => {
+                format!("Open folder in {} (SSH)", self.desk.prefs().remote_editor_name()).into()
+            }
+            _ => "Open folder in editor".into(),
+        }
+    }
+
+    /// Opens each of the session's folders in an editor.
+    fn open_in_editor(&self) {
+        let Some((host, session)) = self.desk.stage().opened_folder() else { return };
+        for root in self.roots() {
+            if !host.elsewhere() {
+                host.open_file(&session, &root);
+                continue;
+            }
+            let prefs = self.desk.prefs();
+            let uri = host
+                .host_id()
+                .and_then(|id| prefs.ssh_host(&id.0))
+                .and_then(|ssh| prefs.remote_editor_ssh_uri(&ssh, &root, None));
+            if let Some(uri) = uri {
+                drop(open_url(&uri));
+            }
+        }
+    }
+
     pub(super) fn header_tools(&self) -> AnyElement {
         let tab = *self;
+        let open_editor = when(
+            move || tab.can_open_in_editor(),
+            move || {
+                small_icon_button(Icon::External, move || tab.open_in_editor_name())
+                    .test_id("folder-open-editor")
+                    .on_press(move || untracked(|| tab.open_in_editor()))
+                    .nav_focus_scoped(NavZone::Stage, 0, 470, false, move || {
+                        untracked(|| tab.open_in_editor());
+                        true
+                    })
+            },
+        );
         let refresh = move || {
             if let Some(host) = untracked(|| tab.host()) {
                 host.refresh_file_tree();
@@ -136,6 +211,7 @@ impl FolderTab {
             .flex_row()
             .items_center()
             .gap_0p5()
+            .child(open_editor)
             .child(
                 tool_button(Icon::Eye, hidden_name, hidden)
                     .test_id("folder-hidden")
@@ -197,6 +273,10 @@ impl FolderTab {
                 .flex_1()
                 .min_w(px(0.0))
                 .style_when(move || entry.hidden, |s| s.text_color(|| theme().muted_foreground));
+            let selected = {
+                let path = entry.path.clone();
+                move || !entry.is_dir && stage.folder_file().is_some_and(|shown| same_path(&shown, &path))
+            };
             let row = crate::ui::pressable()
                 .on_press(press.clone())
                 .nav_focus_scoped(NavZone::Stage, row_num, 0, false, move || {
@@ -212,6 +292,8 @@ impl FolderTab {
                 .rounded(|| corner(Corner::Small))
                 .active(|s| s.bg(|| theme().border))
                 .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+                .style_when(selected.clone(), |s| s.bg(|| theme().muted))
+                .selected(selected)
                 .accessibility_label(entry.path.clone())
                 .child(chevron)
                 .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 14.0)))

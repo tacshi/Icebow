@@ -180,6 +180,16 @@ fn resolve_readable(
     Some(ReadableFile { folder, file, lines })
 }
 
+/// Resolves `raw_path` to a folder when it is one of `folders` or a folder inside one of them.
+fn resolve_folder(folders: &[PathBuf], raw_path: &str) -> Option<PathBuf> {
+    let asked = Path::new(raw_path.trim()).canonicalize().ok().filter(|asked| asked.is_dir())?;
+    folders
+        .iter()
+        .filter_map(|folder| folder.canonicalize().ok())
+        .any(|folder| asked.starts_with(&folder))
+        .then_some(asked)
+}
+
 fn clean_display_path(path: &Path) -> String {
     let written = path.to_string_lossy();
     if cfg!(windows)
@@ -702,6 +712,9 @@ impl Results {
             bail!("A file opens on the computer its session runs on.")
         }
         let editor = self.editor(screen).context("This computer has no editor Icebow opens files in.")?;
+        if let Some(folder) = resolve_folder(&self.store().folders(session)?, path) {
+            return editor.open(&folder, &[]);
+        }
         let (folders, agent_session, attached_files) = {
             let store = self.store();
             (
@@ -964,6 +977,23 @@ mod tests {
         assert_eq!(found("../secret.txt"), None);
         assert_eq!(found("src"), None);
         assert_eq!(found("src/gone.rs"), None);
+        drop(std::fs::remove_dir_all(&home));
+    }
+
+    #[test]
+    fn a_folder_opens_in_an_editor_only_from_within_the_folders_of_its_session() {
+        let home = std::env::temp_dir().join(format!("icebow-open-folder-{}", std::process::id()));
+        let tides = home.join("tides");
+        std::fs::create_dir_all(tides.join("src")).unwrap();
+        std::fs::create_dir_all(home.join("elsewhere")).unwrap();
+        std::fs::write(tides.join("src/moon.rs"), "").unwrap();
+        let folders = [tides.clone()];
+        let found = |path: &Path| resolve_folder(&folders, &path.to_string_lossy());
+        assert!(found(&tides).is_some_and(|folder| folder.ends_with("tides")));
+        assert!(found(&tides.join("src")).is_some_and(|folder| folder.ends_with("src")));
+        assert_eq!(found(&tides.join("src/moon.rs")), None);
+        assert_eq!(found(&home.join("elsewhere")), None);
+        assert_eq!(found(&tides.join("../elsewhere")), None);
         drop(std::fs::remove_dir_all(&home));
     }
 
