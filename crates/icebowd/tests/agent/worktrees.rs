@@ -134,7 +134,7 @@ fn a_new_session_starts_before_its_worktree_is_made_and_its_agent_works_there_on
 }
 
 #[test]
-fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itself() {
+fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_its_own_folder_made_again() {
     let home = home("in-place");
     let _host = host_with_agent(&home);
     let (device, updates) = device(&home);
@@ -165,9 +165,12 @@ fn a_settled_session_whose_branch_is_all_in_the_trunk_goes_on_in_the_folder_itse
     common::eventually(|| git(&repo, &["branch", "--list", &branch]).is_empty().then_some(()));
     assert!(device.send("What is in here?", &[], Some(&session), None));
     ended(&updates, &session, SessionState::Running);
-    assert_eq!(ended(&updates, &session, SessionState::Done).worktree_branch, None);
-    assert!(!tree.exists(), "going on makes no worktree again");
-    assert_eq!(git(&repo, &["branch", "--list", &branch]), "", "nor its branch");
+    let done = ended(&updates, &session, SessionState::Done);
+    assert_eq!(done.worktree_branch.as_deref(), Some(branch.as_str()), "it goes on on a branch of its own");
+    assert!(tree.is_dir(), "going on makes its worktree again where its agent began");
+    assert_eq!(git(&tree, &["branch", "--show-current"]), branch);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), git(&repo, &["rev-parse", "main"]), "from the trunk");
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "main", "the folder itself stays on main");
 }
 
 #[test]

@@ -118,9 +118,10 @@ impl Worktree {
         Ok(())
     }
 
-    /// Makes the worktree again on its branch, as a session going on finds it.
+    /// Makes the worktree again on its branch, as a session going on finds it: one whose branch
+    /// went once merged starts it again from the trunk.
     pub(crate) fn make(&self) -> Result<()> {
-        self.make_from(Base::Current).map(drop)
+        self.make_from(Base::Trunk).map(drop)
     }
 
     /// Makes the worktree on its branch. One the person chose that is only on the remote gets a

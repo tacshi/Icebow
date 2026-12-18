@@ -400,7 +400,10 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
                 Err(why) if attempt == 0 && why.downcast_ref::<Refused>().is_some_and(Refused::is_method_not_found) => {
                     continue;
                 }
-                Err(_) => break,
+                Err(why) => {
+                    crate::host_log!("agent could not pick up session {session} by {method}: {why:#}");
+                    break;
+                }
             }
         }
         if let Some(resumed) = resumed {
