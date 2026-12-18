@@ -42,6 +42,25 @@ pub struct FileEntry {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
+    /// What git says of it since the last commit; a folder is `Changed` when anything inside it is.
+    #[serde(default, skip_serializing_if = "FileStatus::is_clean")]
+    pub status: FileStatus,
+}
+
+/// What git says of a listed file or folder since the last commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    #[default]
+    Clean,
+    Changed,
+    Added,
+}
+
+impl FileStatus {
+    pub fn is_clean(&self) -> bool {
+        *self == Self::Clean
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

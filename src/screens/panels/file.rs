@@ -222,7 +222,11 @@ fn file_key(open: &Option<(crate::host::Host, OpenedFile)>) -> String {
 
 fn after_quote(ctx: SurfaceContext) {
     match ctx.presentation.get_untracked() {
-        Presentation::Sheet => ctx.stage.close_surface(&SurfaceId::file()),
+        Presentation::Sheet => {
+            if let Some(shown) = ctx.stage.primary() {
+                ctx.stage.close_surface(&shown);
+            }
+        }
         Presentation::Full => {
             ctx.stage.exit_full();
             if is_desktop() {

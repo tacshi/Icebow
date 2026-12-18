@@ -6,10 +6,8 @@ use nsh_core::{keymap::When, prelude::*};
 
 mod bars;
 mod beside;
-mod changes;
 mod chrome;
 mod composer;
-mod diff_comment;
 pub(crate) mod dock;
 mod feed;
 mod files;
@@ -199,7 +197,6 @@ impl Ways {
                     *id == SurfaceId::file()
                         || *id == SurfaceId::github()
                         || *id == SurfaceId::plan()
-                        || *id == SurfaceId::changes()
                         || *id == SurfaceId::files()
                 })
             })
@@ -403,6 +400,9 @@ fn top(
     let rex_alert = rex_blocked_pill(desk, ways.rex);
     let live = activity::button(desk, ways.rex, move || !beside(desk) || desk.stage().is_full());
     let cmd = palette::button(ways.palette);
+    let workspace = files::buttons(desk, field);
+    let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(|| theme().border);
+    let in_session = move || host().open_session().is_some();
     let trail = view()
         .flex_row()
         .items_center()
@@ -410,10 +410,13 @@ fn top(
         .child(remote_pill)
         .child(rex_alert)
         .child(live)
+        .child(workspace)
+        .child(when(in_session, rule))
         .child(results)
-        .child(cmd)
         .child(screen)
         .child(tools)
+        .child(rule())
+        .child(cmd)
         .child(gear);
     let rex_panes = rex::top_bar_panes(desk, ways.rex);
     let quiet = move || host().shown_session().is_none() && !ways.rex.is_active() && !desk.glancing();
@@ -586,8 +589,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     right_stage.register(file::FileSurface::new(desk));
     right_stage.register(github::GitHubSurface::new(desk, ways.gh));
     right_stage.register(review::PlanSurface::new(desk));
-    right_stage.register(changes::ChangesSurface::new(desk));
-    right_stage.register(files::HandedFilesSurface::new(desk));
+    right_stage.register(files::FilesSurface::new(desk));
+    files::bind_toggle(desk, field);
     right_stage.register(preview::PreviewSurface::new(desk));
     provide_context(desk);
     provide_context(right_stage);

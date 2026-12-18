@@ -5,8 +5,8 @@
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{
-    ArtifactFile, Canvas, CanvasScope, Changes, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState,
-    SessionId, SessionSummary, Shell, Task, TerminalId,
+    ArtifactFile, Canvas, CanvasScope, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId,
+    SessionSummary, Shell, Task, TerminalId,
 };
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
@@ -33,14 +33,11 @@ const WIDE: f32 = 330.0;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Kind {
     DevServer { terminal: TerminalId, url: Option<String> },
-    Changes,
-    Files,
     Artifact { path: String, name: String },
     Checks,
     GitHubLink(GitHubKind, u64, String),
     PrAutoWake,
     Background,
-    Attached,
     Canvas { scope: CanvasScope, producer: String, id: String },
     PluginLink { plugin: String, id: String, kind_label: String, url: String, canvas: String },
 }
@@ -49,15 +46,12 @@ impl Kind {
     fn name(&self) -> SharedString {
         match self {
             Kind::DevServer { .. } => "Dev server".into(),
-            Kind::Changes => "Changes".into(),
-            Kind::Files => "Files".into(),
             Kind::Artifact { name, .. } => SharedString::from(name.clone()),
             Kind::Checks => "Checks".into(),
             Kind::GitHubLink(GitHubKind::Issue, ..) => "Issue".into(),
             Kind::GitHubLink(..) => "Pull request".into(),
             Kind::PrAutoWake => "PR auto-wake".into(),
             Kind::Background => "Background".into(),
-            Kind::Attached => "Attached".into(),
             Kind::Canvas { .. } => "Canvas".into(),
             Kind::PluginLink { kind_label, plugin, .. } => {
                 if kind_label.is_empty() {
@@ -72,15 +66,12 @@ impl Kind {
     fn glyph(&self) -> Icon {
         match self {
             Kind::DevServer { .. } => Icon::Terminal,
-            Kind::Changes => Icon::Changes,
-            Kind::Files => Icon::File,
             Kind::Artifact { name, .. } => Icon::of_file(name),
             Kind::Checks => Icon::Branch,
             Kind::GitHubLink(GitHubKind::Issue, ..) => Icon::Issue,
             Kind::GitHubLink(..) => Icon::PullRequest,
             Kind::PrAutoWake => Icon::Eye,
             Kind::Background => Icon::Terminal,
-            Kind::Attached => Icon::Attach,
             Kind::Canvas { .. } => Icon::Canvas,
             Kind::PluginLink { canvas, .. } => {
                 if canvas.is_empty() {
@@ -175,15 +166,12 @@ fn pr_watch_says(watch: &PrWatchState) -> String {
     if watch.auto_wake { format!("On (PR #{})", watch.number) } else { format!("Off (PR #{})", watch.number) }
 }
 
-/// The session's lines, in an order that stays: what it changed and handed over first, what it
-/// was given last; one only when there is something to say. When CI checks belong to a linked pull
-/// request, their status folds into that pull request's row instead of duplicating it.
+/// The session's lines, in an order that stays; one only when there is something to say. What it
+/// changed, handed over and was given are not among them: the Files surface shows those. When CI
+/// checks belong to a linked pull request, their status folds into that pull request's row instead
+/// of duplicating it.
 fn rows(session: &SessionSummary) -> Vec<Row> {
     let row = |kind, says: String, live| Row { kind, says, live, merged: false };
-    let changes =
-        session.changes.as_ref().map(|changes| row(Kind::Changes, files_of(changes, session.projects.len()), false));
-    let handed =
-        session.handed.as_ref().map(|handed| row(Kind::Files, format!("{} to save", file_count(handed.files)), false));
     let ci_pr = session.ci.as_ref().and_then(|ci| ci.pr.as_ref());
     let pr_linked = ci_pr.is_some_and(|pr| {
         session
@@ -242,17 +230,15 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
     let pr_watch = session.pr_watch.as_ref().map(|watch| row(Kind::PrAutoWake, pr_watch_says(watch), watch.auto_wake));
     let live = session.tasks.iter().any(timeline::live);
     let background = tasks_say(&session.tasks).map(|says| row(Kind::Background, says, live));
-    let attached = session.attached.as_ref().map(|attached| row(Kind::Attached, file_count(attached.files), false));
-    let mut all: Vec<Row> = [changes, handed, checks].into_iter().flatten().collect();
+    let mut all: Vec<Row> = checks.into_iter().collect();
     all.extend(links);
     all.extend(plugin_links);
-    all.extend([pr_watch, background, attached].into_iter().flatten());
+    all.extend([pr_watch, background].into_iter().flatten());
     all
 }
 
 /// Agent-produced artifacts (`source == "artifact"`) for a session's Results tray. Handed-over
-/// files (`source == "handed"`) already appear under the `Files` row and are excluded here so
-/// nothing is duplicated.
+/// files (`source == "handed"`) belong to the Files surface's Handed tab and are excluded here.
 fn artifact_rows(artifacts: &[ArtifactFile]) -> Vec<Row> {
     artifacts
         .iter()
@@ -273,15 +259,11 @@ fn artifact_rows(artifacts: &[ArtifactFile]) -> Vec<Row> {
         .collect()
 }
 
-/// Inserts `artifacts` right after `Changes` / `Files` in a session's Results list so what the
-/// session produced stays grouped ahead of links, background tasks, and attachments.
-fn merge_session_rows(mut base: Vec<Row>, artifacts: Vec<Row>) -> Vec<Row> {
-    if artifacts.is_empty() {
-        return base;
-    }
-    let at = base.iter().take_while(|row| matches!(row.kind, Kind::Changes | Kind::Files)).count();
-    base.splice(at..at, artifacts);
-    base
+/// Puts `artifacts` first in a session's Results list so what the session produced stays grouped
+/// ahead of checks, links, and background tasks.
+fn merge_session_rows(base: Vec<Row>, mut artifacts: Vec<Row>) -> Vec<Row> {
+    artifacts.extend(base);
+    artifacts
 }
 
 /// Only session-scoped canvases belong in a session's Results tray; host-scoped plugin canvases
@@ -338,29 +320,6 @@ fn session_tray_summary(host: Host, id: &SessionId, session: Option<&SessionSumm
         tone = TrayTone::Live;
     }
     (count + artifacts + canvases + servers.len(), tone)
-}
-
-pub(super) fn file_count(count: u32) -> String {
-    if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
-}
-
-fn files_of(changes: &Changes, projects: usize) -> String {
-    let files = file_count(changes.files);
-    match changes.projects.as_slice() {
-        [only] if projects > 1 => format!("{files} in {only}"),
-        several if several.len() < projects && !several.is_empty() => format!("{files} in {} projects", several.len()),
-        _ => files,
-    }
-}
-
-/// What the Changes view says of them, under its name.
-pub(super) fn files_in(changes: &Changes) -> SharedString {
-    let files = file_count(changes.files);
-    match changes.projects.as_slice() {
-        [] => files.into(),
-        [only] => format!("{files} \u{b7} {only}").into(),
-        several => format!("{files} \u{b7} {} projects", several.len()).into(),
-    }
 }
 
 fn checks_say(ci: &Ci) -> Option<String> {
@@ -439,8 +398,6 @@ fn open(
         Kind::DevServer { terminal, url } => {
             open_dev_server(desk, host, Some(session.id.clone()), terminal, url.as_deref(), live)
         }
-        Kind::Changes => host.open_changes(&session.id),
-        Kind::Files => host.open_files(&session.id, false),
         Kind::Artifact { path, .. } => {
             if let Some(stage) = stage {
                 stage.open_file_in_stage(host, &session.id, path);
@@ -461,7 +418,6 @@ fn open(
             github::toggle_auto_wake(host, &session.id, !currently);
         }
         Kind::Background => host.open_background(&session.id),
-        Kind::Attached => host.open_files(&session.id, true),
         Kind::Canvas { scope, producer, id } => {
             if let Some(stage) = stage {
                 stage.open(SurfaceId::canvas_scoped(scope, producer, id));
@@ -1124,7 +1080,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
 
 #[cfg(test)]
 mod tests {
-    use icebow_proto::{Handed, PullRequest, SessionState, TaskState};
+    use icebow_proto::{Changes, Handed, PullRequest, SessionState, TaskState};
 
     use super::*;
 
@@ -1188,21 +1144,19 @@ mod tests {
         let mut session = session();
         assert!(rows(&session).is_empty(), "nothing to list, so no button");
         session.attached = Some(Handed { changed_turn: None, files: 1, bytes: 10 });
+        session.handed = Some(Handed { changed_turn: None, files: 2, bytes: 10 });
+        session.changes = Some(Changes { turn: 3, files: 4, projects: vec!["tide-tables".into()] });
+        assert!(rows(&session).is_empty(), "what it changed, handed over and was given belongs to Files");
         session.tasks =
             vec![task("b1", "npm run dev", TaskState::Running, 1), task("b2", "Build", TaskState::Completed, 1)];
         session.ci = Some(ci(CiState::Passed, Some(12)));
-        session.handed = Some(Handed { changed_turn: None, files: 2, bytes: 10 });
-        session.changes = Some(Changes { turn: 3, files: 4, projects: vec!["tide-tables".into()] });
         let said: Vec<(String, String, bool)> =
             rows(&session).into_iter().map(|row| (row.kind.name().to_string(), row.says, row.live)).collect();
         assert_eq!(
             said,
             [
-                ("Changes".to_owned(), "4 files".to_owned(), false),
-                ("Files".to_owned(), "2 files to save".to_owned(), false),
                 ("Checks".to_owned(), "PR #12 \u{b7} Passed".to_owned(), false),
                 ("Background".to_owned(), "1 running \u{b7} 1 ended".to_owned(), true),
-                ("Attached".to_owned(), "1 file".to_owned(), false),
             ]
         );
     }
@@ -1279,21 +1233,6 @@ mod tests {
         assert_eq!(said(&two, 61_000), both("2 running", Some("1m 0s")));
         assert_eq!(said(&[task("b1", "", TaskState::Running, 0)], 9), both("Running", None));
         assert_eq!(said(&[task("b1", "a", TaskState::Failed, 1)], 9), (None, None));
-    }
-
-    #[test]
-    fn a_sessions_changes_say_how_many_files_and_where() {
-        let changes = |files, projects: &[&str]| Changes {
-            turn: 1,
-            files,
-            projects: projects.iter().map(|name| (*name).to_owned()).collect(),
-        };
-        assert_eq!(files_in(&changes(1, &["storefront"])), "1 file · storefront");
-        assert_eq!(files_of(&changes(1, &["storefront"]), 1), "1 file");
-        assert_eq!(files_of(&changes(5, &["storefront", "storefront-web", "storefront-ios"]), 3), "5 files");
-        assert_eq!(files_of(&changes(2, &["storefront-web"]), 3), "2 files in storefront-web");
-        assert_eq!(files_of(&changes(4, &["storefront", "storefront-web"]), 3), "4 files in 2 projects");
-        assert_eq!(files_in(&changes(5, &["storefront", "storefront-web", "storefront-ios"])), "5 files · 3 projects");
     }
 
     #[test]
@@ -1648,11 +1587,12 @@ mod tests {
     }
 
     #[test]
-    fn artifact_rows_exclude_handed_files_and_order_after_changes_and_files_before_attached() {
+    fn artifact_rows_exclude_handed_files_and_come_first() {
         let mut s = session();
         s.changes = Some(Changes { files: 2, projects: vec!["Icebow".into()], turn: 0 });
         s.handed = Some(icebow_proto::Handed { files: 1, bytes: 512, changed_turn: None });
         s.attached = Some(icebow_proto::Handed { files: 2, bytes: 2048, changed_turn: None });
+        s.tasks = vec![task("b1", "npm run dev", TaskState::Running, 1)];
 
         let artifacts = vec![
             ArtifactFile {
@@ -1679,7 +1619,7 @@ mod tests {
         ];
 
         let art_rows = artifact_rows(&artifacts);
-        assert_eq!(art_rows.len(), 2, "handed files must not duplicate the Files row");
+        assert_eq!(art_rows.len(), 2, "handed files belong to the Files surface");
         assert_eq!(art_rows[0].kind.name().as_ref(), "implementation_plan.md");
         assert_eq!(art_rows[0].says, "Artifact \u{b7} 2.0 KB");
         assert!(!art_rows[0].kind.leaves());
@@ -1688,7 +1628,7 @@ mod tests {
 
         let merged = merge_session_rows(rows(&s), art_rows);
         let labels: Vec<String> = merged.iter().map(|r| r.kind.name().to_string()).collect();
-        assert_eq!(labels, vec!["Changes", "Files", "implementation_plan.md", "walkthrough.md", "Attached"]);
+        assert_eq!(labels, vec!["implementation_plan.md", "walkthrough.md", "Background"]);
     }
 
     #[test]

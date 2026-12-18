@@ -45,7 +45,6 @@ impl SurfaceId {
     pub(crate) const FILE: &'static str = "file";
     pub(crate) const GITHUB: &'static str = "github";
     pub(crate) const PLAN: &'static str = "plan";
-    pub(crate) const CHANGES: &'static str = "changes";
     pub(crate) const FILES: &'static str = "files";
     pub(crate) const PREVIEW: &'static str = "preview";
 
@@ -71,10 +70,6 @@ impl SurfaceId {
 
     pub(crate) fn plan() -> Self {
         Self(SharedString::from(Self::PLAN))
-    }
-
-    pub(crate) fn changes() -> Self {
-        Self(SharedString::from(Self::CHANGES))
     }
 
     pub(crate) fn files() -> Self {
@@ -135,6 +130,15 @@ pub(crate) enum StageMode {
     Closed,
     Docked,
     Full,
+}
+
+/// Which part of the Files surface is showing: the session's folders, what it changed, or the
+/// files it handed over or was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FilesTab {
+    Folder,
+    Changes,
+    Handed,
 }
 
 /// Optional status badge displayed on a surface's switcher pill.
@@ -639,6 +643,9 @@ pub(crate) struct Stage {
     plan_host: Signal<Option<Host>>,
     changes_host: Signal<Option<Host>>,
     handed_host: Signal<Option<Host>>,
+    files_tab: Signal<FilesTab>,
+    folder: Signal<Option<(Host, SessionId)>>,
+    folder_file: Signal<Option<String>>,
     opened_preview: Signal<Option<OpenedPreview>>,
     preview_nonce: Stored<u64>,
 }
@@ -667,6 +674,9 @@ impl Stage {
             plan_host: signal(None),
             changes_host: signal(None),
             handed_host: signal(None),
+            files_tab: signal(FilesTab::Folder),
+            folder: signal(None),
+            folder_file: signal(None),
             opened_preview: signal(None),
             preview_nonce: stored(0),
         }
@@ -1137,6 +1147,9 @@ impl Stage {
     /// Clears the opened file without touching Stage layout (called when Stage closes the File
     /// surface on its own).
     pub(crate) fn clear_opened_file(&self) {
+        if self.folder_file.get_untracked().is_some() {
+            return;
+        }
         if let Some(host) = self.file_host.get_untracked() {
             host.close_file();
             self.file_host.set(None);
@@ -1370,25 +1383,20 @@ impl Stage {
                 prev.close_result();
             }
             self.changes_host.set(Some(host));
-            self.open(SurfaceId::changes());
+            if let Some(shown) = untracked(|| host.shown()) {
+                self.follow_folder(host, &shown.session);
+            }
+            self.files_tab.set(FilesTab::Changes);
+            self.open(SurfaceId::files());
         });
     }
 
-    /// Clears the opened Changes view without touching Stage layout (called when Stage closes the
-    /// Changes surface on its own).
+    /// Clears the opened Changes view without touching Stage layout.
     pub(crate) fn clear_opened_changes(&self) {
         if let Some(host) = self.changes_host.get_untracked() {
             host.close_result();
             self.changes_host.set(None);
         }
-    }
-
-    /// Closes the opened Changes view and its Right Stage surface.
-    pub(crate) fn close_opened_changes(&self) {
-        batch(|| {
-            self.clear_opened_changes();
-            self.close_surface(&SurfaceId::changes());
-        });
     }
 
     /// The host whose handed or attached files list is currently displayed in the Right Stage.
@@ -1407,12 +1415,15 @@ impl Stage {
                 prev.close_files();
             }
             self.handed_host.set(Some(host));
+            if let Some(files) = untracked(|| host.files()) {
+                self.follow_folder(host, &files.session);
+            }
+            self.files_tab.set(FilesTab::Handed);
             self.open(SurfaceId::files());
         });
     }
 
-    /// Clears the opened handed/attached files list without touching Stage layout (called when
-    /// Stage closes the Files surface on its own).
+    /// Clears the opened handed/attached files list without touching Stage layout.
     pub(crate) fn clear_opened_handed_files(&self) {
         if let Some(host) = self.handed_host.get_untracked() {
             host.close_files();
@@ -1420,11 +1431,143 @@ impl Stage {
         }
     }
 
-    /// Closes the opened handed/attached files list and its Right Stage surface.
-    pub(crate) fn close_opened_handed_files(&self) {
+    /// Which part of the Files surface is showing.
+    pub(crate) fn files_tab(&self) -> FilesTab {
+        self.files_tab.get()
+    }
+
+    /// Shows `tab` of the Files surface for `session` on `host`, loading what that part shows when
+    /// it is not loaded for that session yet.
+    pub(crate) fn show_files_tab(&self, host: Host, session: &SessionId, tab: FilesTab) {
         batch(|| {
+            self.dismiss_glance();
+            if self.folder.get_untracked().is_none_or(|(at, of)| at != host || of != *session) {
+                self.leave_folder_file();
+                self.folder.set(Some((host, session.clone())));
+            }
+            match tab {
+                FilesTab::Folder => {}
+                FilesTab::Changes => {
+                    let loaded = self.changes_host.get_untracked() == Some(host)
+                        && untracked(|| host.shown()).is_some_and(|shown| shown.session == *session);
+                    if !loaded {
+                        host.open_changes(session);
+                    }
+                }
+                FilesTab::Handed => {
+                    let loaded = self.handed_host.get_untracked() == Some(host)
+                        && untracked(|| host.files()).is_some_and(|files| files.session == *session);
+                    if !loaded {
+                        let given_only = untracked(|| host.session(session))
+                            .is_some_and(|summary| summary.handed.is_none() && summary.attached.is_some());
+                        host.open_files(session, given_only);
+                    }
+                }
+            }
+            self.files_tab.set(tab);
+            self.open(SurfaceId::files());
+        });
+    }
+
+    /// Shows `tab` of the Files surface for `session`, or puts the surface away when that tab is
+    /// already in front.
+    pub(crate) fn toggle_files_tab(&self, host: Host, session: &SessionId, tab: FilesTab) -> bool {
+        let files = SurfaceId::files();
+        let showing = untracked(|| {
+            self.is_surface_visible(&files)
+                && self.files_tab.get() == tab
+                && self.folder.get().is_some_and(|(at, of)| at == host && of == *session)
+        });
+        if showing {
+            self.close_surface(&files);
+            false
+        } else {
+            self.show_files_tab(host, session, tab);
+            true
+        }
+    }
+
+    /// The session whose folders the Files surface lists.
+    pub(crate) fn opened_folder(&self) -> Option<(Host, SessionId)> {
+        self.folder.get()
+    }
+
+    /// Lists `session`'s folders in the Files surface instead of another session's, while the
+    /// surface stays where it is.
+    pub(crate) fn follow_folder(&self, host: Host, session: &SessionId) {
+        if self.folder.get_untracked().is_some_and(|(at, of)| at == host && of == *session) {
+            return;
+        }
+        batch(|| {
+            self.leave_folder_file();
+            self.folder.set(Some((host, session.clone())));
+            self.files_tab.set(FilesTab::Folder);
+        });
+    }
+
+    /// Reads `path`, a file in the listed session's folders, and shows it inside the Folder tab.
+    pub(crate) fn open_folder_file(&self, path: &str) {
+        let Some((host, session)) = self.folder.get_untracked() else { return };
+        if self.is_surface_open(&SurfaceId::file()) {
+            self.close_surface(&SurfaceId::file());
+        }
+        batch(|| {
+            if let Some(prev) = self.file_host.get_untracked()
+                && prev != host
+            {
+                prev.close_file();
+            }
+            self.folder_file.set(Some(path.to_owned()));
+            self.file_host.set(Some(host));
+            host.read_file(&session, path);
+        });
+    }
+
+    /// Whether the Folder tab shows a file rather than the folders.
+    pub(crate) fn shows_folder_file(&self) -> bool {
+        self.folder_file.with(Option::is_some)
+    }
+
+    /// The path of the file the Folder tab holds, when `host` serves it.
+    pub(crate) fn folder_file_of(&self, host: Host) -> Option<String> {
+        let held = self.folder_file.get_untracked()?;
+        (self.file_host.get_untracked() == Some(host)).then_some(held)
+    }
+
+    /// Follows the Folder tab's file to where its host read it from (a canonical path).
+    pub(crate) fn hold_folder_file(&self, path: &str) {
+        if self.folder_file.get_untracked().is_some_and(|held| held != path) {
+            self.folder_file.set(Some(path.to_owned()));
+        }
+    }
+
+    /// Lets go of the file the Folder tab holds, so a file opened elsewhere shows in the File
+    /// surface instead.
+    pub(crate) fn release_folder_file(&self) {
+        self.folder_file.set(None);
+    }
+
+    /// Goes back from a file to the folders in the Folder tab.
+    pub(crate) fn leave_folder_file(&self) {
+        if self.folder_file.get_untracked().is_none() {
+            return;
+        }
+        batch(|| {
+            self.folder_file.set(None);
+            if let Some(host) = self.file_host.get_untracked() {
+                host.close_file();
+                self.file_host.set(None);
+            }
+        });
+    }
+
+    /// Lets go of everything the Files surface showed (called when Stage closes it).
+    pub(crate) fn clear_files(&self) {
+        batch(|| {
+            self.leave_folder_file();
+            self.folder.set(None);
+            self.clear_opened_changes();
             self.clear_opened_handed_files();
-            self.close_surface(&SurfaceId::files());
         });
     }
 }

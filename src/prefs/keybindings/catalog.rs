@@ -177,6 +177,7 @@ pub(crate) enum ActionId {
 
     // Right Stage & terminal
     StageToggleTerminal,
+    StageToggleFiles,
     StageSplitTerminal,
     StageSplitTerminalDown,
     StageZoomTerminal,
@@ -192,7 +193,7 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
-    pub(crate) const ALL: [Self; 60] = [
+    pub(crate) const ALL: [Self; 61] = [
         // Card actions
         Self::CardPrimary,
         Self::CardSecondary,
@@ -245,6 +246,7 @@ impl ActionId {
         Self::ComposerTalk,
         // Right Stage & terminal
         Self::StageToggleTerminal,
+        Self::StageToggleFiles,
         Self::StageSplitTerminal,
         Self::StageSplitTerminalDown,
         Self::StageZoomTerminal,
@@ -328,6 +330,7 @@ impl ActionId {
             Self::ComposerStop => "composer.stop",
             Self::ComposerTalk => "composer.talk",
             Self::StageToggleTerminal => "stage.toggle_terminal",
+            Self::StageToggleFiles => "stage.toggle_files",
             Self::StageSplitTerminal => "stage.split_terminal",
             Self::StageSplitTerminalDown => "stage.split_terminal_down",
             Self::StageZoomTerminal => "stage.zoom_terminal",
@@ -398,6 +401,7 @@ impl ActionId {
             Self::ComposerStop => "Stop agent",
             Self::ComposerTalk => "Talk (voice dictation)",
             Self::StageToggleTerminal => "Toggle Terminal",
+            Self::StageToggleFiles => "Toggle Files",
             Self::StageSplitTerminal => "Split Terminal right",
             Self::StageSplitTerminalDown => "Split Terminal down",
             Self::StageZoomTerminal => "Zoom Terminal pane",
@@ -463,6 +467,7 @@ impl ActionId {
             Self::ComposerStop => "Stop the currently running agent turn.",
             Self::ComposerTalk => "Toggle voice dictation when supported on this device.",
             Self::StageToggleTerminal => "Show or hide the Terminal in Right Stage.",
+            Self::StageToggleFiles => "Show or hide the open session's files in Right Stage.",
             Self::StageSplitTerminal => "Split the focused terminal or Rex pane side by side.",
             Self::StageSplitTerminalDown => "Split the focused terminal or Rex pane top to bottom.",
             Self::StageZoomTerminal => "Toggle full-tab zoom on the focused terminal or Rex pane.",
@@ -533,6 +538,7 @@ impl ActionId {
 
             Self::NavStageMode
             | Self::StageToggleTerminal
+            | Self::StageToggleFiles
             | Self::StageSplitTerminal
             | Self::StageSplitTerminalDown
             | Self::StageZoomTerminal
@@ -571,7 +577,9 @@ impl ActionId {
                 | Self::TerminalNewTab
                 | Self::TerminalNextTab
                 | Self::TerminalPrevTab => ActionScope::Terminal,
-                Self::StageToggleTerminal | Self::StageToggleFull | Self::NavStageMode => ActionScope::Global,
+                Self::StageToggleTerminal | Self::StageToggleFiles | Self::StageToggleFull | Self::NavStageMode => {
+                    ActionScope::Global
+                }
                 _ => ActionScope::Stage,
             },
         }
@@ -614,6 +622,7 @@ impl ActionId {
                 | Self::NavPaletteSessions
                 | Self::NavSettings
                 | Self::StageToggleTerminal
+                | Self::StageToggleFiles
                 | Self::StageSplitTerminal
                 | Self::StageSplitTerminalDown
                 | Self::StageZoomTerminal
@@ -713,7 +722,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::SessionFiles => Vec::new(),
         ActionId::SessionPr => Vec::new(),
         ActionId::NavGlance => vec![k("mod+shift+\\")],
-        ActionId::NavSidebar => vec![k("mod+b")],
+        ActionId::NavSidebar => vec![k("mod+/")],
         ActionId::NavBack => {
             if apple {
                 vec![k("mod+[")]
@@ -754,6 +763,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
                 vec![k("ctrl+`")]
             }
         }
+        ActionId::StageToggleFiles => vec![k("mod+shift+e")],
         ActionId::StageSplitTerminal => {
             if apple {
                 vec![k("mod+d")]

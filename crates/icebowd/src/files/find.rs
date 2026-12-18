@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use icebow_proto::FoundFile;
+use icebow_proto::{FileStatus, FoundFile};
 
 use super::{git, is_repository, out};
 
@@ -74,6 +74,40 @@ fn changed(folder: &Path) -> Vec<String> {
         }
     }
     changed
+}
+
+/// What git says changed under `folder`, by the name of each entry directly inside it: `Added` for
+/// a file git does not track yet, `Changed` for any other change, and `Changed` for a folder that
+/// holds a change of any kind (even a removed file). Empty outside a repository.
+pub(crate) fn changed_within(folder: &Path) -> HashMap<String, FileStatus> {
+    let mut within = HashMap::new();
+    let Ok(prefix) = out(git(folder).args(["rev-parse", "--show-prefix"])) else { return within };
+    let prefix = String::from_utf8_lossy(&prefix).trim().to_owned();
+    let Ok(said) = out(git(folder).args(["status", "--porcelain", "-z", "--untracked-files=all", "--", "."])) else {
+        return within;
+    };
+    let mut entries = paths(&said);
+    while let Some(entry) = entries.next() {
+        let (kind, path) = entry.split_at(entry.floor_char_boundary(entry.len().min(3)));
+        if kind.starts_with('R') || kind.starts_with('C') {
+            entries.next();
+        }
+        let Some(inside) = path.strip_prefix(prefix.as_str()) else { continue };
+        let inside = inside.trim_end_matches('/');
+        let (name, deeper) = match inside.split_once('/') {
+            Some((name, _)) => (name, true),
+            None => (inside, false),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let status = if !deeper && kind.starts_with("??") { FileStatus::Added } else { FileStatus::Changed };
+        let removed = !deeper && (kind.starts_with('D') || kind.ends_with("D "));
+        if !removed {
+            within.entry(name.to_owned()).or_insert(status);
+        }
+    }
+    within
 }
 
 fn walked(folder: &Path) -> Vec<String> {
@@ -194,6 +228,15 @@ mod tests {
         assert_eq!(named, ["src/tides.rs"], "what git ignores is not offered");
         let first = &find(&folders, "moon", 6)[0];
         assert_eq!((first.name.as_str(), first.under.as_str()), ("moon.rs", "src"));
+        std::fs::write(repo.join("src/tide_chart.rs"), "fn chart() {}\n").unwrap();
+        let at_root = changed_within(&repo);
+        assert_eq!(at_root.get("src"), Some(&FileStatus::Changed), "a folder holding changes is changed");
+        assert_eq!(at_root.get("README.md"), None);
+        let in_src = changed_within(&repo.join("src"));
+        assert_eq!(in_src.get("moon.rs"), Some(&FileStatus::Changed));
+        assert_eq!(in_src.get("tide_chart.rs"), Some(&FileStatus::Added));
+        assert_eq!(in_src.get("tides.rs"), None);
+        assert!(changed_within(&home).is_empty(), "outside a repository nothing is said");
         let _ = std::fs::remove_dir_all(home);
     }
 }

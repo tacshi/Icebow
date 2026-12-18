@@ -22,7 +22,7 @@ pub(crate) use branch::{
     Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, has_commits,
     is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
 };
-pub(crate) use find::find;
+pub(crate) use find::{changed_within, find};
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
 pub(crate) use logo::Logos;
 pub(crate) use pr_detect::is_pr_create_command;

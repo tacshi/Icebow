@@ -27,8 +27,8 @@ pub use errand::{
     JobState, JobStatus, JobSummary, JobSync, MachineResources, MemoryPressure, RemoteJob, THIS_COMPUTER,
 };
 pub use files::{
-    ArtifactFile, BrowseSort, FileEntry, FileListing, FolderEntry, FolderListing, Found, FoundFile, HandedFile,
-    ShownFile, change_pictures, shows_kept_pictures,
+    ArtifactFile, BrowseSort, FileEntry, FileListing, FileStatus, FolderEntry, FolderListing, Found, FoundFile,
+    HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
 pub use git::{
     Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeCapabilities, ForgeCliStatus,
