@@ -1,0 +1,314 @@
+//! The Folder tab of the Right Stage's Files surface: a session's folders as a tree, each folder
+//! listed by its host when first opened, with what git says changed marked beside each name.
+
+use std::collections::HashSet;
+
+use icebow_proto::{FileChangeKind, FileEntry, FileStatus, SessionId};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::changes::{kind_color, kind_letter};
+use crate::{
+    desk::Desk,
+    host::{FileTree, Host},
+    keybindings::NavZone,
+    ui::{
+        Corner, Icon, Ink, NavFocusable, Type, corner, icon, ink, label, note, small_icon_button, tool_button, waiting,
+    },
+};
+
+const INDENT: f32 = 14.0;
+
+/// One line of the tree: an entry and how deep it sits.
+#[derive(Debug, Clone, PartialEq)]
+struct Line {
+    depth: usize,
+    entry: FileEntry,
+    open: bool,
+    waiting: bool,
+}
+
+/// The lines the tree shows: each root, then, under every open folder, what its host listed.
+fn lines(tree: &FileTree, open: &HashSet<String>) -> Vec<Line> {
+    let mut all = Vec::new();
+    let mut ahead: Vec<(usize, FileEntry)> = tree.roots.iter().flatten().rev().map(|root| (0, root.clone())).collect();
+    while let Some((depth, entry)) = ahead.pop() {
+        let is_open = entry.is_dir && open.contains(&entry.path);
+        let listed = is_open.then(|| tree.listed.get(&entry.path)).flatten();
+        let waiting = is_open && listed.is_none();
+        if let Some(listed) = listed {
+            ahead.extend(listed.entries.iter().rev().map(|inside| (depth + 1, inside.clone())));
+        }
+        all.push(Line { depth, entry, open: is_open, waiting });
+    }
+    all
+}
+
+fn status_kind(status: FileStatus) -> Option<FileChangeKind> {
+    match status {
+        FileStatus::Clean => None,
+        FileStatus::Changed => Some(FileChangeKind::Changed),
+        FileStatus::Added => Some(FileChangeKind::Added),
+    }
+}
+
+/// What the Folder tab remembers while the Files surface stays registered: which folders are open
+/// and whether hidden files show.
+#[derive(Clone, Copy)]
+pub(super) struct FolderTab {
+    desk: Desk,
+    open: Signal<HashSet<String>>,
+    show_hidden: Signal<bool>,
+    of: Signal<Option<(Host, SessionId)>>,
+}
+
+impl FolderTab {
+    pub(super) fn new(desk: Desk) -> Self {
+        let tab = Self { desk, open: signal(HashSet::new()), show_hidden: signal(false), of: signal(None) };
+        let stage = desk.stage();
+        effect(move || {
+            let folder = stage.opened_folder();
+            let hidden = tab.show_hidden.get();
+            let Some((host, session)) = folder.clone() else { return };
+            if tab.of.get_untracked() != folder {
+                tab.of.set(folder);
+                tab.open.set(HashSet::new());
+            }
+            untracked(|| host.show_file_tree(&session, hidden));
+        });
+        effect(move || {
+            let Some(roots) = stage.opened_folder().and_then(|(host, _)| host.file_tree().roots) else { return };
+            if let [only] = roots.as_slice()
+                && !tab.open.with_untracked(|open| open.contains(&only.path))
+                && tab.open.with_untracked(HashSet::is_empty)
+            {
+                tab.toggle(only);
+            }
+        });
+        let changed = computed(move || {
+            let (host, session) = stage.opened_folder()?;
+            let summary = host.session(&session)?;
+            Some((summary.changes, summary.state))
+        });
+        let last = stored(None);
+        effect(move || {
+            let now = changed.get();
+            if last.replace(Some(now.clone())).is_some_and(|before| before != now)
+                && let Some((host, _)) = untracked(|| stage.opened_folder())
+            {
+                host.refresh_file_tree();
+            }
+        });
+        tab
+    }
+
+    fn host(&self) -> Option<Host> {
+        self.desk.stage().opened_folder().map(|(host, _)| host)
+    }
+
+    fn toggle(&self, entry: &FileEntry) {
+        let path = entry.path.clone();
+        let opening = !self.open.with_untracked(|open| open.contains(&path));
+        self.open.update(|open| {
+            if opening {
+                open.insert(path.clone());
+            } else {
+                open.remove(&path);
+            }
+        });
+        if opening && let Some(host) = untracked(|| self.host()) {
+            host.list_folder(&path);
+        }
+    }
+
+    pub(super) fn header_tools(&self) -> AnyElement {
+        let tab = *self;
+        let refresh = move || {
+            if let Some(host) = untracked(|| tab.host()) {
+                host.refresh_file_tree();
+            }
+        };
+        let hidden = move || tab.show_hidden.get();
+        let flip_hidden = move || tab.show_hidden.update(|shown| *shown = !*shown);
+        let hidden_name =
+            move || SharedString::from(if tab.show_hidden.get() { "Hide hidden files" } else { "Show hidden files" });
+        view()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .child(
+                tool_button(Icon::Eye, hidden_name, hidden)
+                    .test_id("folder-hidden")
+                    .on_press(flip_hidden)
+                    .nav_focus_scoped(NavZone::Stage, 0, 480, false, move || {
+                        flip_hidden();
+                        true
+                    }),
+            )
+            .child(small_icon_button(Icon::Refresh, || "Refresh".into()).on_press(refresh).nav_focus_scoped(
+                NavZone::Stage,
+                0,
+                490,
+                false,
+                move || {
+                    refresh();
+                    true
+                },
+            ))
+            .into_element()
+    }
+
+    pub(super) fn body(&self) -> AnyElement {
+        let tab = *self;
+        let stage = tab.desk.stage();
+        let tree = computed(move || tab.host().map(|host| host.file_tree()).unwrap_or_default());
+        let shown = computed(move || tree.with(|tree| tab.open.with(|open| lines(tree, open))));
+        let roots_known = move || tree.with(|tree| tree.roots.is_some());
+        let empty = move || tree.with(|tree| tree.roots.as_ref().is_some_and(Vec::is_empty));
+        let line = move |line: Line, at: usize| {
+            let row_num = (1 + at).min(u8::MAX as usize) as u8;
+            let Line { depth, entry, open, waiting } = line;
+            let press = {
+                let entry = entry.clone();
+                move || {
+                    if entry.is_dir {
+                        tab.toggle(&entry);
+                    } else {
+                        stage.open_folder_file(&entry.path);
+                    }
+                }
+            };
+            let chevron = if !entry.is_dir {
+                view().w(px(12.0)).into_element()
+            } else {
+                let glyph = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+                view().w(px(12.0)).text_color(|| theme().muted_foreground).child(icon(glyph, 11.0)).into_element()
+            };
+            let glyph = if entry.is_dir { Icon::Folder } else { Icon::of_file(&entry.name) };
+            let mark = status_kind(entry.status).map(|kind| {
+                let letter = if entry.is_dir { "\u{2022}" } else { kind_letter(kind) };
+                text(letter).text_size(px(11.0)).font_weight(FontWeight::BOLD).text_color(move || kind_color(kind))
+            });
+            let unreadable = (open && !waiting)
+                .then(|| tree.with_untracked(|tree| tree.listed.get(&entry.path).and_then(|l| l.unreadable.clone())))
+                .flatten();
+            let named = label(entry.name.clone(), Type::Step)
+                .number_of_lines(1)
+                .flex_1()
+                .min_w(px(0.0))
+                .style_when(move || entry.hidden, |s| s.text_color(|| theme().muted_foreground));
+            let row = crate::ui::pressable()
+                .on_press(press.clone())
+                .nav_focus_scoped(NavZone::Stage, row_num, 0, false, move || {
+                    press();
+                    true
+                })
+                .flex_row()
+                .items_center()
+                .gap_1p5()
+                .pl(px(8.0 + depth as f32 * INDENT))
+                .pr_2p5()
+                .py_1()
+                .rounded(|| corner(Corner::Small))
+                .active(|s| s.bg(|| theme().border))
+                .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+                .accessibility_label(entry.path.clone())
+                .child(chevron)
+                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 14.0)))
+                .child(named)
+                .child(mark);
+            let under = waiting.then(|| {
+                label("Listing\u{2026}", Type::Meta)
+                    .pl(px(34.0 + (depth + 1) as f32 * INDENT))
+                    .py_0p5()
+                    .text_color(|| theme().muted_foreground)
+            });
+            let unreadable = unreadable.map(|why| {
+                label(why, Type::Meta)
+                    .pl(px(34.0 + (depth + 1) as f32 * INDENT))
+                    .pr_2p5()
+                    .py_0p5()
+                    .text_color(|| ink(Ink::AttentionText))
+            });
+            view().child(row).child(under).child(unreadable).into_element()
+        };
+        let rows = dynamic(move || {
+            let all = shown.get();
+            untracked(|| view().children(all.into_iter().enumerate().map(|(at, l)| line(l, at))).into_element())
+        });
+        let place = move || {
+            let roots = tree.with(|tree| tree.roots.clone().unwrap_or_default());
+            let host = tab.host();
+            let paths: Vec<String> = roots.iter().map(|root| root.path.clone()).collect();
+            let computer = host.map(|host| host.computer_name()).unwrap_or_default();
+            SharedString::from(match paths.as_slice() {
+                [] => computer.to_string(),
+                [one] => format!("{computer} \u{00b7} {one}"),
+                several => format!("{computer} \u{00b7} {} folders", several.len()),
+            })
+        };
+        let foot = view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .px_3()
+            .py_1p5()
+            .border_t_1()
+            .border_color(|| theme().border.opacity(0.6))
+            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Computer, 12.0)))
+            .child(label(place, Type::Micro).number_of_lines(1).min_w(px(0.0)).text_color(|| theme().muted_foreground));
+        view()
+            .flex_1()
+            .min_h(px(0.0))
+            .relative()
+            .test_id("folder-tree")
+            .child(scroll().flex_1().min_h(px(0.0)).label("Folder").child(view().px_1p5().py_1p5().child(rows)))
+            .child(when(move || !roots_known(), || waiting("Listing\u{2026}")))
+            .child(when(empty, || view().p_4().child(note("This session works in no folder."))))
+            .child(foot)
+            .into_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use icebow_proto::FileListing;
+
+    use super::*;
+
+    fn dir(path: &str) -> FileEntry {
+        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+        FileEntry { name, path: path.into(), is_dir: true, ..FileEntry::default() }
+    }
+
+    fn file(path: &str) -> FileEntry {
+        FileEntry { is_dir: false, ..dir(path) }
+    }
+
+    #[test]
+    fn open_folders_show_what_their_host_listed_beneath_them_and_wait_until_it_has() {
+        let listed = HashMap::from([(
+            "/w".to_owned(),
+            FileListing {
+                at: Some("/w".into()),
+                entries: vec![dir("/w/src"), file("/w/README.md")],
+                ..Default::default()
+            },
+        )]);
+        let mut tree = FileTree::default();
+        tree.roots = Some(vec![dir("/w")]);
+        tree.listed = listed;
+        let shown = |open: &[&str]| {
+            let open = open.iter().map(|path| (*path).to_owned()).collect();
+            lines(&tree, &open).into_iter().map(|line| (line.depth, line.entry.name, line.waiting)).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&[]), [(0, "w".to_owned(), false)]);
+        assert_eq!(
+            shown(&["/w"]),
+            [(0, "w".to_owned(), false), (1, "src".to_owned(), false), (1, "README.md".to_owned(), false)]
+        );
+        assert_eq!(shown(&["/w", "/w/src"])[1], (1, "src".to_owned(), true));
+    }
+}

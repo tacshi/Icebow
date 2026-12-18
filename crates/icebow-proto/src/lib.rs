@@ -27,8 +27,8 @@ pub use errand::{
     JobState, JobStatus, JobSummary, JobSync, MachineResources, MemoryPressure, RemoteJob, THIS_COMPUTER,
 };
 pub use files::{
-    ArtifactFile, BrowseSort, FileEntry, FileListing, FolderEntry, FolderListing, Found, FoundFile, HandedFile,
-    ShownFile, change_pictures, shows_kept_pictures,
+    ArtifactFile, BrowseSort, FileEntry, FileListing, FileStatus, FolderEntry, FolderListing, Found, FoundFile,
+    HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
 pub use git::{
     Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeCapabilities, ForgeCliStatus,
@@ -43,15 +43,14 @@ pub use id::{
 pub use plugin::{
     BuiltInPlugin, ConnectionAccountSummary, ConnectionSecretBundle, ConnectionSecretEntry, ConnectionStatus,
     ForgeSecretEntry, MAX_PINNED_DOCK_ITEMS, MAX_PLUGIN_BUNDLE_BYTES, MAX_PLUGIN_BUNDLE_FILES, MAX_PLUGIN_CARD_ACTIONS,
-    MAX_PLUGIN_DOCK_ITEMS,
-    MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, MAX_SYNCED_MCP_MANIFEST_BYTES, OAuthAppSecretEntry, OAuthAppSummary, PluginAuthSpec,
-    PluginBundle, PluginCardAction, PluginCardTone, PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind,
-    PluginDockBadge, PluginDockBadgeTone, PluginDockIcon, PluginDockItem, PluginLink, PluginOpenerSpec, PluginProposal,
-    PluginProposalAction, PluginScheduleSummary, PluginScorecard, PluginSecretEntry, PluginSecretRef,
-    PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSourceKind, PluginSourceSpec, PluginSummary,
-    PluginSyncState, PluginTier, PluginToolApproval,
-    PluginToolSpec, PluginUpdatePreview, PluginUpdateStatus, StartedConnectionAuth, decode_plugin_tool_name,
-    encode_plugin_tool_name, valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
+    MAX_PLUGIN_DOCK_ITEMS, MAX_PLUGIN_LINKS_PER_SESSION, MAX_SOURCE_ITEM_ID_LEN, MAX_SYNCED_MCP_MANIFEST_BYTES,
+    OAuthAppSecretEntry, OAuthAppSummary, PluginAuthSpec, PluginBundle, PluginCardAction, PluginCardTone,
+    PluginCommandSpec, PluginConfigChoice, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockBadgeTone,
+    PluginDockIcon, PluginDockItem, PluginLink, PluginOpenerSpec, PluginProposal, PluginProposalAction,
+    PluginScheduleSummary, PluginScorecard, PluginSecretEntry, PluginSecretRef, PluginSecretStatus, PluginSourceInfo,
+    PluginSourceItem, PluginSourceKind, PluginSourceSpec, PluginSummary, PluginSyncState, PluginTier,
+    PluginToolApproval, PluginToolSpec, PluginUpdatePreview, PluginUpdateStatus, StartedConnectionAuth,
+    decode_plugin_tool_name, encode_plugin_tool_name, valid_plugin_id, valid_plugin_tool_name, valid_source_item_id,
 };
 pub use session::error as session_error;
 pub use session::notice;

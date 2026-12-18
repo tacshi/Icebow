@@ -845,6 +845,7 @@ pub(crate) struct Host {
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
     file_listing: Signal<Option<FileListing>>,
+    tree: Signal<FileTree>,
     rex_peers: Signal<Vec<icebow_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
     rex_list: Signal<Option<icebow_proto::RexListSnapshot>>,
@@ -1048,6 +1049,7 @@ impl Host {
                 adding: signal(false),
                 listing: signal(None),
                 file_listing: signal(None),
+                tree: signal(FileTree::default()),
                 rex_peers: signal(Vec::new()),
                 rex_peers_loading: signal(false),
                 rex_list: signal(None),
@@ -2273,6 +2275,8 @@ mod rex_feed;
 pub(crate) use rex_feed::RexSizeMismatch;
 mod send;
 mod sessions;
+mod tree;
+pub(crate) use tree::FileTree;
 mod tunnels;
 use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
 #[cfg(test)]

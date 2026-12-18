@@ -8,17 +8,16 @@ use icebow_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
 use nsh_base::{DiffAnnotation, DiffLayout, DiffLineRange, DiffView, DiffViewApi, diff_view, input, theme};
 use nsh_core::prelude::*;
 
-use super::super::tray;
 use super::diff_comment;
 use crate::{
     desk::Desk,
     host::Host,
     keybindings::NavZone,
-    stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
+    stage::{Presentation, SurfaceContext},
     ui::{
-        Corner, Icon, Ink, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, SwipeRule, Type, Variant,
-        button, corner, icon, icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button,
-        swipe_committed, waiting,
+        Corner, Icon, Ink, NavFocusable, Pick, PickStyle, SegmentedStyle, Size, SwipeRule, Type, Variant, button,
+        corner, icon, icon_of, ink, label, note, open_in, panes, pick, segmented, small_icon_button, swipe_committed,
+        waiting,
     },
 };
 
@@ -54,101 +53,37 @@ impl ChangesState {
     }
 }
 
-/// Session Changes / Diff viewer registered as a built-in [`Surface`] inside the Right Stage.
-pub(in crate::screens) struct ChangesSurface {
+/// What a session changed, as the Changes tab of the Right Stage's Files surface shows it.
+pub(super) struct ChangesTab {
     desk: Desk,
 }
 
-impl ChangesSurface {
-    pub(in crate::screens) fn new(desk: Desk) -> Self {
+impl ChangesTab {
+    pub(super) fn new(desk: Desk) -> Self {
         Self { desk }
     }
-}
 
-impl Surface for ChangesSurface {
-    fn spec(&self) -> SurfaceSpec {
-        let desk = self.desk;
-        SurfaceSpec {
-            id: SurfaceId::changes(),
-            scope: SurfaceScope::Host,
-            title: computed(|| SharedString::from("Changes")),
-            close_label: computed(|| SharedString::from("Close changes")),
-            icon: Icon::Changes,
-            symbol: "arrow.left.arrow.right",
-            min_width: 400.0,
-            can_split_bottom: false,
-            keep_alive: false,
-            available: computed(move || desk.stage().opened_changes().is_some()),
-            badge: computed(move || {
-                let (host, shown) = desk.stage().opened_changes()?;
-                let count = host.session(&shown.session)?.changes?.files as usize;
-                (count > 0).then_some(SurfaceBadge::Count(count))
-            }),
-        }
-    }
-
-    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        let stage = self.desk.stage();
-        let files = move || -> SharedString {
-            let Some((host, shown)) = stage.opened_changes() else { return SharedString::default() };
-            host.session(&shown.session)
-                .and_then(|session| session.changes)
-                .map(|changes| tray::files_in(&changes))
-                .unwrap_or_default()
-        };
-        Some(
-            view()
-                .flex_row()
-                .flex_1()
-                .min_w(px(0.0))
-                .items_center()
-                .gap_1p5()
-                .pl_1p5()
-                .child(
-                    view()
-                        .flex_shrink_0()
-                        .text_color(|| theme().muted_foreground)
-                        .child(icon_of(|| Icon::Changes, 13.0)),
-                )
-                .child(label("Changes", Type::Meta).font_weight(STRONG).flex_shrink_0())
-                .child(when(
-                    move || !files().is_empty(),
-                    move || {
-                        label(files, Type::Micro)
-                            .number_of_lines(1_u32)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0))
-                            .tabular_nums()
-                            .text_color(|| theme().muted_foreground)
-                    },
-                ))
-                .into_element(),
-        )
-    }
-
-    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+    pub(super) fn header_tools(&self) -> AnyElement {
         let stage = self.desk.stage();
         let places = move || {
             let openers = stage.opened_changes().map(|(_, shown)| shown.openers).unwrap_or_default();
             openers.into_iter().map(|opener| (opener.id.into(), opener.name.into())).collect::<Vec<_>>()
         };
         let chosen = move || stage.opened_changes().and_then(|(_, shown)| shown.opener).map(SharedString::from);
-        Some(
-            when(
-                move || !places().is_empty(),
-                move || {
-                    open_in(places, chosen, move |opener: &SharedString| {
-                        if let Some((host, _)) = untracked(|| stage.opened_changes()) {
-                            host.open_in(opener);
-                        }
-                    })
-                },
-            )
-            .into_element(),
+        when(
+            move || !places().is_empty(),
+            move || {
+                open_in(places, chosen, move |opener: &SharedString| {
+                    if let Some((host, _)) = untracked(|| stage.opened_changes()) {
+                        host.open_in(opener);
+                    }
+                })
+            },
         )
+        .into_element()
     }
 
-    fn body(&self, ctx: SurfaceContext) -> AnyElement {
+    pub(super) fn body(&self, ctx: SurfaceContext) -> AnyElement {
         let desk = self.desk;
         let stage = desk.stage();
         let current = computed(move || {
@@ -177,7 +112,7 @@ impl Surface for ChangesSurface {
     }
 }
 
-fn kind_letter(kind: FileChangeKind) -> &'static str {
+pub(super) fn kind_letter(kind: FileChangeKind) -> &'static str {
     match kind {
         FileChangeKind::Added => "A",
         FileChangeKind::Changed => "M",
@@ -185,7 +120,7 @@ fn kind_letter(kind: FileChangeKind) -> &'static str {
     }
 }
 
-fn kind_color(kind: FileChangeKind) -> AdaptiveColor {
+pub(super) fn kind_color(kind: FileChangeKind) -> AdaptiveColor {
     match kind {
         FileChangeKind::Added => ink(Ink::Success),
         FileChangeKind::Changed => ink(Ink::AttentionText),

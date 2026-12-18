@@ -463,6 +463,7 @@ fn file_entry(name: String, path: &Path, projects: &[String], group: &str) -> Fi
         project,
         hidden,
         group: group.to_owned(),
+        status: icebow_proto::FileStatus::Clean,
     }
 }
 
@@ -518,6 +519,7 @@ pub(crate) fn browse_files(
                 project,
                 hidden,
                 group: String::new(),
+                status: icebow_proto::FileStatus::Clean,
             })
         })
         .collect();
@@ -534,6 +536,12 @@ pub(crate) fn browse_files(
         }
     }
     entries.truncate(MOST_LISTED);
+    let changed = files::changed_within(&folder.path);
+    for entry in &mut entries {
+        if let Some(status) = changed.get(&entry.name) {
+            entry.status = *status;
+        }
+    }
     Ok(FileListing { at, up, entries, unreadable: None })
 }
 

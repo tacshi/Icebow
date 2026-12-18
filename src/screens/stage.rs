@@ -161,26 +161,10 @@ fn close_settled_surfaces(
             }
         }
 
-        if let Some((host, shown)) = stage.opened_changes()
-            && should_close_session_surface(
-                &host,
-                &shown.session,
-                session_is_settled(host, &shown.session),
-                active_pair,
-            )
+        if let Some((host, session)) = stage.opened_folder()
+            && should_close_session_surface(&host, &session, session_is_settled(host, &session), active_pair)
         {
-            stage.close_opened_changes();
-        }
-
-        if let Some((host, files)) = stage.opened_handed_files()
-            && should_close_session_surface(
-                &host,
-                &files.session,
-                session_is_settled(host, &files.session),
-                active_pair,
-            )
-        {
-            stage.close_opened_handed_files();
+            stage.close_surface(&SurfaceId::files());
         }
 
         if let Some((host, file)) = stage.opened_file()
@@ -279,7 +263,14 @@ pub(crate) fn controller(desk: Desk) {
         }
         let prev_session = prev.1.map(|id| (prev.0, id));
         let next_session = now.1.map(|id| (now.0, id));
-        untracked(|| close_settled_surfaces(stage, prev_session.as_ref(), next_session.as_ref()));
+        untracked(|| {
+            close_settled_surfaces(stage, prev_session.as_ref(), next_session.as_ref());
+            if let Some((host, session)) = &next_session
+                && stage.is_surface_open(&SurfaceId::files())
+            {
+                stage.follow_folder(*host, session);
+            }
+        });
     });
 
     // Clear Stage's companion session target when the user closes the Session surface via Stage's
@@ -330,6 +321,16 @@ pub(crate) fn controller(desk: Desk) {
         let key = active.as_ref().map(|(h, s, p, loaded)| (h.place().home().clone(), s.clone(), p.clone(), *loaded));
         let prev = last_file_req.replace(key);
         if let Some((host, session, path, loaded)) = active {
+            if let Some(held) = untracked(|| stage.folder_file_of(host)) {
+                let finished = prev.as_ref().is_some_and(|(ph, ps, _, was_loaded)| {
+                    !was_loaded && loaded && ph == host.place().home() && *ps == session
+                });
+                if held == path || finished {
+                    untracked(|| stage.hold_folder_file(&path));
+                    return;
+                }
+                untracked(|| stage.release_folder_file());
+            }
             let (is_open, is_visible, same_host) = untracked(|| {
                 (
                     stage.is_surface_open(&file_open_id),
@@ -370,10 +371,9 @@ pub(crate) fn controller(desk: Desk) {
         }
     });
 
-    // Open Changes in Right Stage whenever any host opens `shown` (from Results tray, Command
-    // Palette, etc.), and clear `host.close_result()` when Stage closes the Changes surface.
-    let changes_surface_id = SurfaceId::changes();
-    let changes_open_id = changes_surface_id.clone();
+    // Open Changes in the Files surface whenever any host opens `shown` (from the Changes button,
+    // Command Palette, etc.).
+    let changes_open_id = SurfaceId::files();
     let last_changes_req = Cell::new(None::<(std::path::PathBuf, icebow_proto::SessionId, bool)>);
     effect(move || {
         let active = desk.hosts().into_iter().find_map(|host| {
@@ -384,22 +384,18 @@ pub(crate) fn controller(desk: Desk) {
         let prev = last_changes_req.replace(key.clone());
         if let Some((host, _, loaded)) = active {
             let freshly_requested = !loaded || prev.is_none();
-            if freshly_requested || !untracked(|| stage.is_surface_open(&changes_open_id)) {
+            let showing = untracked(|| {
+                stage.is_surface_open(&changes_open_id) && stage.files_tab() == crate::stage::FilesTab::Changes
+            });
+            if freshly_requested || !showing {
                 untracked(|| stage.sync_changes_in_stage(host));
             }
         }
     });
-    let was_changes_open = Cell::new(false);
-    effect(move || {
-        let open = stage.is_surface_open(&changes_surface_id);
-        let prev = was_changes_open.replace(open);
-        if prev && !open {
-            untracked(|| stage.clear_opened_changes());
-        }
-    });
 
-    // Open Handed/Attached files in Right Stage whenever any host opens `files` (from Results
-    // tray, Command Palette, etc.), and clear `host.close_files()` when Stage closes the surface.
+    // Open Handed/Attached files in the Files surface whenever any host opens `files` (from the
+    // Files surface's Handed tab, Command Palette, etc.), and let go of all the Files surface
+    // showed when Stage closes it.
     let files_surface_id = SurfaceId::files();
     let files_open_id = files_surface_id.clone();
     let last_files_req = Cell::new(None::<(std::path::PathBuf, icebow_proto::SessionId, bool, bool)>);
@@ -414,7 +410,10 @@ pub(crate) fn controller(desk: Desk) {
         if let Some((host, session, attached, loaded)) = active {
             let switched_kind = prev.as_ref().is_some_and(|(_, ps, pa, _)| *ps != session || *pa != attached);
             let freshly_requested = !loaded || prev.is_none() || switched_kind;
-            if freshly_requested || !untracked(|| stage.is_surface_open(&files_open_id)) {
+            let showing = untracked(|| {
+                stage.is_surface_open(&files_open_id) && stage.files_tab() == crate::stage::FilesTab::Handed
+            });
+            if freshly_requested || !showing {
                 untracked(|| stage.sync_handed_files_in_stage(host));
             }
         }
@@ -424,7 +423,7 @@ pub(crate) fn controller(desk: Desk) {
         let open = stage.is_surface_open(&files_surface_id);
         let prev = was_files_open.replace(open);
         if prev && !open {
-            untracked(|| stage.clear_opened_handed_files());
+            untracked(|| stage.clear_files());
         }
     });
 
@@ -525,7 +524,6 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
                             if id == SurfaceId::file()
                                 || id == SurfaceId::github()
                                 || id == SurfaceId::plan()
-                                || id == SurfaceId::changes()
                                 || id == SurfaceId::files()
                     )
                 });
