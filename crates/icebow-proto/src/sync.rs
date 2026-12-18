@@ -100,6 +100,10 @@ pub struct SyncedConnector {
     pub secret_version: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleted: bool,
+    /// Whether the account's tokens were granted through Icebow's OAuth broker, so every host
+    /// refreshes them there rather than at the provider with its own app.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub via_broker: bool,
 }
 
 /// Synced LWW boolean value. `updated_ms == 0` means untouched default.

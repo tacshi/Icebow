@@ -1526,6 +1526,15 @@ fn yields_to_focused_terminal(stroke: Keystroke, actions: &[ActionId]) -> bool {
         return true;
     }
     let m = stroke.modifiers;
+    // The C0 control chords a terminal sends for Ctrl with punctuation (`Ctrl+[` is Escape). Off
+    // Apple platforms `mod` is Ctrl, so `mod+[`, `mod+]` and `mod+/` would otherwise take them.
+    if m.ctrl
+        && !m.alt
+        && !m.cmd
+        && matches!(stroke.key, nsh_core::keymap::Key::Char(' ' | '[' | ']' | '\\' | '/' | '-' | '2' | '6'))
+    {
+        return true;
+    }
     m.alt
         && !m.cmd
         && !m.ctrl
@@ -2132,7 +2141,10 @@ mod tests {
         app.press("id:term")?;
         app.press_key("alt+left")?;
         app.press_key("alt+right")?;
-        assert_eq!(SENT.get().unwrap().lock().unwrap().join(""), "\x1bb\x1bf");
+        // Off Apple, `mod+[` / `mod+]` are Ctrl+[ / Ctrl+], which the terminal sends as ESC / GS.
+        app.press_key("ctrl+[")?;
+        app.press_key("ctrl+]")?;
+        assert_eq!(SENT.get().unwrap().lock().unwrap().join(""), "\x1bb\x1bf\x1b\x1d");
         assert_eq!(BACK.load(Ordering::SeqCst), 0);
         assert_eq!(FORWARD.load(Ordering::SeqCst), 0);
 
@@ -2141,6 +2153,10 @@ mod tests {
         app.press_key("alt+right")?;
         assert_eq!(BACK.load(Ordering::SeqCst), 1);
         assert_eq!(FORWARD.load(Ordering::SeqCst), 1);
+        app.press_key("ctrl+[")?;
+        app.press_key("ctrl+]")?;
+        assert_eq!(BACK.load(Ordering::SeqCst), 2);
+        assert_eq!(FORWARD.load(Ordering::SeqCst), 2);
         Ok(())
     }
 }

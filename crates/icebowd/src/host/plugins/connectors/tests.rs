@@ -395,3 +395,21 @@ async fn broker_providers_drive_start_finish_and_refresh() {
     assert_eq!(issued.access_token, "b_tok_2");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn slack_sign_in_asks_for_user_scopes_so_search_is_allowed() {
+    let home = std::env::temp_dir().join(format!("icebow-oauth-slack-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let conns = HostConnectors::open(&home).unwrap();
+    conns.configure_app("slack", "slack-client", Some("slack-secret"), None, None).unwrap();
+    let started =
+        conns.start_auth("slack", vec!["channels:read".into(), "search:read".into()], true, None).await.unwrap();
+    assert!(
+        started.authorize_url.contains("user_scope=channels%3Aread%2Csearch%3Aread"),
+        "Slack scopes go to the user token: {}",
+        started.authorize_url
+    );
+    assert!(!started.authorize_url.contains("&scope="), "no bot scopes: {}", started.authorize_url);
+    let _ = std::fs::remove_dir_all(&home);
+}

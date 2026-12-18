@@ -1902,13 +1902,20 @@ impl Host {
         self.forge_clis.get()
     }
 
-    /// Whether the GitHub connector (`gh` for github.com) is signed in on this host, or `None` while
-    /// its first sign-in probe is still running. Reading subscribes the caller to updates.
+    /// Whether the GitHub connector (`gh` for github.com) is signed in on this host: `Some(false)`
+    /// only when `gh` is missing or said no one is signed in, and `None` while that is not known,
+    /// including when its check could not finish (a slow or missing network), so GitHub is never
+    /// hidden for that. Reading subscribes the caller to updates.
     pub(crate) fn github_signed_in(&self) -> Option<bool> {
-        self.forge_clis().map(|clis| {
-            clis.iter()
-                .any(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com") && c.authenticated)
-        })
+        let clis = self.forge_clis()?;
+        let gh = clis.iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))?;
+        if gh.authenticated {
+            Some(true)
+        } else if !gh.installed || gh.signed_out {
+            Some(false)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn forge_clis_untracked(&self) -> Option<Vec<ForgeCliStatus>> {

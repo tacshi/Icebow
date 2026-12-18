@@ -45,9 +45,9 @@ pub trait Mentions {
     }
     /// Opens session `id` on computer `on`.
     fn open(&self, id: &str, on: Option<&str>);
-    /// Whether the files the words name open from here: only on the computer their session runs on.
+    /// Whether the files the words name open from here: whenever the words belong to a session.
     fn opens_files(&self) -> bool;
-    /// Opens file `path` of the words' session, in the editor that computer opens files in.
+    /// Opens file `path` of the words' session in the Right Stage.
     fn open_file(&self, path: &str);
 }
 
@@ -119,7 +119,11 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
     };
     match open {
         Some(open) => {
-            shaped.hover(|s| s.bg(|| theme().border)).role(AccessibilityRole::Button).on_press(move || open())
+            shaped
+                .hover(|s| s.bg(|| theme().border))
+                .cursor(Cursor::Pointer)
+                .role(AccessibilityRole::Button)
+                .on_press(move || open())
         }
         None => shaped,
     }

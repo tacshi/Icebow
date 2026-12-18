@@ -276,17 +276,13 @@ impl Mentions for Known {
     }
 
     fn opens_files(&self) -> bool {
-        self.said_in.as_ref().is_some_and(|(host, _)| !host.elsewhere() || is_desktop())
+        self.said_in.is_some()
     }
 
     fn open_file(&self, path: &str) {
         if let Some((host, session)) = &self.said_in {
             let session = untracked(|| session());
-            if host.elsewhere() && is_desktop() {
-                self.desk.open_remote_path(*host, &session, path, None, None);
-            } else {
-                host.open_file(&session, path);
-            }
+            self.desk.stage().open_file_in_stage(*host, &session, path);
         }
     }
 }
