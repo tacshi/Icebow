@@ -14,7 +14,7 @@ fn choice_for_falls_back_to_host_choice_without_deadlocking() {
     let terminals = Arc::new(Terminals::default());
     let setup = Setup::new(
         shared,
-        ForgeConnections::open(&home).unwrap(),
+        ForgeConnectors::open(&home).unwrap(),
         HostConnectors::open(&home).unwrap(),
         pairing,
         None,
@@ -44,7 +44,7 @@ fn github_setting_defaults_on_and_toggles_from_any_screen() {
     let terminals = Arc::new(Terminals::default());
     let setup = Setup::new(
         shared,
-        ForgeConnections::open(&home).unwrap(),
+        ForgeConnectors::open(&home).unwrap(),
         HostConnectors::open(&home).unwrap(),
         pairing,
         None,
@@ -79,7 +79,7 @@ fn guardian_setting_defaults_on_and_requires_own_screen() {
     let terminals = Arc::new(Terminals::default());
     let setup = Setup::new(
         shared,
-        ForgeConnections::open(&home).unwrap(),
+        ForgeConnectors::open(&home).unwrap(),
         HostConnectors::open(&home).unwrap(),
         pairing,
         None,
@@ -119,7 +119,7 @@ fn allow_tunnels_broadcasts_settings_change() {
     let terminals = Arc::new(Terminals::default());
     let setup = Setup::new(
         shared,
-        ForgeConnections::open(&home).unwrap(),
+        ForgeConnectors::open(&home).unwrap(),
         HostConnectors::open(&home).unwrap(),
         pairing,
         None,
@@ -151,7 +151,7 @@ fn machine_info_and_note_flow_into_settings_and_prompt() {
     let terminals = Arc::new(Terminals::default());
     let setup = Setup::new(
         shared,
-        ForgeConnections::open(&home).unwrap(),
+        ForgeConnectors::open(&home).unwrap(),
         HostConnectors::open(&home).unwrap(),
         pairing,
         None,
@@ -198,7 +198,7 @@ fn proxy_settings_persist_validate_broadcast_and_require_own_screen() {
     let terminals = Arc::new(Terminals::default());
     let setup = Setup::new(
         shared,
-        ForgeConnections::open(&home).unwrap(),
+        ForgeConnectors::open(&home).unwrap(),
         HostConnectors::open(&home).unwrap(),
         pairing,
         None,
@@ -404,7 +404,7 @@ fn a_profile_with_its_own_environment_or_command_has_no_part_in_its_agents_quota
     };
     let setup = Setup::new(
         shared.clone(),
-        ForgeConnections::open(&home).unwrap(),
+        ForgeConnectors::open(&home).unwrap(),
         HostConnectors::open(&home).unwrap(),
         Pairing::new(shared),
         None,

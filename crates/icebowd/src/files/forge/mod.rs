@@ -21,7 +21,7 @@ use icebow_proto::{
 };
 
 pub(crate) use self::{
-    auth::{ForgeConnections, ForgeOAuthSource},
+    auth::{ForgeConnectors, ForgeOAuthSource},
     github::GitHubProvider,
     registry::ForgeRegistry,
 };

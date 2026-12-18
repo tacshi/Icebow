@@ -1,4 +1,4 @@
-//! Host-owned OAuth 2.0 PKCE Connections Vault (`<ICEBOW_HOME>/connectors/`).
+//! Host-owned OAuth 2.0 PKCE Connectors Vault (`<ICEBOW_HOME>/connectors/`).
 //!
 //! Accounts (such as `google:work@acme.com`) belong to the host rather than individual plugins so
 //! one account can serve multiple plugins (e.g. Calendar + Gmail + Drive) and refresh tokens never

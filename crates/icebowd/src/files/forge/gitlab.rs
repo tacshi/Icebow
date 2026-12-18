@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{
     ForgeCtx, ForgeFuture, ForgeProvider,
-    auth::ForgeConnections,
+    auth::ForgeConnectors,
     common::{
         BranchTip, MAX_PAGES, clean_repo_path, count_changes, encode_path_segment, ensure_head, merged_branch,
         parse_iso_ms, split_git_remote,
@@ -39,18 +39,18 @@ const MAX_TAIL_LINES: u32 = 2000;
 const TRUSTED_ACCESS_LEVEL: i64 = 30;
 
 pub(crate) struct GitLabProvider {
-    connections: Arc<ForgeConnections>,
+    connections: Arc<ForgeConnectors>,
     /// Optional explicit API origin override (e.g. `http://127.0.0.1:<port>`) for hermetic tests.
     api_base_override: Option<String>,
 }
 
 impl GitLabProvider {
-    pub(crate) fn new(connections: Arc<ForgeConnections>) -> Self {
+    pub(crate) fn new(connections: Arc<ForgeConnectors>) -> Self {
         Self { connections, api_base_override: None }
     }
 
     #[cfg(test)]
-    pub(crate) fn with_api_base(connections: Arc<ForgeConnections>, api_base: impl Into<String>) -> Self {
+    pub(crate) fn with_api_base(connections: Arc<ForgeConnectors>, api_base: impl Into<String>) -> Self {
         Self { connections, api_base_override: Some(api_base.into()) }
     }
 
@@ -60,7 +60,7 @@ impl GitLabProvider {
     }
 
     /// Parses a GitLab HTTPS or SSH remote URL into a [`ForgeRemote`] when its host is `gitlab.com`
-    /// or registered as a custom GitLab host in [`ForgeConnections`].
+    /// or registered as a custom GitLab host in [`ForgeConnectors`].
     pub(crate) fn parse_remote(&self, url: &str) -> Option<ForgeRemote> {
         let (host, repo) = split_git_remote(url)?;
         if !self.is_gitlab_host(&host) {
@@ -1214,7 +1214,7 @@ mod tests {
     fn gitlab_url_and_nested_group_parsing_handles_cloud_and_self_hosted() {
         let home = std::env::temp_dir().join(format!("icebow-gl-parse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::GitLab, "git.corp.internal", Some("glpat-test"), None).unwrap();
         let gl = GitLabProvider::new(conns);
 
@@ -1264,7 +1264,7 @@ mod tests {
         let repo_dir = home.join("repo");
         init_gitlab_repo(&repo_dir, "https://gitlab.com/org/sub/app.git");
 
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token"), None).unwrap();
 
         let mr_json = json!({
@@ -1438,7 +1438,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let repo_dir = home.join("repo");
         init_gitlab_repo(&repo_dir, "https://gitlab.com/org/app.git");
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token"), None).unwrap();
 
         let merged = json!([{

@@ -998,7 +998,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
     }
 }
 
-/// Top-bar button that opens the Command Palette (`⇧⌘P`).
+/// Top-bar button that opens the Command Palette, for touch screens without the `⇧⌘P` shortcut.
 pub(crate) fn button(open: Open) -> impl IntoElement {
     bindable(
         ActionId::NavPaletteCommands,

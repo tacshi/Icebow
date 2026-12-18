@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
     agent::{self, Account, AgentPrefs, Agents, Login, TerminalLogin, routing},
-    files::forge::ForgeConnections,
+    files::forge::ForgeConnectors,
     machine::{
         sleep::WakeLock,
         terminals::{self, Terminals},
@@ -156,7 +156,7 @@ enum Probe {
 
 pub(super) struct Setup {
     shared: Arc<Shared>,
-    forges: Arc<ForgeConnections>,
+    forges: Arc<ForgeConnectors>,
     connectors: Arc<HostConnectors>,
     pairing: Arc<Pairing>,
     given: Option<Vec<String>>,
@@ -180,7 +180,7 @@ pub(super) struct Setup {
 impl Setup {
     pub(super) fn new(
         shared: Arc<Shared>,
-        forges: Arc<ForgeConnections>,
+        forges: Arc<ForgeConnectors>,
         connectors: Arc<HostConnectors>,
         pairing: Arc<Pairing>,
         given: Option<Vec<String>>,

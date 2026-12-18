@@ -567,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_config_merges_forges_and_connections_with_tombstones() {
+    fn shared_config_merges_forges_with_tombstones() {
         let mut mac = SharedConfig::default();
         mac.forges.insert(
             "gitlab.com".into(),

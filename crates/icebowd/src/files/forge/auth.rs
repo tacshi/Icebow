@@ -140,7 +140,7 @@ pub(crate) trait ForgeOAuthSource: Send + Sync {
 }
 
 /// Thread-safe registry of configured forge hosts and their write-only credentials in OS Keychain.
-pub(crate) struct ForgeConnections {
+pub(crate) struct ForgeConnectors {
     dir: PathBuf,
     vault: SecretVault,
     state: Mutex<ForgeRegistry>,
@@ -148,7 +148,7 @@ pub(crate) struct ForgeConnections {
     cli_login: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
-impl ForgeConnections {
+impl ForgeConnectors {
     pub(crate) fn open(home: &Path) -> Result<Arc<Self>> {
         let dir = home.join("forges");
         std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
@@ -892,10 +892,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn forge_connections_normalizes_hosts_persists_entries_and_hides_tokens_in_summaries() {
+    fn forge_connectors_normalizes_hosts_persists_entries_and_hides_tokens_in_summaries() {
         let home = std::env::temp_dir().join(format!("icebow-forge-auth-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
 
         let list = conns
             .set(ForgeKind::GitLab, "https://Git.Corp.Internal/", Some("glpat-secret-123"), Some("alice"))
@@ -914,7 +914,7 @@ mod tests {
         assert!(!on_disk.contains("glpat-secret-123"));
 
         // Reopening reloads both host registry and stored token.
-        let reloaded = ForgeConnections::open(&home).unwrap();
+        let reloaded = ForgeConnectors::open(&home).unwrap();
         assert_eq!(reloaded.kind_for_host("git.corp.internal"), Some(ForgeKind::GitLab));
         assert_eq!(reloaded.token_for(ForgeKind::GitLab, "git.corp.internal").as_deref(), Some("glpat-secret-123"));
 
@@ -935,14 +935,14 @@ mod tests {
 
         // Legacy JSON array format still loads cleanly.
         std::fs::write(home.join("forges/connections.json"), r#"[{"kind":"gitlab","host":"gitlab.com"}]"#).unwrap();
-        let migrated = ForgeConnections::open(&home).unwrap();
+        let migrated = ForgeConnectors::open(&home).unwrap();
         assert_eq!(migrated.list().len(), 1);
         assert_eq!(migrated.list()[0].host, "gitlab.com");
         assert!(migrated.synced_snapshot()["gitlab.com"].updated_ms >= 1);
 
         // A registry that cannot be read is kept aside, not overwritten by the next save.
         std::fs::write(home.join("forges/connections.json"), "{ not json").unwrap();
-        assert!(ForgeConnections::open(&home).unwrap().list().is_empty());
+        assert!(ForgeConnectors::open(&home).unwrap().list().is_empty());
         let aside = std::fs::read_to_string(home.join("forges/connections.json.unreadable")).unwrap();
         assert_eq!(aside, "{ not json");
 
@@ -959,8 +959,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&mac_home);
         let _ = std::fs::remove_dir_all(&pc_home);
 
-        let mac = ForgeConnections::open(&mac_home).unwrap();
-        let pc = ForgeConnections::open(&pc_home).unwrap();
+        let mac = ForgeConnectors::open(&mac_home).unwrap();
+        let pc = ForgeConnectors::open(&pc_home).unwrap();
 
         mac.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mac"), Some("alice")).unwrap();
         assert!(pc.apply_synced(&mac.synced_snapshot()).unwrap());

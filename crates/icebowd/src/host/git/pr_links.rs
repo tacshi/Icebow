@@ -224,7 +224,7 @@ mod tests {
     use icebow_proto::ForgeKind;
 
     use super::*;
-    use crate::files::forge::ForgeConnections;
+    use crate::files::forge::ForgeConnectors;
 
     #[test]
     fn should_link_mentioned_pr_links_turn_created_and_branch_matched_prs_without_false_positives() {
@@ -363,7 +363,7 @@ mod tests {
         let github =
             |repo: &str| ForgeRemote { kind: ForgeKind::GitHub, host: "github.com".into(), repo: repo.to_owned() };
         let project_hints = vec![(other.clone(), Some(github("tacshi/OtherProj")), true)];
-        let registry = ForgeRegistry::new(ForgeConnections::open(&root.join("home")).unwrap());
+        let registry = ForgeRegistry::new(ForgeConnectors::open(&root.join("home")).unwrap());
         let find = |cwds: &[PathBuf], remote: &ForgeRemote| {
             resolve_repo_folder(&registry, &session_folders, cwds, &project_hints, remote)
         };

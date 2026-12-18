@@ -2,7 +2,7 @@
 //!
 //! Routes every forge operation to the right built-in adapter (`GitHubProvider`, `GitLabProvider`,
 //! `ForgejoProvider` for Codeberg/Gitea, and `BitbucketProvider`) based on the folder's `origin`
-//! remote URL, explicit item URL, or configured custom hosts in [`ForgeConnections`].
+//! remote URL, explicit item URL, or configured custom hosts in [`ForgeConnectors`].
 
 use std::{path::Path, sync::Arc};
 
@@ -13,8 +13,8 @@ use icebow_proto::{
 };
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, PullRef, auth::ForgeConnections,
-    bitbucket::BitbucketProvider, common::urls_in, forgejo::ForgejoProvider, gitlab::GitLabProvider,
+    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, PullRef, auth::ForgeConnectors, bitbucket::BitbucketProvider,
+    common::urls_in, forgejo::ForgejoProvider, gitlab::GitLabProvider,
 };
 use crate::files::{
     self, BranchPr, PrLinkMeta,
@@ -29,7 +29,7 @@ pub(crate) struct ForgeRegistry {
 }
 
 impl ForgeRegistry {
-    pub(crate) fn new(connections: Arc<ForgeConnections>) -> Arc<Self> {
+    pub(crate) fn new(connections: Arc<ForgeConnectors>) -> Arc<Self> {
         let gitlab = GitLabProvider::new(connections.clone());
         let forgejo = ForgejoProvider::new(connections.clone());
         let bitbucket = BitbucketProvider::new(connections);
@@ -39,7 +39,7 @@ impl ForgeRegistry {
     /// The forges as `home` has them set up.
     #[cfg(test)]
     pub(crate) fn open(home: &Path) -> Arc<Self> {
-        Self::new(ForgeConnections::open(home).unwrap())
+        Self::new(ForgeConnectors::open(home).unwrap())
     }
 
     /// Detects the [`ForgeRemote`] of `folder`'s `origin` remote across all supported forges.
@@ -280,7 +280,7 @@ mod tests {
     fn registry_routes_all_forges_and_registered_self_hosted_domains() {
         let home = std::env::temp_dir().join(format!("icebow-forge-reg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let conns = ForgeConnections::open(&home).unwrap();
+        let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::GitLab, "git.acme.internal", Some("glpat-1"), None).unwrap();
         conns.set(ForgeKind::Gitea, "gitea.acme.internal", Some("gt-1"), None).unwrap();
         let reg = ForgeRegistry::new(conns);

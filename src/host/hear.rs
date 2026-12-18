@@ -251,7 +251,7 @@ impl Host {
         }
         self.ask(Call::Settings {});
         self.ask(Call::Computers {});
-        // Warm forge CLI sign-in here too (the link is Connected by now): Connections then opens
+        // Warm forge CLI sign-in here too (the link is Connected by now): Connectors then opens
         // already populated instead of probing behind the tab switch.
         self.refresh_forge_clis();
         if self.rex_shown()

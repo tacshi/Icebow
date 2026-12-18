@@ -399,7 +399,9 @@ fn top(
     let results = tray::button(host, ways.gh);
     let rex_alert = rex_blocked_pill(desk, ways.rex);
     let live = activity::button(desk, ways.rex, move || !beside(desk) || desk.stage().is_full());
-    let cmd = palette::button(ways.palette);
+    // A computer opens the Command Palette from the keyboard (`⇧⌘P`); only a touch screen, which
+    // may have none, keeps a button for it.
+    let cmd = (!is_desktop()).then(|| palette::button(ways.palette));
     let workspace = files::buttons(desk, field);
     let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(|| theme().border);
     let in_session = move || host().open_session().is_some();
@@ -687,7 +689,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child((!panes()).then(|| stage::sheet(desk, field)))
         .child(looking::screen(desk))
         .child(when(move || quota.get(), move || agents_quota_sheet(desk, move || quota.set(false))))
-        .child(settings::settings(desk, open))
+        .child(settings::settings(desk, ways.gh.settings()))
         .child(palette::screen(
             ways.palette,
             palette::Actions { desk, field, settings: open, gh: ways.gh, rex: ways.rex, composing, terminal_host },
@@ -1236,7 +1238,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
 
 pub(crate) fn sessions(desk: Desk) -> impl IntoElement {
     let open: Open = signal(None);
-    let gh = github::Open::new(desk);
+    let opener = settings::Opener::new(open);
+    let gh = github::Open::new(desk, opener);
     let rex_open = rex::Open::new();
     let kb = desk.keybindings();
     provide_context(kb);

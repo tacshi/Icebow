@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-/// The switch for what GitHub adds to Icebow, here for one computer and in Connections for all.
+/// The switch for what GitHub adds to Icebow, here for one computer and in Connectors for all.
 pub(super) const GITHUB_SHOWN: &str = "Show pull requests, issues, and checks";
 
 pub(crate) type Open = Signal<Option<&'static str>>;

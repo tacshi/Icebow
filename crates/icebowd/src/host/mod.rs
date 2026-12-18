@@ -59,7 +59,7 @@ pub(crate) use self::{
 };
 use crate::{
     agent::{Agents, KnownAgent},
-    files::forge::{ForgeConnections, ForgeRegistry},
+    files::forge::{ForgeConnectors, ForgeRegistry},
     machine::{editors::Editor, program::Program, screen, terminals::Terminals},
     store::Timed,
 };
@@ -303,7 +303,7 @@ pub(in crate::host) fn open_plugins(home: &Path, shared: &Arc<Shared>) -> Result
 
 pub(crate) struct Host {
     shared: Arc<Shared>,
-    forges: Arc<ForgeConnections>,
+    forges: Arc<ForgeConnectors>,
     forge: Arc<ForgeRegistry>,
     connectors: Arc<HostConnectors>,
     sessions: Arc<Sessions>,
@@ -341,7 +341,7 @@ impl Host {
         terminals: Arc<Terminals>,
     ) -> Result<Arc<Self>> {
         let shared = Shared::open(home)?;
-        let forges = ForgeConnections::open(home)?;
+        let forges = ForgeConnectors::open(home)?;
         let forge = ForgeRegistry::new(forges.clone());
         let connectors = HostConnectors::open(home)?;
         forges.attach_oauth(connectors.clone());

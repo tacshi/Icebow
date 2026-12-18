@@ -127,6 +127,7 @@ impl Bars {
     fn computer(self) -> BarButton {
         let desk = self.desk;
         let host = move || desk.current();
+        let actions = move || self.computer_actions();
         let name = move || {
             SharedString::from(if looking::any_asking(desk) {
                 "Computer tools: a computer is asking"
@@ -134,67 +135,97 @@ impl Bars {
                 "Computer tools"
             })
         };
-        let actions = move || {
-            let host = host();
-            let screens = looking::screen_hosts(desk);
-            let mut items = Vec::with_capacity(screens.len() + 2);
-            if screens.len() == 1 {
-                let target = screens[0];
-                let label = if target.asking() { "Screen: its system is asking" } else { "Screen" };
-                items.push(BarAction {
-                    key: "look-at-screen".into(),
-                    icon: Icon::Screen,
-                    symbol: screen_symbol(target),
-                    name: label.into(),
-                    checked: false,
-                    press: Rc::new(move || looking::look_at(desk, target)),
-                });
-            } else {
-                for target in screens {
-                    items.push(BarAction {
-                        key: format!("look-at-screen:{}", target.key()).into(),
-                        icon: Icon::Screen,
-                        symbol: screen_symbol(target),
-                        name: format!("Screen \u{00b7} {}", looking::host_action_name(target)).into(),
-                        checked: false,
-                        press: Rc::new(move || looking::look_at(desk, target)),
-                    });
-                }
-            }
-            let stage = desk.stage();
-            let sims = host.simulators();
-            if sims.current().is_some() {
-                let open = stage.is_surface_open(&SurfaceId::simulator());
-                items.push(BarAction {
-                    key: simulator::KEY.into(),
-                    icon: Icon::Phone,
-                    symbol: if open { "iphone" } else { "monochrome:iphone" },
-                    name: simulator::name(sims),
-                    checked: open,
-                    press: Rc::new(move || {
-                        stage.toggle(SurfaceId::simulator());
-                    }),
-                });
-            }
-            let term_host = self.terminal_host.get().unwrap_or(host);
-            let shells = term_host.shells();
-            items.push(BarAction {
-                key: terminal::KEY.into(),
-                icon: Icon::Terminal,
-                symbol: "terminal",
-                name: terminal::name(stage, shells),
-                checked: stage.is_surface_open(&SurfaceId::terminal()),
-                press: Rc::new(move || {
-                    stage.toggle(SurfaceId::terminal());
-                }),
-            });
-            items
-        };
         let stage = desk.stage();
         BarButton::menu("computer-tools", Icon::Computer, "monochrome:display", name, actions)
             .shown_when(move || host().has_host() || !looking::screen_hosts(desk).is_empty())
             .waiting(move || looking::any_asking(desk), "display")
             .open_while(move || stage.is_open() || looking::active_host(desk).is_some(), "display")
+    }
+
+    /// What the computer menu offers: Screen (when available), Simulator (when available), and
+    /// Terminal.
+    fn computer_actions(self) -> Vec<BarAction> {
+        let desk = self.desk;
+        let host = desk.current();
+        let screens = looking::screen_hosts(desk);
+        let mut items = Vec::with_capacity(screens.len() + 2);
+        if screens.len() == 1 {
+            let target = screens[0];
+            let label = if target.asking() { "Screen: its system is asking" } else { "Screen" };
+            items.push(BarAction {
+                key: "look-at-screen".into(),
+                icon: Icon::Screen,
+                symbol: screen_symbol(target),
+                name: label.into(),
+                checked: false,
+                press: Rc::new(move || looking::look_at(desk, target)),
+            });
+        } else {
+            for target in screens {
+                items.push(BarAction {
+                    key: format!("look-at-screen:{}", target.key()).into(),
+                    icon: Icon::Screen,
+                    symbol: screen_symbol(target),
+                    name: format!("Screen \u{00b7} {}", looking::host_action_name(target)).into(),
+                    checked: false,
+                    press: Rc::new(move || looking::look_at(desk, target)),
+                });
+            }
+        }
+        let stage = desk.stage();
+        let sims = host.simulators();
+        if sims.current().is_some() {
+            let open = stage.is_surface_open(&SurfaceId::simulator());
+            items.push(BarAction {
+                key: simulator::KEY.into(),
+                icon: Icon::Phone,
+                symbol: if open { "iphone" } else { "monochrome:iphone" },
+                name: simulator::name(sims),
+                checked: open,
+                press: Rc::new(move || {
+                    stage.toggle(SurfaceId::simulator());
+                }),
+            });
+        }
+        let term_host = self.terminal_host.get().unwrap_or(host);
+        let shells = term_host.shells();
+        items.push(BarAction {
+            key: terminal::KEY.into(),
+            icon: Icon::Terminal,
+            symbol: "terminal",
+            name: terminal::name(stage, shells),
+            checked: stage.is_surface_open(&SurfaceId::terminal()),
+            press: Rc::new(move || {
+                stage.toggle(SurfaceId::terminal());
+            }),
+        });
+        items
+    }
+
+    /// The session page's one menu on phones: New session, then the computer tools, so the
+    /// session's title and place keep the bar's width.
+    fn session_more(self) -> BarButton {
+        let Self { desk, field, rex, composing, .. } = self;
+        let actions = move || {
+            let mut items = Vec::new();
+            if desk.current().has_host() {
+                items.push(BarAction {
+                    key: "new-session".into(),
+                    icon: Icon::Compose,
+                    symbol: "square.and.pencil",
+                    name: new_session_label(desk, rex),
+                    checked: false,
+                    press: Rc::new(move || new_session(desk, field, composing, rex)),
+                });
+            }
+            items.extend(self.computer_actions());
+            items
+        };
+        let stage = desk.stage();
+        BarButton::menu("session-more", Icon::More, "ellipsis", || "More".into(), actions)
+            .waiting(move || looking::any_asking(desk), "ellipsis")
+            .badge(move || looking::any_asking(desk).then_some(SharedString::default()))
+            .open_while(move || stage.is_open() || looking::active_host(desk).is_some(), "ellipsis")
     }
 
     fn settings(self) -> BarButton {
@@ -477,12 +508,7 @@ impl Bars {
             place_subtitle(move || other_computer(desk, host), names, branch)
         });
         let results = tray::bar_button(move || Some((host, id())));
-        PageBar::titled_with_subtitle(title, subtitle).trail([
-            files::bar_button(desk),
-            results,
-            self.computer(),
-            self.new_session(),
-        ])
+        PageBar::titled_with_subtitle(title, subtitle).trail([files::bar_button(desk), results, self.session_more()])
     }
 
     pub(super) fn rex_page(self) -> PageBar {
