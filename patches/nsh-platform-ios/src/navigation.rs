@@ -950,13 +950,12 @@ fn content_pop_defers_to(
     let (Some(nav_view), Some(other_view)) = (recognizer.view(), other.view()) else {
         return false;
     };
-    if std::ptr::eq::<UIView>(&*nav_view, &*other_view)
-        || !other_view.isDescendantOfView(&nav_view)
+    if std::ptr::eq::<UIView>(&*nav_view, &*other_view) || !other_view.isDescendantOfView(&nav_view)
     {
         return false;
     }
-    let Some(nav) = controller_of(&nav_view)
-        .and_then(|c| c.downcast::<UINavigationController>().ok())
+    let Some(nav) =
+        controller_of(&nav_view).and_then(|c| c.downcast::<UINavigationController>().ok())
     else {
         return false;
     };
@@ -1536,7 +1535,7 @@ define_class!(
             // UIKit installs its own pop delegate while loading the navigation
             // view. Restore ours after showing a screen so hidden headers and
             // iOS 26's content pop recognizer still use the mounted swipe-back
-            // policy (upstream PR: https://github.com/longbridge/nsh/pull/6338).
+            // policy.
             for pop in back_swipes(nav) {
                 pop.setDelegate(Some(ProtocolObject::from_ref(self)));
             }
@@ -1576,7 +1575,7 @@ define_class!(
         /// `active_offset_x` (or plain horizontal pan) would lose the race
         /// and pop the page. Let descendant non-edge horizontal pans decide
         /// first while keeping the screen-edge `interactivePopGestureRecognizer`
-        /// ahead of them (upstream PR: https://github.com/longbridge/nsh/pull/6338).
+        /// ahead of them.
         #[unsafe(method(gestureRecognizer:shouldRequireFailureOfGestureRecognizer:))]
         fn requires_failure_of(
             &self,
@@ -3880,12 +3879,67 @@ pub(crate) fn controller_of(view: &UIView) -> Option<Retained<UIViewController>>
 
 #[cfg(test)]
 mod tests {
-    use super::badge_symbol;
+    use nsh_core::{PanActivation, PanDirection, PanEdge, Points};
+
+    use super::{activation_competes_with_content_pop, badge_symbol};
 
     #[test]
     fn the_badge_symbol_goes_before_fill() {
         assert_eq!(badge_symbol("bell"), "bell.badge");
         assert_eq!(badge_symbol("bell.fill"), "bell.badge.fill");
         assert_eq!(badge_symbol("envelope.open"), "envelope.open.badge");
+    }
+
+    #[test]
+    fn content_pop_defers_only_to_non_edge_pans_matching_back_direction() {
+        let horiz = PanActivation::horizontal(Points(18.0), Points(12.0));
+        assert!(activation_competes_with_content_pop(
+            horiz,
+            PanDirection::Right
+        ));
+        assert!(activation_competes_with_content_pop(
+            horiz,
+            PanDirection::Left
+        ));
+
+        let right = PanActivation::default()
+            .direction(PanDirection::Right)
+            .active_offset_x(Points(18.0));
+        assert!(activation_competes_with_content_pop(
+            right,
+            PanDirection::Right
+        ));
+        assert!(!activation_competes_with_content_pop(
+            right,
+            PanDirection::Left
+        ));
+
+        let left = PanActivation::default().direction(PanDirection::Left);
+        assert!(!activation_competes_with_content_pop(
+            left,
+            PanDirection::Right
+        ));
+        assert!(activation_competes_with_content_pop(
+            left,
+            PanDirection::Left
+        ));
+
+        let vert = PanActivation::vertical(Points(16.0), Points(12.0));
+        assert!(!activation_competes_with_content_pop(
+            vert,
+            PanDirection::Right
+        ));
+        let down = PanActivation::default().direction(PanDirection::Down);
+        assert!(!activation_competes_with_content_pop(
+            down,
+            PanDirection::Right
+        ));
+
+        // Edge pans defer to back swipes instead; never create a circular requirement.
+        let edge = PanActivation::default().edge(PanEdge::Left);
+        assert!(!activation_competes_with_content_pop(
+            edge,
+            PanDirection::Right
+        ));
     }
 }

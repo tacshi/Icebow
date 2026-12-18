@@ -567,6 +567,14 @@ fn phone_sheet_view(ctx: SurfaceContext, simulators: Simulators) -> impl IntoEle
     let over = room_above();
     let shape = move || simulators.size().map_or(SHAPE, |(w, h)| (w / h.max(1.0)) as f32);
     let shown_head = Head::new(ctx.active, move || ctx.field.is_focused());
+    // Opening the simulator sheet releases any prior focus from the Line (e.g. right after
+    // tapping New session, which now batches cleanly and focuses the composer) so the bar
+    // auto-hides until the person actually taps into the Line again.
+    effect(move || {
+        if ctx.active.get() {
+            untracked(|| ctx.field.blur());
+        }
+    });
     let covers = move || !shown_head.shown();
     let covering = computed(move || covers() && ctx.active.get());
     effect(move || {

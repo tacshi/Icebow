@@ -87,8 +87,14 @@ mod tests {
     fn the_theme_names_the_faces_the_app_ships() {
         const SANS: FontAsset = asset!("fonts/geist/Geist.ttf");
         let theme = Theme::from_json(include_str!("../../theme.json")).unwrap();
-        assert_eq!(theme.font_sans.as_deref(), Some(SANS.family));
-        assert_eq!(theme.font_mono.as_deref(), Some(MONO.family));
+        assert_eq!(
+            nsh_core::font_families(theme.font_sans.as_deref().unwrap()).next(),
+            Some(nsh_core::FamilyName::Named(SANS.family)),
+        );
+        assert_eq!(
+            nsh_core::font_families(theme.font_mono.as_deref().unwrap()).next(),
+            Some(nsh_core::FamilyName::Named(MONO.family)),
+        );
         assert_eq!(DISPLAY.family, "Archivo");
     }
 }

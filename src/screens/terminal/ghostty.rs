@@ -298,8 +298,8 @@ impl TerminalEmulator for Ghostty {
         *self.kept.borrow_mut() = Kept::default();
     }
 
-    fn size(&self) -> TerminalSize {
-        self.size
+    fn screen_size(&self) -> Option<TerminalSize> {
+        Some(self.size)
     }
 
     fn line_count(&self) -> usize {
@@ -513,7 +513,7 @@ mod tests {
         let mut desktop = Ghostty::new(TerminalSize::new(150, 46), 100).unwrap();
         let consumed = desktop.restore_snapshot(snap.as_ref()).unwrap().unwrap();
         assert_eq!(consumed, snap.len());
-        assert_eq!(desktop.size(), TerminalSize::new(46, 18));
+        assert_eq!(desktop.screen_size(), Some(TerminalSize::new(46, 18)));
         // Move up 1 row (from wrapped continuation row back to prompt start row) and verify row 1.
         desktop.feed(b"\x1b[1A\r> ok");
         assert_eq!(desktop.line(0).text(), "~ took 1m7s");
