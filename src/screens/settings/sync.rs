@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use icebow_proto::{Instruction, SyncedPiece, SyncedText};
 use nsh_core::prelude::*;
 
-use crate::desk::Desk;
+use crate::{desk::Desk, host::Host};
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |since| (since.as_millis() as u64).max(1))
@@ -20,6 +20,21 @@ pub(super) fn look_all_settings(desk: Desk) {
     for host in untracked(|| desk.hosts()) {
         host.look_settings();
     }
+}
+
+/// Preferred paired host for unified cross-computer views (connected local host first, then any
+/// connected host, then disconnected local host, then any known host).
+pub(super) fn primary_host(desk: Desk) -> Option<Host> {
+    desk.own()
+        .filter(|h| h.connected())
+        .or_else(|| desk.hosts().into_iter().find(|h| h.has_host() && h.connected()))
+        .or_else(|| desk.own().filter(|h| h.has_host()))
+        .or_else(|| desk.hosts().into_iter().find(|h| h.has_host()))
+}
+
+/// Same as [`primary_host`], returning `None` when no paired host is currently connected.
+pub(super) fn primary_connected_host(desk: Desk) -> Option<Host> {
+    primary_host(desk).filter(|h| h.connected())
 }
 
 /// Names of paired remote computers that are currently offline (will catch up on reconnect).

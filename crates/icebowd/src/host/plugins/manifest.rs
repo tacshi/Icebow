@@ -76,6 +76,12 @@ pub(super) enum PluginSource {
 }
 
 impl PluginSource {
+    /// Whether this install provenance is portable across paired computers.
+    /// Only `LocalDir` stays host-local unless explicitly shared via `plugins.share`.
+    pub(super) fn is_portable(&self) -> bool {
+        matches!(self, Self::BuiltIn | Self::GitHub { .. } | Self::RemoteUrl { .. } | Self::Mcp | Self::Custom)
+    }
+
     pub(super) fn to_info(&self) -> PluginSourceInfo {
         match self {
             Self::BuiltIn => PluginSourceInfo { kind: PluginSourceKind::BuiltIn, location: String::new() },
@@ -131,6 +137,25 @@ impl CachedUpdateCheck {
     }
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+/// Per-secret sync version tracking stored in `<ICEBOW_HOME>/plugins/state.json` (never values).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct StoredSecretSync {
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) updated_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) configured: bool,
+    /// Desired secret version from `SharedConfig` or local writes (`0` when unset).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) secret_version: u64,
+    /// Highest secret version currently written into this host's `SecretVault` (`0` when absent).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) local_secret_version: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct PluginRecord {
     #[serde(default = "default_true")]
@@ -145,6 +170,20 @@ pub(super) struct PluginRecord {
     pub(super) last_etag: String,
     #[serde(default)]
     pub(super) last_checked_ms: u64,
+    /// LWW timestamp for local install/enable edits (`0` for untouched auto-seeded built-ins).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(super) updated_ms: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) config_updated_ms: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) secrets: BTreeMap<String, StoredSecretSync>,
+    /// Host-local enable/disable override (never synced into `SharedConfig`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) local_enabled_override: Option<bool>,
+    /// Whether this host's copy was published or accepted via cross-computer sync (prevents
+    /// overwriting or deleting an unrelated pre-existing `Custom` plugin sharing the same ID).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) synced_origin: bool,
 }
 
 fn default_true() -> bool {
@@ -160,6 +199,11 @@ impl Default for PluginRecord {
             update: None,
             last_etag: String::new(),
             last_checked_ms: 0,
+            updated_ms: 0,
+            config_updated_ms: BTreeMap::new(),
+            secrets: BTreeMap::new(),
+            local_enabled_override: None,
+            synced_origin: false,
         }
     }
 }
@@ -170,6 +214,9 @@ pub(super) struct PluginsState {
     plugins: BTreeMap<String, PluginRecord>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     dismissed_builtins: BTreeSet<String>,
+    /// Latest accepted cross-computer LWW desired state and deletion tombstones for portable plugins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) synced_desired: BTreeMap<String, icebow_proto::SyncedPlugin>,
 }
 
 impl PluginsState {
@@ -507,6 +554,9 @@ pub(super) struct PluginManifest {
     pub(super) update: Option<UpdateSpec>,
     #[serde(default)]
     pub(super) tier: PluginTier,
+    /// Optional OS family allowlist (`"macos"`, `"windows"`, `"linux"`). Empty means all platforms.
+    #[serde(default)]
+    pub(super) platforms: Vec<String>,
     #[serde(default)]
     pub(super) runtime: RuntimeSpec,
     #[serde(default)]

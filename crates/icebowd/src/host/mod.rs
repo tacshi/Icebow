@@ -907,10 +907,27 @@ impl Host {
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
-            Call::SetPluginEnabled { plugin, enabled } => {
-                let summary = self.plugins.set_enabled(&plugin, enabled).await?;
+            Call::SetPluginEnabled { plugin, enabled, local_only } => {
+                let summary = self.plugins.set_enabled_with_scope(&plugin, enabled, local_only).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::ExportPluginBundle { plugin, expected_hash } => {
+                let bundle = self.plugins.export_bundle(&plugin, &expected_hash)?;
+                Ok(json!({ "bundle": bundle }))
+            }
+            Call::ImportPluginBundle { bundle } => {
+                let imported = self.plugins.import_bundle(bundle).await?;
+                Ok(json!({ "imported": imported }))
+            }
+            Call::SharePlugin { plugin } => {
+                own_screen(screen, "Local plugins are shared")?;
+                let summary = self.plugins.share_plugin(&plugin)?;
+                Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
+            }
+            Call::SetPluginScheduleHost { plugin, host_id } => {
+                self.plugins.set_schedule_host(&plugin, &host_id)?;
+                Ok(json!({ "plugins": self.plugins.list() }))
             }
             Call::SetPluginConfig { plugin, key, value } => {
                 let summary = self.plugins.set_config(&plugin, &key, value).await?;
@@ -950,11 +967,12 @@ impl Host {
                 let (authorize_url, token_url) = plugins::discover_oauth(&issuer).await?;
                 Ok(json!({ "authorize_url": authorize_url, "token_url": token_url }))
             }
-            Call::ExportConnectionSecrets { forges, oauth_apps, accounts } => {
+            Call::ExportConnectionSecrets { forges, oauth_apps, accounts, plugins } => {
                 let bundle = icebow_proto::ConnectionSecretBundle {
                     forges: self.forges.export_secrets(&forges),
                     oauth_apps: self.connections.export_app_secrets(&oauth_apps),
                     accounts: self.connections.export_account_secrets(&accounts),
+                    plugins: self.plugins.export_secrets(&plugins),
                 };
                 Ok(json!({ "bundle": bundle }))
             }
@@ -963,6 +981,7 @@ impl Host {
                 imported |= self.forges.import_secrets(&bundle.forges)?;
                 imported |= self.connections.import_app_secrets(&bundle.oauth_apps)?;
                 imported |= self.connections.import_account_secrets(&bundle.accounts)?;
+                imported |= self.plugins.import_secrets(&bundle.plugins)?;
                 if imported {
                     self.shared.tell(Change::Settings);
                 }
@@ -1903,7 +1922,7 @@ mod tests {
 
         let enabled = host
             .answer_on(
-                Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true },
+                Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true, local_only: false },
                 None,
                 Screen::Elsewhere,
             )

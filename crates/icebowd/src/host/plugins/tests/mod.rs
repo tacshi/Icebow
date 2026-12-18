@@ -1,4 +1,5 @@
 mod remote;
+mod sync;
 
 use std::collections::HashMap;
 

@@ -14,7 +14,8 @@ use std::{
 
 use icebow_client::Link;
 use icebow_proto::{
-    Call, ConnectionSecretBundle, HostId, HostSettings, Project, ProjectId, Quote, SessionId, SessionSummary,
+    Call, ConnectionSecretBundle, HostId, HostSettings, PluginBundle, PluginSecretRef, Project, ProjectId, Quote,
+    SessionId, SessionSummary, SyncedPluginSource,
     SharedConfig,
 };
 use nsh_core::prelude::*;
@@ -540,6 +541,7 @@ impl Desk {
                 }
 
                 self.relay_missing_connection_secrets(&merged, &snapshots);
+                self.relay_missing_plugin_bundles(&merged, &snapshots);
             });
         });
     }
@@ -551,7 +553,11 @@ impl Desk {
         merged: &SharedConfig,
         snapshots: &[(Host, PathBuf, bool, Option<HostSettings>)],
     ) {
-        if merged.forges.is_empty() && merged.oauth_apps.is_empty() && merged.connections.is_empty() {
+        if merged.forges.is_empty()
+            && merged.oauth_apps.is_empty()
+            && merged.connections.is_empty()
+            && merged.plugins.is_empty()
+        {
             return;
         }
         let online: Vec<(&Host, &PathBuf, &HostSettings)> = snapshots
@@ -584,6 +590,7 @@ impl Desk {
             forges: Vec<String>,
             oauth_apps: Vec<String>,
             accounts: Vec<String>,
+            plugins: Vec<PluginSecretRef>,
         }
         let mut batches: HashMap<(PathBuf, PathBuf), (Host, Host, Batch)> = HashMap::new();
         fn enqueue<'a>(
@@ -676,6 +683,46 @@ impl Desk {
             }
         }
 
+        for (plugin_id, meta) in &merged.plugins {
+            if meta.deleted || meta.secrets.is_empty() {
+                continue;
+            }
+            for (key, sm) in &meta.secrets {
+                if !sm.configured || sm.secret_version == 0 {
+                    continue;
+                }
+                let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
+                    s.plugins.iter().any(|p| {
+                        p.id == *plugin_id
+                            && p.secrets
+                                .iter()
+                                .any(|sec| sec.key == *key && sec.configured && sec.secret_version >= sm.secret_version)
+                    })
+                }) else {
+                    continue;
+                };
+                for (dst_h, dst_home, dst_s) in &online {
+                    if dst_home == src_home {
+                        continue;
+                    }
+                    // Wait until the plugin is installed on `dst` so `ImportConnectionSecrets` accepts it.
+                    let Some(local_plugin) = dst_s.plugins.iter().find(|p| p.id == *plugin_id) else {
+                        continue;
+                    };
+                    let Some(local_sec) = local_plugin.secrets.iter().find(|sec| sec.key == *key) else {
+                        continue;
+                    };
+                    if local_sec.secret_version < sm.secret_version
+                        && claim(dst_home, format!("plugin:{plugin_id}:{key}"), sm.secret_version)
+                    {
+                        enqueue(&mut batches, **src_h, src_home, **dst_h, dst_home)
+                            .plugins
+                            .push(PluginSecretRef { plugin: plugin_id.clone(), key: key.clone() });
+                    }
+                }
+            }
+        }
+
         for (_, (src_host, dst_host, batch)) in batches {
             let src_asker = src_host.asker();
             let dst_asker = dst_host.asker();
@@ -686,6 +733,7 @@ impl Desk {
                             forges: batch.forges,
                             oauth_apps: batch.oauth_apps,
                             accounts: batch.accounts,
+                            plugins: batch.plugins,
                         },
                         Duration::from_secs(15),
                     )?;
@@ -699,6 +747,109 @@ impl Desk {
                 })
                 .await;
             });
+        }
+    }
+
+    /// Relays missing custom/shared plugin bundles (`SyncedPluginSource::Bundle`) between connected
+    /// paired hosts over encrypted `icebow/2`. File bytes are never written to `shared_config.json`.
+    fn relay_missing_plugin_bundles(
+        self,
+        merged: &SharedConfig,
+        snapshots: &[(Host, PathBuf, bool, Option<HostSettings>)],
+    ) {
+        if merged.plugins.is_empty() {
+            return;
+        }
+        let online: Vec<(&Host, &PathBuf, &HostSettings)> = snapshots
+            .iter()
+            .filter_map(|(h, home, connected, settings)| {
+                (*connected).then_some(settings.as_ref()).flatten().map(|s| (h, home, s))
+            })
+            .collect();
+        if online.len() < 2 {
+            return;
+        }
+
+        const RETRY_COOLDOWN: Duration = Duration::from_secs(30);
+        let now = Instant::now();
+        let claim = |target_home: &PathBuf, plugin_id: &str, hash: &str| -> bool {
+            self.secret_sync_attempts.with(|map| {
+                let entry_key = (target_home.clone(), format!("bundle:{plugin_id}:{hash}"), 0);
+                if let Some(prev) = map.get(&entry_key)
+                    && now.duration_since(*prev) < RETRY_COOLDOWN
+                {
+                    return false;
+                }
+                map.insert(entry_key, now);
+                true
+            })
+        };
+
+        for (plugin_id, meta) in &merged.plugins {
+            if meta.deleted || meta.installed_hash.is_empty() {
+                continue;
+            }
+            if !matches!(meta.source, Some(SyncedPluginSource::Bundle { .. })) {
+                continue;
+            }
+            let Some((src_h, src_home, _)) = online.iter().find(|(_, _, s)| {
+                s.plugins.iter().any(|p| {
+                    p.id == *plugin_id
+                        && !p.installed_hash.is_empty()
+                        && p.installed_hash.eq_ignore_ascii_case(&meta.installed_hash)
+                })
+            }) else {
+                continue;
+            };
+            for (dst_h, dst_home, dst_s) in &online {
+                if dst_home == src_home || !dst_s.supports_plugins {
+                    continue;
+                }
+                // Wait until `SyncConfig` metadata has landed on `dst` so `ImportPluginBundle` accepts it.
+                let Some(dst_meta) = dst_s.shared_config.as_ref().and_then(|c| c.plugins.get(plugin_id)) else {
+                    continue;
+                };
+                if dst_meta.deleted || !dst_meta.installed_hash.eq_ignore_ascii_case(&meta.installed_hash) {
+                    continue;
+                }
+                if matches!(
+                    dst_s.plugin_sync_states.get(plugin_id),
+                    Some(
+                        icebow_proto::PluginSyncState::UnsupportedPlatform
+                            | icebow_proto::PluginSyncState::HashMismatch
+                            | icebow_proto::PluginSyncState::IdConflict
+                    )
+                ) {
+                    continue;
+                }
+                let already_have = dst_s
+                    .plugins
+                    .iter()
+                    .any(|p| p.id == *plugin_id && p.installed_hash.eq_ignore_ascii_case(&meta.installed_hash));
+                if already_have || !claim(dst_home, plugin_id, &meta.installed_hash) {
+                    continue;
+                }
+                let src_asker = src_h.asker();
+                let dst_asker = dst_h.asker();
+                let pid = plugin_id.clone();
+                let expected_hash = meta.installed_hash.clone();
+                spawn(async move {
+                    let _ = off_thread(move || {
+                        let raw = src_asker.ask(
+                            Call::ExportPluginBundle { plugin: pid, expected_hash },
+                            Duration::from_secs(20),
+                        )?;
+                        let bundle_val = raw.get("bundle").cloned().unwrap_or(raw);
+                        let bundle: PluginBundle =
+                            serde_json::from_value(bundle_val).map_err(|e| format!("bad plugin bundle: {e}"))?;
+                        if !bundle.files.is_empty() {
+                            let _ = dst_asker.ask(Call::ImportPluginBundle { bundle }, Duration::from_secs(30))?;
+                        }
+                        Ok::<(), String>(())
+                    })
+                    .await;
+                });
+            }
         }
     }
 

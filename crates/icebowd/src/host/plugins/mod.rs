@@ -17,6 +17,7 @@ mod scope;
 mod skills;
 mod sources;
 mod subprocess;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod triggers;
@@ -37,8 +38,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use icebow_proto::PluginProposal;
 use icebow_proto::{
     BuiltInPlugin, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasScope, MAX_CANVAS_HTML, MAX_CANVAS_MCP_PAYLOAD,
-    PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSummary, PluginTier,
-    PluginToolSpec, PluginUpdateStatus, SessionId, valid_canvas_slug, valid_plugin_id, valid_source_item_id,
+    PluginScheduleSummary, PluginSecretStatus, PluginSourceInfo, PluginSourceItem, PluginSummary, PluginSyncState,
+    PluginTier, PluginToolSpec, PluginUpdateStatus, SessionId, valid_canvas_slug, valid_plugin_id,
+    valid_source_item_id,
 };
 use serde_json::{Value, json};
 
@@ -185,6 +187,9 @@ impl PluginSlot {
         &self,
         schedules: Vec<PluginScheduleSummary>,
         source: PluginSourceInfo,
+        installed_hash: String,
+        secret_versions: &BTreeMap<String, u64>,
+        local_enabled_override: Option<bool>,
         update: Option<PluginUpdateStatus>,
     ) -> PluginSummary {
         let (running, sandboxed) = self.backend.try_lock().map_or((false, false), |g| g.status());
@@ -193,11 +198,20 @@ impl PluginSlot {
             .manifest
             .secrets
             .iter()
-            .map(|sec| PluginSecretStatus {
-                key: sec.key.clone(),
-                label: sec.label.clone(),
-                description: sec.description.clone(),
-                configured: self.secrets.is_configured(&self.manifest.id, &sec.key),
+            .map(|sec| {
+                let configured = self.secrets.is_configured(&self.manifest.id, &sec.key);
+                let secret_version = if configured {
+                    secret_versions.get(&sec.key).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                PluginSecretStatus {
+                    key: sec.key.clone(),
+                    label: sec.label.clone(),
+                    description: sec.description.clone(),
+                    configured,
+                    secret_version,
+                }
             })
             .collect();
         PluginSummary {
@@ -208,6 +222,7 @@ impl PluginSlot {
             tier: self.manifest.tier,
             built_in: builtin::is_built_in(&self.manifest.id),
             source,
+            installed_hash,
             update,
             enabled: self.enabled,
             running,
@@ -239,6 +254,8 @@ impl PluginSlot {
             } else {
                 String::new()
             },
+            platforms: sync::normalize_platforms(&self.manifest.platforms),
+            local_enabled_override,
             scorecard: scope.scorecard(),
         }
     }
@@ -547,6 +564,7 @@ pub(crate) struct PluginManager {
     icebow_home: PathBuf,
     plugins_root: PathBuf,
     data_root: PathBuf,
+    shared: Arc<Shared>,
     secrets: Arc<SecretVault>,
     connections: Arc<HostConnections>,
     quotas: Arc<ProviderQuotaStore>,
@@ -560,6 +578,14 @@ pub(crate) struct PluginManager {
     session_origins: Mutex<HashMap<SessionId, Option<String>>>,
     staged_updates: Mutex<HashMap<String, StagedUpdate>>,
     update_stop: Arc<AtomicBool>,
+    sync_notify: Arc<tokio::sync::Notify>,
+    sync_reconcile_lock: tokio::sync::Mutex<()>,
+    sync_states: Mutex<BTreeMap<String, PluginSyncState>>,
+    /// Lowercased `expected_hash` that last triggered `PluginSyncState::HashMismatch` per plugin,
+    /// kept so reconcile does not flip back to `WaitingForSource` and loop until the hash changes.
+    hash_mismatch_hashes: Mutex<HashMap<String, String>>,
+    #[cfg(test)]
+    host_id_override: Mutex<Option<String>>,
 }
 
 impl PluginManager {
@@ -577,6 +603,7 @@ impl PluginManager {
             icebow_home: home.to_path_buf(),
             plugins_root,
             data_root,
+            shared: shared.clone(),
             secrets,
             connections,
             quotas: Arc::new(ProviderQuotaStore::default()),
@@ -590,10 +617,17 @@ impl PluginManager {
             session_origins: Mutex::new(HashMap::new()),
             staged_updates: Mutex::new(HashMap::new()),
             update_stop: Arc::new(AtomicBool::new(false)),
+            sync_notify: Arc::new(tokio::sync::Notify::new()),
+            sync_reconcile_lock: tokio::sync::Mutex::new(()),
+            sync_states: Mutex::new(BTreeMap::new()),
+            hash_mismatch_hashes: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            host_id_override: Mutex::new(None),
         });
         mgr.seed_built_ins();
         mgr.sync_built_ins();
         mgr.discover_installed();
+        mgr.migrate_legacy_sync_state();
         Ok(mgr)
     }
 
@@ -651,6 +685,7 @@ impl PluginManager {
         self.outbox.nudge();
         self.triggers.nudge();
         self.spawn_update_checker();
+        self.spawn_sync_reconciler();
     }
 
     fn discover_installed(&self) {
@@ -807,14 +842,19 @@ impl PluginManager {
     fn slot_summary(&self, slot: &PluginSlot) -> PluginSummary {
         let schedules = if slot.enabled { self.schedule_summaries_for(&slot.manifest.id) } else { Vec::new() };
         let source = self.resolved_source(slot).to_info();
-        let update = self
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .record(&slot.manifest.id)
-            .and_then(|r| r.update.as_ref())
-            .map(CachedUpdateCheck::to_status);
-        slot.summary(schedules, source, update)
+        let (installed_hash, secret_versions, local_enabled_override, update) = {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match st.record(&slot.manifest.id) {
+                Some(r) => (
+                    r.installed_hash.clone(),
+                    r.secrets.iter().map(|(k, s)| (k.clone(), s.local_secret_version)).collect(),
+                    r.local_enabled_override,
+                    r.update.as_ref().map(CachedUpdateCheck::to_status),
+                ),
+                None => (String::new(), BTreeMap::new(), None, None),
+            }
+        };
+        slot.summary(schedules, source, installed_hash, &secret_versions, local_enabled_override, update)
     }
 
     fn get_slot(&self, id: &str) -> Result<Arc<PluginSlot>> {
@@ -952,7 +992,29 @@ impl PluginManager {
         preserve_enabled: bool,
     ) -> Result<PluginSummary> {
         let prelim = PluginManifest::load(source)?;
+        let target_enabled = if preserve_enabled {
+            self.state.lock().unwrap_or_else(|p| p.into_inner()).is_enabled(&prelim.id)
+        } else {
+            true
+        };
+        self.install_from_dir_inner(source, install_source, target_enabled, None, true).await
+    }
+
+    pub(in crate::host::plugins) async fn install_from_dir_inner(
+        &self,
+        source: &Path,
+        install_source: PluginSource,
+        target_enabled: bool,
+        expected_id: Option<&str>,
+        record_sync: bool,
+    ) -> Result<PluginSummary> {
+        let prelim = PluginManifest::load(source)?;
         let plugin_id = prelim.id.clone();
+        if let Some(want_id) = expected_id
+            && plugin_id != want_id
+        {
+            bail!("Plugin manifest id `{plugin_id}` does not match expected `{want_id}`.");
+        }
         let lock = self.lifecycle_lock(&plugin_id);
         let _guard = lock.lock().await;
 
@@ -963,12 +1025,6 @@ impl PluginManager {
         let backup = self.plugins_root.join(format!(".backup-{plugin_id}-{}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&staging);
         let _ = std::fs::remove_dir_all(&backup);
-
-        let target_enabled = if preserve_enabled {
-            self.state.lock().unwrap_or_else(|p| p.into_inner()).is_enabled(&plugin_id)
-        } else {
-            true
-        };
 
         // Copy and validate inside staging BEFORE touching any existing installation.
         if let Err(why) = copy_plugin_source_to_staging(source, &staging) {
@@ -1021,14 +1077,31 @@ impl PluginManager {
         };
         let _ = std::fs::remove_dir_all(&backup);
 
+        let is_portable = install_source.is_portable();
+        let own_host_id = self.own_host_id();
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             if install_source == PluginSource::BuiltIn {
                 st.undismiss_builtin(&plugin_id);
             }
-            st.upsert_install(&plugin_id, target_enabled, install_source, installed_hash);
+            st.upsert_install(&plugin_id, target_enabled, install_source.clone(), installed_hash.clone());
+            if record_sync && is_portable {
+                Self::record_local_install_in(
+                    &mut st,
+                    &plugin_id,
+                    &prepared.0.manifest.name,
+                    &install_source,
+                    &installed_hash,
+                    &prepared.0.manifest.platforms,
+                    !prepared.0.manifest.schedules.is_empty(),
+                    own_host_id.as_deref(),
+                    target_enabled,
+                    &dst,
+                );
+            }
             st.save(&self.plugins_root)?;
         }
+        self.clear_sync_state(&plugin_id);
         self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).remove(&plugin_id);
 
         let (slot, seeds) = prepared;
@@ -1046,6 +1119,15 @@ impl PluginManager {
     }
 
     pub(crate) async fn install_built_in(&self, id: &str) -> Result<PluginSummary> {
+        self.install_built_in_inner(id, true, true).await
+    }
+
+    pub(super) async fn install_built_in_inner(
+        &self,
+        id: &str,
+        target_enabled: bool,
+        record_sync: bool,
+    ) -> Result<PluginSummary> {
         let trimmed = id.trim();
         if !valid_plugin_id(trimmed) {
             bail!("Invalid plugin id `{trimmed}`.");
@@ -1058,12 +1140,16 @@ impl PluginManager {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(why);
         }
-        let res = self.install_from_dir_with_source(&staging, PluginSource::BuiltIn, false).await;
+        let res = self.install_from_dir_inner(&staging, PluginSource::BuiltIn, target_enabled, Some(trimmed), record_sync).await;
         let _ = std::fs::remove_dir_all(&staging);
         res
     }
 
     pub(crate) async fn remove(&self, id: &str) -> Result<bool> {
+        self.remove_inner(id, true).await
+    }
+
+    pub(super) async fn remove_inner(&self, id: &str, record_sync: bool) -> Result<bool> {
         let id = id.trim();
         if !valid_plugin_id(id) {
             bail!("Invalid plugin id `{id}`.");
@@ -1075,6 +1161,11 @@ impl PluginManager {
         let removed_slot = self.slots.write().unwrap_or_else(|p| p.into_inner()).remove(id);
         let Some(slot) = removed_slot else {
             return Ok(false);
+        };
+        let resolved = self.resolved_source(&slot);
+        let was_sync_owned = {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            sync::is_sync_owned(&resolved, st.record(id))
         };
         self.unwind_removed_slot(&slot);
         slot.stop_process().await;
@@ -1090,7 +1181,12 @@ impl PluginManager {
         }
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.forget(id, builtin::is_built_in(id));
+        if record_sync && was_sync_owned {
+            Self::record_local_remove_in(&mut st, id);
+        }
         let _ = st.save(&self.plugins_root);
+        drop(st);
+        self.clear_sync_state(id);
         Ok(true)
     }
 
@@ -1113,17 +1209,63 @@ impl PluginManager {
         Ok(self.slot_summary(&fresh))
     }
 
+    #[cfg(test)]
     pub(crate) async fn set_enabled(&self, id: &str, enabled: bool) -> Result<PluginSummary> {
+        self.set_enabled_with_scope(id, enabled, false).await
+    }
+
+    pub(crate) async fn set_enabled_with_scope(
+        &self,
+        id: &str,
+        enabled: bool,
+        local_only: bool,
+    ) -> Result<PluginSummary> {
+        self.set_enabled_inner_scoped(id, enabled, !local_only, local_only).await
+    }
+
+    pub(super) async fn set_enabled_inner(&self, id: &str, enabled: bool, record_sync: bool) -> Result<PluginSummary> {
+        self.set_enabled_inner_scoped(id, enabled, record_sync, false).await
+    }
+
+    async fn set_enabled_inner_scoped(
+        &self,
+        id: &str,
+        enabled: bool,
+        record_sync: bool,
+        local_only: bool,
+    ) -> Result<PluginSummary> {
         let id = id.trim();
         let lock = self.lifecycle_lock(id);
         let _guard = lock.lock().await;
 
         let cur = self.get_slot(id)?;
         let was_disabled = !cur.enabled;
+        let source = self.resolved_source(&cur);
+        let own_host_id = self.own_host_id();
         let (fresh, seeds) = self.prepare_slot(&cur.dir, enabled)?;
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             st.set_enabled(&cur.manifest.id, enabled);
+            if local_only {
+                let desired_enabled = st.synced_desired.get(&cur.manifest.id).filter(|p| !p.deleted).map(|p| p.enabled);
+                st.record_mut(&cur.manifest.id).local_enabled_override =
+                    if desired_enabled == Some(enabled) { None } else { Some(enabled) };
+            } else if record_sync {
+                st.record_mut(&cur.manifest.id).local_enabled_override = None;
+                if sync::is_sync_owned(&source, st.record(&cur.manifest.id)) {
+                    Self::record_local_enabled_in(
+                        &mut st,
+                        &cur.manifest.id,
+                        &cur.manifest.name,
+                        &source,
+                        &cur.dir,
+                        &cur.manifest.platforms,
+                        !cur.manifest.schedules.is_empty(),
+                        own_host_id.as_deref(),
+                        enabled,
+                    );
+                }
+            }
             st.save(&self.plugins_root)?;
         }
         let prev = self.commit_slot_swap(fresh.clone(), seeds, was_disabled && enabled);
@@ -1141,8 +1283,46 @@ impl PluginManager {
     }
 
     pub(crate) async fn set_config(&self, id: &str, key: &str, value: Value) -> Result<PluginSummary> {
+        self.set_config_inner(id, key, value, None).await
+    }
+
+    pub(super) async fn set_config_inner(
+        &self,
+        id: &str,
+        key: &str,
+        value: Value,
+        synced_ts: Option<u64>,
+    ) -> Result<PluginSummary> {
         let slot = self.get_slot(id)?;
-        slot.storage.set_config_value(&slot.manifest.config, key, value)?;
+        slot.storage.set_config_value(&slot.manifest.config, key, value.clone())?;
+        let source = self.resolved_source(&slot);
+        let own_host_id = self.own_host_id();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            match synced_ts {
+                Some(ts) => {
+                    let rec = st.record_mut(&slot.manifest.id);
+                    rec.config_updated_ms.insert(key.trim().to_owned(), ts);
+                }
+                None if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) => {
+                    Self::record_local_config_in(
+                        &mut st,
+                        &slot.manifest.id,
+                        &slot.manifest.name,
+                        &source,
+                        &slot.dir,
+                        &slot.manifest.platforms,
+                        !slot.manifest.schedules.is_empty(),
+                        own_host_id.as_deref(),
+                        slot.enabled,
+                        key.trim(),
+                        value,
+                    );
+                }
+                None => {}
+            }
+            let _ = st.save(&self.plugins_root);
+        }
         let maybe_proc = match &*slot.backend.lock().await {
             SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
             _ => None,
@@ -1161,6 +1341,27 @@ impl PluginManager {
             bail!("Plugin `{}` does not declare a secret named `{key}`.", slot.manifest.id);
         }
         self.secrets.set(&slot.manifest.id, key, value)?;
+        let source = self.resolved_source(&slot);
+        let own_host_id = self.own_host_id();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if sync::is_sync_owned(&source, st.record(&slot.manifest.id)) {
+                Self::record_local_secret_in(
+                    &mut st,
+                    &slot.manifest.id,
+                    &slot.manifest.name,
+                    &source,
+                    &slot.dir,
+                    &slot.manifest.platforms,
+                    !slot.manifest.schedules.is_empty(),
+                    own_host_id.as_deref(),
+                    slot.enabled,
+                    key,
+                    value.is_some(),
+                );
+                let _ = st.save(&self.plugins_root);
+            }
+        }
         slot.secret_gen.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut guard) = slot.backend.try_lock() {
             match std::mem::take(&mut *guard) {
@@ -1810,6 +2011,10 @@ impl PluginManager {
                 self.triggers.ran(&row, row.last_run_ms, next_ms, "paused");
                 continue;
             }
+            if !self.owns_schedules(&row.plugin) {
+                self.triggers.ran(&row, row.last_run_ms, next_ms, "owned by another host");
+                continue;
+            }
             let outcome: Result<String> = match slot.manifest.tier {
                 PluginTier::Declarative => match &spec.prompt {
                     Some(rel) => match read_plugin_asset(&slot.dir, rel) {
@@ -2124,6 +2329,7 @@ impl PluginManager {
     /// Gracefully stops background loops and terminates every plugin subprocess group concurrently.
     pub(crate) async fn shutdown(&self) {
         self.update_stop.store(true, Ordering::SeqCst);
+        self.sync_notify.notify_waiters();
         self.outbox.stop();
         self.triggers.stop();
         self.staged_updates.lock().unwrap_or_else(|p| p.into_inner()).clear();

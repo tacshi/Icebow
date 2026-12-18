@@ -1296,7 +1296,10 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
         }
         [sub, id] if sub == "enable" || sub == "disable" => {
             let enabled = sub == "enable";
-            let ans = icebow_client::ask_once(&home, Call::SetPluginEnabled { plugin: id.clone(), enabled })?;
+            let ans = icebow_client::ask_once(
+                &home,
+                Call::SetPluginEnabled { plugin: id.clone(), enabled, local_only: false },
+            )?;
             let p: icebow_proto::PluginSummary =
                 serde_json::from_value(ans["plugin"].clone()).map_err(|e| e.to_string())?;
             Ok(format!("Plugin `{}` is now {}.", p.id, if p.enabled { "enabled" } else { "disabled" }))

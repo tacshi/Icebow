@@ -734,7 +734,25 @@ pub enum Call {
     #[serde(rename = "plugins.applyUpdate")]
     ApplyPluginUpdate { plugin: String, expected_hash: String },
     #[serde(rename = "plugins.enable")]
-    SetPluginEnabled { plugin: String, enabled: bool },
+    SetPluginEnabled {
+        plugin: String,
+        enabled: bool,
+        /// When `true`, toggles only this host via a local override without updating synced state.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        local_only: bool,
+    },
+    /// Exports a custom/shared plugin's directory bundle so a paired client can relay it to another host.
+    #[serde(rename = "plugins.exportBundle")]
+    ExportPluginBundle { plugin: String, expected_hash: String },
+    /// Imports a custom/shared plugin bundle relayed from a paired host after hash verification.
+    #[serde(rename = "plugins.importBundle")]
+    ImportPluginBundle { bundle: crate::PluginBundle },
+    /// Converts a local-folder plugin into a synced bundle plugin so paired computers can install it.
+    #[serde(rename = "plugins.share")]
+    SharePlugin { plugin: String },
+    /// Sets which paired host owns global `schedules` for a synced plugin (empty clears ownership).
+    #[serde(rename = "plugins.setScheduleHost")]
+    SetPluginScheduleHost { plugin: String, host_id: String },
     #[serde(rename = "plugins.call")]
     PluginCall {
         plugin: String,
@@ -844,6 +862,8 @@ pub enum Call {
         oauth_apps: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         accounts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plugins: Vec<crate::PluginSecretRef>,
     },
     /// Imports connection secrets synced from a paired host into this host's Keychain vault.
     #[serde(rename = "connections.importSecrets")]

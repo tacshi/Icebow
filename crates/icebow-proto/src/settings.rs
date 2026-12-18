@@ -676,6 +676,9 @@ pub struct HostSettings {
     /// Live system Tailscale status detected on this host (installed, running, IPs, MagicDNS name).
     #[serde(default, skip_serializing_if = "TailscaleStatus::is_empty")]
     pub tailscale: TailscaleStatus,
+    /// Stable cryptographic host identifier (empty on older hosts or before `host.key` exists).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host_id: String,
     #[serde(default)]
     pub build: String,
     #[serde(default)]
@@ -728,6 +731,9 @@ pub struct HostSettings {
     /// Installed host plugins and their commands, context sources, config schemas, and scorecards.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<crate::PluginSummary>,
+    /// Transient or failure status of cross-computer plugin reconciliation (keyed by plugin id).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugin_sync_states: std::collections::BTreeMap<String, crate::PluginSyncState>,
     /// First-party plugins bundled with this host that can be installed in one tap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub built_in_plugins: Vec<crate::BuiltInPlugin>,

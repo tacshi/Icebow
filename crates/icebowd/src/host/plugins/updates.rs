@@ -62,15 +62,15 @@ pub(super) enum FetchOutcome {
     Release(RemoteRelease),
 }
 
-/// Collects all regular files under `dir` (skipping `.git` and `target`, rejecting symlinks).
+/// Collects all regular files under `dir` (skipping ignored entries, rejecting symlinks).
 fn collect_plugin_entries(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut collected = BTreeMap::new();
     walk_dir_entries(dir, dir, &mut collected)?;
     Ok(collected)
 }
 
-fn is_ignored_plugin_entry(name: &std::ffi::OsStr) -> bool {
-    name == ".git" || name == "target" || name == ".DS_Store" || name == "Thumbs.db"
+pub(super) fn is_ignored_plugin_entry(name: &std::ffi::OsStr) -> bool {
+    name == ".git" || name == "target" || name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini"
 }
 
 fn walk_dir_entries(root: &Path, cur: &Path, out: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
@@ -738,7 +738,7 @@ impl PluginManager {
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut changed = false;
         for id in builtin::seeded_ids() {
-            if st.is_builtin_dismissed(id) {
+            if st.is_builtin_dismissed(id) || st.synced_desired.get(id).is_some_and(|p| p.deleted) {
                 continue;
             }
             let dst = self.plugins_root.join(id);
@@ -978,6 +978,18 @@ impl PluginManager {
     }
 
     pub(super) async fn install_from_remote(&self, source: PluginSource, policy: FetchPolicy) -> Result<PluginSummary> {
+        self.install_from_remote_inner(source, policy, true, None, None, true).await
+    }
+
+    pub(super) async fn install_from_remote_inner(
+        &self,
+        source: PluginSource,
+        policy: FetchPolicy,
+        target_enabled: bool,
+        expected_id: Option<&str>,
+        expected_dir_hash: Option<&str>,
+        record_sync: bool,
+    ) -> Result<PluginSummary> {
         let subdir = match &source {
             PluginSource::GitHub { subdir, .. } => subdir.clone(),
             _ => None,
@@ -1002,7 +1014,16 @@ impl PluginManager {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(why);
         }
-        let res = self.install_from_dir_with_source(&staging, source, false).await;
+        if let Some(want_hash) = expected_dir_hash.map(str::trim).filter(|h| !h.is_empty()) {
+            let actual_hash = hash_plugin_dir(&staging).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&staging);
+            })?;
+            if !actual_hash.eq_ignore_ascii_case(want_hash) {
+                let _ = std::fs::remove_dir_all(&staging);
+                bail!("PLUGIN_SYNC_HASH_MISMATCH: expected {want_hash}, got {actual_hash}");
+            }
+        }
+        let res = self.install_from_dir_inner(&staging, source, target_enabled, expected_id, record_sync).await;
         let _ = std::fs::remove_dir_all(&staging);
         if let Ok(ref summary) = res {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
