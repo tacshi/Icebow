@@ -63,6 +63,13 @@ struct Agent {
     strict_v1: bool,
     /// Given `--slow-open`, pauses briefly in `initialize` so startup-held steering can be tested.
     slow_open: bool,
+    /// Given `--slow-cancel`, delays `session/cancel` completion while emitting a stale
+    /// `config_option_update` carrying the pre-cancel model and effort, matching async agents that
+    /// unwind a cancelled turn before settling idle.
+    slow_cancel: bool,
+    /// True while a `--slow-cancel` turn is still unwinding; any `set_config_option` arriving in
+    /// that window is acknowledged without sticking, as in an agent that drops changes mid-cancel.
+    cancelling: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Whether an ACP v2 turn is currently open and awaiting a mid-turn steering prompt.
     v2_running: bool,
     /// Whether the main session has been opened, and the separate side session id when one is opened.
@@ -75,6 +82,7 @@ const NO_MODELS: &str = "--no-models";
 const V2: &str = "--v2";
 const STRICT_V1: &str = "--strict-v1";
 const SLOW_OPEN: &str = "--slow-open";
+const SLOW_CANCEL: &str = "--slow-cancel";
 const EFFORT: &str = "--effort";
 const SIGN_IN_AT: &str = "--sign-in-at";
 
@@ -1364,32 +1372,42 @@ test tides ... ok
                     return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                 }
                 let value = params["value"].as_str().unwrap_or_default().to_owned();
+                let mut shown_model = self.model.clone();
+                let mut shown_mode = self.mode.clone();
+                let mut shown_effort = self.effort.clone();
                 match (params["configId"].as_str(), value.as_str()) {
                     (Some("model"), _) if self.no_models => {
                         let error = json!({ "code": -32602, "message": format!("Unknown model ID: {value}") });
                         return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                     }
                     (Some("model"), "default" | "large") => {
-                        self.model = value;
-                        self.model_sets += 1;
+                        shown_model = value;
                         if self.has_effort {
-                            self.effort = "high".to_owned();
+                            shown_effort = "high".to_owned();
                         }
                     }
-                    (Some("thought_level"), "low" | "medium" | "high") if self.has_effort => self.effort = value,
-                    (Some("mode"), "ask" | "plan" | "auto" | "bypass") => self.mode = value,
+                    (Some("thought_level"), "low" | "medium" | "high") if self.has_effort => shown_effort = value,
+                    (Some("mode"), "ask" | "plan" | "auto" | "bypass") => shown_mode = value,
                     _ => {
                         let error = json!({ "code": -32602, "message": "not a value this option takes" });
                         return send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
                     }
                 }
+                if !self.cancelling.load(std::sync::atomic::Ordering::Acquire) {
+                    if shown_model != self.model || params["configId"] == "model" {
+                        self.model = shown_model.clone();
+                        self.model_sets += 1;
+                    }
+                    self.mode = shown_mode.clone();
+                    self.effort = shown_effort.clone();
+                }
                 answer(
                     id,
                     json!({
                         "configOptions": config_options_with_effort(
-                            &self.model,
-                            &self.mode,
-                            self.has_effort.then_some(self.effort.as_str()),
+                            &shown_model,
+                            &shown_mode,
+                            self.has_effort.then_some(shown_effort.as_str()),
                             self.v2
                         )
                     }),
@@ -1498,7 +1516,32 @@ test tides ... ok
             }
             Some("session/cancel") => {
                 if let Some(prompt) = self.waiting.take() {
-                    answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    if self.slow_cancel {
+                        let cancelling = std::sync::Arc::clone(&self.cancelling);
+                        cancelling.store(true, std::sync::atomic::Ordering::Release);
+                        let session = self.session.clone();
+                        let stale = config_options_with_effort(
+                            &self.model,
+                            &self.mode,
+                            self.has_effort.then_some(self.effort.as_str()),
+                            self.v2,
+                        );
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            send(&json!({
+                                "jsonrpc": "2.0",
+                                "method": "session/update",
+                                "params": {
+                                    "sessionId": session,
+                                    "update": { "sessionUpdate": "config_option_update", "configOptions": stale }
+                                }
+                            }));
+                            cancelling.store(false, std::sync::atomic::Ordering::Release);
+                            answer(&prompt, json!({ "stopReason": "cancelled" }));
+                        });
+                    } else {
+                        answer(&prompt, json!({ "stopReason": "cancelled" }));
+                    }
                 }
             }
             Some(_) if !id.is_null() => {
@@ -1604,6 +1647,8 @@ fn main() {
         v2: false,
         strict_v1: false,
         slow_open: false,
+        slow_cancel: false,
+        cancelling: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         v2_running: false,
         looked: Vec::new(),
         prompted: String::new(),
@@ -1615,6 +1660,7 @@ fn main() {
     agent.v2 = args.iter().any(|arg| arg == V2);
     agent.strict_v1 = args.iter().any(|arg| arg == STRICT_V1);
     agent.slow_open = args.iter().any(|arg| arg == SLOW_OPEN);
+    agent.slow_cancel = args.iter().any(|arg| arg == SLOW_CANCEL);
     agent.has_effort = args.iter().any(|arg| arg == EFFORT);
     let at = args.iter().position(|arg| arg == SIGN_IN_AT).and_then(|at| args.get(at + 1));
     agent.signs_in = at.map(std::path::PathBuf::from);

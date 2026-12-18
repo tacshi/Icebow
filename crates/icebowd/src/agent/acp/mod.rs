@@ -794,6 +794,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     self.begin(said).await?;
                     continue;
                 }
+                if self.open && self.session.is_some() && !self.chosen.is_empty() && !self.is_stopping() {
+                    self.choose().await;
+                    continue;
+                }
                 if let Some((turn, compaction_id, instructions, mode)) = self.pending_compact.take() {
                     self.compact(turn, compaction_id, instructions, mode).await?;
                     continue;
@@ -1207,7 +1211,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn is_option_pending(&self, option: &str) -> bool {
-        self.choosing.is_some()
+        self.is_stopping()
+            || self.choosing.is_some()
             || self.chosen.iter().any(|(id, _)| id == option)
             || self.deferred_chosen.iter().any(|(id, _)| id == option)
     }
@@ -1223,9 +1228,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     /// Asks the agent's session for the next of what was chosen that it does not have yet. It is
     /// not waited for, so a choice reaches the agent while it works, as a model chosen in Claude
-    /// Code answers from its next request on; a turn begins once what was chosen is set.
+    /// Code answers from its next request on; a turn begins once what was chosen is set. Defers
+    /// while `session/cancel` is unwinding so new choices never race an in-flight stop.
     async fn choose(&mut self) {
-        if self.choosing.is_some() || self.session.is_none() {
+        if self.choosing.is_some() || self.session.is_none() || self.is_stopping() {
             return;
         }
         if self.confirm_model {
@@ -1289,8 +1295,15 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 match shape::options(&now) {
                     said if said.is_empty() => {
                         let mut options = std::mem::take(&mut self.options);
-                        for option in options.iter_mut().filter(|option| option.id == choosing.option) {
-                            option.current = choosing.value.clone();
+                        for option in options.iter_mut() {
+                            if option.id == choosing.option {
+                                option.current = choosing.value.clone();
+                            } else if setting_model
+                                && option.kind() == Some(icebow_proto::OptionKind::Effort)
+                                && self.chosen.iter().any(|(id, _)| id == &option.id)
+                            {
+                                option.current.clear();
+                            }
                         }
                         self.offered(options);
                     }
@@ -3287,5 +3300,139 @@ mod tests {
         runner.chosen.clear();
         runner.lost();
         assert_eq!(runner.chosen, VecDeque::from(vec![("mode".into(), "auto".into())]));
+    }
+
+    #[tokio::test]
+    async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_reply_requeues_effort() {
+        let emitted = std::cell::RefCell::new(Vec::new());
+        let record = |_turn: u64, did: Did| emitted.borrow_mut().push(did);
+        let opt = |id: &str, cat: &str, values: &[&str], current: &str| AgentOption {
+            id: id.into(),
+            name: id.into(),
+            about: String::new(),
+            category: cat.into(),
+            choices: values
+                .iter()
+                .map(|v| icebow_proto::OptionChoice { value: (*v).into(), name: (*v).into(), about: String::new() })
+                .collect(),
+            current: current.into(),
+            chosen: String::new(),
+        };
+        let mut runner = Runner {
+            command: vec!["claude-agent-acp".into()],
+            start: Start {
+                folders: Vec::new(),
+                agent_session: None,
+                outbox: PathBuf::new(),
+                inbox: PathBuf::new(),
+                attached: PathBuf::new(),
+                tool: None,
+                allowed: Vec::new(),
+                browser: None,
+                desktop: None,
+                told: String::new(),
+                before: None,
+                guardian: false,
+                read_only: false,
+                env: std::collections::BTreeMap::new(),
+                disabled_tools: Vec::new(),
+                classifier: None,
+                words: super::super::Words::default(),
+            },
+            did: &record,
+            session: None,
+            options: vec![
+                opt("model", "model", &["default", "large"], "large"),
+                opt("effort", "thought_level", &["low", "high"], "low"),
+            ],
+            commands: Vec::new(),
+            legacy_modes: false,
+            legacy_models: false,
+            chosen: VecDeque::new(),
+            deferred_chosen: Vec::new(),
+            choosing: None,
+            tasks: Tasks::default(),
+            running_subagents: shape::RunningSubagents::default(),
+            agy_transcript: None,
+            subagent_poll_at: None,
+            ran: Ran::default(),
+            tool_calls: ToolCalls::default(),
+            waiting: VecDeque::new(),
+            pending_compact: None,
+            steering: HashMap::new(),
+            follow: VecDeque::new(),
+            doing: Doing::Idle,
+            last: 1,
+            answering: None,
+            open: true,
+            pending: Vec::new(),
+            asked_for: 0,
+            allowed: Allowed::new(Vec::new()),
+            stopping: Some(tokio::time::Instant::now() + CANCEL_GRACE),
+            allowed_while_planning: false,
+            before: None,
+            read_only_denied: None,
+            read_only_continuations: 0,
+            plan_answered: false,
+            confirm_model: false,
+            last_chosen: vec![("model".into(), "large".into()), ("effort".into(), "low".into())],
+            desired_model: Some(("model".into(), "large".into())),
+            active_said: None,
+            retried_model_turn: None,
+            last_model_error: None,
+            needs_folder_reconnect: false,
+            folder_deltas: FolderDeltas::default(),
+        };
+
+        // While `session/cancel` is unwinding, a stale `config_option_update` updates `options`
+        // (so the next turn knows the agent's real state) without emitting `Did::Switched`.
+        runner
+            .updated(
+                None,
+                &json!({
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": [
+                        {
+                            "id": "model", "name": "Model", "category": "model", "type": "select",
+                            "currentValue": "default",
+                            "options": [{ "value": "default", "name": "Default" }, { "value": "large", "name": "Large" }]
+                        },
+                        {
+                            "id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+                            "currentValue": "high",
+                            "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }]
+                        }
+                    ]
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            !emitted.borrow().iter().any(|d| matches!(d, Did::Switched { .. })),
+            "stale update while stopping must not emit Did::Switched: {:?}",
+            emitted.borrow()
+        );
+        assert_eq!(runner.last_chosen, vec![("model".into(), "large".into()), ("effort".into(), "low".into())]);
+        assert_eq!(runner.options[0].current, "default");
+        assert_eq!(runner.options[1].current, "high");
+
+        // When a model switch returns an empty payload, any queued effort option has its `current`
+        // cleared so `choose()` re-applies it rather than assuming the agent preserved it.
+        runner.stopping = None;
+        runner.options[1].current = "low".into();
+        runner.chosen = VecDeque::from(vec![("effort".into(), "low".into())]);
+        runner
+            .chose(
+                Choosing {
+                    asked: 1,
+                    option: "model".into(),
+                    value: "large".into(),
+                    deadline: tokio::time::Instant::now() + CONFIG_TIMEOUT,
+                },
+                Ok(json!({})),
+            )
+            .await;
+        assert_eq!(runner.options[0].current, "large");
+        assert!(wanted(&runner.options, "effort", "low", false));
     }
 }
