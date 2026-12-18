@@ -727,7 +727,14 @@ impl HostConnectors {
             ]
         };
         if !asked_scopes.is_empty() {
-            query_pairs.push(("scope", asked_scopes.join(" ")));
+            // Slack grants what Icebow asks for to the signed-in user (`authed_user`), whose token
+            // reads, searches, and posts as them; bot `scope` would refuse user-only scopes such
+            // as `search:read`. Slack lists scopes with commas.
+            if prov == "slack" {
+                query_pairs.push(("user_scope", asked_scopes.join(",")));
+            } else {
+                query_pairs.push(("scope", asked_scopes.join(" ")));
+            }
         }
         for (k, v) in endpoints.extra_authorize_params {
             query_pairs.push((*k, (*v).to_owned()));
@@ -1183,6 +1190,7 @@ impl HostConnectors {
                     expires_at_ms: acc.expires_at_ms,
                     secret_version: acc.secret_version,
                     deleted: false,
+                    via_broker: acc.via_broker,
                 },
             );
         }
@@ -1296,7 +1304,6 @@ impl HostConnectors {
             let existing = guard.accounts.get(id);
             let vault_slug = existing.map(|a| a.vault_slug.clone()).unwrap_or_else(|| make_vault_slug(id));
             let local_sv = existing.map(|a| a.local_secret_version).unwrap_or(0);
-            let via_broker = existing.is_some_and(|a| a.via_broker);
             guard.accounts.insert(
                 id.to_owned(),
                 StoredAccount {
@@ -1311,7 +1318,7 @@ impl HostConnectors {
                     updated_ms: entry.updated_ms,
                     secret_version: entry.secret_version,
                     local_secret_version: local_sv,
-                    via_broker,
+                    via_broker: entry.via_broker,
                 },
             );
             changed = true;

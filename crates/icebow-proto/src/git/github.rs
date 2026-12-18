@@ -196,6 +196,10 @@ pub struct ForgeCliStatus {
     pub installed: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub authenticated: bool,
+    /// The CLI answered that no account is signed in (or its token was refused), as opposed to a
+    /// check that could not finish, such as one cut off by a slow or missing network.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub signed_out: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
 }

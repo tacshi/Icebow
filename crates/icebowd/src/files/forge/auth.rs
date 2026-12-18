@@ -775,31 +775,38 @@ fn cli_command(name: &str) -> tokio::process::Command {
 async fn probe_one_cli(kind: ForgeKind, host: &str, cli: &str) -> ForgeCliStatus {
     let mut cmd = cli_command(cli);
     cmd.args(["auth", "status", "--hostname", host]);
+    let status = |installed, authenticated, signed_out, account| ForgeCliStatus {
+        kind,
+        host: host.to_owned(),
+        cli: cli.to_owned(),
+        installed,
+        authenticated,
+        signed_out,
+        account,
+    };
     match tokio::time::timeout(CLI_PROBE_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) => {
             let combined =
                 format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
             let authenticated = out.status.success();
             let account = if authenticated { parse_cli_account(&combined) } else { String::new() };
-            ForgeCliStatus { kind, host: host.to_owned(), cli: cli.to_owned(), installed: true, authenticated, account }
+            let signed_out = !authenticated && says_signed_out(&combined);
+            status(true, authenticated, signed_out, account)
         }
-        Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => ForgeCliStatus {
-            kind,
-            host: host.to_owned(),
-            cli: cli.to_owned(),
-            installed: false,
-            authenticated: false,
-            account: String::new(),
-        },
-        Ok(Err(_)) | Err(_) => ForgeCliStatus {
-            kind,
-            host: host.to_owned(),
-            cli: cli.to_owned(),
-            installed: false,
-            authenticated: false,
-            account: String::new(),
-        },
+        Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => status(false, false, false, String::new()),
+        // The CLI started but did not answer in time (it checks its token over the network).
+        Err(_) => status(true, false, false, String::new()),
+        Ok(Err(_)) => status(false, false, false, String::new()),
     }
+}
+
+/// Whether failed `auth status` output says no account is signed in or the forge refused the
+/// token, rather than that the check itself failed (no network, a timeout, a proxy error).
+fn says_signed_out(output: &str) -> bool {
+    let told = output.to_ascii_lowercase();
+    ["not logged in", "no token found", "token in keyring is invalid", "token is invalid", "bad credentials"]
+        .iter()
+        .any(|says| told.contains(says))
 }
 
 /// Finds a GitHub device code such as `ABCD-1234` in a line of `gh auth login --web` output.
@@ -1002,6 +1009,18 @@ mod tests {
         );
         assert_eq!(oauth_provider_for(ForgeKind::GitLab, "git.corp.internal"), None);
         assert_eq!(oauth_provider_for(ForgeKind::Gitea, "gitea.example"), None);
+    }
+
+    #[test]
+    fn auth_status_tells_signed_out_from_a_check_that_could_not_finish() {
+        assert!(says_signed_out("You are not logged into any GitHub hosts. To log in, run: gh auth login"));
+        assert!(says_signed_out(
+            "github.com\n  X Failed to log in to github.com account ada (keyring)\n  - The token in keyring is invalid."
+        ));
+        assert!(!says_signed_out(
+            "github.com\n  X Timeout trying to log in to github.com account ada (keyring)\n  - Active account: true"
+        ));
+        assert!(!says_signed_out("error connecting to api.github.com\ncheck your internet connection"));
     }
 
     #[test]

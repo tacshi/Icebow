@@ -534,6 +534,9 @@ impl ConnectorsState {
             match outcome {
                 Some(Ok(started)) => {
                     let url = started.authorize_url.clone();
+                    if !started.loopback {
+                        self.desk.sign_ins().wait_for(&started.state);
+                    }
                     self.pending_auth.set(Some(started));
                     self.close_modal();
                     host.look_settings();
@@ -545,13 +548,26 @@ impl ConnectorsState {
         });
     }
 
+    /// Finishes the pending sign-in with the confirmation link or code pasted into its banner.
     fn finish_pending_auth(self) {
         let Some(started) = self.pending_auth.get_untracked() else { return };
         let Some((code, pasted_state)) = parse_oauth_callback_input(&self.callback_draft.get_untracked()) else {
             self.callback_error.set(Some("Paste the confirmation link or code from your browser.".to_owned()));
             return;
         };
-        let state_val = pasted_state.unwrap_or_else(|| started.state.clone());
+        self.finish_auth(code, pasted_state.unwrap_or(started.state));
+    }
+
+    /// What the pending sign-in's `icebow1://oauth/callback` link brought back: its code finishes
+    /// it as a pasted one does, and a refusal shows in its banner.
+    fn finish_from_link(self, state: String, answer: Result<String, String>) {
+        match answer {
+            Ok(code) => self.finish_auth(code, state),
+            Err(why) => self.callback_error.set(Some(crate::desk::sign_in::refused(&why))),
+        }
+    }
+
+    fn finish_auth(self, code: String, state_val: String) {
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.callback_error.set(Some("No paired computer is currently online.".to_owned()));
             return;
@@ -772,6 +788,31 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
     // Refresh `gh` / `glab` CLI sign-in status when the page opens or its host connects. The
     // host's cached answer keeps the list populated while the probe runs.
     effect(move || refresh_primary_forge_clis(desk));
+
+    // The pending sign-in's link, back from the browser (phones, or another computer signing in).
+    effect(move || {
+        let Some(state) = st.pending_auth.with(|p| p.as_ref().filter(|p| !p.loopback).map(|p| p.state.clone())) else {
+            return;
+        };
+        if let Some(answer) = desk.sign_ins().take(&state) {
+            untracked(|| st.finish_from_link(state, answer));
+        }
+    });
+    // Stop waiting for a sign-in's link once it is finished, cancelled, or this page closes.
+    let waited = stored(None::<String>);
+    effect(move || {
+        let now = st.pending_auth.with(|p| p.as_ref().filter(|p| !p.loopback).map(|p| p.state.clone()));
+        if let Some(before) = waited.replace(now.clone())
+            && Some(&before) != now.as_ref()
+        {
+            desk.sign_ins().forget(&before);
+        }
+    });
+    cleanup(move || {
+        if let Some(state) = waited.try_with(|w| w.take()).flatten() {
+            desk.sign_ins().forget(&state);
+        }
+    });
 
     // Clear loopback pending banner as soon as the newly connected account arrives.
     effect(move || {

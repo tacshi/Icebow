@@ -45,17 +45,16 @@ fn quota_link_opens_the_quota_sheet() {
 }
 
 #[test]
-fn oauth_callback_link_extracts_code_and_state() {
-    assert_eq!(
-        super::parse_oauth_callback_link("icebow1://oauth/callback?code=4%2Fabc&state=st_1"),
-        Some(("4/abc".into(), "st_1".into()))
-    );
-    assert_eq!(
-        super::parse_oauth_callback_link("icebow://oauth/callback?state=s&code=c#frag"),
-        Some(("c".into(), "s".into()))
-    );
-    assert_eq!(super::parse_oauth_callback_link("icebow1://oauth/callback?code=only"), None);
-    assert_eq!(super::parse_oauth_callback_link("icebow1://pair/abc"), None);
+fn oauth_callback_link_brings_back_a_code_or_why_there_is_none() {
+    use super::sign_in::{SignInLink, parse};
+    let link = |state: &str, answer: Result<&str, &str>| {
+        Some(SignInLink { state: state.into(), answer: answer.map(str::to_owned).map_err(str::to_owned) })
+    };
+    assert_eq!(parse("icebow1://oauth/callback?code=4%2Fabc&state=st_1"), link("st_1", Ok("4/abc")));
+    assert_eq!(parse("icebow://oauth/callback?state=s&code=c#frag"), link("s", Ok("c")));
+    assert_eq!(parse("icebow1://oauth/callback?state=s&error=access_denied"), link("s", Err("access_denied")));
+    assert_eq!(parse("icebow1://oauth/callback?code=only"), None);
+    assert_eq!(parse("icebow1://pair/abc"), None);
 }
 
 #[test]

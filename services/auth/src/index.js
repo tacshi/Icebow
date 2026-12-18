@@ -271,6 +271,7 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
         const challenge = nonEmpty(url.searchParams.get("code_challenge"));
         const method = url.searchParams.get("code_challenge_method") || "";
         const scope = nonEmpty(url.searchParams.get("scope"));
+        const userScope = nonEmpty(url.searchParams.get("user_scope"));
         if (!isValidReturnTo(returnTo)) {
           return htmlError("Invalid redirect", "Return address must be Icebow on this device.");
         }
@@ -287,6 +288,7 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
         upstream.searchParams.set("code_challenge", challenge);
         upstream.searchParams.set("code_challenge_method", "S256");
         if (scope) upstream.searchParams.set("scope", scope);
+        if (userScope) upstream.searchParams.set("user_scope", userScope);
         for (const [k, v] of provider.extraAuthorize) upstream.searchParams.set(k, v);
         return Response.redirect(upstream.toString(), 302);
       }
