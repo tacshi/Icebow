@@ -4,8 +4,8 @@
 //! back to them.
 
 use icebow_proto::SessionId;
-use nsh_base::theme;
-use nsh_core::prelude::*;
+use nsh_base::{tab, tabs, theme};
+use nsh_core::{geometry::Axis, prelude::*};
 
 mod changes;
 mod diff_comment;
@@ -17,11 +17,12 @@ use crate::{
     host::Host,
     keybindings::{ActionId, NavZone},
     screens::panels::file::FileSurface,
-    stage::{FilesTab, Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
+    stage::{
+        FilesTab, Presentation, Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec,
+    },
     ui::{
         BarButton, Corner, GhDetailTab, GitHubTone, Icon, LineField, NavFocusable, STRONG, Type, action_tooltip,
-        bindable, corner, gh_detail_tabs_in_stage, icon, icon_of, label, note, panes, pressable, small_icon_button,
-        tool_button,
+        bindable, corner, icon, icon_of, label, note, panes, small_icon_button, tool_button,
     },
 };
 use changes::ChangesTab;
@@ -164,39 +165,127 @@ impl FilesSurface {
             .into_element()
     }
 
-    fn tabs(desk: Desk) -> AnyElement {
+    /// The tabs the Files surface offers for what the session has: always its folders, and its
+    /// changes and handed or attached files once it has some (or one of those is chosen).
+    fn items(counts: Option<&Counts>, chosen: FilesTab) -> Vec<GhDetailTab> {
+        let badge = |count: u32| (count > 0).then(|| (SharedString::from(count.to_string()), GitHubTone::Neutral));
+        let mut items = vec![GhDetailTab { key: FOLDER, glyph: Icon::Folder, label: "Folder", badge: None }];
+        let changed = counts.map_or(0, |counts| counts.changed);
+        if changed > 0 || chosen == FilesTab::Changes {
+            items.push(GhDetailTab { key: CHANGES, glyph: Icon::Changes, label: "Changes", badge: badge(changed) });
+        }
+        let handed = counts.and_then(|counts| counts.handed);
+        if handed.is_some() || chosen == FilesTab::Handed {
+            let given_only = counts.is_some_and(|counts| counts.given_only);
+            let (glyph, called) = if given_only { (Icon::Attach, "Attached") } else { (Icon::File, "Handed") };
+            items.push(GhDetailTab { key: HANDED, glyph, label: called, badge: handed.and_then(badge) });
+        }
+        items
+    }
+
+    /// The surface's title while it has only its folders to show, and otherwise its tabs, in the
+    /// header row so they take no row of their own.
+    fn title_or_tabs(desk: Desk) -> AnyElement {
         let stage = desk.stage();
         let counts = computed(move || Self::counts(desk));
+        let shape = computed(move || (counts.get(), stage.files_tab()));
         let choose = move |key: &'static str| {
             if let Some((host, session)) = untracked(|| stage.opened_folder()) {
                 stage.show_files_tab(host, &session, tab_of(key));
             }
         };
         dynamic(move || {
-            let counts = counts.get();
-            let chosen = stage.files_tab();
-            let badge = |count: u32| (count > 0).then(|| (SharedString::from(count.to_string()), GitHubTone::Neutral));
-            let mut items = vec![GhDetailTab { key: FOLDER, glyph: Icon::Folder, label: "Folder", badge: None }];
-            let changed = counts.as_ref().map_or(0, |counts| counts.changed);
-            if changed > 0 || chosen == FilesTab::Changes {
-                items.push(GhDetailTab { key: CHANGES, glyph: Icon::Changes, label: "Changes", badge: badge(changed) });
-            }
-            let handed = counts.as_ref().and_then(|counts| counts.handed);
-            if handed.is_some() || chosen == FilesTab::Handed {
-                let given_only = counts.as_ref().is_some_and(|counts| counts.given_only);
-                let (glyph, called) = if given_only { (Icon::Attach, "Attached") } else { (Icon::File, "Handed") };
-                items.push(GhDetailTab { key: HANDED, glyph, label: called, badge: handed.and_then(badge) });
-            }
+            let (counts, chosen) = shape.get();
+            let items = Self::items(counts.as_ref(), chosen);
             untracked(|| {
+                if items.len() < 2 {
+                    return view()
+                        .flex_row()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .items_center()
+                        .gap_1p5()
+                        .pl_1p5()
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| theme().muted_foreground)
+                                .child(icon_of(|| Icon::Folder, 13.0)),
+                        )
+                        .child(label("Files", Type::Meta).font_weight(STRONG).flex_shrink_0())
+                        .into_element();
+                }
+                let strip = items.into_iter().enumerate().map(|(at, item)| header_tab(item, at, stage, choose));
                 view()
-                    .border_b_1()
-                    .border_color(|| theme().border.opacity(0.6))
-                    .child(gh_detail_tabs_in_stage(items, move || key_of(stage.files_tab()), choose))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .child(
+                        scroll().horizontal().child(
+                            tabs()
+                                .orientation(Some(Axis::Horizontal))
+                                .accessibility_label("Files sections")
+                                .flex_row()
+                                .items_center()
+                                .gap_0p5()
+                                .child(strip.collect::<Vec<_>>()),
+                        ),
+                    )
                     .into_element()
             })
         })
         .into_element()
     }
+}
+
+/// One of the Files surface's tabs, compact enough for the header row.
+fn header_tab(
+    item: GhDetailTab,
+    at: usize,
+    stage: Stage,
+    choose: impl Fn(&'static str) + Copy + 'static,
+) -> AnyElement {
+    let key = item.key;
+    let on = move || key_of(stage.files_tab()) == key;
+    let spoken = match &item.badge {
+        Some((count, _)) => SharedString::from(format!("{}, {count}", item.label)),
+        None => SharedString::from(item.label),
+    };
+    let badge = item.badge.map(|(count, _)| {
+        view()
+            .flex_shrink_0()
+            .px_1p5()
+            .rounded_full()
+            .bg(|| theme().muted)
+            .text_color(|| theme().muted_foreground)
+            .child(label(move || count.clone(), Type::Micro).tabular_nums().font_weight(STRONG))
+    });
+    tab()
+        .flex_shrink_0()
+        .selected(on)
+        .on_press(move || choose(key))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .h(px(26.0))
+        .px_2()
+        .rounded(|| corner(Corner::Small))
+        .text_color(|| theme().muted_foreground)
+        .hover(|s| s.text_color(|| theme().foreground).bg(|| theme().muted.opacity(0.6)))
+        .style_when(on, |s| s.text_color(|| theme().foreground).bg(|| theme().muted))
+        .accessibility_label(move || Some(spoken.clone()))
+        .test_id(match key {
+            FOLDER => "files-tab-folder",
+            CHANGES => "files-tab-changes",
+            _ => "files-tab-handed",
+        })
+        .child(icon(item.glyph, 13.0))
+        .child(label(item.label, Type::Meta).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
+        .child(badge)
+        .nav_focus_scoped(NavZone::Stage, 0, 10 + at as u16, false, move || {
+            choose(key);
+            true
+        })
+        .into_element()
 }
 
 impl Surface for FilesSurface {
@@ -229,21 +318,7 @@ impl Surface for FilesSurface {
         Some(
             dynamic(move || {
                 if !in_file.get() {
-                    return view()
-                        .flex_row()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .items_center()
-                        .gap_1p5()
-                        .pl_1p5()
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .text_color(|| theme().muted_foreground)
-                                .child(icon_of(|| Icon::Folder, 13.0)),
-                        )
-                        .child(label("Files", Type::Meta).font_weight(STRONG).flex_shrink_0())
-                        .into_element();
+                    return untracked(|| Self::title_or_tabs(desk));
                 }
                 untracked(|| {
                     let back = move || stage.leave_folder_file();
@@ -307,7 +382,6 @@ impl Surface for FilesSurface {
             .flex_1()
             .min_h(px(0.0))
             .test_id("files-surface")
-            .child(when(move || part.get() != Part::File, move || Self::tabs(desk)))
             .child(view().flex_1().min_h(px(0.0)).child(shown))
             .into_element()
     }
@@ -363,8 +437,8 @@ pub(super) fn bind_toggle(desk: Desk, field: LineField) {
     }
 }
 
-/// The session bar's workspace tools on a computer: Files, and Changes with how many files the
-/// session changed, while it changed any.
+/// The session bar's workspace tool on a computer: Files, whose Changes tab tells what the
+/// session changed.
 pub(super) fn buttons(desk: Desk, field: LineField) -> impl IntoElement {
     let has_session = move || spoken_to(desk).is_some();
     let files = move || {
@@ -380,44 +454,7 @@ pub(super) fn buttons(desk: Desk, field: LineField) -> impl IntoElement {
             .nav_focus_scoped(NavZone::Session, 0, 280, false, move || toggle(desk, Some(field), FilesTab::Folder)),
         )
     };
-    let changes = move || {
-        let count = move || changed_count(desk);
-        let open = move || showing(desk, FilesTab::Changes);
-        pressable()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .h(px(26.0))
-            .px_2()
-            .rounded(|| corner(Corner::Small))
-            .text_color(|| theme().muted_foreground)
-            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .selected(open)
-            .test_id("changes-button")
-            .accessibility_label(move || {
-                let count = count();
-                Some(SharedString::from(if count == 1 {
-                    "Changes: 1 file".to_owned()
-                } else {
-                    format!("Changes: {count} files")
-                }))
-            })
-            .on_press(move || {
-                toggle(desk, Some(field), FilesTab::Changes);
-            })
-            .nav_focus_scoped(NavZone::Session, 0, 290, false, move || toggle(desk, Some(field), FilesTab::Changes))
-            .child(icon(Icon::Changes, 14.0))
-            .child(
-                label(move || SharedString::from(count().to_string()), Type::Micro).tabular_nums().font_weight(STRONG),
-            )
-    };
-    view()
-        .flex_row()
-        .items_center()
-        .gap_0p5()
-        .child(when(has_session, files))
-        .child(when(move || changed_count(desk) > 0, changes))
+    view().flex_row().items_center().gap_0p5().child(when(has_session, files))
 }
 
 /// The Files tool in the system's bar over a session (phones and tablets).

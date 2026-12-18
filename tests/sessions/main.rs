@@ -1427,8 +1427,9 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     app.wait_for("label:Runs in tide-tables, add or remove folders")?;
     app.wait_for("label:Branch main")?;
     assert_eq!(app.screen().count("label:/^(Where|Branch): /")?, 0);
-    app.wait_for("label:Changes: 2 files")?;
-    app.press("id:changes-button")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> label:Changes, 2")?;
+    app.press("id:files-tab-changes")?;
     app.wait_for("id:stage >> id:changes-view")?;
     app.wait_for("id:stage >> id:changes-file-stepper")?;
     app.wait_for("id:stage >> label:Changes, 2")?;
@@ -1655,8 +1656,9 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     app.wait_for("label:Where: tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Please note it")?;
-    app.wait_for("label:Changes: 2 files")?;
-    app.press("id:changes-button")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> label:Changes, 2")?;
+    app.press("id:files-tab-changes")?;
     app.wait_for("text:/^Open in Quill$/")?;
     let opened = bench.home.join("opened.txt");
     app.press("text:/^Open in Quill$/")?;

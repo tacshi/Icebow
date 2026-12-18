@@ -27,7 +27,6 @@ use crate::{
 };
 
 const READING: f32 = 720.0;
-const CODE: f32 = 920.0;
 const BINARY_CARD: f32 = 440.0;
 const CODE_FONT_SIZE: f32 = 13.0;
 const CODE_LINE_HEIGHT: f32 = 20.0;
@@ -1083,10 +1082,10 @@ impl Surface for FileSurface {
                             );
                             view()
                                 .gap_2()
-                                .style_when(
-                                    move || !is_full(),
-                                    |s| s.px_3().py_2().border_t(px(1.0)).border_color(|| theme().border),
-                                )
+                                .px_3()
+                                .py_2()
+                                .border_t(px(1.0))
+                                .border_color(|| theme().border)
                                 .child(quote)
                                 .child(reply)
                         });
@@ -1122,32 +1121,14 @@ impl Surface for FileSurface {
                             .min_h(px(0.0));
                         let cut_bar = when(
                             move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.cut),
-                            move || {
-                                view()
-                                    .style_when(
-                                        move || !is_full(),
-                                        |s| s.px_3().py_2().border_b(px(1.0)).border_color(|| theme().border),
-                                    )
-                                    .child(cut())
-                            },
+                            move || view().px_3().py_2().border_b(px(1.0)).border_color(|| theme().border).child(cut()),
                         );
-                        let editor_frame = view()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .overflow_hidden()
-                            .style_when(is_full, |s| {
-                                s.rounded(|| corner(Corner::Medium))
-                                    .border_1()
-                                    .border_color(|| theme().border)
-                                    .bg(|| theme().muted)
-                            })
-                            .on_layout(reveal)
-                            .child(code);
+                        let editor_frame =
+                            view().flex_1().min_h(px(0.0)).overflow_hidden().on_layout(reveal).child(code);
                         view()
                             .flex_1()
                             .min_h(px(0.0))
                             .w_full()
-                            .style_when(is_full, |s| s.max_w(px(CODE)).self_center().px_5().py_5().gap_4())
                             .test_id("file-view")
                             .child(cut_bar)
                             .child(editor_frame)
