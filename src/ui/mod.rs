@@ -91,7 +91,7 @@ pub(crate) use settings::{
     },
     settings_frame, settings_list,
 };
-pub(crate) use status::{Tone, away_mark, offline_peers_strip, project_mark, tell_projects_apart};
+pub(crate) use status::{Tone, away_mark, offline_peers_strip, project_mark, show_project_logos, tell_projects_apart};
 pub(crate) use text::{STRONG, Type, label, mono, path_line, printout, quoted};
 pub(crate) use tokens::{
     Corner, Ink, MARGIN, WIDE_STAGE_BREAKPOINT, across_width, compact, corner, fingers, floating, grouped,

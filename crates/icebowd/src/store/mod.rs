@@ -38,6 +38,8 @@ pub(crate) struct Repository {
 pub(crate) struct Store {
     pub(super) db: Connection,
     branches: HashMap<String, Repository>,
+    /// The logo each project's folder gives it, by its path.
+    logos: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -514,13 +516,19 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         forge_host: None,
         forge_repo: None,
         added_ms: row.get::<_, i64>(5)? as u64,
+        logo: None,
     })
 }
 
-fn projects(db: &Connection, branches: &HashMap<String, Repository>) -> rusqlite::Result<Vec<Project>> {
+fn projects(
+    db: &Connection,
+    branches: &HashMap<String, Repository>,
+    logos: &HashMap<String, String>,
+) -> rusqlite::Result<Vec<Project>> {
     let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
     let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
     let seen = |mut project: Project| {
+        project.logo = logos.get(&project.path).cloned();
         if let Some(repository) = branches.get(&project.path) {
             project.branch.clone_from(&repository.branch);
             project.github_repo.clone_from(&repository.slug);
@@ -650,7 +658,7 @@ impl Store {
             migrate(&tx)?;
             tx.commit()?;
         }
-        Ok(Self { db, branches: HashMap::new() })
+        Ok(Self { db, branches: HashMap::new(), logos: HashMap::new() })
     }
 
     pub(super) fn row(&self, session: &SessionId) -> Result<i64> {
@@ -665,7 +673,11 @@ impl Store {
         let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
         let mut all = self.db.prepare(&format!("{SUMMARY} ORDER BY updated_ms DESC, id DESC"))?;
         let sessions = all.query_map([], summary)?.collect::<rusqlite::Result<_>>()?;
-        Ok(Event::Snapshot { seq: at.unwrap_or(Seq(0)), sessions, projects: projects(&self.db, &self.branches)? })
+        Ok(Event::Snapshot {
+            seq: at.unwrap_or(Seq(0)),
+            sessions,
+            projects: projects(&self.db, &self.branches, &self.logos)?,
+        })
     }
 
     /// Lightweight snapshot carrying only `session` (if specified) and the current `shell_seq`,
@@ -710,12 +722,12 @@ impl Store {
             sessions.push(found);
         }
         sessions.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| b.id.0.cmp(&a.id.0)));
-        let projects = if include_projects { projects(&self.db, &self.branches)? } else { Vec::new() };
+        let projects = if include_projects { projects(&self.db, &self.branches, &self.logos)? } else { Vec::new() };
         Ok(Event::Snapshot { seq: at.unwrap_or(Seq(0)), sessions, projects })
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<Project>> {
-        Ok(projects(&self.db, &self.branches)?)
+        Ok(projects(&self.db, &self.branches, &self.logos)?)
     }
 
     pub(crate) fn add_project(&mut self, name: &str, folder: &Folder) -> Result<Option<Event>> {
@@ -738,7 +750,7 @@ impl Store {
                 forge_host: folder.forge_host.clone(),
             },
         );
-        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
     }
@@ -752,7 +764,20 @@ impl Store {
         }
         self.branches.extend(seen);
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
+        tx.commit()?;
+        Ok(Some(event))
+    }
+
+    /// Keeps the logo each project's folder was seen to give it, by its path, and tells the projects
+    /// again when one differs from what was kept.
+    pub(crate) fn logos_seen(&mut self, seen: HashMap<String, String>) -> Result<Option<Event>> {
+        if seen == self.logos {
+            return Ok(None);
+        }
+        self.logos = seen;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
     }
@@ -816,7 +841,7 @@ impl Store {
         if let Some(path) = path {
             self.branches.remove(&path);
         }
-        let event = Event::Projects { projects: projects(&tx, &self.branches)?, seq: bump(&tx)? };
+        let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
     }

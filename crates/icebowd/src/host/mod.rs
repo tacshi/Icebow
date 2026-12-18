@@ -500,6 +500,7 @@ impl Host {
         self.sessions.watch_landings();
         self.sessions.watch_waiting();
         self.sessions.watch_kept();
+        self.sessions.watch_logos();
         let wake_sessions = Arc::downgrade(&self.sessions);
         let settle_sessions = Arc::downgrade(&self.sessions);
         let ci_hook_sessions = Arc::downgrade(&self.sessions);

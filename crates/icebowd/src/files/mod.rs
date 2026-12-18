@@ -13,6 +13,7 @@ mod find;
 pub(crate) mod forge;
 pub(crate) mod github;
 mod hooks;
+mod logo;
 mod pr_detect;
 mod remote;
 mod worktree;
@@ -23,6 +24,7 @@ pub(crate) use branch::{
 };
 pub(crate) use find::find;
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
+pub(crate) use logo::Logos;
 pub(crate) use pr_detect::is_pr_create_command;
 pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
 pub(crate) use worktree::Worktree;

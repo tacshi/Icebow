@@ -1798,6 +1798,7 @@ mod tests {
                 forge_repo: None,
                 branch: None,
                 added_ms: 0,
+                logo: None,
             };
             let p_b = icebow_proto::Project {
                 id: icebow_proto::ProjectId("p2".into()),
@@ -1811,6 +1812,7 @@ mod tests {
                 forge_repo: Some("tacshi/Portkey".into()),
                 branch: None,
                 added_ms: 0,
+                logo: None,
             };
             let Ok(icebow_proto::Event::Session { session, .. }) =
                 store.start("Multi repo PRs", "Starting", &[p_ws, p_b], taken, None)
@@ -1892,6 +1894,7 @@ mod tests {
                 forge_repo: None,
                 branch: None,
                 added_ms: 0,
+                logo: None,
             };
             let Ok(icebow_proto::Event::Session { session, .. }) =
                 store.start("Cross repo PRs", "Starting", &[p_ws], taken, None)

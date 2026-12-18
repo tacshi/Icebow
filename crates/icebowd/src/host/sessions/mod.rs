@@ -11,6 +11,7 @@ mod dev_servers;
 #[cfg(test)]
 mod exit_tests;
 mod handover;
+mod logos;
 mod plugin_hooks;
 mod recap;
 mod recover;

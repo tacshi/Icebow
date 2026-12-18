@@ -370,6 +370,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
             forge_host: None,
             forge_repo: None,
             added_ms: 0,
+            logo: None,
         }],
         sessions: vec![session],
         ..Described::default()
@@ -632,6 +633,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
             forge_host: None,
             forge_repo: None,
             added_ms: 0,
+            logo: None,
         }],
         sessions: vec![running_session, done_session],
         jobs: vec![JobSummary {
