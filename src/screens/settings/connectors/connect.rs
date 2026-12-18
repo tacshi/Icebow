@@ -280,8 +280,6 @@ pub(super) fn copy_box(st: ConnectorsState, text: String, size: Type, focus: u16
         .px_3()
         .py_2()
         .rounded(|| corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
         .bg(|| theme().muted)
         .child(mono(text.clone(), size).flex_1().min_w(px(0.0)))
         .child(

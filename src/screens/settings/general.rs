@@ -345,9 +345,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .p_3()
                 .gap_2p5()
                 .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().background)
+                .bg(|| theme().muted)
                 .child(
                     view().gap_0p5().child(label("Custom local editor", Type::Step).font_weight(STRONG)).child(
                         label("Pick an app to detect its URI scheme, or enter a custom SSH URI template.", Type::Micro)

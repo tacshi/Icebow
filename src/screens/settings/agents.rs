@@ -726,11 +726,10 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
         let id = key.get();
         let is_pinned = default_id == id.as_str();
         let is_auto = default_id == AGENT_AUTO;
-        let can_start = startable_anywhere();
-        untracked(move || {
-            if !can_start {
-                return view().into_element();
-            }
+        if !startable_anywhere() {
+            return None::<AnyElement>;
+        }
+        Some(untracked(move || {
             if is_pinned {
                 setting(
                     "New sessions",
@@ -763,7 +762,7 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
                 )
                 .into_element()
             }
-        })
+        }))
     });
     let options = move || {
         known_hosts(desk)
@@ -804,38 +803,46 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
         setting(name, about, pick(PickStyle::Standard, name, all, chosen, || false, choose), false)
     };
     let own_settings = when(startable_anywhere, move || {
-        view().gap_3().child(rule()).child(
+        view().child(rule()).child(
             view()
+                .pt_3()
                 .gap_1()
                 .child(
                     label("Default settings", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground),
                 )
                 .child(when(
                     move || options().is_empty(),
-                    || note("What it lets you choose, such as its model, shows here once Icebow has heard from it."),
+                    || {
+                        view().pb_3().child(note(
+                            "What it lets you choose, such as its model, shows here once Icebow has heard from it.",
+                        ))
+                    },
                 ))
                 .child(view().child(each(options, |o: &AgentOption| o.id.clone(), option_row))),
         )
     });
-    let computers = view().gap_3().child(rule()).child(group_of(
-        "Computers",
-        view().gap_2().child(each(
-            move || known_hosts(desk),
-            |h: &Host| h.key(),
-            move |host: ReadSignal<Host>, _| {
-                let h = host.get_untracked();
-                host_agent_card(h, open, key.get())
-            },
-        )),
-    ));
-    view().gap_3().child(start).child(own_settings).child(computers).into_element()
+    let computers = view().child(when(startable_anywhere, rule)).child(
+        view()
+            .style_when(startable_anywhere, |s| s.pt_3())
+            .gap_2()
+            .child(label("Computers", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
+            .child(view().gap_2p5().child(each(
+                move || known_hosts(desk),
+                |h: &Host| h.key(),
+                move |host: ReadSignal<Host>, _| {
+                    let h = host.get_untracked();
+                    host_agent_section(h, open, key.get())
+                },
+            ))),
+    );
+    view().child(start).child(own_settings).child(computers).into_element()
 }
 
-fn host_agent_card(host: Host, open: Open, agent_key: SharedString) -> impl IntoElement {
+fn host_agent_section(host: Host, open: Open, agent_key: SharedString) -> impl IntoElement {
     let key = stored(agent_key);
     let changes = !host.elsewhere();
     let offer = move || host.settings().unwrap_or_default().agents.into_iter().find(|a| *a.id == *key.get());
-    let host_name = move || SharedString::from(called(host));
+    let host_name = move || host.computer_name();
     let status = move || {
         if !host.connected() {
             return SharedString::from("Offline");
@@ -851,11 +858,9 @@ fn host_agent_card(host: Host, open: Open, agent_key: SharedString) -> impl Into
     });
     let actions = dynamic(move || {
         if !host.connected() {
-            return view().into_element();
+            return None::<AnyElement>;
         }
-        let Some(agent) = offer() else {
-            return view().into_element();
-        };
+        let agent = offer()?;
         let mut buttons: Vec<AnyElement> = Vec::new();
         if agent.found && !agent.disabled {
             for way in &agent.sign_ins {
@@ -901,23 +906,16 @@ fn host_agent_card(host: Host, open: Open, agent_key: SharedString) -> impl Into
                     .into_element(),
             );
         }
-        if buttons.is_empty() {
-            view().into_element()
-        } else {
-            view().flex_row().flex_wrap().items_center().gap_2().children(buttons).into_element()
-        }
+        (!buttons.is_empty())
+            .then(|| view().flex_row().flex_wrap().items_center().gap_2().children(buttons).into_element())
     });
     let confirming_ticket: Signal<Option<String>> = signal(None);
     let quota = dynamic(move || {
         if !host.connected() {
-            return view().into_element();
+            return None::<AnyElement>;
         }
-        let Some(agent) = offer().filter(|a| a.found && !a.disabled) else {
-            return view().into_element();
-        };
-        let Some(q) = agent.quota else {
-            return view().into_element();
-        };
+        let agent = offer().filter(|a| a.found && !a.disabled)?;
+        let q = agent.quota?;
         let now = host.now_ms();
         let use_ticket = UseTicketAction {
             confirming: confirming_ticket,
@@ -925,7 +923,7 @@ fn host_agent_card(host: Host, open: Open, agent_key: SharedString) -> impl Into
                 host.command(Call::UseResetTicket { agent: key.get().to_string(), ticket_id })
             }),
         };
-        untracked(move || quota_details_with(&q, now, Some(use_ticket)).into_element())
+        Some(untracked(move || quota_details_with(&q, now, Some(use_ticket)).into_element()))
     });
     let header = view()
         .flex_row()
@@ -939,16 +937,12 @@ fn host_agent_card(host: Host, open: Open, agent_key: SharedString) -> impl Into
                 .child(label(status, Type::Meta).text_color(|| theme().muted_foreground).number_of_lines(2)),
         )
         .child(toggle_ctrl);
+    let top = view().py_3().gap_2p5().child(header).child(actions).child(quota);
     view()
-        .p_3()
-        .gap_2p5()
+        .px_3()
         .rounded(|| corner(Corner::Medium))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().muted.opacity(0.25))
-        .child(header)
-        .child(actions)
-        .child(quota)
+        .bg(|| theme().muted.opacity(0.35))
+        .child(top)
         .child(when(move || host.connected(), move || install_source_section(host, key, changes)))
         .child(when(move || host.connected(), move || managed_copy_section(host, key, changes)))
 }
@@ -1130,17 +1124,17 @@ fn install_source_section(host: Host, key: Stored<SharedString>, changes: bool) 
                 )
             },
         );
-        let remote_note = when(move || !changes, move || note(source_about));
+        let remote_note = when(move || !changes, move || view().py_2p5().child(note(source_about)));
         let custom_path_field = when(
             move || changes && offer().is_some_and(|agent| agent.source == AgentSource::Custom),
             move || {
                 let current_path = move || SharedString::from(offer().map(|a| a.custom_path).unwrap_or_default());
-                kept_field("Binary path", current_path, "/path/to/agent", true, move |path| {
+                view().pb_3().child(kept_field("Binary path", current_path, "/path/to/agent", true, move |path| {
                     host.set(&format!("agent-path:{}", key.get()), &path);
-                })
+                }))
             },
         );
-        view().gap_3().child(rule()).child(picker).child(remote_note).child(custom_path_field)
+        view().child(rule()).child(picker).child(remote_note).child(custom_path_field)
     });
     install_source.into_element()
 }
@@ -1251,7 +1245,7 @@ fn managed_copy_section(host: Host, key: Stored<SharedString>, changes: bool) ->
                                 })
                         },
                     ));
-            view().gap_3().child(rule()).child(setting("Icebow\u{2019}s copy", about, controls, true))
+            view().child(rule()).child(setting("Icebow\u{2019}s copy", about, controls, true))
         });
     managed_copy.into_element()
 }
@@ -1410,7 +1404,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     SIGN_IN.into()
                 }
             };
-            view().gap_3().child(rule()).child(setting(heading, about, account_actions(buttons, sign_out), true))
+            view().child(rule()).child(setting(heading, about, account_actions(buttons, sign_out), true))
         },
     );
     let install_source = when(move || !custom, move || install_source_section(host, key, changes));
@@ -1471,14 +1465,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
                     }),
                 };
                 untracked(move || match &agent.quota {
-                    Some(quota) => view()
-                        .p_3()
-                        .rounded(|| corner(Corner::Medium))
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().muted.opacity(0.3))
-                        .child(quota_details_with(quota, now, Some(use_ticket)))
-                        .into_element(),
+                    Some(quota) => view().pt_1().child(quota_details_with(quota, now, Some(use_ticket))).into_element(),
                     None if agent.signed_in == Some(false) => {
                         note("Quota shows here once it is signed in.").into_element()
                     }

@@ -282,8 +282,6 @@ pub(super) fn own_relay_panel(
                             .p_3()
                             .gap_2()
                             .rounded(|| corner(Corner::Medium))
-                            .border_1()
-                            .border_color(|| theme().border)
                             .bg(|| if grouped() { theme().background } else { theme().muted })
                             .child(mono(command_text, Type::Micro).text_color(|| theme().foreground).text_pretty())
                             .child(view().flex_row().justify_end().child(copy_btn)),

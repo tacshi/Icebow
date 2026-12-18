@@ -225,9 +225,8 @@ where
                 return view()
                     .mt_1()
                     .p_1p5()
-                    .rounded(|| tokens::corner(Corner::Large))
-                    .border_1()
-                    .border_color(|| theme().border)
+                    .rounded(|| tokens::corner(Corner::Medium))
+                    .bg(|| theme().muted.opacity(0.45))
                     .child(browser.build(move || browsing.set(false)))
                     .into_element();
             }
