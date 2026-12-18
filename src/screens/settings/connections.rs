@@ -1512,8 +1512,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
     let cli_loading = primary.is_some() && cli_statuses.is_none();
     let gh_cli = cli_statuses
         .and_then(|list| {
-            list.into_iter()
-                .find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))
+            list.into_iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))
         })
         .filter(|c| c.authenticated);
     let mut rows = view().test_id("connections-connected-list");

@@ -63,16 +63,17 @@ pub(crate) use motion::{
     remote_strip_arrives, remote_strip_moves, result_closes, result_opens, stage_moves, swipe_committed, swipe_exit,
     swipe_spring, words_rise,
 };
+pub(crate) use session::turn::{
+    Unfolded, history,
+    prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
+    reading, reading_document,
+    todos::todos_card,
+};
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Glanced, InlineCanvasRenderer, NestedSessionRow, Origin, RoleCardStatus,
     RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card,
     errand_request_body, glance, glanced, nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound,
     questions_form, request_card, stall_warning_strip, steps_aside, stopped_strip, unfolded, waiting_list,
-};
-pub(crate) use session::{
-    prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
-    todos::todos_card,
-    turn::{Unfolded, history, reading, reading_document},
 };
 pub(crate) use settings::{
     HostStatus, Part,

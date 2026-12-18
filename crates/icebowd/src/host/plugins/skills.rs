@@ -84,8 +84,8 @@ pub(super) fn load_plugin_skills(plugin_id: &str, plugin_dir: &Path, skills_rel:
     }
     let plugin_canon = std::fs::canonicalize(plugin_dir)
         .with_context(|| format!("could not resolve plugin folder {}", plugin_dir.display()))?;
-    let root_canon = std::fs::canonicalize(&root_abs)
-        .with_context(|| format!("could not resolve skills folder `{clean_root}`"))?;
+    let root_canon =
+        std::fs::canonicalize(&root_abs).with_context(|| format!("could not resolve skills folder `{clean_root}`"))?;
     if !root_canon.starts_with(&plugin_canon) {
         bail!("Plugin `{plugin_id}` `skills` (`{clean_root}`) resolves outside the plugin folder.");
     }
@@ -129,21 +129,17 @@ pub(super) fn load_plugin_skills(plugin_id: &str, plugin_dir: &Path, skills_rel:
         }
         let raw = std::fs::read_to_string(&skill_md_path)
             .with_context(|| format!("could not read `{rel_dir}/{SKILL_FILE}`"))?;
-        let (name, description) = parse_frontmatter(&raw)
-            .with_context(|| format!("Plugin `{plugin_id}` skill `{dir_name}` frontmatter"))?;
+        let (name, description) =
+            parse_frontmatter(&raw).with_context(|| format!("Plugin `{plugin_id}` skill `{dir_name}` frontmatter"))?;
         if name != dir_name {
-            bail!(
-                "Plugin `{plugin_id}` skill frontmatter `name` (`{name}`) must match folder name (`{dir_name}`)."
-            );
+            bail!("Plugin `{plugin_id}` skill frontmatter `name` (`{name}`) must match folder name (`{dir_name}`).");
         }
         let description = normalize_description(&description);
         if description.is_empty() {
             bail!("Plugin `{plugin_id}` skill `{dir_name}` frontmatter `description` cannot be empty.");
         }
         if description.len() > MAX_SKILL_DESCRIPTION_BYTES {
-            bail!(
-                "Plugin `{plugin_id}` skill `{dir_name}` `description` exceeds {MAX_SKILL_DESCRIPTION_BYTES} bytes."
-            );
+            bail!("Plugin `{plugin_id}` skill `{dir_name}` `description` exceeds {MAX_SKILL_DESCRIPTION_BYTES} bytes.");
         }
         let files = collect_skill_files(&skill_dir, &skill_dir)?;
         let refs: Vec<(&str, &[u8])> = files.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect();
@@ -155,10 +151,7 @@ pub(super) fn load_plugin_skills(plugin_id: &str, plugin_dir: &Path, skills_rel:
         bail!("Plugin `{plugin_id}` `skills` (`{clean_root}`) contains no `<name>/{SKILL_FILE}` directories.");
     }
     if out.len() > MAX_SKILLS_PER_PLUGIN {
-        bail!(
-            "Plugin `{plugin_id}` declares {} skills (maximum {MAX_SKILLS_PER_PLUGIN} per plugin).",
-            out.len()
-        );
+        bail!("Plugin `{plugin_id}` declares {} skills (maximum {MAX_SKILLS_PER_PLUGIN} per plugin).", out.len());
     }
     Ok(out)
 }

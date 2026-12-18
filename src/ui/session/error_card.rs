@@ -293,7 +293,7 @@ pub(super) fn executor_error_card(
 /// - Deliberate user stops (`"Stopped by you."`) stay a quiet neutral inline row.
 /// - Errors and automatic retries render as a structured left-accented card with a drawn icon,
 ///   semantic status badge, concise guidance, optional collapsible details, and recovery actions.
-pub(super) fn stopped_error_strip<A>(
+pub fn stopped_strip<A>(
     why: impl IntoReactive<SharedString>,
     retrying: impl IntoReactive<bool>,
     action: impl IntoChild<A>,
@@ -381,7 +381,7 @@ pub(super) fn stopped_error_strip<A>(
 
 /// Inline attention card shown under the live feed when a running turn has gone unusually quiet,
 /// asking the person whether to keep waiting, check in with the agent, restart, or stop.
-pub(super) fn stall_warning_strip<A>(
+pub fn stall_warning_strip<A>(
     title: impl IntoReactive<SharedString>,
     badge: impl IntoReactive<SharedString>,
     body: impl IntoReactive<SharedString>,
@@ -489,7 +489,7 @@ mod tests {
                                 .on_press(move || mode.set(2)),
                         ),
                 )
-                .child(stopped_error_strip(why, retrying, button(Variant::Primary, ButtonSize::Sm, "Resume")))
+                .child(stopped_strip(why, retrying, button(Variant::Primary, ButtonSize::Sm, "Resume")))
         };
         if is_desktop() {
             nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()

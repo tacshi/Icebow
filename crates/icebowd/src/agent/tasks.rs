@@ -164,11 +164,8 @@ impl Tasks {
                     if !live(known.task.state) {
                         return Noticed::Nothing;
                     }
-                    known.task.state = if update["stopReason"] == "error" {
-                        TaskState::Failed
-                    } else {
-                        TaskState::Completed
-                    };
+                    known.task.state =
+                        if update["stopReason"] == "error" { TaskState::Failed } else { TaskState::Completed };
                     known.task.ended_ms = now_ms;
                     known.task.can_stop = false;
                     self.trim();

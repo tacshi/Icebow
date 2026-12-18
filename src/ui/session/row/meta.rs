@@ -1,0 +1,453 @@
+use std::{cell::Cell, rc::Rc};
+
+use icebow_proto::SessionState;
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::{Face, FoldSummary, ID_COPIED_FOR, SessionFoldTone, custom_worktree_branch, project_line};
+use crate::ui::{
+    button::{focus_ring, hint_on},
+    icons::{Icon, icon, icon_of},
+    motion,
+    status::session_badge_on,
+    text::{STRONG, Type, label},
+    tokens::{self, Corner, Ink},
+};
+
+fn copy_id_button(key: &str, face: Memo<Face>, height: f32) -> impl IntoElement {
+    let btn_key = stored(format!("{key}-copy-id"));
+    let has_id = move || face.with(|f| !f.id.is_empty());
+    when(has_id, move || {
+        let copied = signal(false);
+        let epoch = Rc::new(Cell::new(0u64));
+        let tip = move || SharedString::from(if copied.get() { "Copied" } else { "Copy ID" });
+        let on_copy = move || {
+            let value = untracked(move || face.with(|f| f.id.clone()));
+            if value.is_empty() {
+                return;
+            }
+            drop(set_clipboard_text(value.to_string()));
+            let next = epoch.get().wrapping_add(1);
+            epoch.set(next);
+            copied.set(true);
+            let epoch = Rc::clone(&epoch);
+            drop(spawn(async move {
+                timer(ID_COPIED_FOR).await;
+                if epoch.get() == next {
+                    let _ = copied.try_set(false);
+                }
+            }));
+        };
+        nsh_base::button()
+            .size(px(height))
+            .ml(px(-2.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .hit_slop(EdgeInsets::all(px(3.0)))
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| theme().muted_foreground)
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .opacity(0.0)
+            .pointer_events(PointerEvents::None)
+            .group_hover(|s| s.opacity(1.0).pointer_events(PointerEvents::Auto))
+            .hover(move |s| {
+                s.bg(|| theme().foreground.opacity(0.08))
+                    .text_color(move || if copied.get() { tokens::ink(Ink::Success) } else { theme().foreground })
+            })
+            .active(|s| s.bg(|| theme().foreground.opacity(0.14)).scale(motion::press_scale(false)))
+            .style_when(
+                move || copied.get(),
+                |s| s.opacity(1.0).pointer_events(PointerEvents::Auto).text_color(|| tokens::ink(Ink::Success)),
+            )
+            .focus_visible(|s| focus_ring(s).opacity(1.0).pointer_events(PointerEvents::Auto))
+            .test_id(&btn_key.get())
+            .accessibility_label(move || Some(tip()))
+            .child(hint_on(tip, Placement::Top))
+            .on_press(on_copy)
+            .child(icon_of(move || if copied.get() { Icon::Check } else { Icon::Copy }, 12.0))
+    })
+}
+
+/// The top line of a session's row or tile: its mark, its project and id, and its trailing flags
+/// and time, which a row that settles fades together for its Settle button when pointed at.
+pub(in crate::ui::session) fn top_line(
+    face: Memo<Face>,
+    small: Type,
+    height: f32,
+    surface: impl Fn() -> AdaptiveColor + Copy + 'static,
+    hide_pin: bool,
+    promoted: Option<FoldSummary>,
+    copy_key: Option<&str>,
+) -> View {
+    let state = move || face.with(|face| face.state);
+    let settles = move || face.with(|face| face.settles);
+    let folders = move || face.with(|face| face.folders.clone());
+    let glyph = session_badge_on(folders, state, surface);
+    let project = label(move || face.with(|face| project_line(&face.folders)), small)
+        .number_of_lines(1_u32)
+        .flex_shrink(1.0)
+        .min_w(px(0.0));
+    let id = label(move || face.with(|face| face.id.clone()), small)
+        .flex_shrink_0()
+        .tabular_nums()
+        .number_of_lines(1_u32)
+        .text_color(|| theme().muted_foreground);
+    let from_id = move || face.with(|face| face.from.as_ref().map(|origin| origin.id.clone()));
+    let origin = when(
+        move || from_id().is_some(),
+        move || {
+            label(move || format!("\u{2190} {}", from_id().unwrap_or_default()), small)
+                .flex_shrink_0()
+                .tabular_nums()
+                .number_of_lines(1_u32)
+                .text_color(|| theme().muted_foreground)
+        },
+    );
+    let copy_btn = copy_key.map(|key| copy_id_button(key, face, height));
+    let beside_mark = when(
+        move || face.with(|face| face.beside),
+        move || view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0)),
+    );
+    let promoted_check = promoted.clone();
+    let promoted_label = promoted.clone();
+    let promoted_tone = promoted;
+    let time_text = move |src: &Option<FoldSummary>| -> SharedString {
+        if matches!(state(), SessionState::Done | SessionState::Stopped)
+            && let Some((text, _)) = src.as_ref().and_then(|f| f())
+        {
+            return text;
+        }
+        face.with(|face| face.when.clone())
+    };
+    let time = when(
+        move || !time_text(&promoted_check).is_empty(),
+        move || {
+            let promoted_label = promoted_label.clone();
+            let promoted_tone = promoted_tone.clone();
+            label(move || time_text(&promoted_label), small).flex_shrink_0().number_of_lines(1_u32).style_with(
+                move |s| {
+                    if matches!(state(), SessionState::Done | SessionState::Stopped)
+                        && let Some((_, tone)) = promoted_tone.as_ref().and_then(|f| f())
+                    {
+                        return match tone {
+                            SessionFoldTone::Attention => {
+                                s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText))
+                            }
+                            SessionFoldTone::Live => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+                            SessionFoldTone::Neutral => s.text_color(|| theme().muted_foreground),
+                        };
+                    }
+                    match state() {
+                        SessionState::Running if face.with(|f| f.quiet) => {
+                            s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText))
+                        }
+                        SessionState::Running => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::Live)),
+                        SessionState::Waiting => s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText)),
+                        SessionState::Done | SessionState::Stopped => s.text_color(|| theme().muted_foreground),
+                    }
+                },
+            )
+        },
+    );
+    let named = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(project)
+        .child(id)
+        .child(origin)
+        .child(copy_btn);
+    let pinned = move || !hide_pin && face.with(|face| face.pinned);
+    let pinned_icon = when(pinned, || {
+        view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::Pin, 11.0))
+    });
+    let muted = move || face.with(|face| face.muted);
+    let muted_icon = when(muted, || {
+        view().flex_shrink_0().text_color(|| theme().muted_foreground.opacity(0.75)).child(icon(Icon::BellOff, 11.0))
+    });
+    let trail = view()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1p5()
+        .style_with(move |s| if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s })
+        .child(pinned_icon)
+        .child(beside_mark)
+        .child(muted_icon)
+        .child(time);
+    view()
+        .flex_row()
+        .h(px(height))
+        .items_center()
+        .gap_2()
+        .text_color(|| theme().muted_foreground)
+        .child(glyph)
+        .child(named)
+        .child(trail)
+}
+
+/// At most this many distinct provider icons are stacked on a session row.
+const MAX_AGENT_ICONS: usize = 3;
+/// Diameter of each overlapping provider chip when a session has switched providers.
+const AGENT_CHIP: f32 = 18.0;
+/// Size of the glyph inside a stacked provider chip.
+const AGENT_CHIP_GLYPH: f32 = 11.0;
+/// Horizontal overlap between adjacent stacked provider chips.
+const AGENT_CHIP_OVERLAP: f32 = -6.0;
+/// Opacity of prior (inactive) provider glyphs inside a stack so the active one always wins.
+const PRIOR_AGENT_OPACITY: f32 = 0.5;
+
+/// Distinct provider icons for a session's agent history, oldest first and ending with the active
+/// provider, capped at `MAX_AGENT_ICONS`.
+fn agent_icons(agents: &[SharedString]) -> Vec<Icon> {
+    let mut icons = Vec::new();
+    for agent in agents {
+        if agent.trim().is_empty() {
+            continue;
+        }
+        let mark = Icon::of_agent(agent);
+        icons.retain(|&seen| seen != mark);
+        icons.push(mark);
+    }
+    if icons.len() > MAX_AGENT_ICONS {
+        let drop_count = icons.len() - MAX_AGENT_ICONS;
+        icons.drain(..drop_count);
+    }
+    icons
+}
+
+fn agent_stack(icons: &[Icon]) -> Option<View> {
+    match icons {
+        [] => None,
+        [only] => Some(view().flex_shrink_0().items_center().justify_center().child(icon(*only, 14.0))),
+        many => {
+            let last = many.len() - 1;
+            let chips = many.iter().enumerate().map(|(index, &mark)| {
+                let active = index == last;
+                let glyph = if active {
+                    view().text_color(|| theme().foreground).child(icon(mark, AGENT_CHIP_GLYPH))
+                } else {
+                    view().opacity(PRIOR_AGENT_OPACITY).child(icon(mark, AGENT_CHIP_GLYPH))
+                };
+                let chip = view()
+                    .size(px(AGENT_CHIP))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(|| theme().card)
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .child(glyph);
+                if index > 0 { chip.ml(px(AGENT_CHIP_OVERLAP)) } else { chip }
+            });
+            Some(view().flex_row().items_center().flex_shrink_0().children(chips))
+        }
+    }
+}
+
+fn spoken_agents(agents: &[SharedString]) -> Option<String> {
+    let names: Vec<&str> = agents.iter().map(|agent| agent.trim()).filter(|agent| !agent.is_empty()).collect();
+    match names.as_slice() {
+        [] => None,
+        [only] => Some((*only).to_owned()),
+        [prior @ .., current] => Some(format!("{current} (earlier {})", prior.join(", "))),
+    }
+}
+
+/// Lock-anchored active resource claim segment (`[Lock] screen`), optionally preceded by a muted
+/// middot when another metadata item (remote computer or custom branch) sits before it.
+fn claim_segment(
+    holds: impl Fn() -> SharedString + Copy + 'static,
+    preceded: impl Fn() -> bool + Copy + 'static,
+    size: Type,
+) -> impl IntoElement {
+    when(
+        move || !holds().is_empty(),
+        move || {
+            let sep = when(preceded, move || label("\u{00b7}", size).flex_shrink_0());
+            let claim = view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .text_color(|| tokens::ink(Ink::AttentionText))
+                .child(icon(Icon::Lock, 12.0).flex_shrink_0())
+                .child(label(holds, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)));
+            view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(sep).child(claim)
+        },
+    )
+}
+
+/// Third line for sidebar `SessionRow`: always rendered with the session's computer (muted for
+/// the local machine, slightly stronger contrast for remote hosts), any custom worktree branch
+/// and active resource claim on the left, and its provider icon stack on the right.
+pub(in crate::ui::session) fn row_meta(key: &str, face: Memo<Face>, size: Type, height: f32) -> View {
+    let computer = move || face.with(|face| face.computer.clone());
+    let remote = move || face.with(|face| face.remote);
+    let branch = move || face.with(custom_worktree_branch);
+    let holds = move || face.with(|face| face.holds.clone());
+    let agents = move || face.with(|face| face.agents.clone());
+    let has_computer = move || !computer().is_empty();
+    let on_computer = when(has_computer, move || {
+        view()
+            .flex_row()
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .items_center()
+            .gap_1p5()
+            .style_with(move |s| {
+                if remote() {
+                    s.text_color(|| theme().foreground.opacity(0.85))
+                } else {
+                    s.text_color(|| theme().muted_foreground)
+                }
+            })
+            .child(icon(Icon::Computer, 13.0).flex_shrink_0())
+            .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+    });
+    let on_branch = when(
+        move || branch().is_some(),
+        move || {
+            let sep = when(has_computer, move || label("\u{00b7}", size).flex_shrink_0());
+            view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .child(sep)
+                .child(icon(Icon::Branch, 11.0).flex_shrink_0())
+                .child(
+                    label(move || branch().unwrap_or_default(), size)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+        },
+    );
+    let held = claim_segment(holds, move || has_computer() || branch().is_some(), size);
+    let left = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(on_computer)
+        .child(on_branch)
+        .child(held);
+    let agents_id = stored(format!("{key}-agents"));
+    let marks = computed(move || agent_icons(&agents()));
+    let by = dynamic(move || {
+        let icons = marks.get();
+        let id = agents_id.get();
+        untracked(|| agent_stack(&icons).map(|stack| stack.test_id(&id)))
+    });
+    view()
+        .mt_1()
+        .h(px(height))
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .text_color(|| theme().muted_foreground)
+        .child(left)
+        .child(by)
+}
+
+/// Where a session runs: its computer, any custom worktree branch and what it holds there, and its
+/// agent(s) at the end (used by Glance tiles).
+pub(in crate::ui::session) fn place(
+    computer: impl Fn() -> SharedString + Copy + 'static,
+    branch: impl Fn() -> Option<SharedString> + Copy + 'static,
+    holds: impl Fn() -> SharedString + Copy + 'static,
+    agents: impl Fn() -> Vec<SharedString> + Copy + 'static,
+    size: Type,
+) -> View {
+    let on_branch = when(
+        move || branch().is_some(),
+        move || {
+            view()
+                .flex_row()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1()
+                .child(label("\u{00b7}", size).flex_shrink_0())
+                .child(icon(Icon::Branch, 11.0).flex_shrink_0())
+                .child(
+                    label(move || branch().unwrap_or_default(), size)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0)),
+                )
+        },
+    );
+    let held = claim_segment(holds, || true, size);
+    let on = view()
+        .flex_row()
+        .flex_1()
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .child(icon(Icon::Computer, 14.0).flex_shrink_0())
+        .child(label(computer, size).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+        .child(on_branch)
+        .child(held);
+    let marks = computed(move || agent_icons(&agents()));
+    let by = dynamic(move || {
+        let icons = marks.get();
+        untracked(|| agent_stack(&icons))
+    });
+    let spoken = move || {
+        let mut said = computer().to_string();
+        if let Some(branch) = branch() {
+            said.push_str(&format!(", branch {branch}"));
+        }
+        if !holds().is_empty() {
+            said.push_str(&format!(", holds {}", holds()));
+        }
+        if let Some(used) = spoken_agents(&agents()) {
+            said.push_str(&format!(", {used}"));
+        }
+        SharedString::from(said)
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .text_color(|| theme().muted_foreground)
+        .accessible(true)
+        .label(spoken)
+        .child(on)
+        .child(by)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(all: &[&'static str]) -> Vec<SharedString> {
+        all.iter().map(|&name| SharedString::from(name)).collect()
+    }
+
+    #[test]
+    fn stacked_provider_icons_deduplicate_keep_active_last_and_cap_at_three() {
+        assert_eq!(agent_icons(&names(&["Claude Code"])), vec![Icon::Claude]);
+        assert_eq!(agent_icons(&names(&["Claude Code", "Antigravity"])), vec![Icon::Claude, Icon::Antigravity]);
+        assert_eq!(
+            agent_icons(&names(&["Claude Code", "Antigravity", "Claude Code"])),
+            vec![Icon::Antigravity, Icon::Claude]
+        );
+        assert_eq!(
+            agent_icons(&names(&["Custom", "Claude Code", "Codex", "Antigravity"])),
+            vec![Icon::Claude, Icon::OpenAi, Icon::Antigravity]
+        );
+    }
+}

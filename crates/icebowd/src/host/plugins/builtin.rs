@@ -60,11 +60,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
 ];
 
 fn manifest_to_catalog_entry(manifest: PluginManifest, files: &[(&str, &str)]) -> BuiltInPlugin {
-    let skills = manifest
-        .skills
-        .as_deref()
-        .map(|rel| extract_bundled_skill_names(rel, files))
-        .unwrap_or_default();
+    let skills = manifest.skills.as_deref().map(|rel| extract_bundled_skill_names(rel, files)).unwrap_or_default();
     BuiltInPlugin {
         id: manifest.id,
         name: manifest.name,

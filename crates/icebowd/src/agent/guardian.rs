@@ -2385,10 +2385,7 @@ mod tests {
         });
         assert!(!is_hard_gated_or_disallowed_for(&read_app, &[], always::Shell::Posix));
         assert_eq!(classify(&read_app, &[]), Classification::Safe("GitHub \u{00b7} Get pull request".into()));
-        assert_eq!(
-            review_read_only(&read_app, &[]),
-            Verdict::Allow("GitHub \u{00b7} Get pull request".into())
-        );
+        assert_eq!(review_read_only(&read_app, &[]), Verdict::Allow("GitHub \u{00b7} Get pull request".into()));
 
         let destructive_read = json!({
             "toolCall": {

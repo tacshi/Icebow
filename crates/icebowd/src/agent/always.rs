@@ -222,10 +222,7 @@ pub(super) fn offer(params: &Value, request: &mut Request, shell: Shell) -> Opti
     let at = request.choices.iter().position(|offered| offered.kind == ChoiceKind::AllowOnce)?;
     let once = request.choices[at].clone();
     if let Some((prefix, label)) = mcp_tool_prefix(params) {
-        let name = format!(
-            "{}, and let it use {label} without asking, for the rest of this session",
-            once.name.trim()
-        );
+        let name = format!("{}, and let it use {label} without asking, for the rest of this session", once.name.trim());
         request.choices.insert(at + 1, Choice { id: ALWAYS.to_owned(), name, kind: ChoiceKind::AllowAlways });
         return Some(Offered { once: once.id, prefixes: vec![prefix] });
     }
@@ -1653,7 +1650,9 @@ mod tests {
         let mut request = super::super::shape::request(&pr_req, 1);
         assert_eq!(request.what.as_deref(), Some("GitHub \u{00b7} Create pull request"));
         let offered = offer(&pr_req, &mut request, Shell::Posix).expect("offers session always for codex_apps");
-        assert!(request.choices.iter().any(|c| c.id == ALWAYS && c.name.contains("GitHub \u{00b7} Create pull request")));
+        assert!(
+            request.choices.iter().any(|c| c.id == ALWAYS && c.name.contains("GitHub \u{00b7} Create pull request"))
+        );
 
         let mut allowed = Allowed::new(Vec::new());
         assert!(!allowed.lets(&pr_req, true));

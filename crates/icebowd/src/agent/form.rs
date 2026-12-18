@@ -226,10 +226,7 @@ pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
         let message = asked.message.trim().to_owned();
         let title = if message.is_empty() { "Sign in to continue".to_owned() } else { message };
         let what = url_display_host(&url);
-        let id = asked
-            .tool_call_id
-            .or_else(|| asked.elicitation_id.clone())
-            .unwrap_or_else(|| format!("q{nth}"));
+        let id = asked.tool_call_id.or_else(|| asked.elicitation_id.clone()).unwrap_or_else(|| format!("q{nth}"));
         let request = Request {
             id,
             title,
@@ -259,10 +256,7 @@ pub(super) fn asked(line: &str, nth: u32) -> Option<(Request, Form)> {
         if message.is_empty() {
             return None;
         }
-        let id = asked
-            .tool_call_id
-            .or_else(|| asked.elicitation_id.clone())
-            .unwrap_or_else(|| format!("q{nth}"));
+        let id = asked.tool_call_id.or_else(|| asked.elicitation_id.clone()).unwrap_or_else(|| format!("q{nth}"));
         let request = Request {
             id,
             title: message,
@@ -406,10 +400,7 @@ impl Form {
                 content.insert(own.clone(), json!(written));
             }
         }
-        required
-            .iter()
-            .all(|key| content.contains_key(key))
-            .then(|| json!({ "action": "accept", "content": content }))
+        required.iter().all(|key| content.contains_key(key)).then(|| json!({ "action": "accept", "content": content }))
     }
 }
 
@@ -589,7 +580,9 @@ mod tests {
         assert_eq!(confirm_form.chose(ACCEPT), json!({ "action": "accept", "content": {} }));
         assert_eq!(confirm_form.chose(DECLINE), json!({ "action": "decline" }));
 
-        assert!(asked_with(json!({ "message": "", "requestedSchema": { "type": "object", "properties": {} } })).is_none());
+        assert!(
+            asked_with(json!({ "message": "", "requestedSchema": { "type": "object", "properties": {} } })).is_none()
+        );
         assert!(
             asked_with(json!({ "message": "Unrenderable", "requestedSchema": { "type": "object", "properties": { "shape": { "type": "object" } } } }))
                 .is_none()
