@@ -815,14 +815,20 @@ fn apply_cleared_worktree(tx: &Transaction<'_>, at: &str, origin: &str, branch_g
     if !branch_gone {
         return Ok(Vec::new());
     }
-    let sessions: Vec<i64> = tx
-        .prepare("SELECT DISTINCT session_id FROM session_projects WHERE path = ?1 AND origin = ?2")?
+    // The session keeps its folder: its agent's conversation is kept by the folder it began in, and
+    // going on makes the worktree there again, on a branch of the session's own from the trunk.
+    let own = "(SELECT COALESCE(sessions.public_id, 'w' || sessions.id) FROM sessions
+                WHERE sessions.id = session_projects.session_id)";
+    let mut sessions: Vec<i64> = tx
+        .prepare(&format!(
+            "UPDATE session_projects SET branch = {own}, made = 1
+             WHERE path = ?1 AND origin = ?2 AND NOT (made = 1 AND branch IS {own})
+             RETURNING session_id"
+        ))?
         .query_map(params![at, origin], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    tx.execute(
-        "UPDATE session_projects SET path = origin, origin = NULL, branch = NULL WHERE path = ?1 AND origin = ?2",
-        params![at, origin],
-    )?;
+    sessions.sort_unstable();
+    sessions.dedup();
     sessions.into_iter().map(|id| changed(tx, id)).collect()
 }
 

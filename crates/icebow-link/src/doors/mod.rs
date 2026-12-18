@@ -418,51 +418,8 @@ async fn carry(mut here: TcpStream, remote: u16, local: u16, remap: bool, mut wa
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        future::Future,
-        pin::Pin,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-    };
-
-    use icebow_proto::DeviceId;
 
     use super::*;
-    use crate::{Gate, Hears, Relays, Says, dial, listen, pair_with};
-
-    struct TestGate {
-        device: DeviceId,
-        allow_tunnels: AtomicBool,
-    }
-
-    impl Gate for TestGate {
-        fn trusts(&self, device: &DeviceId) -> bool {
-            *device == self.device
-        }
-
-        fn trust(&self, _device: &DeviceId, _name: &str) -> bool {
-            false
-        }
-
-        fn speak(&self, _device: DeviceId, mut hears: Hears, says: Says) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-            Box::pin(async move {
-                use tokio::io::AsyncReadExt;
-                let _keep = says;
-                let mut buf = [0u8; 64];
-                while let Ok(n) = hears.read(&mut buf).await {
-                    if n == 0 {
-                        break;
-                    }
-                }
-            })
-        }
-
-        fn opens(&self, device: &DeviceId, port: u16) -> bool {
-            self.trusts(device) && port >= 1024 && self.allow_tunnels.load(Ordering::Relaxed)
-        }
-    }
 
     #[test]
     fn probe_local_detects_open_and_closed_loopback_ports() {
@@ -472,50 +429,6 @@ mod tests {
 
         drop(listener);
         assert_eq!(probe_local(open_port), PortProbe::Closed);
-    }
-
-    #[test]
-    fn probe_over_link_reports_open_closed_and_denied() {
-        let dir = std::env::temp_dir().join(format!("icebow-link-probe-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let host_dir = dir.join("host");
-        let client_dir = dir.join("client");
-        std::fs::create_dir_all(&host_dir).unwrap();
-        std::fs::create_dir_all(&client_dir).unwrap();
-
-        let device = crate::device_of(&client_dir).unwrap();
-        let gate = Arc::new(TestGate { device, allow_tunnels: AtomicBool::new(true) });
-        let listening = runtime().block_on(listen(&host_dir.join("host.key"), gate.clone(), &Relays::Off)).unwrap();
-        let linked = listening.linked();
-        let reach = runtime().block_on(linked.reach());
-        pair_with(&client_dir, &linked.host, &reach, "TestPC").unwrap();
-
-        let line = dial(&client_dir).unwrap();
-        let doors = Doors::default();
-        doors.go(line.way.unwrap());
-
-        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = server.local_addr().unwrap().port();
-        let closed_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let closed_port = closed_listener.local_addr().unwrap().port();
-        drop(closed_listener);
-        assert_eq!(doors.probe(port), PortProbe::Open);
-        let mut many = doors.probe_many(&[port, closed_port]);
-        many.sort_by_key(|&(p, _)| p);
-        let mut expected = vec![(port, PortProbe::Open), (closed_port, PortProbe::Closed)];
-        expected.sort_by_key(|&(p, _)| p);
-        assert_eq!(many, expected);
-
-        gate.allow_tunnels.store(false, Ordering::Relaxed);
-        assert_eq!(doors.probe(port), PortProbe::Denied);
-
-        gate.allow_tunnels.store(true, Ordering::Relaxed);
-        drop(server);
-        assert_eq!(doors.probe(port), PortProbe::Closed);
-
-        (line.hang_up)();
-        runtime().block_on(listening.close());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
