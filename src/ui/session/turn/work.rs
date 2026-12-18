@@ -1,0 +1,674 @@
+use std::rc::Rc;
+
+use icebow_proto::{Quote, StepStatus, session_error::parse_executor_error};
+use nsh_base::{ButtonElement, theme};
+use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
+
+use super::super::{asks::plan_tile, error_card::executor_error_card};
+use super::{
+    TurnActions, clock,
+    drawing::WIDE,
+    fallback_agent_error, note,
+    step::{
+        DOT_SLOT, StepGlyphKind, classify_step, command_summary, computer_chip, diff_badges, split_step_changes,
+        step_drawer, step_glyph, step_glyph_middle, step_key, step_row, step_status,
+    },
+    subagents::{SubagentRun, extract_subagent_run, subagents_card},
+    todos,
+};
+use crate::{
+    timeline::{Entry, Folds, Going, Picture, Stands, StepKey, Work, lasted},
+    ui::{
+        button::{NavFocusable, focus_ring},
+        icons::{Icon, icon_of},
+        motion,
+        text::{Type, label},
+        tokens::{self, Corner},
+    },
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Look {
+    Words,
+    Error,
+    Step,
+    Pictures,
+    Subagents,
+    Todos,
+    Proposal,
+}
+
+/// A line of a stretch of work: an entry, consecutive pictures shown together, or consecutive
+/// delegated subagents grouped into a single cluster card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Line {
+    Entry(Entry),
+    Pictures(Vec<Picture>),
+    Subagents(Vec<SubagentRun>),
+}
+
+impl Line {
+    pub(super) fn look(&self) -> Look {
+        match self {
+            Line::Entry(Entry::Note(words)) if parse_executor_error(words).is_some() => Look::Error,
+            Line::Entry(Entry::Note(_)) => Look::Words,
+            Line::Entry(Entry::Step { .. } | Entry::Moment { .. }) => Look::Step,
+            Line::Entry(Entry::Todos(_)) => Look::Todos,
+            Line::Entry(Entry::Proposal(_)) => Look::Proposal,
+            Line::Entry(Entry::Picture(_)) | Line::Pictures(_) => Look::Pictures,
+            Line::Subagents(_) => Look::Subagents,
+        }
+    }
+
+    fn words(&self) -> SharedString {
+        match self {
+            Line::Entry(
+                Entry::Note(words)
+                | Entry::Moment { text: words, .. }
+                | Entry::Step { text: words, .. }
+                | Entry::Proposal(words),
+            ) => words.clone(),
+            Line::Entry(Entry::Picture(_) | Entry::Todos(_)) | Line::Pictures(_) | Line::Subagents(_) => {
+                SharedString::default()
+            }
+        }
+    }
+}
+
+/// `shown` in lines, grouping consecutive pictures or consecutive subagent launches together,
+/// keyed by where each run starts.
+fn gathered(work_at: usize, shown: Vec<(usize, Entry)>, live: bool) -> Vec<(usize, Line)> {
+    let mut lines: Vec<(usize, Line)> = Vec::with_capacity(shown.len());
+    for (at, entry) in shown {
+        if let Entry::Step { ref text, ref detail, .. } = entry
+            && let Some(run) = extract_subagent_run(work_at, at, text, detail.as_ref(), live)
+        {
+            match lines.last_mut() {
+                Some((_, Line::Subagents(cluster))) => cluster.push(run),
+                _ => lines.push((at, Line::Subagents(vec![run]))),
+            }
+            continue;
+        }
+        match (entry, lines.last_mut()) {
+            (Entry::Picture(picture), Some((_, Line::Pictures(run)))) => run.push(picture),
+            (Entry::Picture(picture), _) => lines.push((at, Line::Pictures(vec![picture]))),
+            (entry, _) => lines.push((at, Line::Entry(entry))),
+        }
+    }
+    lines
+}
+fn lines<Ask, LookFn, Go, Run, Read>(
+    work_at: usize,
+    all: impl Fn() -> Vec<(usize, Entry)> + Copy + 'static,
+    live: impl Fn() -> bool + Copy + 'static,
+    subagents_live: impl Fn() -> bool + Copy + 'static,
+    unfolded: Unfolded,
+    acts: TurnActions<Ask, LookFn, Go, Run, Read>,
+) -> View
+where
+    Ask: Fn(Quote) + Copy + 'static,
+    LookFn: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    Go: Fn(Going) + Copy + 'static,
+    Run: Fn(SharedString) + Copy + 'static,
+    Read: Fn(SharedString) + Copy + 'static,
+{
+    let keyed = computed(move || {
+        gathered(work_at, all(), subagents_live())
+            .into_iter()
+            .map(|(at, line)| ((at, line.look()), line))
+            .collect::<Vec<_>>()
+    });
+    let order = computed(move || keyed.with(|keyed| keyed.iter().map(|(key, _)| *key).collect::<Vec<_>>()));
+    let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
+        let arrives = motion().entering(motion::line_arrives());
+        let words = move || line.with(|(_, line)| line.words());
+        let entry_at = line.with_untracked(|((at, _), _)| *at);
+        match line.with_untracked(|((_, look), _)| *look) {
+            Look::Words => {
+                return view().bind_motion(&arrives).py_1p5().child(note(words, acts.ask, acts.run)).into_element();
+            }
+            Look::Error => {
+                let err = move || {
+                    let raw = words();
+                    parse_executor_error(&raw).unwrap_or_else(|| fallback_agent_error(&raw))
+                };
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1p5()
+                    .child(executor_error_card(err, view(), signal(false)))
+                    .into_element();
+            }
+            Look::Pictures => {
+                let run = move || {
+                    line.with(|(_, line)| match line {
+                        Line::Pictures(run) => run.clone(),
+                        Line::Entry(_) | Line::Subagents(_) => Vec::new(),
+                    })
+                };
+                return view().bind_motion(&arrives).py_1p5().child(shots(run, acts.look)).into_element();
+            }
+            Look::Subagents => {
+                let runs = move || {
+                    line.with(|(_, line)| match line {
+                        Line::Subagents(runs) => runs.clone(),
+                        Line::Entry(_) | Line::Pictures(_) => Vec::new(),
+                    })
+                };
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1p5()
+                    .child(subagents_card(
+                        runs,
+                        subagents_live,
+                        move |k| unfolded.step_open(k),
+                        move |k| unfolded.fold_step(k),
+                    ))
+                    .into_element();
+            }
+            Look::Todos => {
+                let items = move || {
+                    line.with(|(_, line)| match line {
+                        Line::Entry(Entry::Todos(items)) => items.clone(),
+                        Line::Entry(_) | Line::Pictures(_) | Line::Subagents(_) => Vec::new(),
+                    })
+                };
+                return view()
+                    .bind_motion(&arrives)
+                    .py_1p5()
+                    .child(todos::todos_card(items, false, false))
+                    .into_element();
+            }
+            Look::Proposal => {
+                let read = move || (acts.read)(words());
+                return view().bind_motion(&arrives).py_1p5().child(plan_tile(words, read)).into_element();
+            }
+            Look::Step => {}
+        }
+        let times = move || {
+            line.with(|(_, line)| match line {
+                Line::Entry(Entry::Step { times, .. }) if *times > 1 => SharedString::from(format!("\u{00d7}{times}")),
+                _ => SharedString::default(),
+            })
+        };
+        let detail = move || {
+            line.with(|(_, line)| match line {
+                Line::Entry(Entry::Step { detail, .. }) => detail.clone().map(|mut d| {
+                    if !live() && d.status == StepStatus::Running {
+                        d.status = StepStatus::Done;
+                    }
+                    d
+                }),
+                Line::Entry(Entry::Moment { detail, .. }) => detail.clone(),
+                _ => None,
+            })
+        };
+        let is_moment = line.with_untracked(|(_, line)| matches!(line, Line::Entry(Entry::Moment { .. })));
+        let key = move || step_key(work_at, entry_at, detail().as_ref());
+        let expanded = move || unfolded.step_open(&key());
+        let on_toggle = move || unfolded.fold_step(untracked(key));
+        let me = line.with_untracked(|(key, _)| *key);
+        // The rail runs on into whatever comes next only if that is a step too (or the live row);
+        // otherwise it stops level with this row's glyph.
+        let reach = move || {
+            let runs_on = order.with(|order| match order.iter().position(|key| *key == me) {
+                Some(i) => order.get(i + 1).map_or_else(live, |(_, look)| *look == Look::Step),
+                None => false,
+            });
+            (!runs_on).then(|| RAIL_PAD + step_glyph_middle(&words(), detail().as_ref(), is_moment))
+        };
+        on_rail(step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go), reach).into_element()
+    };
+    view().child(each(move || keyed.get(), |keyed: &((usize, Look), Line)| keyed.0, line))
+}
+
+const SHOT: f32 = 200.0;
+
+/// Pictures side by side on one row, each the row's whole height and as wide as its shape; a row
+/// wider than the column scrolls across.
+fn shots(
+    run: impl Fn() -> Vec<Picture> + Copy + 'static,
+    on_look: impl Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+) -> impl IntoElement {
+    let keyed = move || run().into_iter().enumerate().collect::<Vec<_>>();
+    let one = move |picture: ReadSignal<(usize, Picture)>, _| {
+        let at = picture.with_untracked(|(at, _)| *at);
+        let look = move || on_look(run().into_iter().map(|picture| (picture.name, picture.address)).collect(), at);
+        shot(move || picture.with(|(_, picture)| picture.clone()), look)
+    };
+    let row = view().flex_row().gap_1p5().child(each(
+        keyed,
+        |(at, picture): &(usize, Picture)| (*at, picture.address.clone()),
+        one,
+    ));
+    scroll().horizontal().label("Pictures").child(row)
+}
+
+fn shot(picture: impl Fn() -> Picture + Copy + 'static, look: impl Fn() + 'static) -> ButtonElement {
+    let ratio = signal(None::<f32>);
+    let name = move || picture().name;
+    let address = move || ImageSrc::from(picture().address);
+    let loaded = move |size: &Size<DevicePixels>| {
+        let (wide, tall) = (size.width.0 as f32, size.height.0 as f32);
+        if wide > 0.0 && tall > 0.0 {
+            ratio.set(Some(wide / tall));
+        }
+    };
+    let seen = image(address)
+        .h(px(SHOT))
+        .aspect_ratio(move || ratio.get().unwrap_or(WIDE))
+        .object_fit(ResizeMode::Contain)
+        .fade_duration(180.0)
+        .on_load(loaded);
+    let look = Rc::new(look);
+    let look_nav = Rc::clone(&look);
+    nsh_base::button()
+        .flex_shrink_0()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .overflow_hidden()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted)
+        .focus_visible(focus_ring)
+        .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
+        .on_press(move || look())
+        .nav_focus_in_scope(10, 35, false, move || {
+            look_nav();
+            true
+        })
+        .child(seen)
+}
+
+fn summed(stretch: &Work) -> SharedString {
+    let took =
+        (stretch.from_ms > 0 && stretch.to_ms >= stretch.from_ms).then(|| lasted(stretch.to_ms - stretch.from_ms));
+    let head = match (stretch.stands, took) {
+        (Stands::Live, _) => "Working".to_owned(),
+        (Stands::Stopped, Some(took)) => format!("Stopped after {took}"),
+        (Stands::Stopped, None) => "Stopped".to_owned(),
+        (Stands::Done, Some(took)) => format!("Worked for {took}"),
+        (Stands::Done, None) => "Worked".to_owned(),
+    };
+    match stretch.steps() {
+        0 => head.into(),
+        1 => format!("{head} \u{00b7} 1 step").into(),
+        steps => format!("{head} \u{00b7} {steps} steps").into(),
+    }
+}
+
+/// Space above and below each row on the steps' rail; between two rows it adds up to the gap the
+/// rail bridges.
+const RAIL_PAD: f32 = 2.0;
+
+/// A row on the rail that strings a stretch's steps together: a hairline down from the row's top,
+/// on through its bottom into the next row, or, where `reach` gives a height, only that far, so the
+/// last row's rail stops level with its glyph instead of trailing past it.
+fn on_rail(row: View, reach: impl Fn() -> Option<f32> + Copy + 'static) -> View {
+    view()
+        .relative()
+        .ml(px(DOT_SLOT / 2.0))
+        .pl_2()
+        .py(px(RAIL_PAD))
+        .child(
+            view()
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .test_id("step-rail")
+                .w(px(1.0))
+                .h(move || reach().map_or(auto(), |h| Length::from(px(h))))
+                .bg(|| theme().border),
+        )
+        .child(row)
+}
+
+fn failed_steps(work: &Work) -> u32 {
+    work.entries
+        .iter()
+        .map(|entry| {
+            let (text, detail, count) = match entry {
+                Entry::Step { text, detail, times } => (text, detail, *times),
+                Entry::Moment { text, detail } => (text, detail, 1),
+                _ => return 0,
+            };
+            if step_status(text, detail.as_ref()) == StepStatus::Failed { count } else { 0 }
+        })
+        .sum()
+}
+
+fn head(
+    stretch: impl Fn() -> Work + Copy + 'static,
+    open: impl Fn() -> bool + Copy + 'static,
+    on_fold: impl Fn() + 'static,
+) -> ButtonElement {
+    let says = move || summed(&stretch());
+    let failed = computed(move || failed_steps(&stretch()));
+    let failures = move || SharedString::from(format!("{} failed", failed.get()));
+    let folds = move || stretch().steps() > 0;
+    let on_fold = Rc::new(on_fold);
+    let on_fold_nav = Rc::clone(&on_fold);
+    nsh_base::button()
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pl_1p5()
+        .pr_2()
+        .py_1()
+        .ml(px(-6.0))
+        .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+        .self_start()
+        .max_w(relative(1.0))
+        .rounded(|| tokens::corner(Corner::Small))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+        .active(|s| s.bg(|| theme().border))
+        .focus_visible(focus_ring)
+        .disabled(move || !folds())
+        .accessibility_label(move || {
+            let says =
+                if failed.get() > 0 { SharedString::from(format!("{}, {}", says(), failures())) } else { says() };
+            Some(match (folds(), open()) {
+                (false, _) => says,
+                (true, true) => SharedString::from(format!("{says}. Hide the steps")),
+                (true, false) => SharedString::from(format!("{says}. Show the steps")),
+            })
+        })
+        .on_press(move || on_fold())
+        .nav_focus_in_scope_when(10, 15, false, folds, move || {
+            on_fold_nav();
+            true
+        })
+        .child(
+            view()
+                .w(px(DOT_SLOT))
+                .items_center()
+                .text_color(|| theme().muted_foreground)
+                .child(when(folds, move || {
+                    icon_of(move || if open() { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0)
+                })),
+        )
+        .child(
+            label(says, Type::Step)
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .number_of_lines(1)
+                .tabular_nums()
+                .text_color(|| theme().muted_foreground),
+        )
+        .child(when(
+            move || failed.get() > 0,
+            move || label(failures, Type::Meta).flex_shrink_0().tabular_nums().text_color(|| theme().destructive),
+        ))
+}
+
+fn live_line_height() -> f32 {
+    if tokens::fingers() { 22.0 } else { 18.0 }
+}
+
+/// The live row's height while folded: its line between `py_1` padding, or, when it opens to
+/// details, the touch target on fingers, whichever is taller.
+fn live_row_height(tappable: bool) -> f32 {
+    let touch = if tappable && tokens::fingers() { tokens::small() } else { 0.0 };
+    (live_line_height() + 8.0).max(touch)
+}
+
+fn going(work_at: usize, stretch: impl Fn() -> Work + Copy + 'static, unfolded: Unfolded) -> View {
+    let now = clock();
+    let took = move || {
+        let from = stretch().from_ms;
+        if from == 0 { SharedString::default() } else { lasted((now.get() as u64).saturating_sub(from)).into() }
+    };
+    let doing = move || stretch().doing().unwrap_or_else(|| "Working\u{2026}".into());
+    let detail = move || stretch().doing_detail().map(|(_, detail)| detail);
+    let summary = computed(move || command_summary(&doing(), detail().as_ref()));
+    let base = move || {
+        if let Some((_, label)) = summary.get() {
+            return label;
+        }
+        let whole = doing();
+        let (head, added, removed) = split_step_changes(&whole);
+        if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
+    };
+    let live_kind = move || {
+        if let Some((kind, _)) = summary.get() {
+            return kind;
+        }
+        let work = stretch();
+        let text = work.doing().unwrap_or_else(|| "Working\u{2026}".into());
+        let det = work.doing_detail().map(|(_, d)| d);
+        let classified = classify_step(&text, det.as_ref(), false);
+        if classified == StepGlyphKind::Other && work.doing_is_todo() { StepGlyphKind::Plan } else { classified }
+    };
+    let live_line_h = live_line_height();
+    let expandable = move || detail().is_some_and(|d| d.is_expandable());
+    let key = move || {
+        let work = stretch();
+        work.doing_detail().map(|(entry_at, detail)| {
+            let base = step_key(work_at, entry_at, Some(&detail));
+            if work.busy.is_some() { base.for_waiting() } else { base }
+        })
+    };
+    let expanded = move || key().is_some_and(|k| unfolded.step_open(&k));
+    let on_toggle = move || {
+        if let Some(k) = untracked(key) {
+            unfolded.fold_step(k);
+        }
+    };
+    let row = when(expandable, move || {
+        let spoken = move || {
+            let text = base();
+            let where_on = detail()
+                .and_then(|d| d.computer)
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty())
+                .map(|c| format!(" on {c}"))
+                .unwrap_or_default();
+            Some(SharedString::from(if expanded() {
+                format!("{text}{where_on}. Hide details")
+            } else {
+                format!("{text}{where_on}. Show details")
+            }))
+        };
+        nsh_base::button()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .py_1()
+            .pr_1p5()
+            .min_h(px(if tokens::fingers() { tokens::small() } else { 0.0 }))
+            .w_full()
+            .rounded(|| tokens::corner(Corner::Small))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+            .active(|s| s.bg(|| theme().muted))
+            .focus_visible(focus_ring)
+            .accessibility_label(spoken)
+            .on_press(on_toggle)
+            .nav_focus_in_scope(10, 20, false, move || {
+                on_toggle();
+                true
+            })
+            .child(step_glyph(live_kind, || StepStatus::Running, live_line_h))
+            .child(computer_chip(detail))
+            .child(label(base, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).text_color(|| theme().foreground))
+            .child(diff_badges(doing))
+            .child(when(
+                move || stretch().from_ms != 0,
+                move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+            ))
+            .child(
+                view()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, 13.0)),
+            )
+    })
+    .otherwise(move || {
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .py_1()
+            .child(step_glyph(live_kind, || StepStatus::Running, live_line_h))
+            .child(computer_chip(detail))
+            .child(
+                label(base, Type::Step)
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .number_of_lines(1)
+                    .text_color(|| theme().foreground),
+            )
+            .child(diff_badges(doing))
+            .child(when(
+                move || stretch().from_ms != 0,
+                move || label(took, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
+            ))
+    });
+    view()
+        .w_full()
+        .test_id("live-work")
+        .child(row)
+        .child(when(move || expandable() && expanded(), move || step_drawer(detail)))
+}
+
+/// The stretches of a conversation's work the person opened to their steps or folded ([`Folds`]),
+/// as whoever keeps the conversation remembers them. Provided over [`history`], they show as the
+/// person left them when the conversation is drawn anew, as when they come back to its session;
+/// without it, each is left alone again then.
+#[derive(Clone, Copy)]
+pub struct Unfolded(Memo<Signal<Folds>>);
+
+impl Unfolded {
+    pub fn dynamic(resolve: impl Fn() -> Signal<Folds> + 'static) -> Self {
+        Self(computed(resolve))
+    }
+
+    pub(super) fn local() -> Self {
+        let folds = signal(Folds::default());
+        Self(computed(move || folds))
+    }
+
+    pub(super) fn open(self, at: usize, live: bool) -> bool {
+        self.0.get().with(|folds| folds.open(at, live))
+    }
+
+    pub(super) fn fold(self, at: usize, live: bool) {
+        self.0.get_untracked().update(|folds| folds.turn(at, live));
+    }
+
+    fn step_open(self, key: &StepKey) -> bool {
+        self.0.get().with(|folds| folds.step_open(key))
+    }
+
+    fn fold_step(self, key: StepKey) {
+        self.0.get_untracked().update(|folds| folds.turn_step(key));
+    }
+}
+
+pub(super) fn work<Ask, LookFn, Go, Run, Read>(
+    work_at: usize,
+    stretch: impl Fn() -> Work + Copy + 'static,
+    unfolded: Unfolded,
+    open: impl Fn() -> bool + Copy + 'static,
+    on_fold: impl Fn() + 'static,
+    acts: TurnActions<Ask, LookFn, Go, Run, Read>,
+) -> impl IntoElement
+where
+    Ask: Fn(Quote) + Copy + 'static,
+    LookFn: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
+    Go: Fn(Going) + Copy + 'static,
+    Run: Fn(SharedString) + Copy + 'static,
+    Read: Fn(SharedString) + Copy + 'static,
+{
+    let live = computed(move || stretch().stands == Stands::Live);
+    let live = move || live.get();
+    let subagents_live = computed(move || stretch().subagents_live);
+    let subagents_live = move || subagents_live.get();
+    let shown = move || stretch().shown(open());
+    let any = computed(move || !shown().is_empty());
+    view()
+        .gap_1p5()
+        .child(head(stretch, open, on_fold))
+        .child(when(
+            move || any.get() || live(),
+            move || {
+                view()
+                    .child(when(move || any.get(), move || lines(work_at, shown, live, subagents_live, unfolded, acts)))
+                    .child(when(live, move || {
+                        let tappable = move || stretch().doing_detail().is_some_and(|(_, d)| d.is_expandable());
+                        on_rail(going(work_at, stretch, unfolded), move || {
+                            Some(RAIL_PAD + live_row_height(tappable()) / 2.0)
+                        })
+                    }))
+            },
+        ))
+        .child(when(move || !live(), || view().mt_1p5().h(px(1.0)).bg(|| theme().border)))
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+
+    pub(in crate::ui::session::turn) fn work(stands: Stands, from_ms: u64, to_ms: u64, steps: u32) -> Work {
+        let entries =
+            (0..steps).map(|at| Entry::Step { text: format!("Step {at}").into(), times: 1, detail: None }).collect();
+        Work {
+            entries,
+            from_ms,
+            to_ms,
+            stands,
+            busy: None,
+            keep_open: stands == Stands::Live,
+            subagents_live: stands == Stands::Live,
+        }
+    }
+
+    #[test]
+    fn work_says_how_long_it_took_and_how_many_steps() {
+        assert_eq!(summed(&work(Stands::Done, 1_000, 193_000, 24)), "Worked for 3m 12s \u{00b7} 24 steps");
+        assert_eq!(summed(&work(Stands::Stopped, 1_000, 13_000, 1)), "Stopped after 12s \u{00b7} 1 step");
+        assert_eq!(summed(&work(Stands::Done, 0, 13_000, 0)), "Worked");
+        assert_eq!(summed(&work(Stands::Live, 1_000, 0, 2)), "Working \u{00b7} 2 steps");
+    }
+
+    #[test]
+    fn pictures_one_after_another_go_on_one_line_where_the_first_began() {
+        let picture = |name: &str| Picture { name: name.to_owned().into(), address: format!("http://h/{name}").into() };
+        let step = |text: &str| Entry::Step { text: text.to_owned().into(), times: 1, detail: None };
+        let note = Entry::Note("Checking the phone.".into());
+        let entries = vec![
+            note.clone(),
+            step("Read phone.png"),
+            Entry::Picture(picture("phone.png")),
+            step("Read tablet.png"),
+            Entry::Picture(picture("tablet.png")),
+            Entry::Note("And the Mac.".into()),
+            Entry::Picture(picture("mac.png")),
+        ];
+        let work = Work {
+            entries,
+            from_ms: 0,
+            to_ms: 0,
+            stands: Stands::Done,
+            busy: None,
+            keep_open: false,
+            subagents_live: false,
+        };
+        let folded = gathered(0, work.shown(false), false);
+        assert_eq!(
+            folded,
+            [
+                (0, Line::Entry(note.clone())),
+                (2, Line::Pictures(vec![picture("phone.png"), picture("tablet.png")])),
+                (5, Line::Entry(Entry::Note("And the Mac.".into()))),
+                (6, Line::Pictures(vec![picture("mac.png")])),
+            ]
+        );
+        let open = gathered(0, work.shown(true), false);
+        assert_eq!(open[2], (2, Line::Pictures(vec![picture("phone.png")])), "a step shown between parts them");
+        assert_eq!(open[4], (4, Line::Pictures(vec![picture("tablet.png")])));
+    }
+}

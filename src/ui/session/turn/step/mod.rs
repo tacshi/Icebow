@@ -12,7 +12,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use self::icon::is_blocked_guardian;
-pub(super) use self::icon::{
+pub(in crate::ui::session) use self::icon::{
     STEP_ICON_SLOT, StepGlyphKind, classify_doing, classify_step, compacting_glyph, running_glyph, step_glyph,
 };
 use crate::{

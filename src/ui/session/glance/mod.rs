@@ -6,6 +6,10 @@ use std::{cell::Cell, hash::Hash, rc::Rc};
 
 use nsh_core::{element::IntoChild, keymap::When, prelude::*};
 
+mod tile;
+
+pub use tile::{Glanced, glanced};
+
 use crate::{
     keybindings::{NavHandlers, NavPriority, current_keybindings},
     ui::{

@@ -7,12 +7,10 @@ use icebow_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{
-    Face, custom_worktree_branch,
-    glance::{GLANCED, Spot},
-    place, project_line,
-    step::{STEP_ICON_SLOT, StepGlyphKind, classify_doing, running_glyph},
-    top_line,
+use super::{GLANCED, Spot};
+use crate::ui::session::{
+    row::{Face, custom_worktree_branch, place, project_line, top_line},
+    turn::step::{STEP_ICON_SLOT, StepGlyphKind, classify_doing, running_glyph},
 };
 use crate::{
     timeline::Glimpse,
