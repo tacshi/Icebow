@@ -318,6 +318,28 @@ pub enum ConnectionStatus {
     Unknown,
 }
 
+/// How a connected account signs in: an OAuth grant Icebow renews, or a personal API key the user
+/// pasted, which never expires and carries every permission its owner gave it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionCredential {
+    ApiKey,
+    /// Also what an older or newer host's unknown kind reads as.
+    #[default]
+    #[serde(rename = "oauth", other)]
+    OAuth,
+}
+
+impl ConnectionCredential {
+    pub fn is_api_key(&self) -> bool {
+        *self == Self::ApiKey
+    }
+
+    pub fn is_oauth(&self) -> bool {
+        *self == Self::OAuth
+    }
+}
+
 /// Write-only summary of one host-owned OAuth connection (`google:work@acme.com`, etc.).
 /// Access and refresh tokens are stored strictly in the host OS Keychain and never cross `icebow/2`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +353,8 @@ pub struct ConnectionAccountSummary {
     pub scope_warnings: Vec<String>,
     #[serde(default)]
     pub status: ConnectionStatus,
+    #[serde(default, skip_serializing_if = "ConnectionCredential::is_oauth")]
+    pub credential: ConnectionCredential,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub expires_at_ms: u64,
     /// Local token version stored in this host's vault (`0` when not yet synced locally).
@@ -559,6 +583,9 @@ pub struct BuiltInPlugin {
     pub schedules: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
+    /// Connectors (Settings → Connectors accounts) the plugin signs in with, as display labels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connectors: Vec<String>,
     /// Optional OS family allowlist (`"macos"`, `"windows"`, `"linux"`). Empty means all platforms.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub platforms: Vec<String>,
@@ -874,6 +901,7 @@ mod tests {
             scopes: vec!["https://www.googleapis.com/auth/calendar.readonly".into()],
             scope_warnings: Vec::new(),
             status: ConnectionStatus::Connected,
+            credential: ConnectionCredential::OAuth,
             expires_at_ms: 1_800_000_000_000,
             secret_version: 1,
         };

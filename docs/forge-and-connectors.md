@@ -203,7 +203,7 @@ Two distinct threat boundaries must both be respected:
 
 ### 3.3 Host Connections Vault & OAuth (`crates/icebowd/src/host/plugins/connections.rs`)
 
-Connections are owned by the **host** (`google:work@acme.com`, `gitlab:git.acme.io`), not siloed per plugin ID, so one Google account serves Gmail + Calendar + Drive and self-hosted forges share the same `Settings → Connections` Keychain UI.
+Connections are owned by the **host** (`google:work@acme.com`, `gitlab:git.acme.io`), not siloed per plugin ID, so one Google account serves Gmail + Calendar + Drive and self-hosted forges share the same `Settings → Connectors` Keychain UI.
 
 - **Self-hosted forges:** Default to **Personal Access Tokens (PATs)** stored in the Host Connections Vault (each self-hosted instance would otherwise need its own registered OAuth app).
 - **Google OAuth verification:** `gmail.readonly` and `gmail.compose` are Google Restricted Scopes requiring CASA security assessment for public multi-user OAuth apps. Ship **Google Calendar** and/or **user-supplied (BYO) OAuth client credentials** first.

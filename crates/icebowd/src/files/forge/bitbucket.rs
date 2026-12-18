@@ -119,7 +119,7 @@ impl BitbucketProvider {
 
     async fn require_token(&self, host: &str) -> Result<String> {
         self.connections.credential_for(ForgeKind::Bitbucket, host).await.with_context(|| {
-            format!("Bitbucket is not connected for {host}. Connect it in Settings \u{2192} Connections.")
+            format!("Bitbucket is not connected for {host}. Connect it in Settings \u{2192} Connectors.")
         })
     }
 

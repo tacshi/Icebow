@@ -40,6 +40,7 @@ pub use id::{
     DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_generated_session_id,
     is_legacy_session_id, is_session_id_char, parse_legacy_session_id, valid_session_id,
 };
+pub use plugin::ConnectionCredential;
 pub use plugin::{
     BuiltInPlugin, ConnectionAccountSummary, ConnectionSecretBundle, ConnectionSecretEntry, ConnectionStatus,
     ForgeSecretEntry, MAX_PINNED_DOCK_ITEMS, MAX_PLUGIN_BUNDLE_BYTES, MAX_PLUGIN_BUNDLE_FILES, MAX_PLUGIN_CARD_ACTIONS,

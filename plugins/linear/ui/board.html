@@ -295,7 +295,7 @@
       if (unconfigured) {
         modeEl.textContent = 'Linear API · Not connected';
         showNotice(
-          state?.error || 'Add LINEAR_API_KEY in Settings → Plugins → Linear Issues & Triage to connect your workspace.',
+          state?.error || 'Connect your Linear account in Settings → Connectors.',
           false,
         );
       } else if (mode === 'error') {

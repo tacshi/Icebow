@@ -48,7 +48,7 @@ use super::shared::Shared;
 use crate::machine::vault::SecretVault;
 
 pub(crate) use self::{
-    connections::{HostConnections, discover_oauth},
+    connections::{HostConnections, discover_oauth, identify_key},
     extensions::{PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
     intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
     subprocess::{BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt},

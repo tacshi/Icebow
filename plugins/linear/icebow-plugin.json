@@ -1,20 +1,28 @@
 {
   "id": "linear",
   "name": "Linear Issues & Triage",
-  "version": "0.1.0",
-  "description": "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards, and create or update issues via the Linear GraphQL API.",
+  "version": "0.2.0",
+  "description": "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards, and create or update issues using your Linear connector.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
     "command": ["node", "server.mjs"],
     "persistent": false
   },
-  "inject": ["canvas", "tools", "sources", "sessions.wake", "secrets"],
+  "inject": ["canvas", "tools", "sources", "sessions.wake", "auth"],
   "permissions": {
     "network": true,
     "filesystem": "none",
-    "secrets": ["LINEAR_API_KEY"]
+    "auth": ["linear"]
   },
+  "auth": [
+    {
+      "id": "linear",
+      "provider": "linear",
+      "label": "Linear",
+      "scopes": ["read", "write"]
+    }
+  ],
   "sources": [
     {
       "prefix": "linear",
@@ -45,13 +53,6 @@
       "default_value": true
     }
   ],
-  "secrets": [
-    {
-      "key": "LINEAR_API_KEY",
-      "label": "Linear Personal API Key",
-      "description": "Required Linear Personal API Key (`lin_api_…`) stored in your host OS Keychain."
-    }
-  ],
   "canvases": [
     {
       "id": "board",
@@ -64,6 +65,14 @@
         "team_key": "",
         "error": ""
       }
+    }
+  ],
+  "dock": [
+    {
+      "id": "board",
+      "label": "Linear",
+      "icon": "board",
+      "canvas": "board"
     }
   ],
   "tools": [

@@ -914,7 +914,7 @@ impl StreamableHttpMcpClient {
             404 if session.id.is_some() => return Err(HttpCallError::SessionEnded(session.clone())),
             401 | 403 => {
                 let mend = match &self.auth {
-                    Some(auth) => format!("Reconnect `{}` in Settings \u{2192} Connections.", auth.provider),
+                    Some(auth) => format!("Reconnect `{}` in Settings \u{2192} Connectors.", auth.provider),
                     None => "It wants a sign-in the plugin does not declare.".to_owned(),
                 };
                 let told = format!("Remote MCP plugin `{}` was refused access (HTTP {status}). {mend}", self.plugin_id);

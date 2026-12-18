@@ -19,8 +19,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ConnectionAccountSummary, ConnectionSecretEntry, ConnectionStatus, OAuthAppSecretEntry, OAuthAppSummary,
-    StartedConnectionAuth, SyncedConnection, SyncedOAuthApp, valid_plugin_id,
+    ConnectionAccountSummary, ConnectionCredential, ConnectionSecretEntry, ConnectionStatus, OAuthAppSecretEntry,
+    OAuthAppSummary, StartedConnectionAuth, SyncedConnection, SyncedOAuthApp, valid_plugin_id,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -45,6 +45,9 @@ const MAX_CALLBACK_REQUEST: usize = 16 * 1024;
 pub(crate) struct IssuedAccessToken {
     pub(crate) account_id: String,
     pub(crate) access_token: String,
+    /// Whether `access_token` is an OAuth bearer token or a personal API key; services such as
+    /// Linear take the two in different `Authorization` forms.
+    pub(crate) credential: ConnectionCredential,
     pub(crate) expires_at_ms: u64,
     pub(crate) scopes: Vec<String>,
 }
@@ -272,6 +275,8 @@ struct StoredAccount {
     #[serde(default)]
     status: ConnectionStatus,
     #[serde(default)]
+    credential: ConnectionCredential,
+    #[serde(default)]
     expires_at_ms: u64,
     /// Stable secret key suffix inside `SecretVault` (alphanumeric + `_` only).
     vault_slug: String,
@@ -351,8 +356,11 @@ fn same_scope(granted: &str, wanted: &str) -> bool {
 }
 
 impl StoredAccount {
+    /// A personal API key carries whatever its owner gave it, which the service checks itself.
     fn is_granted(&self, wanted: &str) -> bool {
-        wanted.trim().is_empty() || self.scopes.iter().any(|granted| same_scope(granted, wanted.trim()))
+        self.credential.is_api_key()
+            || wanted.trim().is_empty()
+            || self.scopes.iter().any(|granted| same_scope(granted, wanted.trim()))
     }
 
     fn is_stale(&self) -> bool {
@@ -363,6 +371,7 @@ impl StoredAccount {
         IssuedAccessToken {
             account_id: self.id.clone(),
             access_token,
+            credential: self.credential,
             expires_at_ms: self.expires_at_ms,
             scopes: self.scopes.clone(),
         }
@@ -685,7 +694,49 @@ impl HostConnections {
             label,
             scopes: grant.scopes.unwrap_or(flow.scopes),
             status: ConnectionStatus::Connected,
+            credential: ConnectionCredential::OAuth,
             expires_at_ms: grant.expires_at_ms,
+            vault_slug,
+            updated_ms: bump_ms(prev_ts),
+            secret_version: next_v,
+            local_secret_version: next_v,
+        };
+        let summary = self.account_summary(&account);
+        guard.accounts.insert(account_id, account);
+        self.save_locked(&guard)?;
+        Ok(summary)
+    }
+
+    /// Connects `provider` with a personal API key the user pasted instead of signing in through
+    /// OAuth. The key is kept in the Keychain like a token, never expires, and is never refreshed.
+    /// Saving a key again under the same label replaces the old one.
+    pub(crate) fn add_key(&self, provider: &str, key: &str, label: Option<&str>) -> Result<ConnectionAccountSummary> {
+        let prov = normalize_provider(provider);
+        if !valid_plugin_id(&prov) {
+            bail!("`{provider}` is not a service Icebow can connect to.");
+        }
+        let key = key.trim();
+        if key.is_empty() {
+            bail!("Paste the API key first.");
+        }
+        let label = label.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("API key").to_owned();
+        let account_id = account_id_of(&prov, &label);
+        let vault_slug = make_vault_slug(&account_id);
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        self.vault.set(VAULT_NAMESPACE, &access_key(&vault_slug), Some(key))?;
+        self.vault.set(VAULT_NAMESPACE, &refresh_key(&vault_slug), None)?;
+        let prev_acc = guard.accounts.get(&account_id).cloned();
+        let prev_tomb = guard.account_tombstones.remove(&account_id).unwrap_or(0);
+        let prev_ts = prev_acc.as_ref().map(|a| a.updated_ms).unwrap_or(0).max(prev_tomb);
+        let next_v = prev_acc.as_ref().map(|a| a.secret_version.max(a.local_secret_version)).unwrap_or(0) + 1;
+        let account = StoredAccount {
+            id: account_id.clone(),
+            provider: prov,
+            label,
+            scopes: Vec::new(),
+            status: ConnectionStatus::Connected,
+            credential: ConnectionCredential::ApiKey,
+            expires_at_ms: 0,
             vault_slug,
             updated_ms: bump_ms(prev_ts),
             secret_version: next_v,
@@ -784,7 +835,7 @@ impl HostConnections {
                 .or_else(|| of_provider().next()),
         };
         found.cloned().with_context(|| {
-            format!("No connected `{provider}` account found. Connect one in Settings → Connections first.")
+            format!("No connected `{provider}` account found. Connect one in Settings → Connectors first.")
         })
     }
 
@@ -865,7 +916,7 @@ impl HostConnections {
                 return Ok((client_id, endpoints));
             }
             bail!(
-                "No OAuth client app is configured for `{provider}`. Add your app credentials in Settings → Connections first."
+                "No OAuth client app is configured for `{provider}`. Add your app credentials in Settings → Connectors first."
             );
         };
         let endpoints = match builtin {
@@ -939,6 +990,7 @@ impl HostConnections {
                     label: acc.label.clone(),
                     scopes: acc.scopes.clone(),
                     status: acc.status,
+                    credential: acc.credential,
                     expires_at_ms: acc.expires_at_ms,
                     secret_version: acc.secret_version,
                     deleted: false,
@@ -1063,6 +1115,7 @@ impl HostConnections {
                     label: entry.label.clone(),
                     scopes: entry.scopes.clone(),
                     status: entry.status,
+                    credential: entry.credential,
                     expires_at_ms: entry.expires_at_ms,
                     vault_slug,
                     updated_ms: entry.updated_ms,
@@ -1375,6 +1428,34 @@ async fn fetch_userinfo_label(client: &reqwest::Client, url: &str, access_token:
         .map(str::to_owned)
 }
 
+/// Asks `provider` whose personal API key `key` is, so a mistyped key fails at once instead of on
+/// first use, and the account is named after its owner. `Ok(None)` for services Icebow cannot ask.
+pub(crate) async fn identify_key(provider: &str, key: &str) -> Result<Option<String>> {
+    if normalize_provider(provider) != "linear" {
+        return Ok(None);
+    }
+    let resp = http::client(OAUTH_HTTP_TIMEOUT)?
+        .post("https://api.linear.app/graphql")
+        .header("User-Agent", "Icebow")
+        .header("Authorization", key.trim())
+        .json(&serde_json::json!({ "query": "{ viewer { email name } }" }))
+        .send()
+        .await
+        .context("Could not reach Linear to check the key.")?;
+    let status = resp.status();
+    let body: serde_json::Value = resp.json().await.unwrap_or_default();
+    if !status.is_success() || body["errors"].is_array() {
+        bail!("Linear did not accept that key. Check that you copied all of it.");
+    }
+    let viewer = &body["data"]["viewer"];
+    Ok(viewer["email"]
+        .as_str()
+        .or_else(|| viewer["name"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
+}
+
 fn account_summary(acc: &StoredAccount) -> ConnectionAccountSummary {
     let status = if acc.status == ConnectionStatus::Connected && acc.is_stale() {
         ConnectionStatus::Expiring
@@ -1388,6 +1469,7 @@ fn account_summary(acc: &StoredAccount) -> ConnectionAccountSummary {
         scopes: acc.scopes.clone(),
         scope_warnings: describe_scope_warnings(&acc.provider, &acc.scopes),
         status,
+        credential: acc.credential,
         expires_at_ms: acc.expires_at_ms,
         secret_version: acc.local_secret_version,
     }
@@ -1834,6 +1916,39 @@ mod tests {
         assert!(mac.apply_synced_accounts(&pc.synced_accounts()).unwrap());
         assert!(mac.list_accounts().is_empty());
         assert!(!mac.import_account_secrets(&acc_secs).unwrap());
+
+        let _ = std::fs::remove_dir_all(&mac_home);
+        let _ = std::fs::remove_dir_all(&pc_home);
+    }
+
+    #[tokio::test]
+    async fn a_pasted_api_key_is_issued_bare_with_every_permission_and_syncs_to_paired_hosts() {
+        let mac_home = std::env::temp_dir().join(format!("icebow-key-mac-{}", std::process::id()));
+        let pc_home = std::env::temp_dir().join(format!("icebow-key-pc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&mac_home);
+        let _ = std::fs::remove_dir_all(&pc_home);
+        let mac = HostConnections::open(&mac_home).unwrap();
+        let pc = HostConnections::open(&pc_home).unwrap();
+
+        assert!(mac.add_key("linear", "   ", None).is_err());
+        let acc = mac.add_key("Linear", " lin_api_123 ", None).unwrap();
+        assert_eq!(acc.id, "linear:api_key");
+        assert_eq!(acc.credential, ConnectionCredential::ApiKey);
+        let issued = mac.get_access_token("linear", None, &["read".into(), "write".into()]).await.unwrap();
+        assert_eq!(issued.access_token, "lin_api_123");
+        assert_eq!(issued.credential, ConnectionCredential::ApiKey);
+        assert_eq!(issued.expires_at_ms, 0);
+
+        let again = mac.add_key("linear", "lin_api_456", None).unwrap();
+        assert_eq!(again.id, acc.id, "a second key under the same name replaces the first");
+        assert_eq!(mac.list_accounts().len(), 1);
+
+        assert!(pc.apply_synced_accounts(&mac.synced_accounts()).unwrap());
+        assert_eq!(pc.list_accounts()[0].credential, ConnectionCredential::ApiKey);
+        assert!(pc.import_account_secrets(&mac.export_account_secrets(&[acc.id.clone()])).unwrap());
+        let synced = pc.get_access_token("linear", None, &["write".into()]).await.unwrap();
+        assert_eq!(synced.access_token, "lin_api_456");
+        assert_eq!(synced.credential, ConnectionCredential::ApiKey);
 
         let _ = std::fs::remove_dir_all(&mac_home);
         let _ = std::fs::remove_dir_all(&pc_home);

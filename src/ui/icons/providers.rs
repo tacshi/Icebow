@@ -1,4 +1,4 @@
-//! Full-color provider logo badges for Settings → Connections.
+//! Full-color provider logo badges for Settings → Connectors.
 //!
 //! Every logo uses a `24x24` coordinate grid with pure SVG paths/shapes and solid or gradient
 //! fills (no `<mask>`, `<filter>`, or `<text>`) so NSH's vector renderer draws every provider

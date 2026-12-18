@@ -191,9 +191,9 @@ Rex tab rows in the sidebar and mobile list mirror the Rex client's stacked app-
 | Cutout ring border tint on row selection | Follows row surface color via `transition_colors` (`INSTANT`, ease-out) | Instant |
 | Pane header tool glyph ↔ drag handle (`Icon::Move`) | Shared `pane_lead_icon` opacity cross-fade (`INSTANT`, ease-out) on hover / drag | Instant swap |
 
-# Settings → Connections
+# Settings → Connectors
 
-`Settings → Connections` (`src/screens/settings/connections.rs`) presents one account list that syncs across all paired computers—no per-computer switcher, no token jargon, no permanently exposed forms. Non-secret connection metadata and deletion tombstones sync via `SharedConfig` LWW rules while credentials stay strictly inside each host's OS Keychain (`SecretVault`) and relay in memory over encrypted `icebow/2` when paired hosts are both online.
+`Settings → Connectors` (`src/screens/settings/connections.rs`) presents one account list that syncs across all paired computers—no per-computer switcher, no token jargon, no permanently exposed forms. Non-secret connection metadata and deletion tombstones sync via `SharedConfig` LWW rules while credentials stay strictly inside each host's OS Keychain (`SecretVault`) and relay in memory over encrypted `icebow/2` when paired hosts are both online.
 
 - **Page.** A single `Connected` `group_of` card (with an empty-state note when nothing is connected) lists every connection as a whole-row `tile_row` (`provider_tile`, name, one detail line, chevron) that opens its manage dialog, followed by an `Add connection…` `tile_row` (`glyph_tile(Icon::Plus)`). An optional `Suggested` card offers sign-ins Icebow already found (GitLab CLI). There is no catalog wall on the page and no service appears twice.
 - **Badges are exceptions only.** Healthy rows carry no badge. Rows show `Reconnect` / `Needs key` (attention), or `Off` (muted, GitHub turned off). `ConnectionStatus::Unknown` never claims "Connected". Syncing rows name the offline computer ("Waiting for RockyPC to come online").
