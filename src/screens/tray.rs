@@ -441,7 +441,13 @@ fn open(
         }
         Kind::Changes => host.open_changes(&session.id),
         Kind::Files => host.open_files(&session.id, false),
-        Kind::Artifact { path, .. } => host.read_file(&session.id, path),
+        Kind::Artifact { path, .. } => {
+            if let Some(stage) = stage {
+                stage.open_file_in_stage(host, &session.id, path);
+            } else {
+                host.read_file(&session.id, path);
+            }
+        }
         Kind::Checks => open_checks(session.ci.as_ref()),
         Kind::GitHubLink(gh_kind, number, repo) => {
             if let Some(link) =

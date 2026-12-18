@@ -1045,7 +1045,7 @@ impl Desk {
         let Some(session) = untracked(|| host.open_session()) else { return };
         self.drafts.draft().set(String::new());
         self.offered.set(0);
-        host.read_file(&session.id, path);
+        self.stage.open_file_in_stage(host, &session.id, path);
     }
 
     pub(crate) fn use_command(&self, name: &str) {

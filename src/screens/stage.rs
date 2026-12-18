@@ -209,6 +209,25 @@ fn close_settled_surfaces(
     });
 }
 
+fn should_sync_opened_file(
+    prev: Option<(&std::path::Path, &icebow_proto::SessionId, &str, bool)>,
+    now: (&std::path::Path, &icebow_proto::SessionId, &str, bool),
+    is_open: bool,
+    is_visible: bool,
+    same_host: bool,
+) -> bool {
+    if !is_open || !same_host {
+        return true;
+    }
+    let (home, session, path, loaded) = now;
+    let finished_same_load =
+        prev.is_some_and(|(ph, ps, _, was_loaded)| !was_loaded && loaded && ph == home && ps == session);
+    let switched_target =
+        !finished_same_load && prev.is_some_and(|(ph, ps, pp, _)| ph != home || ps != session || pp != path);
+    let freshly_requested = !loaded || prev.is_none() || switched_target;
+    freshly_requested && !is_visible
+}
+
 /// Coordinates auto-parking of the left Inbox sidebar, pruning unavailable/out-of-scope surfaces,
 /// and Stage-level desktop keyboard shortcuts.
 pub(crate) fn controller(desk: Desk) {
@@ -284,14 +303,46 @@ pub(crate) fn controller(desk: Desk) {
     });
 
     // Clear the opened file when the user closes the File surface via Stage's close button (or
-    // closes Stage altogether).
+    // closes Stage altogether), and open File in Right Stage whenever any host opens `opened_file`
+    // directly (such as `/artifact [query]` resolving asynchronously in `Host::hear_artifacts`).
     let file_surface_id = SurfaceId::file();
+    let file_open_id = file_surface_id.clone();
     let was_file_open = Cell::new(false);
     effect(move || {
         let open = stage.is_surface_open(&file_surface_id);
         let prev = was_file_open.replace(open);
         if prev && !open {
             untracked(|| stage.clear_opened_file());
+        }
+    });
+    let last_file_req = stored(None::<(std::path::PathBuf, icebow_proto::SessionId, String, bool)>);
+    effect(move || {
+        let prev_home = last_file_req.with(|slot| slot.as_ref().map(|(h, _, _, _)| h.clone()));
+        let mut active: Option<(Host, icebow_proto::SessionId, String, bool)> = None;
+        for host in desk.hosts() {
+            if let Some(open) = host.opened_file() {
+                let is_new_host = prev_home.as_ref().is_some_and(|h| *h != *host.place().home());
+                if is_new_host || active.is_none() {
+                    active = Some((host, open.session, open.path, open.loaded.is_some()));
+                }
+            }
+        }
+        let key = active.as_ref().map(|(h, s, p, loaded)| (h.place().home().clone(), s.clone(), p.clone(), *loaded));
+        let prev = last_file_req.replace(key);
+        if let Some((host, session, path, loaded)) = active {
+            let (is_open, is_visible, same_host) = untracked(|| {
+                (
+                    stage.is_surface_open(&file_open_id),
+                    stage.is_surface_visible(&file_open_id),
+                    stage.file_host().as_ref().is_some_and(|h| *h == host),
+                )
+            });
+            let prev_ref = prev.as_ref().map(|(ph, ps, pp, was_loaded)| (ph.as_path(), ps, pp.as_str(), *was_loaded));
+            let place = host.place();
+            let now_ref = (place.home().as_path(), &session, path.as_str(), loaded);
+            if should_sync_opened_file(prev_ref, now_ref, is_open, is_visible, same_host) {
+                untracked(|| stage.sync_file_in_stage(host));
+            }
         }
     });
 
@@ -1974,6 +2025,48 @@ mod tests {
         let mut app = Headless::start(EngineConfig::new(Root::of::<StageSignalBench>())).unwrap();
         app.wait_for("id:stage-signal-ok").unwrap();
         outcome.lock().unwrap().clone().unwrap().unwrap();
+    }
+
+    #[test]
+    fn should_sync_opened_file_opens_and_focuses_without_stealing_on_load_completion() {
+        let a = std::path::Path::new("/a");
+        let b = std::path::Path::new("/b");
+        let s1 = icebow_proto::SessionId("s1".into());
+        let s2 = icebow_proto::SessionId("s2".into());
+
+        // Fresh direct read while Stage File surface is closed.
+        assert!(should_sync_opened_file(None, (a, &s1, "/a/plan.md", false), false, false, false));
+
+        // Already opened synchronously by `Stage::open_file_in_stage` (same host, open, visible).
+        assert!(!should_sync_opened_file(None, (a, &s1, "/a/plan.md", false), true, true, true));
+
+        // Fresh request while File is a background tab on the same host brings it to front.
+        assert!(should_sync_opened_file(
+            Some((a, &s1, "/a/old.md", true)),
+            (a, &s1, "/a/new.md", false),
+            true,
+            false,
+            true,
+        ));
+
+        // Completing an in-flight load while File is a background tab must not steal focus,
+        // even when `hear_file_read` canonicalizes the path.
+        assert!(!should_sync_opened_file(
+            Some((a, &s1, "~/plan.md", false)),
+            (a, &s1, "/Users/me/plan.md", true),
+            true,
+            false,
+            true,
+        ));
+
+        // Direct read on another host syncs even if File is already open and visible for host A.
+        assert!(should_sync_opened_file(
+            Some((a, &s1, "/a/plan.md", true)),
+            (b, &s2, "/b/plan.md", false),
+            true,
+            true,
+            false,
+        ));
     }
 
     #[test]
