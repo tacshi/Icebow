@@ -500,6 +500,107 @@ fn a_session_chooses_among_its_agents_options_for_itself_and_the_rest_keep_what_
 }
 
 #[test]
+fn resuming_a_stopped_session_takes_the_model_and_effort_chosen_while_it_was_stopped() {
+    let home = home("resume-takes-choices");
+    let _host = common::host_with(&home, [scripted_agent(), vec!["--effort".to_owned()]].concat());
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.send("Work slowly", &[], None, None));
+    let session = until(&updates, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    });
+    let underway = |steps: &[icebow_client::Step]| steps.iter().any(|step| step.text == "Run sleep 600");
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps } if *of == session && underway(steps) => Some(()),
+        _ => None,
+    });
+    assert!(own.stop(&session));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Stopped)
+    });
+    assert!(own.does(Call::Prefer { session: session.clone(), option: "model".into(), value: "large".into() }));
+    assert!(own.does(Call::Prefer { session: session.clone(), option: "thought_level".into(), value: "low".into() }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.id == session
+                && known.chosen.iter().any(|c| c.id == "model" && c.value == "large")
+                && known.chosen.iter().any(|c| c.id == "thought_level" && c.value == "low")
+        })
+    });
+    assert!(own.does(Call::Resume { session: session.clone() }));
+    let said = until(&updates, |update| match update {
+        Update::Message { session: of, text, .. } if *of == session => Some(text.clone()),
+        _ => None,
+    });
+    assert!(said.contains("Set to: model large, mode ask, effort low."), "{said}");
+}
+
+#[test]
+fn resuming_after_changing_model_and_effort_while_cancel_is_in_flight_adopts_the_new_choices() {
+    let home = home("resume-slow-cancel");
+    let command = [scripted_agent(), vec!["--effort".to_owned(), "--slow-cancel".to_owned()]].concat();
+    let _host = common::host_with(&home, command);
+    let (own, updates) = device(&home);
+    connected(&updates);
+    assert!(own.send("Work slowly", &[], None, None));
+    let session = until(&updates, |update| match update {
+        Update::Started(session) => Some(session.clone()),
+        _ => None,
+    });
+    let underway = |steps: &[icebow_client::Step]| steps.iter().any(|step| step.text == "Run sleep 600");
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps } if *of == session && underway(steps) => Some(()),
+        _ => None,
+    });
+    assert!(own.stop(&session));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Stopped)
+    });
+    // Change model and effort right after stopping, while `session/cancel` is still unwinding,
+    // and then wait for the unwinding turn to finish before pressing Resume.
+    assert!(own.does(Call::Prefer { session: session.clone(), option: "model".into(), value: "large".into() }));
+    assert!(own.does(Call::Prefer { session: session.clone(), option: "thought_level".into(), value: "low".into() }));
+    std::thread::sleep(Duration::from_millis(450));
+    assert!(own.does(Call::Resume { session: session.clone() }));
+    let said = until(&updates, |update| match update {
+        Update::Message { session: of, text, .. } if *of == session => Some(text.clone()),
+        _ => None,
+    });
+    assert!(said.contains("Set to: model large, mode ask, effort low."), "{said}");
+
+    // Also cover pressing Resume immediately while `session/cancel` is still unwinding.
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Done)
+    });
+    assert!(own.send("Work slowly", &[], Some(&session), None));
+    until(&updates, |update| match update {
+        Update::Steps { session: of, steps }
+            if *of == session && steps.iter().filter(|step| step.text == "Run sleep 600").count() >= 2 =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    assert!(own.stop(&session));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.state == SessionState::Stopped)
+    });
+    assert!(own.does(Call::Prefer { session: session.clone(), option: "model".into(), value: "default".into() }));
+    assert!(own.does(Call::Prefer {
+        session: session.clone(),
+        option: "thought_level".into(),
+        value: "medium".into()
+    }));
+    assert!(own.does(Call::Resume { session: session.clone() }));
+    let said = until(&updates, |update| match update {
+        Update::Message { session: of, text, .. } if *of == session && text.contains("turn 4") => Some(text.clone()),
+        _ => None,
+    });
+    assert!(said.contains("Set to: model default, mode ask, effort medium."), "{said}");
+}
+
+#[test]
 fn a_model_chosen_for_a_session_reaches_its_agent_at_once_even_while_it_works() {
     let home = home("at-once");
     let _host = common::host_with_agent(&home);

@@ -174,47 +174,52 @@ pub(crate) fn is_agent_peer_pid(peer_pid: u32) -> bool {
 /// Reads a single `\n`-terminated JSON-RPC line into `buf` up to `max_bytes`, draining oversized
 /// frames without unbounded allocation (`Ok(Some(false))` = oversized frame skipped,
 /// `Ok(Some(true))` = bounded line ready in `buf`, `Ok(None)` = EOF).
+///
+/// Cancel-safe when `buf` and `overflowed` persist across retries (such as inside `tokio::select!`):
+/// partial chunks stay in `buf` until a complete line or EOF is returned, at which point
+/// `overflowed` is reset and the caller clears `buf` after reading it.
 async fn read_bounded_acp_line<R: AsyncRead + Unpin>(
     reader: &mut BufReader<R>,
     buf: &mut Vec<u8>,
+    overflowed: &mut bool,
     max_bytes: usize,
 ) -> std::io::Result<Option<bool>> {
-    buf.clear();
-    let mut overflowed = false;
     loop {
         let chunk = reader.fill_buf().await?;
         if chunk.is_empty() {
-            if buf.is_empty() && !overflowed {
+            let was_overflowed = std::mem::take(overflowed);
+            if buf.is_empty() && !was_overflowed {
                 return Ok(None);
             }
             if buf.last() == Some(&b'\r') {
                 buf.pop();
             }
-            return Ok(Some(!overflowed));
+            return Ok(Some(!was_overflowed));
         }
         if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
             let slice = &chunk[..nl_pos];
-            if !overflowed {
+            let was_overflowed = std::mem::take(overflowed);
+            if !was_overflowed {
                 if buf.len().saturating_add(slice.len()) <= max_bytes {
                     buf.extend_from_slice(slice);
                     if buf.last() == Some(&b'\r') {
                         buf.pop();
                     }
-                } else {
-                    buf.clear();
-                    overflowed = true;
+                    reader.consume(nl_pos + 1);
+                    return Ok(Some(true));
                 }
+                buf.clear();
             }
             reader.consume(nl_pos + 1);
-            return Ok(Some(!overflowed));
+            return Ok(Some(false));
         }
         let len = chunk.len();
-        if !overflowed {
+        if !*overflowed {
             if buf.len().saturating_add(len) <= max_bytes {
                 buf.extend_from_slice(chunk);
             } else {
                 buf.clear();
-                overflowed = true;
+                *overflowed = true;
             }
         }
         reader.consume(len);
@@ -344,6 +349,7 @@ pub(super) struct Wire {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     line_buf: Vec<u8>,
+    line_overflowed: bool,
     stderr: Arc<Mutex<String>>,
     next_id: u64,
     log: Option<std::fs::File>,
@@ -549,6 +555,7 @@ impl Wire {
             stdin,
             stdout,
             line_buf: Vec::with_capacity(4096),
+            line_overflowed: false,
             stderr,
             next_id: 1,
             log,
@@ -620,8 +627,16 @@ impl Wire {
 
     async fn read(&mut self) -> Result<Heard> {
         loop {
-            match read_bounded_acp_line(&mut self.stdout, &mut self.line_buf, MAX_ACP_STDOUT_LINE_BYTES).await? {
+            match read_bounded_acp_line(
+                &mut self.stdout,
+                &mut self.line_buf,
+                &mut self.line_overflowed,
+                MAX_ACP_STDOUT_LINE_BYTES,
+            )
+            .await?
+            {
                 None => {
+                    self.line_buf.clear();
                     if self.stderr_hint().is_none() {
                         tokio::time::sleep(Duration::from_millis(25)).await;
                     }
@@ -630,10 +645,15 @@ impl Wire {
                         None => bail!("The agent stopped unexpectedly."),
                     }
                 }
-                Some(false) => continue,
+                Some(false) => {
+                    self.line_buf.clear();
+                    continue;
+                }
                 Some(true) => {}
             }
-            let Ok(line) = std::str::from_utf8(&self.line_buf).map(str::to_owned) else { continue };
+            let line = std::str::from_utf8(&self.line_buf).ok().map(str::to_owned);
+            self.line_buf.clear();
+            let Some(line) = line else { continue };
             self.note("<-", &line);
             let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
             let Some(method) = message["method"].as_str() else {
@@ -776,12 +796,33 @@ W1212 09:38:40.798 16 cache.go:269] Cache(loadCodeAssistResponse): Singleflight 
         let payload = b"{\"ok\":1}\nTOO_BIG_0123456789\n{\"ok\":2}\r\n";
         let mut reader = BufReader::new(&payload[..]);
         let mut buf = Vec::new();
-        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), Some(true));
+        let mut overflowed = false;
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 12).await.unwrap(), Some(true));
         assert_eq!(buf, b"{\"ok\":1}");
-        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), Some(false));
-        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), Some(true));
+        buf.clear();
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 12).await.unwrap(), Some(false));
+        buf.clear();
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 12).await.unwrap(), Some(true));
         assert_eq!(buf, b"{\"ok\":2}");
-        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, 12).await.unwrap(), None);
+        buf.clear();
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 12).await.unwrap(), None);
+
+        // Verify cancel-safety when dropped between two chunks of the same JSON-RPC line.
+        let (mut writer, reader_end) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(reader_end);
+        let mut buf = Vec::new();
+        let mut overflowed = false;
+        writer.write_all(b"{\"id\":2,").await.unwrap();
+        let cancelled = tokio::select! {
+            biased;
+            _ = read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 64) => false,
+            _ = tokio::task::yield_now() => true,
+        };
+        assert!(cancelled);
+        assert_eq!(buf, b"{\"id\":2,");
+        writer.write_all(b"\"result\":{}}\n").await.unwrap();
+        assert_eq!(read_bounded_acp_line(&mut reader, &mut buf, &mut overflowed, 64).await.unwrap(), Some(true));
+        assert_eq!(buf, b"{\"id\":2,\"result\":{}}");
 
         // Spawn a nested shell child and verify `is_agent_peer_pid` detects both the registered
         // root PID and its grandchild while never matching `icebowd`'s own PID.
