@@ -6,10 +6,10 @@ fn an_at_offers_the_files_where_it_works_and_taking_one_names_it_in_what_is_said
     let _host = bench.host(5);
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
-    bench.repository("tides");
     let folder = bench.home.join("code").join("tides");
     std::fs::create_dir_all(folder.join("src")).unwrap();
     std::fs::write(folder.join("src/moon.rs"), "fn moon() {}\n").unwrap();
+    bench.repository("tides");
     app.wait_for("label:Work in tides")?;
     app.press("label:Work in tides")?;
     app.wait_for(NEW_FROM_MAIN)?;

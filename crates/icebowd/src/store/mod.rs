@@ -248,7 +248,7 @@ pub(super) fn put(tx: &Transaction<'_>, id: i64, place: Seq, item: &Item) -> Res
     Ok(Timed { seq: place, at: at as u64, item: item.clone() })
 }
 
-pub(crate) fn fresh_session_id() -> Result<SessionId> {
+fn fresh_session_id() -> Result<SessionId> {
     let mut bytes = [0_u8; icebow_proto::SESSION_ID_RANDOM_LEN];
     getrandom::fill(&mut bytes).map_err(|why| anyhow::anyhow!("the host could not make a session id: {why}"))?;
     Ok(SessionId::from_random_bytes(bytes))
@@ -732,7 +732,7 @@ impl Store {
 
     pub(crate) fn add_project(&mut self, name: &str, folder: &Folder) -> Result<Option<Event>> {
         let path = folder.path.to_string_lossy();
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let added = tx.execute(
             "INSERT INTO projects (name, path, repository, github, added_ms) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (path) DO NOTHING",
@@ -763,7 +763,7 @@ impl Store {
             return Ok(None);
         }
         self.branches.extend(seen);
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
@@ -776,7 +776,7 @@ impl Store {
             return Ok(None);
         }
         self.logos = seen;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
@@ -804,7 +804,7 @@ impl Store {
         &mut self,
         switched: &[(SessionId, String, String, Option<bool>)],
     ) -> Result<Vec<Event>> {
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let mut sessions = Vec::new();
         for (session, path, branch, keep_made) in switched {
             let id = row_in(&tx, session)?;
@@ -831,7 +831,7 @@ impl Store {
     }
 
     pub(crate) fn remove_project(&mut self, id: &ProjectId) -> Result<Option<Event>> {
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let row = project_row(id)?;
         let path: Option<String> =
             tx.query_row("SELECT path FROM projects WHERE id = ?1", [row], |r| r.get(0)).optional()?;
@@ -907,7 +907,7 @@ impl Store {
     /// running its first turn; not, it rests as a draft with none.
     fn open_session(&mut self, opening: Opening<'_>, places: &[(String, String, bool)]) -> Result<Event> {
         let Opening { shared, title, says, taken, asked, asked_by, role } = opening;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let now = now_ms();
         let agents = push_agent(Vec::new(), taken.agent);
         let kept_agents = (!agents.is_empty()).then(|| serde_json::to_string(&agents)).transpose()?;
@@ -957,7 +957,7 @@ impl Store {
         queued: Option<&str>,
     ) -> Result<Option<(Timed, Event)>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let prior: Option<String> =
             tx.query_row("SELECT agents FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
         let history = push_agent(agents_from(prior), taken.agent);
@@ -1018,7 +1018,7 @@ impl Store {
         queued: Option<&str>,
     ) -> Result<Option<(Timed, Event)>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let prior: Option<String> =
             tx.query_row("SELECT agents FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?.flatten();
         let history = push_agent(agents_from(prior), taken.agent);
@@ -1052,7 +1052,7 @@ impl Store {
 
     pub(crate) fn hold(&mut self, session: &SessionId, text: &str, sent: Value) -> Result<Option<(String, Event)>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let going: Option<String> = tx
             .query_row("SELECT state FROM sessions WHERE id = ?1 AND state IN ('running', 'waiting')", [id], |row| {
                 row.get(0)
@@ -1072,7 +1072,7 @@ impl Store {
 
     pub(crate) fn withdraw(&mut self, session: &SessionId, held: &str) -> Result<Option<(Timed, Event)>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let mut all = held_in(&tx, id)?;
         let before = all.len();
         all.retain(|kept| kept["id"].as_str() != Some(held));
@@ -1085,26 +1085,19 @@ impl Store {
         Ok(Some(update))
     }
 
-    pub(crate) fn next_held(&self, session: &SessionId) -> Result<Option<Value>> {
+    fn next_held_where(&self, session: &SessionId, state_clause: &str) -> Result<Option<Value>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let held: Option<String> = self
-            .db
-            .query_row("SELECT held FROM sessions WHERE id = ?1 AND state NOT IN ('running', 'waiting')", [id], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .flatten();
+        let sql = format!("SELECT held FROM sessions WHERE id = ?1 AND {state_clause}");
+        let held: Option<String> = self.db.query_row(&sql, [id], |row| row.get(0)).optional()?.flatten();
         Ok(held_from(held).into_iter().next())
     }
 
+    pub(crate) fn next_held(&self, session: &SessionId) -> Result<Option<Value>> {
+        self.next_held_where(session, "state NOT IN ('running', 'waiting')")
+    }
+
     pub(crate) fn next_held_running(&self, session: &SessionId) -> Result<Option<Value>> {
-        let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let held: Option<String> = self
-            .db
-            .query_row("SELECT held FROM sessions WHERE id = ?1 AND state = 'running'", [id], |row| row.get(0))
-            .optional()?
-            .flatten();
-        Ok(held_from(held).into_iter().next())
+        self.next_held_where(session, "state = 'running'")
     }
 
     pub(crate) fn held_error(
@@ -1115,7 +1108,7 @@ impl Store {
         why: &str,
     ) -> Result<Option<(Option<Timed>, Event)>> {
         let Some(id) = self.lookup_row(session)? else { return Ok(None) };
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let mut held = held_in(&tx, id)?;
         let mut rewound = None;
         if let Some(begun) = begun {
@@ -1181,7 +1174,7 @@ impl Store {
     ) -> Result<Option<(String, PathBuf, Event)>> {
         let Some(id) = self.lookup_row(session)? else { bail!("That session is no longer on this host.") };
         let project_id = project_row(project)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let archived: Option<bool> =
             tx.query_row("SELECT archived != 0 FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         let Some(archived) = archived else { bail!("That session is no longer on this host.") };
@@ -1236,7 +1229,7 @@ impl Store {
     ) -> Result<Option<(String, PathBuf, Event)>> {
         let Some(id) = self.lookup_row(session)? else { bail!("That session is no longer on this host.") };
         let project_id = project_row(project)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let archived: Option<bool> =
             tx.query_row("SELECT archived != 0 FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         let Some(archived) = archived else { bail!("That session is no longer on this host.") };
@@ -1289,7 +1282,7 @@ impl Store {
 
     pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<Event> {
         let id = self.row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         tx.execute(
             "UPDATE session_projects SET path = ?3, origin = ?4, branch = ?5, made = ?6
              WHERE session_id = ?1 AND position = ?2 AND origin IS NULL",
@@ -1319,14 +1312,9 @@ impl Store {
         )?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
-            let at = PathBuf::from(r.get::<_, String>(0)?);
-            if crate::projects::matches_checkout(&at, checkout) {
-                return Ok(Some(Worktree {
-                    at,
-                    origin: PathBuf::from(r.get::<_, String>(1)?),
-                    branch: r.get(2)?,
-                    made: r.get(3)?,
-                }));
+            let worktree = worktree_from_row(r)?;
+            if crate::projects::matches_checkout(&worktree.at, checkout) {
+                return Ok(Some(worktree));
             }
         }
         Ok(None)
@@ -1377,7 +1365,7 @@ impl Store {
     /// Changes tables kept apart from the session timeline in one transaction, committed only
     /// when `f` succeeds.
     pub(crate) fn write<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let out = f(&tx)?;
         tx.commit()?;
         Ok(out)
@@ -1400,6 +1388,19 @@ impl Store {
         let Some(id) = self.lookup_row(session)? else { return Ok(false) };
         update_resting_agent(&self.db, id, name, choice)
     }
+}
+
+pub(super) fn immediate_tx(db: &mut Connection) -> Result<Transaction<'_>> {
+    Ok(db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?)
+}
+
+fn worktree_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Worktree> {
+    Ok(Worktree {
+        at: PathBuf::from(row.get::<_, String>(0)?),
+        origin: PathBuf::from(row.get::<_, String>(1)?),
+        branch: row.get(2)?,
+        made: row.get(3)?,
+    })
 }
 
 fn query_paused_sessions(db: &Connection, name: Option<&str>) -> Result<Vec<(SessionId, icebow_proto::Paused)>> {

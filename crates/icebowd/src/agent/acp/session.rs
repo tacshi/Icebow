@@ -74,7 +74,7 @@ pub(crate) async fn works(
         let id = session["sessionId"].as_str().context("The agent opened its session and gave it no id.")?;
         let prompt = json!({ "sessionId": id, "prompt": [{ "type": "text", "text": READY }] });
         let answer = wire.call("session/prompt", prompt, OPEN).await?;
-        if wire.dialect.is_v2() && answer.get("stopReason").is_none() {
+        if wire.dialect().is_v2() && answer.get("stopReason").is_none() {
             wait_for_v2_idle(&mut wire, id, OPEN).await?;
         }
         anyhow::Ok(())
@@ -364,7 +364,7 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
         vec![json!({ "name": tool::DISABLED_TOOLS_ENV, "value": start.disabled_tools.join(",") })]
     };
     let tools: Vec<Value> = tools
-        .map(|(program, arguments)| mcp_server_entry(program, arguments, mcp_env, wire.dialect.is_v2()))
+        .map(|(program, arguments)| mcp_server_entry(program, arguments, mcp_env, wire.dialect().is_v2()))
         .into_iter()
         .collect();
     let mut place = json!({ "cwd": first, "mcpServers": tools });
@@ -379,7 +379,7 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
     if let Some(session) = &start.agent_session {
         let mut again = place.clone();
         again["sessionId"] = json!(session);
-        let [primary, alternate] = resume_methods(wire.dialect.is_v2(), forks, can);
+        let [primary, alternate] = resume_methods(wire.dialect().is_v2(), forks, can);
         let mut resumed = None;
         let mut replay = shape::Replay::default();
         let mut early = EarlyUpdates::default();
@@ -461,7 +461,7 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
     if let Ok(mode) = std::env::var("ICEBOW_MODE")
         && !start.read_only
     {
-        let (method, params) = if wire.dialect.is_v2() && !legacy_modes {
+        let (method, params) = if wire.dialect().is_v2() && !legacy_modes {
             ("session/set_config_option", json!({ "sessionId": id, "configId": "mode", "type": "id", "value": mode }))
         } else {
             ("session/set_mode", json!({ "sessionId": id, "modeId": mode }))

@@ -1715,7 +1715,10 @@ mod tests {
         // Paragraph 1: pos 0..10 ("Line one" is 1..9), Paragraph 2: starts at 10, content at 11.
         // "Take care of the issue in @" is 27 UTF-16 units, so caret right after '@' is 11 + 27 = 38.
         move_caret(&session, 38);
-        assert_eq!(asked_at(&session.state()), Some(MentionAt { from: 37, to: 38, asked: Asked::Mention(String::new()) }));
+        assert_eq!(
+            asked_at(&session.state()),
+            Some(MentionAt { from: 37, to: 38, asked: Asked::Mention(String::new()) })
+        );
 
         // Moving the caret onto line 3 clears the mention query.
         move_caret(&session, 45);
@@ -1724,7 +1727,10 @@ mod tests {
         // Query with characters in the middle of a line.
         let mid = editor_with("Check @w2 and then continue");
         move_caret(&mid, 1 + 9); // right after "@w2"
-        assert_eq!(asked_at(&mid.state()), Some(MentionAt { from: 1 + 6, to: 1 + 9, asked: Asked::Mention("w2".into()) }));
+        assert_eq!(
+            asked_at(&mid.state()),
+            Some(MentionAt { from: 1 + 6, to: 1 + 9, asked: Asked::Mention("w2".into()) })
+        );
 
         // Email address does not trigger.
         let mail = editor_with("mail ada@example.com");

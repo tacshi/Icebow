@@ -403,9 +403,12 @@ fn a_turn_the_host_waits_to_retry_after_a_restart_is_left_alone_once_stopped() {
     awake(true);
     assert!(device.does(Call::Stop { session: session.clone() }), "a stop calls the retry off");
     let left = sessions_when(&updates, |sessions| {
-        sessions.first().is_some_and(|known| known.state == SessionState::Stopped && known.recovery.is_none())
+        sessions.first().is_some_and(|known| {
+            known.state == SessionState::Stopped
+                && known.recovery.as_ref().is_some_and(|recovery| recovery.given_up && recovery.retry_ms == 0)
+        })
     });
-    assert!(!left[0].retrying() && !left[0].gave_up());
+    assert!(!left[0].retrying() && left[0].gave_up());
     assert_eq!(left[0].turns, 1, "no retry began");
     awake(false);
 }

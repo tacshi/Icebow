@@ -1,3 +1,6 @@
+// Integration test binary on macOS with `panic = "unwind"` exceeds ld-prime's 16 MB compact unwind `__eh_frame` cap.
+#![cfg_attr(all(target_os = "macos", debug_assertions), allow(linker_messages))]
+
 use std::{
     path::PathBuf,
     sync::{Mutex, MutexGuard},
@@ -489,6 +492,7 @@ fn stop_ends_a_running_session() -> Result<(), String> {
     say(&mut app, "Something long")?;
     app.wait_for(LIVE)?;
     app.wait_for("text:Working…")?;
+    app.wait_for(STOP)?;
     app.press(STOP)?;
     app.wait_for("Stopped by you.")?;
     app.wait_for_gone(STOP, GONE)?;
@@ -506,6 +510,7 @@ fn resume_restarts_a_stopped_session_in_one_click() -> Result<(), String> {
     say(&mut app, "Something interrupted")?;
     app.wait_for(LIVE)?;
     app.wait_for("text:Working…")?;
+    app.wait_for(STOP)?;
     app.press(STOP)?;
     app.wait_for("Stopped by you.")?;
     app.wait_for("id:resume-session")?;
@@ -604,6 +609,8 @@ fn a_sessions_bar_starts_a_new_one_and_back_goes_to_the_list() -> Result<(), Str
     say(&mut app, "The first thing")?;
     app.wait_for("text:/^Nothing was done/")?;
     app.wait_for("text:/^\u{200b}?Say more/")?;
+    app.press("id:session-more")?;
+    app.wait_for("label:New session")?;
     app.press("label:New session")?;
     app.wait_for("text:/^\u{200b}?Say what you want/")?;
     say(&mut app, "The second thing")?;
@@ -631,7 +638,7 @@ fn saying_more_continues_the_open_session() -> Result<(), String> {
     app.wait_for("text:/Icebow heard: “Shorter, please”/")?;
     app.wait_for("text:/Icebow heard: “Draft the notes”/")?;
     assert_eq!(app.screen().count("Shorter, please")?, 1);
-    assert_eq!(app.screen().count("Draft the notes")?, 1);
+    assert_eq!(app.screen().count("Draft the notes")?, 2, "the session bar and the turn");
     assert_eq!(app.screen().count(FOLDED)?, 2, "each turn keeps its work, folded");
     Ok(())
 }
@@ -1124,7 +1131,7 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
     assert!(!prevent_before, "session page pops normally when no Stage sheet is open");
 
     // Open Terminal in the Stage sheet over the open session.
-    phone.press("id:computer-tools")?;
+    phone.press("id:session-more")?;
     phone.wait_for("id:terminal-button")?;
     phone.press("id:terminal-button")?;
     phone.wait_for("id:terminal")?;
@@ -1146,7 +1153,7 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
 
     // Re-open the Stage sheet and verify swipe-back from the left edge collapses it (while middle
     // drags and short edge drags leave it open).
-    phone.press("id:computer-tools")?;
+    phone.press("id:session-more")?;
     phone.wait_for("id:terminal-button")?;
     phone.press("id:terminal-button")?;
     phone.wait_for("id:terminal")?;
@@ -1170,7 +1177,7 @@ fn tapping_back_navigation_collapses_the_stage_sheet_without_leaving_the_session
     assert!(!prevent_after_swipe, "swiping back to collapse the sheet restores `pop_on_back = true`");
 
     // Re-open the Stage sheet and trigger system back (`Ways::takes_back`).
-    phone.press("id:computer-tools")?;
+    phone.press("id:session-more")?;
     phone.wait_for("id:terminal-button")?;
     phone.press("id:terminal-button")?;
     phone.wait_for("id:terminal")?;
@@ -1377,6 +1384,7 @@ fn the_inbox_puts_what_is_running_under_working_and_says_nothing_of_it_while_not
     say(&mut app, "A slow one")?;
     app.wait_for("id:inbox >> A slow one")?;
     app.wait_for(WORKING)?;
+    app.wait_for(STOP)?;
     app.press(STOP)?;
     app.wait_for_gone(WORKING, GONE)?;
     app.wait_for("text:/^Done$/")?;
@@ -1416,16 +1424,14 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     on_main(&mut app)?;
     say(&mut app, "Please note it")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
-    app.wait_for("label:Runs in tide-tables, branch main")?;
+    app.wait_for("label:Runs in tide-tables, add or remove folders")?;
+    app.wait_for("label:Branch main")?;
     assert_eq!(app.screen().count("label:/^(Where|Branch): /")?, 0);
-    results(&mut app)?;
-    app.wait_for("label:Changes, 2 files")?;
-    app.wait_for("id:results >> text:/^2 files$/")?;
-    app.press("label:Changes, 2 files")?;
-    app.wait_for_gone("id:results", GONE)?;
+    app.wait_for("label:Changes: 2 files")?;
+    app.press("id:changes-button")?;
     app.wait_for("id:stage >> id:changes-view")?;
     app.wait_for("id:stage >> id:changes-file-stepper")?;
-    app.wait_for("2 files · tide-tables")?;
+    app.wait_for("id:stage >> label:Changes, 2")?;
     app.wait_for("label:Side by side")?;
     // Docked mode wraps by default; toggling off and back on works cleanly.
     app.wait_for("label:Turn off line wrap")?;
@@ -1455,7 +1461,7 @@ fn a_session_that_changed_files_has_changes_to_open() -> Result<(), String> {
     assert_eq!(asked[1], "--goto");
     assert!(asked[2].ends_with("/code/tide-tables/notes.txt:1"), "{asked:?}");
     assert!(asked[3].ends_with("/code/tide-tables/tides.csv:3"), "{asked:?}");
-    app.press("id:stage >> label:Close changes")?;
+    app.press("id:stage >> label:Close files")?;
     app.wait_for_gone("id:changes-view", GONE)?;
     app.wait_for("label:Send")?;
     Ok(())
@@ -1474,10 +1480,10 @@ fn changes_supports_non_wrap_and_fullscreen_on_touch() -> Result<(), String> {
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Please note it")?;
     app.wait_for("text:/^Looked\\./ >> nth=0")?;
-    results(&mut app)?;
-    app.wait_for("label:Changes, 2 files")?;
-    app.press("label:Changes, 2 files")?;
-    app.wait_for_gone("id:results", GONE)?;
+    app.wait_for("label:Files: 2 changed")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> label:Changes, 2")?;
+    app.press("id:stage >> label:Changes, 2")?;
     app.wait_for("id:stage >> id:changes-view")?;
     app.wait_for("label:Side by side")?;
     app.wait_for("label:Turn off line wrap")?;
@@ -1649,9 +1655,8 @@ fn a_result_left_open_is_served_again_when_the_host_is_back() -> Result<(), Stri
     app.wait_for("label:Where: tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Please note it")?;
-    results(&mut app)?;
-    app.wait_for("label:Changes, 2 files")?;
-    app.press("label:Changes, 2 files")?;
+    app.wait_for("label:Changes: 2 files")?;
+    app.press("id:changes-button")?;
     app.wait_for("text:/^Open in Quill$/")?;
     let opened = bench.home.join("opened.txt");
     app.press("text:/^Open in Quill$/")?;
@@ -1736,9 +1741,10 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     let mut app = bench.app(PANES);
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Build it and deliver the build")?;
-    results(&mut app)?;
-    app.wait_for("label:Files, 1 file to save")?;
-    app.press("label:Files, 1 file to save")?;
+    app.wait_for("id:files-button")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> label:Handed, 1")?;
+    app.press("id:stage >> label:Handed, 1")?;
     app.wait_for("id:stage >> id:handed-files")?;
     app.wait_for("text:/^17 bytes$/ >> nth=0")?;
     app.wait_for("label:Save tide tables 1.txt")?;
@@ -1749,11 +1755,12 @@ fn a_file_a_session_hands_over_is_saved_on_this_device() -> Result<(), String> {
     app.press("id:stage >> label:Close files")?;
     app.wait_for_gone("id:handed-files", GONE)?;
     say(&mut app, "Now deliver the second build")?;
-    results(&mut app)?;
-    app.wait_for("label:Files, 2 files to save")?;
-    app.press("label:Files, 2 files to save")?;
+    app.wait_for("id:files-button")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:stage >> label:Handed, 2")?;
+    app.press("id:stage >> label:Handed, 2")?;
     app.wait_for("id:stage >> id:handed-files")?;
-    app.wait_for("text:/^2 files \u{00b7} 34 bytes$/")?;
+    app.wait_for("label:Save tide tables 2.txt")?;
     app.press("id:stage >> text:/^Save all$/")?;
     app.wait_for("label:Show in folder tide tables 2.txt")?;
     assert!(downloads.0.join("tide tables 2.txt").is_file());
@@ -1784,8 +1791,8 @@ fn a_session_holding_a_claim_says_what_it_holds_in_the_list() -> Result<(), Stri
     let mut app = bench.app(PANES);
     app.wait_for("label:Where: No project")?;
     say(&mut app, r#"and hold on: use icebow.claim {"what":"iOS  simulator","why":"Running the UI tests"}"#)?;
-    app.wait_for("id:inbox >> label:/, holds iOS simulator, scripted_agent$/")?;
-    app.wait_for("id:inbox >> text:/^\u{00b7} holds iOS simulator$/")?;
+    app.wait_for("id:inbox >> label:/, holds iOS simulator, Running$/")?;
+    app.wait_for("id:inbox >> text:/^iOS simulator$/")?;
     Ok(())
 }
 
@@ -1798,8 +1805,8 @@ const AGENT: &str = "label:/^Agent: /";
 
 /// The system's bar is over the screen: it hides above it, its buttons too.
 fn bar_shows(screen: &nsh_testing::Screen) -> bool {
-    let new = screen.layout("label:New session").ok().flatten();
-    new.is_some_and(|new| new.bounds.origin.y.0 >= 0.0)
+    let more = screen.layout("id:session-more").ok().flatten();
+    more.is_some_and(|more| more.bounds.origin.y.0 >= 0.0)
 }
 
 fn on_its_side(width: f32, height: f32) -> Headless {
@@ -1819,13 +1826,23 @@ fn a_phone_on_its_side_has_panes_only_where_they_fit_and_its_bar_steps_aside_for
     say(&mut phone, "The first thing")?;
     phone.wait_for(FOLDED)?;
     assert_eq!(phone.screen().count("id:inbox")?, 0);
-    phone.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(196.0))?;
+    phone.wait_until("the bar to show", GONE, bar_shows)?;
+    // Compact composer is ~100pt tall; raise the keyboard high enough that `BAR + room()` no longer fits.
+    let bar_h = phone.screen().layout("id:session-more")?.map(|l| l.bounds.size.height.0).unwrap_or(44.0);
+    let line_h = phone.screen().layout(LINE)?.map(|l| l.bounds.size.height.0).unwrap_or(40.0);
+    let tight_kb = (402.0 - line_h - (bar_h * 0.5)).max(260.0).min(402.0 - line_h - 4.0);
+    phone.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(tight_kb))?;
     phone.wait_until("the bar to step aside", GONE, |screen| !bar_shows(screen))?;
     let line = phone.screen().layout(LINE)?.ok_or("the Line is not there")?;
     assert!(line.bounds.origin.y.0 >= 0.0 && !line.clipped);
     phone.set_environment("the keyboard goes", |e| e.keyboard_height = Points(0.0))?;
     phone.wait_until("the bar to come back", GONE, bar_shows)?;
-    let mut larger = on_its_side(956.0, 440.0);
+    // Landscape phones up to 440pt tall stay single-column (`PANES_MIN_TOUCH_HEIGHT = 500`); a
+    // taller wide touch screen splits into side-by-side panes and keeps the bar with the keyboard.
+    let mut wide_phone = on_its_side(956.0, 440.0);
+    wide_phone.wait_for("text:Sessions")?;
+    assert_eq!(wide_phone.screen().count("id:inbox")?, 0);
+    let mut larger = on_its_side(956.0, 520.0);
     larger.wait_for("id:inbox")?;
     larger.set_environment("the keyboard comes up", |e| e.keyboard_height = Points(196.0))?;
     larger.settle();

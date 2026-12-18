@@ -14,11 +14,9 @@ mod tokens;
 mod widgets;
 
 pub(crate) use button::{
-    BarAction, BarButton, NavFocusable, Size, TILE, Updates, Updating, Variant, WheelDirection, action_badge,
-    action_button, action_tooltip, away_glyph, bindable, button, capsule, capsule_button, corner_icon_button_of,
-    foot_dock_button, foot_icon_button, foot_menu_button, glyph_tile, hint_on, icon_action_button, icon_button,
-    icon_text_button, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button,
-    key_direction_wheel, key_toggle_button, picked_tile_row, picker_button, pressable, provider_tile,
+    NavFocusable, Size, TILE, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph,
+    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, glyph_tile, hint_on,
+    icon_action_button, icon_button, icon_text_button, picked_tile_row, picker_button, pressable, provider_tile,
     sidebar_icon_button, sized_icon_button, small_icon_button, small_icon_button_of, small_icon_button_sized,
     system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
@@ -42,13 +40,13 @@ pub(crate) use icons::{Icon, ProviderLogo, ToolIcon, icon, icon_of, is_shell_com
 #[cfg(test)]
 pub(crate) use layout::server_group;
 pub(crate) use layout::{
-    BAR, BarTitle, PageBar, PaneSwipes, Shot, SidebarTabBadge, Top, arriving, bar, bar_row, column_list,
-    column_list_with_pull, connecting_notice, dialog_frame, filling, fold, following, following_in_stage,
-    foot_aside_signal, for_form, frame, frame_with_sub, frame_with_swipes, group, home, home_around_line,
-    leave_room_underneath, listing_with, nav_bar_tabs, nav_bar_title, notice, overlay_presence, panes, pictures,
-    provide_keyboard_accessory, quiet_search, result_frame_with, result_sheet_stack, room_above, room_below, row,
-    search_field, sheet_page_body, side_list, side_list_with_pull, side_search_with, sidebar_tabs, stack, stacked,
-    toast, waiting,
+    BAR, BarAction, BarButton, BarTitle, PageBar, PaneSwipes, Shot, SidebarTabBadge, Top, arriving, bar, bar_row,
+    capsule, capsule_button, column_list, column_list_with_pull, connecting_notice, dialog_frame, filling, fold,
+    following, following_in_stage, foot_aside_signal, foot_menu_button, for_form, frame, frame_with_sub,
+    frame_with_swipes, group, home, home_around_line, leave_room_underneath, listing_with, nav_bar_tabs, nav_bar_title,
+    notice, overlay_presence, panes, pictures, provide_keyboard_accessory, quiet_search, result_frame_with,
+    result_sheet_stack, room_above, room_below, row, search_field, sheet_page_body, side_list, side_list_with_pull,
+    side_search_with, sidebar_tabs, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
@@ -100,6 +98,10 @@ pub(crate) use tokens::{
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
+pub(crate) use widgets::key_bar::{
+    WheelDirection, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button,
+    key_direction_wheel, key_toggle_button,
+};
 pub(crate) use widgets::key_recorder::{binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay};
 pub(crate) use widgets::open::open_in;
 pub(crate) use widgets::pane_stage;

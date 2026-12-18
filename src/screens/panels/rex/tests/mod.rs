@@ -1,0 +1,1400 @@
+mod layout_and_state;
+mod split_stage;
+mod swipe_and_sidebar;
+
+use icebow_proto::{
+    ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, RexSessionInfo,
+};
+use nsh_core::prelude::*;
+
+use super::{
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
+    flatten_panes, group_sessions,
+    helpers::pane_shows_continue_button,
+    match_project_for_pwd, matches_query, matches_session_query, pane_subtitle,
+    prompt::{BlockedMode, PromptAction, attention_caption, classify_blocked_prompt, encode_prompt_action},
+    sidebar::{sidebar_pane_title, sidebar_session_title},
+    status_badge,
+    view::{
+        AttentionCallbacks, FolderChoice, blocked_attention_banner, context_strip_view, mobile_pane_menu_items,
+        new_pane_form, top_bar_panes_strip,
+    },
+};
+use crate::ui::{GitHubTone, Listing};
+
+pub(super) fn sample_snapshot() -> RexListSnapshot {
+    RexListSnapshot {
+        hosts: vec![
+            RexHostDetail {
+                id: "studio".into(),
+                label: "Studio".into(),
+                host: "studio.ts.net".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: RexHostState::Connected,
+                client_label: Some("icebow".into()),
+                error: None,
+                sessions: vec![RexSessionInfo {
+                    session_id: "sess:1".into(),
+                    label: "main".into(),
+                    blocks: vec![
+                        RexBlockInfo {
+                            block_id: "block:idle".into(),
+                            label: "shell".into(),
+                            creator_name: "com.superlogical.terminal".into(),
+                            title: Some("zsh".into()),
+                            pwd: Some("~/code".into()),
+                            program_state: Some("idle".into()),
+                            program_kind: None,
+                            program_detail: None,
+                            ..RexBlockInfo::default()
+                        },
+                        RexBlockInfo {
+                            block_id: "block:blocked".into(),
+                            label: "claude".into(),
+                            creator_name: "com.superlogical.terminal".into(),
+                            title: Some("claude".into()),
+                            pwd: Some("~/code/icebow".into()),
+                            program_state: Some("blocked".into()),
+                            program_kind: Some("permission".into()),
+                            program_detail: Some("Run `cargo test`?".into()),
+                            ..RexBlockInfo::default()
+                        },
+                        RexBlockInfo {
+                            block_id: "block:working".into(),
+                            label: "build".into(),
+                            creator_name: "com.superlogical.terminal".into(),
+                            title: None,
+                            pwd: None,
+                            program_state: Some("working".into()),
+                            program_kind: None,
+                            program_detail: None,
+                            ..RexBlockInfo::default()
+                        },
+                        RexBlockInfo {
+                            block_id: "block:nonterm".into(),
+                            label: "webview".into(),
+                            creator_name: "com.superlogical.browser".into(),
+                            ..RexBlockInfo::default()
+                        },
+                    ],
+                    ..RexSessionInfo::default()
+                }],
+                ..RexHostDetail::default()
+            },
+            RexHostDetail {
+                id: "bwg".into(),
+                label: "BWG".into(),
+                host: "ssh://shibang@66.112.219.194".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: RexHostState::Connected,
+                client_label: Some("icebow".into()),
+                error: None,
+                sessions: Vec::new(),
+                icon: Some("cloud".into()),
+                discovered_from: Some("Studio".into()),
+                ..RexHostDetail::default()
+            },
+            RexHostDetail {
+                id: "offline".into(),
+                label: "Offline".into(),
+                host: "offline.ts.net".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: RexHostState::Disconnected,
+                client_label: None,
+                error: Some("reconnecting".into()),
+                sessions: Vec::new(),
+                ..RexHostDetail::default()
+            },
+        ],
+        rex_reply_hint: String::new(),
+    }
+}
+
+#[test]
+fn flatten_panes_filters_non_terminals_and_pins_blocked_first() {
+    let rows = flatten_panes(&sample_snapshot());
+    let ids: Vec<&str> = rows.iter().map(|r| r.target.block_id.as_str()).collect();
+    assert_eq!(ids, vec!["block:blocked", "block:working", "block:idle"]);
+    assert_eq!(pane_subtitle(&rows[0], true), "Studio \u{00b7} Run `cargo test`?");
+    assert_eq!(pane_subtitle(&rows[2], false), "~/code");
+    assert_eq!(sidebar_pane_title(&rows[0]), "claude");
+    assert!(matches_query(&rows[0], "studio claude"));
+    assert!(!matches_query(&rows[2], "claude"));
+}
+
+#[test]
+fn choose_initial_target_jumps_to_blocked_on_phone_when_requested() {
+    let rows = flatten_panes(&sample_snapshot());
+    assert_eq!(choose_initial_target(&rows, true, false).map(|t| t.block_id), Some("block:blocked".into()));
+    assert_eq!(choose_initial_target(&rows, false, false), None);
+    assert_eq!(choose_initial_target(&rows, false, true).map(|t| t.block_id), Some("block:blocked".into()));
+}
+
+#[test]
+fn status_badge_formats_blocked_kind_and_tones() {
+    let (_, tone, text) = status_badge(&Some("blocked".into()), &Some("permission".into()));
+    assert_eq!(tone, Some(GitHubTone::Warning));
+    assert_eq!(text, "Blocked \u{00b7} Permission");
+
+    let (_, tone, text) = status_badge(&Some("working".into()), &None);
+    assert_eq!(tone, Some(GitHubTone::Accent));
+    assert_eq!(text, "Working");
+
+    let (_, tone, text) = status_badge(&None, &None);
+    assert_eq!(tone, None);
+    assert_eq!(text, "Idle");
+}
+
+#[test]
+fn classify_blocked_prompt_guards_open_chat_prompts_and_parses_verified_confirmations() {
+    // 1. Exact agy review screenshot: numbered prose list above an active `> █` prompt + `? for shortcuts`
+    //    must stay OpenReply and NEVER fabricate Yes/No or selector buttons.
+    let agy_screen = "\
+I have completed the full codebase review.\n\
+If you would like me to start fixing findings:\n\
+1. Security & sandbox boundaries\n\
+2. High-impact functional & crash bugs\n\
+3. make check & CI hygiene\n\
+────────────────────────────────────────\n\
+> █\n\
+────────────────────────────────────────\n\
+? for shortcuts\n";
+    let mode = classify_blocked_prompt(Some("permission"), None, Some(agy_screen));
+    assert_eq!(mode, BlockedMode::OpenReply);
+    assert_eq!(attention_caption(Some("permission"), None, &mode), "Waiting for reply");
+
+    // 2. Bottom-anchored TUI permission selector (Claude Code / agy / Codex) with active cursor.
+    let tui_screen = "\
+Bash command\n\
+  cargo test -p icebowd\n\
+Do you want to proceed?\n\
+  1. Yes, allow once\n\
+❯ 2. Yes, allow for this session\n\
+  3. No, tell agent what to do differently\n\
+Esc to cancel · ↑/↓ to choose\n";
+    let tui_mode = classify_blocked_prompt(Some("permission"), Some("Run cargo test?"), Some(tui_screen));
+    match &tui_mode {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options.len(), 3);
+            assert_eq!(options[0].key_label, "1");
+            assert_eq!(options[0].action, PromptAction::TuiSelect { delta: -1 });
+            assert!(!options[0].is_primary);
+            assert_eq!(options[1].key_label, "2");
+            assert_eq!(options[1].action, PromptAction::TuiSelect { delta: 0 });
+            assert!(options[1].is_primary);
+            assert_eq!(options[2].key_label, "3");
+            assert_eq!(options[2].action, PromptAction::TuiSelect { delta: 1 });
+        }
+        other => panic!("expected VerifiedChoices, got {other:?}"),
+    }
+    assert_eq!(
+        encode_prompt_action(&PromptAction::TuiSelect { delta: -1 }, false),
+        vec!["\x1b[A".to_owned(), "\r".to_owned()]
+    );
+    assert_eq!(
+        encode_prompt_action(&PromptAction::TuiSelect { delta: 2 }, true),
+        vec!["\x1bOB".to_owned(), "\x1bOB".to_owned(), "\r".to_owned()]
+    );
+    assert_eq!(encode_prompt_action(&PromptAction::TuiSelect { delta: 0 }, false), vec!["\r".to_owned()]);
+    assert_eq!(
+        super::prompt::strip_ansi(
+            "\x1b_rex1;42;{\"type\":\"resize\"}\x1b\\\x1bPtmux;\x1b\\line1\x1b[12\nProceed? [y/N]"
+        ),
+        "line1\nProceed? [y/N]"
+    );
+
+    // 3. Classic [y/N] (N default -> neither primary) vs [Y/n] (Y default -> Send y primary).
+    let yn_safe = classify_blocked_prompt(Some("permission"), None, Some("Remove 4 worktrees? [y/N] "));
+    match yn_safe {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options.len(), 2);
+            assert_eq!(options[0].label, "Send y");
+            assert_eq!(options[0].action, PromptAction::Raw("y\r".into()));
+            assert!(!options[0].is_primary);
+            assert_eq!(options[1].label, "Send n");
+            assert_eq!(options[1].action, PromptAction::Raw("n\r".into()));
+        }
+        other => panic!("expected [y/N] VerifiedChoices, got {other:?}"),
+    }
+    let yn_yes_default = classify_blocked_prompt(Some("permission"), None, Some("Continue upgrade? [Y/n]"));
+    match yn_yes_default {
+        BlockedMode::VerifiedChoices { options } => assert!(options[0].is_primary),
+        other => panic!("expected [Y/n] VerifiedChoices, got {other:?}"),
+    }
+
+    // 4. Literal yes/no prompts (Terraform & OpenSSH) must send "yes\r" / "no\r", not "y\r".
+    let tf_screen =
+        "Do you want to perform these actions?\n  Only 'yes' will be accepted to approve.\n  Enter a value: ";
+    match classify_blocked_prompt(Some("permission"), None, Some(tf_screen)) {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options[0].action, PromptAction::Raw("yes\r".into()));
+            assert_eq!(options[1].action, PromptAction::Raw("no\r".into()));
+        }
+        other => panic!("expected terraform yes/no VerifiedChoices, got {other:?}"),
+    }
+    let ssh_screen = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+    match classify_blocked_prompt(Some("permission"), None, Some(ssh_screen)) {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options[0].action, PromptAction::Raw("yes\r".into()));
+            assert_eq!(options[1].action, PromptAction::Raw("no\r".into()));
+        }
+        other => panic!("expected ssh yes/no VerifiedChoices, got {other:?}"),
+    }
+
+    // 5. Auth always resolves to Auth; Question always resolves to OpenReply; stale scrollback
+    //    above a shell prompt stays OpenReply.
+    assert_eq!(classify_blocked_prompt(Some("auth"), Some("sudo password"), Some("Proceed? [y/N]")), BlockedMode::Auth);
+    assert_eq!(
+        attention_caption(Some("auth"), Some("sudo password"), &BlockedMode::Auth),
+        "Authentication \u{00b7} sudo password"
+    );
+    assert_eq!(classify_blocked_prompt(Some("question"), None, Some("Proceed? [y/N]")), BlockedMode::OpenReply);
+    assert_eq!(
+        classify_blocked_prompt(Some("permission"), None, Some("Proceed? [y/N]\n~/Code/Icebow % ")),
+        BlockedMode::OpenReply
+    );
+}
+
+#[test]
+fn blocked_attention_banner_renders_mode_driven_controls_without_blind_yes_no() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static RAW_WRITES: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static REPLIES: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static CHOICES: OnceLock<Arc<Mutex<Vec<PromptAction>>>> = OnceLock::new();
+    static FOCUSES: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static DISMISSES: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+
+    let raw_writes = RAW_WRITES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let replies = REPLIES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let choices = CHOICES.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let focuses = FOCUSES.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let dismisses = DISMISSES.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+
+    let reset_logs = || {
+        raw_writes.lock().unwrap().clear();
+        replies.lock().unwrap().clear();
+        choices.lock().unwrap().clear();
+        focuses.store(0, Ordering::Relaxed);
+        dismisses.store(0, Ordering::Relaxed);
+    };
+
+    fn bench_callbacks() -> AttentionCallbacks {
+        AttentionCallbacks {
+            on_write_raw: std::rc::Rc::new(|bytes: &str| {
+                RAW_WRITES.get().unwrap().lock().unwrap().push(bytes.to_owned());
+            }),
+            on_send_reply: std::rc::Rc::new(|text: String| {
+                REPLIES.get().unwrap().lock().unwrap().push(text);
+            }),
+            on_select_choice: std::rc::Rc::new(|act: &PromptAction| {
+                CHOICES.get().unwrap().lock().unwrap().push(act.clone());
+            }),
+            on_focus_terminal: std::rc::Rc::new(|| {
+                FOCUSES.get().unwrap().fetch_add(1, Ordering::Relaxed);
+            }),
+            on_dismiss: std::rc::Rc::new(|| {
+                DISMISSES.get().unwrap().fetch_add(1, Ordering::Relaxed);
+            }),
+        }
+    }
+
+    // 1. OpenReply mode on narrow 320px phone: composer + Send + Esc + Ctrl+C + Dismiss; NO Yes/No.
+    reset_logs();
+    #[component]
+    fn OpenReplyBench() -> impl IntoElement {
+        view().w(px(320.0)).child(blocked_attention_banner(
+            "Waiting for reply".to_owned(),
+            BlockedMode::OpenReply,
+            bench_callbacks(),
+        ))
+    }
+
+    let mut cfg1 = EngineConfig::new(Root::of::<OpenReplyBench>());
+    cfg1.environment.os = nsh_core::platform::Os::Ios;
+    cfg1.viewport = nsh_core::Size::new(Points(320.0), Points(220.0));
+    let mut app1 = Headless::start(cfg1).map_err(|e| e.to_string())?;
+    app1.wait_for("id:rex-reply-input")?;
+
+    assert!(app1.screen().layout("id:rex-quick-yes")?.is_none(), "blind Yes button must not exist");
+    assert!(app1.screen().layout("id:rex-quick-no")?.is_none(), "blind No button must not exist");
+
+    let inp = app1.screen().layout("id:rex-reply-input")?.ok_or("missing reply input")?.bounds;
+    let send = app1.screen().layout("id:rex-reply-send")?.ok_or("missing reply send")?.bounds;
+    assert!(
+        inp.origin.x.0 + inp.size.width.0 <= send.origin.x.0 + 0.5,
+        "reply input and Send overlap: {inp:?}, {send:?}"
+    );
+    assert!(send.origin.x.0 + send.size.width.0 <= 320.5, "Send overflows 320px phone width: {send:?}");
+
+    app1.type_text("id:rex-reply-input", "Start with 1 and 2")?;
+    app1.press("id:rex-reply-send")?;
+    app1.press("id:rex-quick-esc")?;
+    app1.press("id:rex-quick-ctrl-c")?;
+    app1.press("id:rex-attention-dismiss")?;
+
+    assert_eq!(replies.lock().unwrap().clone(), vec!["Start with 1 and 2".to_owned()]);
+    assert_eq!(raw_writes.lock().unwrap().clone(), vec!["\x1b".to_owned(), "\u{0003}".to_owned()]);
+    assert_eq!(dismisses.load(Ordering::Relaxed), 1);
+    drop(app1);
+
+    // 2. VerifiedChoices mode: shows exact parsed choices + Reply… toggle to switch into composer.
+    reset_logs();
+    #[component]
+    fn VerifiedChoicesBench() -> impl IntoElement {
+        let mode = classify_blocked_prompt(
+            Some("permission"),
+            Some("Run cargo test?"),
+            Some("Do you want to proceed?\n❯ 1. Allow once\n  2. Allow for session\n  3. Deny\n"),
+        );
+        view().w(px(360.0)).child(blocked_attention_banner(
+            "Permission \u{00b7} Run cargo test?".to_owned(),
+            mode,
+            bench_callbacks(),
+        ))
+    }
+
+    let mut cfg2 = EngineConfig::new(Root::of::<VerifiedChoicesBench>());
+    cfg2.environment.os = nsh_core::platform::Os::Ios;
+    cfg2.viewport = nsh_core::Size::new(Points(360.0), Points(240.0));
+    let mut app2 = Headless::start(cfg2).map_err(|e| e.to_string())?;
+    app2.wait_for("id:rex-choice-0")?;
+
+    app2.press("id:rex-choice-1")?;
+    assert_eq!(choices.lock().unwrap().clone(), vec![PromptAction::TuiSelect { delta: 1 }]);
+
+    // Toggling Reply… reveals the free-text composer; Choices flips back.
+    app2.press("id:rex-reply-toggle")?;
+    app2.wait_for("id:rex-reply-input")?;
+    app2.press("id:rex-choices-toggle")?;
+    app2.wait_for("id:rex-choice-0")?;
+    drop(app2);
+
+    // 3. Auth mode: direct PTY focus + Cancel (^C), never plaintext input or Yes/No.
+    reset_logs();
+    #[component]
+    fn AuthBench() -> impl IntoElement {
+        view().w(px(320.0)).child(blocked_attention_banner(
+            "Authentication \u{00b7} sudo password".to_owned(),
+            BlockedMode::Auth,
+            bench_callbacks(),
+        ))
+    }
+
+    let mut cfg3 = EngineConfig::new(Root::of::<AuthBench>());
+    cfg3.environment.os = nsh_core::platform::Os::Ios;
+    cfg3.viewport = nsh_core::Size::new(Points(320.0), Points(180.0));
+    let mut app3 = Headless::start(cfg3).map_err(|e| e.to_string())?;
+    app3.wait_for("id:rex-auth-focus")?;
+    assert!(app3.screen().layout("id:rex-reply-input")?.is_none(), "auth must never show plaintext input");
+    assert!(app3.screen().layout("id:rex-quick-yes")?.is_none(), "auth must never show Yes");
+    app3.press("id:rex-auth-focus")?;
+    assert_eq!(focuses.load(Ordering::Relaxed), 1);
+    assert!(raw_writes.lock().unwrap().is_empty(), "focusing auth terminal must not send bytes");
+    app3.press("id:rex-quick-ctrl-c")?;
+    assert_eq!(raw_writes.lock().unwrap().clone(), vec!["\u{0003}".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn build_handoff_prompt_includes_metadata_osc7501_and_tail() {
+    let target = RexTarget {
+        host_id: "studio".into(),
+        host_label: "Studio".into(),
+        session_id: "sess:1".into(),
+        session_label: "main".into(),
+        block_id: "block:blocked".into(),
+        block_label: "claude".into(),
+    };
+    let snap = RexPaneSnapshot {
+        host_id: "studio".into(),
+        host: "Studio".into(),
+        session_id: "sess:1".into(),
+        session_label: "main".into(),
+        block_id: "block:blocked".into(),
+        block_label: "claude".into(),
+        title: Some("claude".into()),
+        pwd: Some("/Users/dev/icebow".into()),
+        program_state: Some("blocked".into()),
+        program_kind: Some("permission".into()),
+        program_detail: Some("Run `cargo test`?".into()),
+        output: "compiling...\nAllow running cargo test? (y/n)\n".into(),
+        ..RexPaneSnapshot::default()
+    };
+    let prompt = build_handoff_prompt(&target, Some(&snap));
+    assert!(prompt.contains("main / claude"));
+    assert!(prompt.contains("Studio"));
+    assert!(prompt.contains("sess:1"));
+    assert!(prompt.contains("block:blocked"));
+    assert!(prompt.contains("/Users/dev/icebow"));
+    assert!(prompt.contains("blocked (permission): Run `cargo test`?"));
+    assert!(prompt.contains("Allow running cargo test? (y/n)"));
+    assert!(prompt.contains("message_rex"));
+}
+
+#[test]
+fn match_project_for_pwd_picks_most_specific_project() {
+    let projects = vec![
+        (ProjectId("p1".into()), "/Users/dev/code".into(), "~/code".into()),
+        (ProjectId("p2".into()), "/Users/dev/code/icebow".into(), "~/code/icebow".into()),
+    ];
+    assert_eq!(match_project_for_pwd(&projects, Some("~/code/icebow/crates/icebowd")), Some(ProjectId("p2".into())));
+    assert_eq!(
+        match_project_for_pwd(&projects, Some("file://RockyMac.local/Users/dev/code/icebow/src")),
+        Some(ProjectId("p2".into()))
+    );
+    assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/code")), Some(ProjectId("p1".into())));
+    assert_eq!(match_project_for_pwd(&projects, Some("/Users/dev/other")), None);
+    assert_eq!(match_project_for_pwd(&projects, Some("~/code/icebow-extra")), Some(ProjectId("p1".into())));
+}
+
+#[test]
+fn new_pane_form_renders_cleanly_on_phone_width_and_submits() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    type StartCall = (String, Option<String>, Option<String>, Option<String>);
+    static STARTED: OnceLock<Arc<Mutex<Vec<StartCall>>>> = OnceLock::new();
+    let started = STARTED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    started.lock().unwrap().clear();
+
+    #[component]
+    fn NewPaneBench() -> impl IntoElement {
+        let log = STARTED.get().unwrap().clone();
+        type RemotePicker = (fn() -> Option<Listing>, fn(Option<SharedString>));
+        let no_remote: Option<RemotePicker> = None;
+        view().w(px(390.0)).h(px(640.0)).child(new_pane_form(
+            vec![("studio".into(), "Studio".into(), None), ("bwg".into(), "BWG".into(), Some("cloud".into()))],
+            None,
+            vec![
+                FolderChoice { name: "Icebow".into(), path: "/Users/dev/Icebow".into(), display: "~/Icebow".into() },
+                FolderChoice { name: "Rex".into(), path: "/Users/dev/Rex".into(), display: "~/Rex".into() },
+            ],
+            false,
+            None,
+            Some(std::rc::Rc::new(|cwd: Signal<String>| {
+                cwd.set("/Users/dev/Picked".into());
+            })),
+            no_remote,
+            || {},
+            move |host, label, cwd, cmd| {
+                log.lock().unwrap().push((host, label, cwd, cmd));
+            },
+        ))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<NewPaneBench>());
+    config.viewport = nsh_core::Size::new(Points(390.0), Points(640.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-new-submit")?;
+
+    let cancel = app.screen().layout("id:rex-new-cancel")?.ok_or("missing cancel")?.bounds;
+    let submit = app.screen().layout("id:rex-new-submit")?.ok_or("missing submit")?.bounds;
+    let cwd_inp = app.screen().layout("id:rex-new-cwd")?.ok_or("missing cwd input")?.bounds;
+    let browse = app.screen().layout("id:rex-new-cwd-browse")?.ok_or("missing browse button")?.bounds;
+    assert!(
+        cancel.origin.x.0 + cancel.size.width.0 <= submit.origin.x.0 + 0.5,
+        "Cancel and Submit overlap: {cancel:?}, {submit:?}"
+    );
+    assert!(
+        cwd_inp.origin.x.0 + cwd_inp.size.width.0 <= browse.origin.x.0 + 0.5,
+        "Working folder input and Browse button overlap: {cwd_inp:?}, {browse:?}"
+    );
+
+    // Selecting a known project folder chip populates cwd and submits it.
+    app.press("id:rex-new-cwd-choice-0")?;
+    app.press("id:rex-new-submit")?;
+
+    // Pressing Browse… picks a folder via the folder chooser callback.
+    app.press("id:rex-new-cwd-browse")?;
+    app.press("id:rex-new-submit")?;
+
+    let recorded = started.lock().unwrap().clone();
+    assert_eq!(
+        recorded,
+        vec![
+            ("studio".to_owned(), None, Some("/Users/dev/Icebow".to_owned()), None),
+            ("studio".to_owned(), None, Some("/Users/dev/Picked".to_owned()), None),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn group_sessions_aggregates_panes_preserves_order_and_picks_blocked_primary() {
+    let sessions = group_sessions(&sample_snapshot());
+    assert_eq!(sessions.len(), 1);
+    let sess = &sessions[0];
+    assert_eq!(sess.session_id, "sess:1");
+    assert_eq!(sidebar_session_title(sess), "main");
+    assert_eq!(sess.aggregate_state(), RexRowState::Blocked);
+    assert!(sess.aggregate_state().is_attention());
+    assert_eq!(sess.primary_pane().map(|p| p.target.block_id.as_str()), Some("block:blocked"));
+    // Server block order is preserved inside the session for stable pane tabs (non-terminal skipped).
+    let tab_ids: Vec<&str> = sess.panes.iter().map(|p| p.target.block_id.as_str()).collect();
+    assert_eq!(tab_ids, vec!["block:idle", "block:blocked", "block:working"]);
+    assert!(matches_session_query(sess, "studio claude"));
+    assert!(matches_session_query(sess, "main cargo"));
+    assert!(!matches_session_query(sess, "nonexistent"));
+}
+
+#[test]
+fn disambiguate_pane_titles_numbers_duplicates_and_preserves_distinct_names() {
+    let make = |id: &str, block_label: &str, title: Option<&str>| RexPaneRow {
+        target: RexTarget {
+            host_id: "rockymac-rex".into(),
+            host_label: "rockymac-rex".into(),
+            session_id: "sess:1".into(),
+            session_label: "drifting-savanna".into(),
+            block_id: id.into(),
+            block_label: block_label.into(),
+        },
+        title: title.map(str::to_owned),
+        pwd: Some("~".into()),
+        program_state: None,
+        program_kind: None,
+        program_detail: None,
+        process: None,
+        process_ancestors: Vec::new(),
+    };
+    let same = vec![
+        make("b1", "shell", Some("zsh ~")),
+        make("b2", "shell", Some("zsh ~")),
+        make("b3", "shell", Some("zsh ~")),
+    ];
+    assert_eq!(disambiguate_pane_titles(&same), vec!["shell 1", "shell 2", "shell 3"]);
+
+    let mixed =
+        vec![make("b1", "", Some("zsh ~")), make("b2", "", Some("zsh ~")), make("b3", "claude", Some("claude"))];
+    assert_eq!(disambiguate_pane_titles(&mixed), vec!["zsh ~ 1", "zsh ~ 2", "claude"]);
+}
+
+#[test]
+fn top_bar_panes_collapses_to_add_for_one_pane_and_renders_inline_tabs_for_multiple()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{BAR, BarTitle, bar_row};
+
+    static PICKED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static CLOSED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    static ADDED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let picked = PICKED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let closed = CLOSED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    let added = ADDED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    picked.lock().unwrap().clear();
+    closed.lock().unwrap().clear();
+    added.store(0, Ordering::Relaxed);
+
+    // 1. Single pane: bar shows `Studio / main · shell` + quiet `+`, no tab pills, ample drag space.
+    #[component]
+    fn SinglePaneBarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let add_count = ADDED.get().unwrap().clone();
+            let sessions = group_sessions(&sample_snapshot());
+            let one = vec![sessions[0].panes[0].clone()];
+            let extra = top_bar_panes_strip(
+                one,
+                "block:idle".into(),
+                || false,
+                |_| {},
+                move || {
+                    add_count.fetch_add(1, Ordering::Relaxed);
+                },
+                |_| {},
+            );
+            view().w(px(760.0)).h(px(BAR)).child(bar_row(
+                view().w(px(48.0)).h(px(28.0)).test_id("lead-slot"),
+                || BarTitle::rex("Studio", "main \u{00b7} shell"),
+                || false,
+                extra,
+                view().w(px(84.0)).h(px(28.0)).test_id("trail-slot"),
+            ))
+        })
+    }
+
+    let mut cfg1 = EngineConfig::new(Root::of::<SinglePaneBarBench>());
+    cfg1.environment.os = Os::MacOs;
+    cfg1.viewport = nsh_core::Size::new(Points(760.0), Points(64.0));
+    let mut app1 = Headless::start(cfg1).map_err(|e| e.to_string())?;
+    app1.wait_for("id:rex-pane-add")?;
+
+    let title1 = app1.screen().layout("id:bar-title")?.ok_or("missing bar-title")?.bounds;
+    let add1 = app1.screen().layout("id:rex-pane-add")?.ok_or("missing single-pane +")?.bounds;
+    let trail1 = app1.screen().layout("id:trail-slot")?.ok_or("missing trail-slot")?.bounds;
+    assert!(app1.screen().layout("id:rex-pane-tabs")?.is_none(), "single pane must not render tab strip");
+    assert!(app1.screen().layout("id:rex-pane-tab-block:idle")?.is_none(), "single pane must not render tab pill");
+    assert!(
+        title1.origin.x.0 + title1.size.width.0 <= add1.origin.x.0 + 0.5,
+        "title and + overlap: {title1:?}, {add1:?}"
+    );
+    assert!(
+        add1.origin.x.0 + add1.size.width.0 + 40.0 <= trail1.origin.x.0,
+        "should leave empty window-drag space between + and trailing tools: {add1:?}, {trail1:?}"
+    );
+    app1.press("id:rex-pane-add")?;
+    assert_eq!(added.load(Ordering::Relaxed), 1);
+    drop(app1);
+
+    // 2. Multiple panes: inline tabs + `+` inside the 44px top bar beside `Studio / main`.
+    #[component]
+    fn MultiPaneBarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let pick_log = PICKED.get().unwrap().clone();
+            let close_log = CLOSED.get().unwrap().clone();
+            let add_count = ADDED.get().unwrap().clone();
+            let sessions = group_sessions(&sample_snapshot());
+            let panes = sessions[0].panes.clone();
+            let extra = top_bar_panes_strip(
+                panes,
+                "block:idle".into(),
+                || false,
+                move |target| {
+                    pick_log.lock().unwrap().push(target.block_id);
+                },
+                move || {
+                    add_count.fetch_add(1, Ordering::Relaxed);
+                },
+                move |target| {
+                    close_log.lock().unwrap().push(target.block_id);
+                },
+            );
+            view().w(px(860.0)).h(px(BAR)).child(bar_row(
+                view().w(px(48.0)).h(px(28.0)).test_id("lead-slot"),
+                || BarTitle::rex("Studio", "main"),
+                || false,
+                extra,
+                view().w(px(84.0)).h(px(28.0)).test_id("trail-slot"),
+            ))
+        })
+    }
+
+    let mut cfg2 = EngineConfig::new(Root::of::<MultiPaneBarBench>());
+    cfg2.environment.os = Os::MacOs;
+    cfg2.viewport = nsh_core::Size::new(Points(860.0), Points(64.0));
+    let mut app2 = Headless::start(cfg2).map_err(|e| e.to_string())?;
+    app2.wait_for("id:rex-pane-tab-block:idle")?;
+
+    let title2 = app2.screen().layout("id:bar-title")?.ok_or("missing bar-title")?.bounds;
+    let t1 = app2.screen().layout("id:rex-pane-tab-block:idle")?.ok_or("missing tab 1")?.bounds;
+    let t2 = app2.screen().layout("id:rex-pane-tab-block:blocked")?.ok_or("missing tab 2")?.bounds;
+    let t3 = app2.screen().layout("id:rex-pane-tab-block:working")?.ok_or("missing tab 3")?.bounds;
+    let add2 = app2.screen().layout("id:rex-pane-add")?.ok_or("missing add")?.bounds;
+    let trail2 = app2.screen().layout("id:trail-slot")?.ok_or("missing trail-slot")?.bounds;
+
+    assert!(title2.origin.x.0 + title2.size.width.0 <= t1.origin.x.0 + 0.5, "Title and tab 1 overlap");
+    assert!(t1.origin.x.0 + t1.size.width.0 <= t2.origin.x.0 + 0.5, "Tab 1 and 2 overlap: {t1:?}, {t2:?}");
+    assert!(t2.origin.x.0 + t2.size.width.0 <= t3.origin.x.0 + 0.5, "Tab 2 and 3 overlap: {t2:?}, {t3:?}");
+    assert!(t3.origin.x.0 + t3.size.width.0 <= add2.origin.x.0 + 0.5, "Tab 3 and + overlap: {t3:?}, {add2:?}");
+    assert!(
+        add2.origin.x.0 + add2.size.width.0 <= trail2.origin.x.0 + 0.5,
+        "+ and trail overlap: {add2:?}, {trail2:?}"
+    );
+    assert!(t1.origin.y.0 + t1.size.height.0 <= BAR + 0.5, "Tabs must fit inside 44px bar: {t1:?}");
+
+    app2.press("id:rex-pane-tab-block:blocked")?;
+    app2.press("id:rex-pane-add")?;
+    app2.press("id:rex-pane-close-block:working")?;
+
+    assert_eq!(picked.lock().unwrap().clone(), vec!["block:blocked".to_owned()]);
+    assert_eq!(added.load(Ordering::Relaxed), 2);
+    assert_eq!(closed.lock().unwrap().clone(), vec!["block:working".to_owned()]);
+    drop(app2);
+
+    // 3. Narrow desktop bar with 5 tabs: tabs scroll cleanly without colliding with trailing tools.
+    #[component]
+    fn NarrowMultiPaneBarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let base = group_sessions(&sample_snapshot())[0].panes.clone();
+            let mut five = base.clone();
+            for extra_idx in 4..=5 {
+                let mut p = base[0].clone();
+                p.target.block_id = format!("block:extra-{extra_idx}");
+                p.target.block_label = format!("server-{extra_idx}");
+                five.push(p);
+            }
+            let extra = top_bar_panes_strip(five, "block:idle".into(), || false, |_| {}, || {}, |_| {});
+            view().w(px(560.0)).h(px(BAR)).child(bar_row(
+                view().w(px(48.0)).h(px(28.0)).test_id("lead-slot"),
+                || BarTitle::rex("Studio", "main"),
+                || false,
+                extra,
+                view().w(px(84.0)).h(px(28.0)).test_id("trail-slot"),
+            ))
+        })
+    }
+
+    let mut cfg3 = EngineConfig::new(Root::of::<NarrowMultiPaneBarBench>());
+    cfg3.environment.os = Os::MacOs;
+    cfg3.viewport = nsh_core::Size::new(Points(560.0), Points(64.0));
+    let mut app3 = Headless::start(cfg3).map_err(|e| e.to_string())?;
+    app3.wait_for("id:rex-pane-add")?;
+
+    let title3 = app3.screen().layout("id:bar-title")?.ok_or("missing narrow bar-title")?.bounds;
+    let strip3 = app3.screen().layout("id:rex-pane-tabs")?.ok_or("missing narrow tabs strip")?.bounds;
+    let add3 = app3.screen().layout("id:rex-pane-add")?.ok_or("missing narrow +")?.bounds;
+    let trail3 = app3.screen().layout("id:trail-slot")?.ok_or("missing narrow trail")?.bounds;
+    assert!(title3.size.width.0 >= 40.0, "title should remain visible on narrow desktop: {title3:?}");
+    assert!(
+        strip3.origin.x.0 + strip3.size.width.0 <= trail3.origin.x.0 + 0.5,
+        "tabs strip must not overflow into trailing tools: {strip3:?}, {trail3:?}"
+    );
+    assert!(
+        add3.origin.x.0 + add3.size.width.0 <= trail3.origin.x.0 + 0.5,
+        "pinned + button must stay clear of trailing tools: {add3:?}, {trail3:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn mobile_tool_bar_and_direction_wheel_stay_above_keyboard_in_nav_stack() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{PageBar, Top, frame, leave_room_underneath, stack, stacked, steps_aside},
+    };
+
+    #[component]
+    fn MobileRexBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(nsh_base::terminal().flex_1().min_h(px(0.0))))
+            .child(bar);
+        let under = stacked("under", None, || {}, view().flex_1());
+        let over =
+            stacked("rex-page", Some(PageBar::new(|| "drifting-savanna \u{00b7} shell".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(56.0)));
+        frame(
+            Top::<View>::System,
+            stack(under, Some(over)),
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<MobileRexBench>());
+    config.environment.os = Os::Ios;
+    config.environment.keyboard_height = Points(327.0);
+    config.viewport = nsh_core::Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:terminal-key-bar")?;
+
+    let bar = app.screen().layout("id:terminal-key-bar")?.ok_or("missing terminal-key-bar")?.bounds;
+    let wheel = app.screen().layout("id:terminal-direction-wheel")?.ok_or("missing terminal-direction-wheel")?.bounds;
+    let fade = app.screen().layout("id:touch-line-fade")?;
+
+    assert!(
+        fade.is_none_or(|f| f.bounds.size.height.0 <= 0.5),
+        "touch-line-fade must hide while Rex is active so it does not paint over the key bar: {fade:?}"
+    );
+    assert!(bar.size.width.0 > 350.0, "bar too narrow: {bar:?}");
+    assert!(bar.size.height.0 >= 44.0, "bar too short: {bar:?}");
+    assert!(
+        bar.origin.y.0 + bar.size.height.0 <= 852.0 - 327.0 + 0.5,
+        "bar covered by keyboard (keyboard top = 525): {bar:?}"
+    );
+    assert!(wheel.size.width.0 >= 44.0 && wheel.size.height.0 >= 44.0, "wheel target too small: {wheel:?}");
+    assert!(wheel.origin.x.0 + wheel.size.width.0 <= 393.0 + 0.5, "wheel overflows right edge: {wheel:?}");
+
+    app.set_environment("Dismiss keyboard", |env| env.keyboard_height = Points(0.0))?;
+    app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(1))?;
+    assert!(app.screen().layout("id:terminal-direction-wheel")?.is_none());
+    app.set_environment("Show keyboard", |env| env.keyboard_height = Points(327.0))?;
+    app.wait_for("id:terminal-direction-wheel")?;
+    Ok(())
+}
+
+#[test]
+fn ipad_split_pane_with_magic_keyboard_hides_bottom_fade_and_keeps_terminal_unobscured()
+-> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{PageBar, Top, frame, leave_room_underneath, stack, stacked, steps_aside},
+    };
+
+    #[component]
+    fn IpadMagicKeyboardRexBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(nsh_base::terminal().test_id("ipad-rex-term").flex_1().min_h(px(0.0))),
+            )
+            .child(bar);
+        let side = stacked("side", Some(PageBar::new(|| "Sessions".into())), || {}, view().flex_1());
+        let pane = stacked("pane", Some(PageBar::new(|| "rockymac-rex / drifting-savanna".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(88.0)));
+        frame(
+            Top::<View>::System,
+            stack(side, None::<View>),
+            stack(pane, None::<View>),
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<IpadMagicKeyboardRexBench>());
+    config.environment.os = Os::Ios;
+    config.environment.keyboard_height = Points(0.0);
+    config.viewport = nsh_core::Size::new(Points(1376.0), Points(1032.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:ipad-rex-term")?;
+    assert!(app.screen().layout("id:terminal-key-bar")?.is_none());
+    assert!(app.screen().layout("id:terminal-direction-wheel")?.is_none());
+    let term = app.screen().layout("id:ipad-rex-term")?.ok_or("missing ipad-rex-term")?.bounds;
+    let fade = app.screen().layout("id:touch-line-fade")?;
+
+    assert!(
+        fade.is_none_or(|f| f.bounds.size.height.0 <= 0.5),
+        "touch-line-fade must stay hidden on iPad with Magic Keyboard so bottom terminal lines are never blacked out: {fade:?}"
+    );
+    assert!(term.origin.y.0 + term.size.height.0 <= 1032.5, "terminal overflows iPad viewport: {term:?}");
+    Ok(())
+}
+
+#[test]
+fn mobile_terminal_tab_dock_and_minimap_stay_above_key_bar_and_keyboard() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{
+            Icon, MinimapPulse, PageBar, TerminalDockTab, Top, frame, leave_room_underneath, stack, stacked,
+            steps_aside, terminal_minimap_hud, terminal_tab_dock,
+        },
+    };
+
+    #[component]
+    fn MobileDockBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let active = signal(0_usize);
+        let minimap = MinimapPulse::new();
+        minimap.pulse();
+        let tabs = computed(|| {
+            vec![
+                TerminalDockTab {
+                    key: "p1".into(),
+                    title: "shell 1".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("rex-pane-tab-p1".into()),
+                },
+                TerminalDockTab {
+                    key: "p2".into(),
+                    title: "claude, working".into(),
+                    icon: Icon::Terminal,
+                    status_dot: None,
+                    pinned: false,
+                    panes: 1,
+                    split_rects: Vec::new(),
+                    test_id: Some("rex-pane-tab-p2".into()),
+                },
+            ]
+        });
+        let dock = terminal_tab_dock(
+            move || tabs.get(),
+            move || active.get(),
+            || false,
+            "Session panes",
+            "New pane",
+            "rex-pane-add",
+            move |idx| {
+                active.set(idx);
+                minimap.pulse();
+            },
+            move |_| minimap.pulse(),
+            || {},
+        );
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(
+                view()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(nsh_base::terminal().test_id("mobile-rex-term").flex_1().min_h(px(0.0)))
+                    .child(terminal_minimap_hud(
+                        move || tabs.get(),
+                        move || active.get(),
+                        move || minimap.is_visible(),
+                    )),
+            )
+            .child(dock)
+            .child(bar);
+        let under = stacked("under", None, || {}, view().flex_1());
+        let over =
+            stacked("rex-page", Some(PageBar::new(|| "drifting-savanna \u{00b7} shell".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(56.0)));
+        frame(
+            Top::<View>::System,
+            stack(under, Some(over)),
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut config = EngineConfig::new(Root::of::<MobileDockBench>());
+    config.environment.os = Os::Ios;
+    config.environment.keyboard_height = Points(327.0);
+    config.viewport = nsh_core::Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:terminal-tab-dock")?;
+    app.wait_for("id:terminal-minimap-hud")?;
+    app.wait_for("id:terminal-key-bar")?;
+
+    let term = app.screen().layout("id:mobile-rex-term")?.ok_or("missing term")?.bounds;
+    let dock = app.screen().layout("id:terminal-tab-dock")?.ok_or("missing dock")?.bounds;
+    let bar = app.screen().layout("id:terminal-key-bar")?.ok_or("missing key bar")?.bounds;
+    let hud = app.screen().layout("id:terminal-minimap-hud")?.ok_or("missing hud")?.bounds;
+
+    assert!(term.origin.y.0 + term.size.height.0 <= dock.origin.y.0 + 0.5, "terminal must not overlap dock");
+    assert!(dock.origin.y.0 + dock.size.height.0 <= bar.origin.y.0 + 0.5, "dock must sit above key bar");
+    assert!(bar.origin.y.0 + bar.size.height.0 <= 852.0 - 327.0 + 0.5, "key bar must stay above keyboard");
+    assert!(hud.origin.x.0 > 200.0 && hud.origin.y.0 >= term.origin.y.0, "minimap floats inside terminal top-right");
+
+    app.press("id:rex-pane-tab-p2")?;
+    Ok(())
+}
+
+#[test]
+fn mobile_pane_menu_places_continue_in_icebow_first_in_actions() {
+    let sessions = group_sessions(&sample_snapshot());
+    let panes = sessions[0].panes.clone();
+    let sections = mobile_pane_menu_items(&panes, "block:blocked", true, false, false);
+    assert_eq!(sections.len(), 2);
+    assert_eq!(sections[0].label, "Panes");
+    assert_eq!(sections[1].label, "Actions");
+
+    let ids: Vec<&str> = sections[1].items.iter().map(|it| it.id.as_str()).collect();
+    assert_eq!(ids, vec!["act:continue", "act:add", "act:split-right", "act:split-down", "act:reconnect", "act:close"]);
+    assert_eq!(sections[1].items[0].label, "Continue in Icebow");
+    assert_eq!(sections[1].items[0].icon.as_deref(), Some("arrow.up.right.square"));
+    assert!(sections[1].items[4].disabled);
+    assert!(sections[1].items[5].destructive);
+}
+
+#[test]
+fn context_strip_shows_quiet_ghost_continue_on_desktop_and_omits_it_inline_on_iphone()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        rc::Rc,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static CONTINUED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static ADDED: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let continued = CONTINUED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let added = ADDED.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    continued.store(0, Ordering::Relaxed);
+    added.store(0, Ordering::Relaxed);
+
+    fn make_strip(width: f32, show_continue: bool, can_float: bool) -> View {
+        let cont = CONTINUED.get().unwrap().clone();
+        let add = ADDED.get().unwrap().clone();
+        let copied = signal(false);
+        let sessions = group_sessions(&sample_snapshot());
+        let panes = sessions[0].panes.clone();
+        let tabs = computed(move || panes.clone());
+        view().w(px(width)).h(px(80.0)).child(context_strip_view(
+            true,
+            show_continue,
+            "~/code/icebow".into(),
+            false,
+            false,
+            false,
+            can_float,
+            None,
+            copied,
+            || false,
+            || true,
+            || {},
+            Rc::new(|| {}),
+            Rc::new(move || {
+                cont.fetch_add(1, Ordering::Relaxed);
+            }),
+            Rc::new(|| {}),
+            "block:idle".into(),
+            tabs,
+            Rc::new(|_| {}),
+            Rc::new(move || {
+                add.fetch_add(1, Ordering::Relaxed);
+            }),
+            Rc::new(|| {}),
+            Rc::new(|| {}),
+            Rc::new(|| {}),
+            Rc::new(|| {}),
+            Rc::new(|| {}),
+        ))
+    }
+
+    #[component]
+    fn DesktopContextStripBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, true, false))
+    }
+
+    #[component]
+    fn DesktopSplitContextStripBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, true, true))
+    }
+
+    #[component]
+    fn DesktopShellContextStripBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| make_strip(720.0, false, false))
+    }
+
+    #[component]
+    fn IosContextStripBench() -> impl IntoElement {
+        make_strip(390.0, true, false)
+    }
+
+    #[component]
+    fn IpadContextStripBench() -> impl IntoElement {
+        make_strip(920.0, true, false)
+    }
+
+    let mut desktop_cfg = EngineConfig::new(Root::of::<DesktopContextStripBench>());
+    desktop_cfg.environment.os = Os::MacOs;
+    desktop_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
+    let mut desktop = Headless::start(desktop_cfg).map_err(|e| e.to_string())?;
+    desktop.wait_for("id:rex-continue-icebow")?;
+
+    assert!(desktop.screen().layout("id:rex-fit-size")?.is_none());
+    assert!(
+        desktop.screen().layout("id:rex-copy-output")?.is_none(),
+        "desktop context strip replaces Copy with Float pane"
+    );
+    let cont_b = desktop.screen().layout("id:rex-continue-icebow")?.ok_or("missing desktop continue")?.bounds;
+    let refresh_b = desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing desktop refresh")?.bounds;
+    let sr_b = desktop.screen().layout("id:rex-split-right")?.ok_or("missing desktop split-right")?.bounds;
+    let sd_b = desktop.screen().layout("id:rex-split-down")?.ok_or("missing desktop split-down")?.bounds;
+    assert!(
+        desktop.screen().layout("id:rex-float-pane")?.is_none(),
+        "single-pane context strip must hide Float instead of rendering a disabled icon"
+    );
+    assert!(desktop.screen().layout("id:rex-mobile-panes-menu")?.is_none());
+    assert!(cont_b.size.height.0 <= 26.0, "Continue button should stay compact (Size::Xs): {cont_b:?}");
+    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= refresh_b.origin.x.0 + 0.5, "Continue precedes Refresh");
+    assert!(refresh_b.origin.x.0 + refresh_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Refresh precedes Split right");
+    assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right precedes Split down");
+
+    desktop.press("id:rex-continue-icebow")?;
+    assert_eq!(continued.load(Ordering::Relaxed), 1);
+
+    // Desktop multi-pane strip: Float appears to the left of Split right / Split down so Split stays anchored.
+    let mut split_cfg = EngineConfig::new(Root::of::<DesktopSplitContextStripBench>());
+    split_cfg.environment.os = Os::MacOs;
+    split_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
+    let mut split_desktop = Headless::start(split_cfg).map_err(|e| e.to_string())?;
+    split_desktop.wait_for("id:rex-float-pane")?;
+    let split_refresh = split_desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing split refresh")?.bounds;
+    let split_float = split_desktop.screen().layout("id:rex-float-pane")?.ok_or("missing split float")?.bounds;
+    let split_sr = split_desktop.screen().layout("id:rex-split-right")?.ok_or("missing split split-right")?.bounds;
+    let split_sd = split_desktop.screen().layout("id:rex-split-down")?.ok_or("missing split split-down")?.bounds;
+    assert!(
+        split_refresh.origin.x.0 + split_refresh.size.width.0 <= split_float.origin.x.0 + 0.5,
+        "Refresh precedes Float"
+    );
+    assert!(
+        split_float.origin.x.0 + split_float.size.width.0 <= split_sr.origin.x.0 + 0.5,
+        "Float precedes Split right"
+    );
+    assert!(
+        split_sr.origin.x.0 + split_sr.size.width.0 <= split_sd.origin.x.0 + 0.5,
+        "Split right precedes Split down"
+    );
+    assert!(
+        (sr_b.origin.x.0 - split_sr.origin.x.0).abs() < 0.5 && (sd_b.origin.x.0 - split_sd.origin.x.0).abs() < 0.5,
+        "showing Float must not push Split right / Split down left: single=({sr_b:?}, {sd_b:?}), split=({split_sr:?}, {split_sd:?})"
+    );
+
+    // Desktop plain shell pane: inline Continue is hidden while Refresh and layout buttons stay in order.
+    let mut shell_cfg = EngineConfig::new(Root::of::<DesktopShellContextStripBench>());
+    shell_cfg.environment.os = Os::MacOs;
+    shell_cfg.viewport = nsh_core::Size::new(Points(720.0), Points(80.0));
+    let mut shell_desktop = Headless::start(shell_cfg).map_err(|e| e.to_string())?;
+    shell_desktop.wait_for("id:rex-refresh-pane")?;
+    assert!(
+        shell_desktop.screen().layout("id:rex-continue-icebow")?.is_none(),
+        "Continue must be hidden inline on desktop for non-agent shell panes"
+    );
+    assert!(shell_desktop.screen().layout("id:rex-copy-output")?.is_none());
+    assert!(shell_desktop.screen().layout("id:rex-float-pane")?.is_none(), "single-pane shell strip must hide Float");
+    let shell_refresh = shell_desktop.screen().layout("id:rex-refresh-pane")?.ok_or("missing shell refresh")?.bounds;
+    let shell_sr = shell_desktop.screen().layout("id:rex-split-right")?.ok_or("missing shell split-right")?.bounds;
+    let shell_sd = shell_desktop.screen().layout("id:rex-split-down")?.ok_or("missing shell split-down")?.bounds;
+    assert!(shell_refresh.origin.x.0 + shell_refresh.size.width.0 <= shell_sr.origin.x.0 + 0.5);
+    assert!(shell_sr.origin.x.0 + shell_sr.size.width.0 <= shell_sd.origin.x.0 + 0.5);
+
+    // iPhone: Continue is omitted from the inline strip (lives in the ••• menu) so pwd has room.
+    let mut ios_cfg = EngineConfig::new(Root::of::<IosContextStripBench>());
+    ios_cfg.environment.os = Os::Ios;
+    ios_cfg.viewport = nsh_core::Size::new(Points(390.0), Points(80.0));
+    let mut ios = Headless::start(ios_cfg).map_err(|e| e.to_string())?;
+    ios.wait_for("id:rex-mobile-panes-menu")?;
+
+    assert!(ios.screen().layout("id:rex-continue-icebow")?.is_none(), "Continue must not appear inline on iPhone");
+    assert!(ios.screen().layout("id:rex-refresh-pane")?.is_none());
+    assert!(ios.screen().layout("id:rex-pane-add")?.is_none(), "iPhone keeps + in the bottom dock, not inline");
+    let pwd_b = ios.screen().layout("id:rex-context-pwd")?.ok_or("missing ios pwd")?.bounds;
+    assert!(ios.screen().layout("id:rex-fit-size")?.is_none());
+    let ios_copy = ios.screen().layout("id:rex-copy-output")?.ok_or("missing ios copy")?.bounds;
+    let ios_menu = ios.screen().layout("id:rex-mobile-panes-menu")?.ok_or("missing ios menu")?.bounds;
+
+    assert!(pwd_b.size.width.0 >= 40.0, "iPhone pwd path should remain readable: {pwd_b:?}");
+    assert!(ios_copy.origin.x.0 + ios_copy.size.width.0 <= ios_menu.origin.x.0 + 0.5, "iPhone Copy and Menu overlap");
+    assert!(ios_menu.origin.x.0 + ios_menu.size.width.0 <= 390.5, "iPhone menu overflows viewport: {ios_menu:?}");
+    assert!(ios_menu.size.width.0 >= 44.0 && ios_menu.size.height.0 >= 44.0, "iPhone menu target < 44pt: {ios_menu:?}");
+
+    // iPad (`panes()`): exposes `+` inline in the context strip so the bottom edge stays uncluttered.
+    let mut ipad_cfg = EngineConfig::new(Root::of::<IpadContextStripBench>());
+    ipad_cfg.environment.os = Os::Ios;
+    ipad_cfg.environment.idiom = nsh_core::platform::Idiom::Pad;
+    ipad_cfg.viewport = nsh_core::Size::new(Points(920.0), Points(80.0));
+    let mut ipad = Headless::start(ipad_cfg).map_err(|e| e.to_string())?;
+    ipad.wait_for("id:rex-pane-add")?;
+
+    let ipad_copy = ipad.screen().layout("id:rex-copy-output")?.ok_or("missing ipad copy")?.bounds;
+    let ipad_add = ipad.screen().layout("id:rex-pane-add")?.ok_or("missing ipad add")?.bounds;
+    let ipad_menu = ipad.screen().layout("id:rex-mobile-panes-menu")?.ok_or("missing ipad menu")?.bounds;
+    assert!(ipad_add.size.width.0 >= 44.0 && ipad_add.size.height.0 >= 44.0, "iPad + target < 44pt: {ipad_add:?}");
+    assert!(ipad_copy.origin.x.0 + ipad_copy.size.width.0 <= ipad_add.origin.x.0 + 0.5, "Copy and + overlap");
+    assert!(ipad_add.origin.x.0 + ipad_add.size.width.0 <= ipad_menu.origin.x.0 + 0.5, "+ and Menu overlap");
+    ipad.press("id:rex-pane-add")?;
+    assert_eq!(added.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[test]
+fn pane_shows_continue_button_only_for_agent_panes() {
+    let sessions = group_sessions(&sample_snapshot());
+    let idle_shell = &sessions[0].panes[0];
+    let blocked_agent = &sessions[0].panes[1];
+    assert!(!pane_shows_continue_button(&idle_shell.target, Some(idle_shell), None));
+    assert!(pane_shows_continue_button(&blocked_agent.target, Some(blocked_agent), None));
+
+    // Snapshot fallback when active_pane row isn't loaded yet.
+    let shell_target = RexTarget {
+        host_id: "rockymac-rex".into(),
+        host_label: "rockymac-rex".into(),
+        session_id: "sess:1".into(),
+        session_label: "Icebow".into(),
+        block_id: "block:1".into(),
+        block_label: "shell".into(),
+    };
+    let shell_snap = RexPaneSnapshot {
+        title: Some("shibang@RockyMac:~/Code/personal/rust/Icebow".into()),
+        block_label: "shell".into(),
+        ..RexPaneSnapshot::default()
+    };
+    assert!(!pane_shows_continue_button(&shell_target, None, Some(&shell_snap)));
+
+    let agent_snap = RexPaneSnapshot {
+        title: Some("✳ Claude Code".into()),
+        block_label: "shell".into(),
+        ..RexPaneSnapshot::default()
+    };
+    assert!(pane_shows_continue_button(&shell_target, None, Some(&agent_snap)));
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+#[test]
+fn opening_taller_rex_snapshot_on_phone_keeps_prompt_and_caret_visible() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Mutex, OnceLock};
+
+    use ghostty_vt::terminal::{Options, Terminal as GhosttyTerm};
+    use nsh_base::{TerminalApi, TerminalEvent};
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static SNAPSHOT_BYTES: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+    let slot = SNAPSHOT_BYTES.get_or_init(|| Mutex::new(Vec::new()));
+
+    fn make_snapshot(cols: u16, rows: u16, vt: &[u8]) -> Vec<u8> {
+        let mut term = GhosttyTerm::new(Options { cols, rows, max_scrollback: 1000 * 256 }).unwrap();
+        term.vt_write(vt);
+        ghostty_vt::snapshot::encode(&term).unwrap().as_ref().to_vec()
+    }
+
+    #[component]
+    fn RexSnapshotBench() -> impl IntoElement {
+        crate::screens::terminal::emulators();
+        let term_ref = component_ref::<nsh_base::Terminal>();
+        let restored = std::cell::Cell::new(false);
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
+            nsh_base::terminal()
+                .component_ref(&term_ref)
+                .answers(false)
+                .auto_resize(false)
+                .scrollback(5000)
+                .font_size(px(13.0))
+                .line_height(px(17.0))
+                .cursor_class("bg-foreground/60")
+                .test_id("rex-snap-term")
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .on_resize(move |ev: &TerminalEvent| {
+                    if matches!(ev, TerminalEvent::Resize(cols, rows) if *cols > 0 && *rows > 0)
+                        && !restored.replace(true)
+                        && let Some(api) = term_ref.api::<TerminalApi>()
+                    {
+                        let bytes = SNAPSHOT_BYTES.get().unwrap().lock().unwrap().clone();
+                        let consumed = api.restore_snapshot(&bytes).unwrap();
+                        assert_eq!(consumed, Some(bytes.len()));
+                    }
+                }),
+        )
+    }
+
+    // 1. Fresh 120x50 desktop Rex shell with only 3 lines of output opened in a ~24-row phone viewport.
+    *slot.lock().unwrap() = make_snapshot(120, 50, b"Last login: Sat Dec 12 19:24:31 on ttys007\r\n~\r\nprompt> ");
+    let mut cfg = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("prompt>")?;
+    let term_b = app.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let prompt_b = app.screen().layout("prompt>")?.ok_or("missing prompt line")?.bounds;
+    assert!(
+        prompt_b.origin.y.0 >= term_b.origin.y.0 - 0.5
+            && prompt_b.origin.y.0 + prompt_b.size.height.0 <= term_b.origin.y.0 + term_b.size.height.0 + 0.5,
+        "fresh shell prompt must be visible without scrolling up: prompt={prompt_b:?}, term={term_b:?}"
+    );
+    drop(app);
+
+    // 2. Scrollback history followed by `clear` on a 120x50 grid opened in a ~24-row phone viewport.
+    let mut cleared = Vec::new();
+    for i in 0..80 {
+        cleared.extend_from_slice(format!("history-line-{i}\r\n").as_bytes());
+    }
+    cleared.extend_from_slice(b"\x1b[2J\x1b[Hcleared-prompt> ");
+    *slot.lock().unwrap() = make_snapshot(120, 50, &cleared);
+    let mut cfg2 = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg2.environment.os = Os::Ios;
+    cfg2.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app2 = Headless::start(cfg2).map_err(|e| e.to_string())?;
+    app2.wait_for("cleared-prompt>")?;
+    let term_b2 = app2.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let cleared_b = app2.screen().layout("cleared-prompt>")?.ok_or("missing cleared-prompt")?.bounds;
+    assert!(
+        cleared_b.origin.y.0 >= term_b2.origin.y.0 - 0.5
+            && cleared_b.origin.y.0 + cleared_b.size.height.0 <= term_b2.origin.y.0 + term_b2.size.height.0 + 0.5,
+        "cleared prompt must stay visible without scrolling up: prompt={cleared_b:?}, term={term_b2:?}"
+    );
+    drop(app2);
+
+    // 3. 35 lines of output on a 120x50 grid (more than the ~24-row phone viewport, trailing 14 rows blank):
+    // bottom prompt must be visible without scrolling past the blank tail.
+    let mut mid = Vec::new();
+    for i in 0..35 {
+        mid.extend_from_slice(format!("output-row-{i}\r\n").as_bytes());
+    }
+    mid.extend_from_slice(b"bottom-prompt> ");
+    *slot.lock().unwrap() = make_snapshot(120, 50, &mid);
+    let mut cfg3 = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg3.environment.os = Os::Ios;
+    cfg3.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app3 = Headless::start(cfg3).map_err(|e| e.to_string())?;
+    app3.wait_for("bottom-prompt>")?;
+    let term_b3 = app3.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let bottom_b = app3.screen().layout("bottom-prompt>")?.ok_or("missing bottom-prompt")?.bounds;
+    assert!(
+        bottom_b.origin.y.0 >= term_b3.origin.y.0 - 0.5
+            && bottom_b.origin.y.0 + bottom_b.size.height.0 <= term_b3.origin.y.0 + term_b3.size.height.0 + 0.5,
+        "bottom prompt must stay visible without blank tail pushing it off-screen: prompt={bottom_b:?}, term={term_b3:?}"
+    );
+    drop(app3);
+
+    // 4. Non-empty status bar on row 50 while the visible cursor sits on row 1 of a 120x50 grid:
+    // opening must still keep the cursor row visible.
+    *slot.lock().unwrap() = make_snapshot(120, 50, b"top-cursor> \x1b[50;1HSTATUS BAR\x1b[1;13H");
+    let mut cfg4 = EngineConfig::new(Root::of::<RexSnapshotBench>());
+    cfg4.environment.os = Os::Ios;
+    cfg4.viewport = nsh_core::Size::new(Points(393.0), Points(420.0));
+    let mut app4 = Headless::start(cfg4).map_err(|e| e.to_string())?;
+    app4.wait_for("top-cursor>")?;
+    let term_b4 = app4.screen().layout("id:rex-snap-term")?.ok_or("missing rex-snap-term")?.bounds;
+    let top_b = app4.screen().layout("top-cursor>")?.ok_or("missing top-cursor")?.bounds;
+    assert!(
+        top_b.origin.y.0 >= term_b4.origin.y.0 - 0.5
+            && top_b.origin.y.0 + top_b.size.height.0 <= term_b4.origin.y.0 + term_b4.size.height.0 + 0.5,
+        "cursor row must remain visible even with a bottom status bar: prompt={top_b:?}, term={term_b4:?}"
+    );
+    Ok(())
+}

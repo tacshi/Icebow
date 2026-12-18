@@ -1,6 +1,7 @@
 use icebow_proto::{ChoiceKind, Request};
 
 use super::*;
+use crate::{agent::Did, host::asking::Answer};
 
 #[tokio::test]
 async fn an_old_exit_preserves_the_new_agent_even_with_a_merged_pr() {
@@ -362,7 +363,7 @@ async fn did_steers_true_drains_held_startup_messages_into_running_turn() {
         errand: None,
         url: None,
     };
-    let _ = sessions.asking.put(&waiting, request, super::Answer::Agent).unwrap();
+    let _ = sessions.asking.put(&waiting, request, Answer::Agent).unwrap();
     let held_waiting = sessions
         .send(
             &Saying { session: Some(waiting.clone()), text: "Wait for card".into(), ..Saying::default() },

@@ -3,10 +3,22 @@ use icebow_proto::{Event, MAX_PLUGIN_LINKS_PER_SESSION, PluginLink, SessionId};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, Timed, add, changed, now_ms};
+use super::{Store, Timed, add, changed, immediate_tx, now_ms};
 
 fn clamp_i64(val: u64) -> i64 {
     i64::try_from(val).unwrap_or(i64::MAX)
+}
+
+fn turn_checkpoint_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TurnCheckpoint> {
+    Ok(TurnCheckpoint {
+        name: r.get(0)?,
+        path: r.get(1)?,
+        before: r.get(2)?,
+        after: r.get(3)?,
+        files: r.get::<_, i64>(4)?.max(0) as u32,
+        branch: r.get(5)?,
+        head: r.get(6)?,
+    })
 }
 
 /// Immutable per-repository Git snapshot recorded for a completed session turn.
@@ -64,17 +76,7 @@ impl Store {
              ORDER BY position ASC",
         )?;
         let rows = stmt
-            .query_map(params![id, clamp_i64(turn)], |r| {
-                Ok(TurnCheckpoint {
-                    name: r.get(0)?,
-                    path: r.get(1)?,
-                    before: r.get(2)?,
-                    after: r.get(3)?,
-                    files: r.get::<_, i64>(4)?.max(0) as u32,
-                    branch: r.get(5)?,
-                    head: r.get(6)?,
-                })
-            })?
+            .query_map(params![id, clamp_i64(turn)], turn_checkpoint_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -84,7 +86,7 @@ impl Store {
     /// the updated `Event::Session`.
     pub(crate) fn upsert_plugin_link(&mut self, session: &SessionId, link: &PluginLink) -> Result<Event> {
         let sid = self.row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let now = now_ms();
         tx.execute(
             "INSERT INTO session_plugin_links
@@ -123,7 +125,7 @@ impl Store {
         if affected.is_empty() {
             return Ok(Vec::new());
         }
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         tx.execute("DELETE FROM session_plugin_links WHERE plugin = ?1", [plugin])?;
         let mut events = Vec::with_capacity(affected.len());
         for sid in affected {
@@ -142,7 +144,7 @@ impl Store {
         card: &icebow_proto::Item,
     ) -> Result<(Timed, Event)> {
         let sid = self.row(session)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = immediate_tx(&mut self.db)?;
         let out = add(&tx, sid, card)?;
         tx.commit()?;
         Ok(out)

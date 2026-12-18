@@ -27,7 +27,9 @@ mod details;
 mod fleet;
 
 use add::{creator_card, install_section};
-use badges::{ConnectorReadiness, built_in_capability_pills, connector_display_label, connector_status, installed_badges};
+use badges::{
+    ConnectorReadiness, built_in_capability_pills, connector_display_label, connector_status, installed_badges,
+};
 use details::plugin_details;
 use fleet::{
     MergedPlugin, connected_plugin_hosts, merged_built_ins, merged_plugins, stage_host_for_plugin,

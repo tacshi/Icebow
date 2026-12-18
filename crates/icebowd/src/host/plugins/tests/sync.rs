@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use icebow_proto::{
-    PluginSecretRef, PluginSyncState, SharedConfig, SyncedPlugin, SyncedPluginSource,
-};
+use icebow_proto::{PluginSecretRef, PluginSyncState, SharedConfig, SyncedPlugin, SyncedPluginSource};
 
 use super::*;
 
@@ -42,14 +40,24 @@ async fn builtin_plugin_config_secrets_and_removal_sync_between_two_hosts() {
 
     mac.install_built_in("linear").await.unwrap();
     mac.set_config("linear", "team_key", json!("ENG")).await.unwrap();
-    mac.set_secret("linear", "LINEAR_API_KEY", Some("lin_api_secret_123")).unwrap();
+
+    // Linear now uses connector auth; also share a tiny plugin with a declared secret to cover secret relay.
+    let secret_dir = tmp.join("secret-pack");
+    std::fs::create_dir_all(&secret_dir).unwrap();
+    std::fs::write(
+        secret_dir.join("icebow-plugin.json"),
+        r#"{"id":"secret-pack","name":"Secret Pack","version":"0.1.0","tier":"declarative","secrets":[{"key":"API_TOKEN","label":"API token"}]}"#,
+    )
+    .unwrap();
+    mac.add_from_dir(&secret_dir).await.unwrap();
+    mac.share_plugin("secret-pack").unwrap();
+    mac.set_secret("secret-pack", "API_TOKEN", Some("lin_api_secret_123")).unwrap();
 
     // SharedConfig snapshot must never contain the secret value.
-    let mut cfg = SharedConfig::default();
-    cfg.plugins = mac.synced_snapshot();
+    let cfg = SharedConfig { plugins: mac.synced_snapshot(), ..Default::default() };
     let wire = serde_json::to_string(&cfg).unwrap();
     assert!(!wire.contains("lin_api_secret_123"));
-    assert_eq!(cfg.plugins["linear"].secrets["LINEAR_API_KEY"].secret_version, 1);
+    assert_eq!(cfg.plugins["secret-pack"].secrets["API_TOKEN"].secret_version, 1);
 
     // Sync metadata -> PC reconciles (installs `linear` + applies `team_key`).
     assert!(pc.apply_synced(&cfg.plugins).unwrap());
@@ -57,24 +65,28 @@ async fn builtin_plugin_config_secrets_and_removal_sync_between_two_hosts() {
     let pc_linear = pc.summary_of("linear").expect("linear installed on pc");
     assert!(pc_linear.enabled);
     assert_eq!(pc_linear.config_values["team_key"], json!("ENG"));
-    assert!(!pc_linear.secrets.iter().find(|s| s.key == "LINEAR_API_KEY").unwrap().configured);
 
-    // Relay secret in memory Mac -> PC.
-    let exported = mac.export_secrets(&[PluginSecretRef { plugin: "linear".into(), key: "LINEAR_API_KEY".into() }]);
+    // Relay bundle + secret in memory Mac -> PC.
+    let bundle = mac.export_bundle("secret-pack", &cfg.plugins["secret-pack"].installed_hash).unwrap();
+    assert!(pc.import_bundle(bundle).await.unwrap());
+    let pc_secret = pc.summary_of("secret-pack").expect("secret-pack installed on pc");
+    assert!(!pc_secret.secrets.iter().find(|s| s.key == "API_TOKEN").unwrap().configured);
+
+    let exported = mac.export_secrets(&[PluginSecretRef { plugin: "secret-pack".into(), key: "API_TOKEN".into() }]);
     assert_eq!(exported.len(), 1);
     assert_eq!(exported[0].secret_version, 1);
     assert!(pc.import_secrets(&exported).unwrap());
     // Re-importing same version is a no-op.
     assert!(!pc.import_secrets(&exported).unwrap());
-    let pc_linear = pc.summary_of("linear").unwrap();
-    let sec = pc_linear.secrets.iter().find(|s| s.key == "LINEAR_API_KEY").unwrap();
+    let pc_secret = pc.summary_of("secret-pack").unwrap();
+    let sec = pc_secret.secrets.iter().find(|s| s.key == "API_TOKEN").unwrap();
     assert!(sec.configured);
     assert_eq!(sec.secret_version, 1);
 
     // Clearing secret on Mac propagates to PC.
-    mac.set_secret("linear", "LINEAR_API_KEY", None).unwrap();
+    mac.set_secret("secret-pack", "API_TOKEN", None).unwrap();
     assert!(pc.apply_synced(&mac.synced_snapshot()).unwrap());
-    let sec = pc.summary_of("linear").unwrap().secrets.into_iter().find(|s| s.key == "LINEAR_API_KEY").unwrap();
+    let sec = pc.summary_of("secret-pack").unwrap().secrets.into_iter().find(|s| s.key == "API_TOKEN").unwrap();
     assert!(!sec.configured);
 
     // Removing on Mac removes on PC.
@@ -335,8 +347,11 @@ async fn hash_mismatch_sticks_until_hash_changes_and_ignore_list_matches_hash() 
     let src = tmp.join("pack");
     std::fs::create_dir_all(src.join(".git")).unwrap();
     std::fs::create_dir_all(src.join("target")).unwrap();
-    std::fs::write(src.join("icebow-plugin.json"), r#"{"id":"pack","name":"Pack","version":"0.1.0","tier":"declarative"}"#)
-        .unwrap();
+    std::fs::write(
+        src.join("icebow-plugin.json"),
+        r#"{"id":"pack","name":"Pack","version":"0.1.0","tier":"declarative"}"#,
+    )
+    .unwrap();
     std::fs::write(src.join(".git/config"), "ignored").unwrap();
     std::fs::write(src.join("target/big.bin"), vec![0u8; 1024 * 1024]).unwrap();
     std::fs::write(src.join(".DS_Store"), "ignored").unwrap();
@@ -411,7 +426,7 @@ async fn unset_schedule_host_is_claimed_by_first_host_and_ensure_desired_fills_m
         Some("host-mac"),
         true,
     );
-    let created = &st.synced_desired["scheduled-pack"];
+    let created = st.desired("scheduled-pack").unwrap();
     assert_eq!(created.platforms, vec!["macos"]);
     assert_eq!(created.schedule_host.as_deref(), Some("host-mac"));
 

@@ -1212,12 +1212,14 @@ impl Desk {
 
     /// Explicitly switches the composer to `host` and pins it while in `No project` mode.
     pub(crate) fn pin_machine(&self, host: &Host) {
-        if untracked(|| self.current().chose_none() && self.current().open_session().is_none()) {
-            self.pinned_machine.set(Some(host.place().home().clone()));
-        } else {
-            self.pinned_machine.set(None);
-        }
-        self.work_on(host);
+        batch(|| {
+            self.work_on(host);
+            if untracked(|| self.current().chose_none() && self.current().open_session().is_none()) {
+                self.pinned_machine.set(Some(host.place().home().clone()));
+            } else {
+                self.pinned_machine.set(None);
+            }
+        });
     }
 
     /// Every computer's projects, in the order they were added, so that using one moves none.

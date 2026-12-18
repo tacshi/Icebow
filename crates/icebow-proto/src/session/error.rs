@@ -461,11 +461,13 @@ fn strip_redundant_leading_title(visible: &str, title: &str) -> String {
 
 fn split_trailing_retry_note(text: &str) -> (&str, Option<&str>) {
     let trimmed = text.trim();
-    if let Some(at) = trimmed.rfind("Icebow retries in ") {
-        let base = trimmed[..at].trim_end();
-        let note = trimmed[at..].trim();
-        if !base.is_empty() && !note.is_empty() {
-            return (base, Some(note));
+    for marker in ["Icebow retries in ", "It stopped again after "] {
+        if let Some(at) = trimmed.rfind(marker) {
+            let base = trimmed[..at].trim_end();
+            let note = trimmed[at..].trim();
+            if !base.is_empty() && !note.is_empty() {
+                return (base, Some(note));
+            }
         }
     }
     (trimmed, None)

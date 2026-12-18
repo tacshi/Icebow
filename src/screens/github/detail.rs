@@ -189,17 +189,7 @@ pub(super) fn item_detail_view(
     .into_element()
 }
 
-pub(super) fn check_sort_rank(item: &CheckItem) -> u8 {
-    if item.awaiting_approval {
-        return 1;
-    }
-    match item.conclusion.as_str() {
-        "failure" | "timed_out" | "startup_failure" | "error" => 0,
-        "success" => 3,
-        "skipped" | "neutral" | "cancelled" => 4,
-        _ => 2,
-    }
-}
+pub(super) use super::state::check_sort_rank;
 
 pub(super) fn checks_tab_badge(checks: &[CheckItem]) -> Option<(SharedString, GitHubTone)> {
     if checks.is_empty() {

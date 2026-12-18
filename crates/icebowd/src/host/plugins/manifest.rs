@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::IpAddr,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
@@ -13,10 +13,10 @@ use icebow_proto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-use super::connectors::describe_scope_warnings;
+pub(super) use super::assets::{hash_files, is_safe_relative, read_plugin_asset, sha256_bytes};
 use super::{
+    connectors::describe_scope_warnings,
     intercept::is_valid_manifest_env_key,
     skills::{ResolvedSkill, load_plugin_skills},
     sources::{valid_plugin_command_name, valid_source_prefix},
@@ -216,7 +216,7 @@ pub(super) struct PluginsState {
     dismissed_builtins: BTreeSet<String>,
     /// Latest accepted cross-computer LWW desired state and deletion tombstones for portable plugins.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) synced_desired: BTreeMap<String, icebow_proto::SyncedPlugin>,
+    synced_desired: BTreeMap<String, icebow_proto::SyncedPlugin>,
 }
 
 impl PluginsState {
@@ -283,6 +283,22 @@ impl PluginsState {
             self.dismissed_builtins.insert(id.to_owned());
         }
     }
+
+    pub(super) fn desired(&self, id: &str) -> Option<&icebow_proto::SyncedPlugin> {
+        self.synced_desired.get(id)
+    }
+
+    pub(super) fn desired_mut(&mut self, id: &str) -> Option<&mut icebow_proto::SyncedPlugin> {
+        self.synced_desired.get_mut(id)
+    }
+
+    pub(super) fn desired_or_default(&mut self, id: &str) -> &mut icebow_proto::SyncedPlugin {
+        self.synced_desired.entry(id.to_owned()).or_default()
+    }
+
+    pub(super) fn desired_iter(&self) -> impl Iterator<Item = (&String, &icebow_proto::SyncedPlugin)> {
+        self.synced_desired.iter()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -346,7 +362,7 @@ impl NetworkPermission {
         matches!(self, Self::Unrestricted)
     }
 
-    pub(super) fn validate(&self, plugin_id: &str) -> Result<()> {
+    fn validate(&self, plugin_id: &str) -> Result<()> {
         if let Self::Invalid(items) = self {
             bail!(
                 "Plugin `{plugin_id}` specifies unsupported `permissions.network` {:?}; OS sandboxes enforce binary network isolation only (use `false`/`[]` to block network or `true`/`[\"*\"]` for unrestricted network).",
@@ -1099,63 +1115,6 @@ fn resolve_canvas_html(plugin_dir: &Path, plugin_id: &str, canvas: &DeclaredCanv
         bail!("Plugin `{plugin_id}` canvas `{}` HTML exceeds {} KB.", canvas.id, MAX_CANVAS_HTML / 1024);
     }
     Ok(html)
-}
-
-/// Reads a UTF-8 sibling asset strictly inside `plugin_dir`, rejecting parent traversals and
-/// symlink escapes outside `plugin_dir`.
-pub(super) fn read_plugin_asset(plugin_dir: &Path, rel: &str) -> Result<String> {
-    let rel_path = Path::new(rel);
-    if !is_safe_relative(rel_path) {
-        bail!("Asset path `{rel}` must be a relative path inside the plugin folder.");
-    }
-    let root = std::fs::canonicalize(plugin_dir)
-        .with_context(|| format!("could not resolve plugin folder {}", plugin_dir.display()))?;
-    let target =
-        std::fs::canonicalize(plugin_dir.join(rel_path)).with_context(|| format!("could not find asset `{rel}`"))?;
-    if !target.starts_with(&root) {
-        bail!("Asset `{rel}` resolves outside the plugin folder.");
-    }
-    std::fs::read_to_string(&target).with_context(|| format!("could not read `{}`", target.display()))
-}
-
-/// Computes a deterministic SHA-256 hex digest over `(relative_path, content)` pairs.
-pub(super) fn hash_files(files: &[(&str, &[u8])]) -> String {
-    let mut sorted: BTreeMap<String, &[u8]> = BTreeMap::new();
-    for (rel, bytes) in files {
-        sorted.insert(rel.replace('\\', "/"), *bytes);
-    }
-    let mut hasher = Sha256::new();
-    for (rel, bytes) in sorted {
-        hasher.update((rel.len() as u64).to_le_bytes());
-        hasher.update(rel.as_bytes());
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    }
-    hex_lower(&hasher.finalize())
-}
-
-pub(super) fn sha256_bytes(bytes: &[u8]) -> String {
-    hex_lower(&Sha256::digest(bytes))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-pub(super) fn is_safe_relative(path: &Path) -> bool {
-    let mut has_normal = false;
-    for comp in path.components() {
-        match comp {
-            Component::Normal(part) if part != ".git" => has_normal = true,
-            _ => return false,
-        }
-    }
-    has_normal
 }
 
 /// Network security policy for remote plugin fetches (`Strict` in production; `AllowLoopbackHttp`

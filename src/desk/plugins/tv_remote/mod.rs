@@ -21,12 +21,9 @@ use nsh_core::{
 };
 use serde_json::Value;
 
-use crate::{
-    keybindings::{
-        Binding, ExternalMicProvider, InputPluginSpec, Keybindings, LastInput, NavAction, NavDirection, NavMode,
-        Preset, hardware_input_enabled,
-    },
-    ui::Icon,
+use crate::keybindings::{
+    Binding, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput, NavAction, NavDirection,
+    NavMode, Preset, hardware_input_enabled,
 };
 
 pub(crate) const TV_REMOTE_PLUGIN_ID: &str = "tv-remote";
@@ -273,7 +270,7 @@ impl TvRemotePlugin {
         self.kb.register_input_plugin(InputPluginSpec {
             plugin_id: TV_REMOTE_PLUGIN_ID,
             namespace: TV_REMOTE_NAMESPACE,
-            icon: Icon::Remote,
+            icon: InputPluginIcon::Remote,
             recorder_prompt: "Press or hold any remote button or key\u{2026}",
             display_trigger: |raw| RemoteTrigger::parse(raw).map(RemoteTrigger::label),
             preset: Some(preset::TV_REMOTE_PRESET_SPEC),

@@ -84,7 +84,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
     };
     let prompt_icon = move || {
         if let Some((ic, _)) = kb.active_recorder_hint() {
-            ic
+            Icon::of_input_plugin(ic)
         } else if kb.preset() == Preset::Gamepad {
             Icon::Gamepad
         } else {
@@ -226,7 +226,7 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                 .into_iter()
                 .map(|binding| {
                     let is_pad = binding.is_gamepad();
-                    let plugin_icon = kb.plugin_icon_for_binding(&binding);
+                    let plugin_icon = kb.plugin_icon_for_binding(&binding).map(Icon::of_input_plugin);
                     let is_plugin = binding.is_plugin();
                     let is_hw = is_pad || is_plugin;
                     let display = kb.format_binding(&binding, current_os, style);

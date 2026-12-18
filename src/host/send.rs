@@ -681,6 +681,7 @@ impl Host {
             None => (None, self.chosen.get_untracked()),
         };
         if session.is_some() || !projects.is_empty() {
+            self.found_query.replace(Some(query.to_owned()));
             self.ask(Call::Find { session, projects, query: query.to_owned() });
         }
     }

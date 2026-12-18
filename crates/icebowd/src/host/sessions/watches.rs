@@ -26,7 +26,10 @@ use tokio::{
 };
 
 use super::{Sessions, first_repository};
-use crate::host::shared::Screen;
+use crate::{
+    files::Logos,
+    host::shared::{Change, Screen},
+};
 
 const WORKFLOW_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const DEFAULT_WATCH_TIMEOUT_SECS: u64 = 7_200;
@@ -802,6 +805,46 @@ impl Sessions {
             "status": "running",
             "told": format!("Running `{name}` in the background as `{id}`.{wake_note}"),
         }))
+    }
+
+    /// Watches project folders for added, changed, or removed logos and keeps them in the store.
+    pub(in crate::host) fn watch_logos(self: &Arc<Self>) {
+        const EVERY: Duration = Duration::from_secs(3);
+        const AGAIN: Duration = Duration::from_secs(60);
+        let sessions = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut logos = Logos::default();
+            let mut looked: Vec<String> = Vec::new();
+            let mut since = Duration::MAX;
+            loop {
+                let Some(now) = sessions.upgrade() else { return };
+                let paths = now.store().projects().map(|all| all.into_iter().map(|p| p.path).collect::<Vec<_>>());
+                if let Ok(paths) = paths
+                    && (paths != looked || since >= AGAIN)
+                {
+                    looked.clone_from(&paths);
+                    since = Duration::ZERO;
+                    logos = tokio::task::spawn_blocking(move || {
+                        now.logos_seen(&mut logos, paths);
+                        logos
+                    })
+                    .await
+                    .unwrap_or_default();
+                }
+                tokio::time::sleep(EVERY).await;
+                since = since.saturating_add(EVERY);
+            }
+        });
+    }
+
+    fn logos_seen(&self, logos: &mut Logos, paths: Vec<String>) {
+        let seen: HashMap<String, String> =
+            paths.into_iter().filter_map(|path| logos.of(Path::new(&path)).map(|logo| (path, logo))).collect();
+        match self.store().logos_seen(seen) {
+            Ok(Some(event)) => self.tell(Change::Shell(event)),
+            Ok(None) => {}
+            Err(why) => crate::host_log!("a project's logo changed, and the projects were not told again: {why:#}"),
+        }
     }
 }
 

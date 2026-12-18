@@ -1,0 +1,924 @@
+use icebow_proto::TodoState;
+
+use super::*;
+
+fn step(by: By, text: &str, at: u64) -> Step {
+    Step {
+        text: text.into(),
+        by,
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: None,
+        spawned: None,
+        compacted: None,
+        detail: None,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        at,
+        seq: 0,
+        point: None,
+    }
+}
+
+#[test]
+fn a_time_reads_as_how_long_ago() {
+    let now = 1_000_000_000.0;
+    let before = |minutes: f64| (now - minutes * 60_000.0) as u64;
+    assert_eq!(ago(now, before(0.5)), "Just now");
+    assert_eq!(ago(now, before(1.0)), "1 min ago");
+    assert_eq!(ago(now, before(59.9)), "59 min ago");
+    assert_eq!(ago(now, before(60.0)), "1 h ago");
+    assert_eq!(ago(now, before(23.0 * 60.0 + 59.0)), "23 h ago");
+    assert_eq!(ago(now, before(24.0 * 60.0)), "1 d ago");
+    assert_eq!(ago(now, before(9.0 * 24.0 * 60.0)), "9 d ago");
+}
+
+#[test]
+fn a_glimpse_says_the_step_a_turn_is_on_what_was_said_last_and_how_far_its_to_dos_are() {
+    let todo = |text: &str, state| Todo { text: text.into(), state };
+    let listed = Step {
+        todos: vec![todo("Read", TodoState::Done), todo("Fix", TodoState::Done), todo("Test", TodoState::Going)],
+        ..step(By::Todos, "", 0)
+    };
+    let steps = [
+        step(By::Person, "Fix the tides", 0),
+        step(By::Agent, "Read tides.csv", 0),
+        step(By::Answer, "The **Tuesday** times were off.", 0),
+        step(By::Person, "Now test it", 0),
+        listed,
+        step(By::Agent, "Edit tides.csv", 0),
+        step(By::AgentSaid, "Fixed `tue`; running\n\n- the tests", 0),
+        step(By::Moment, "Compacted", 0),
+        step(By::Agent, "cargo test", 0),
+    ];
+    let live = glimpse(&steps, true, None);
+    assert_eq!(live.doing.as_deref(), Some("cargo test"));
+    assert_eq!(live.said.as_deref(), Some("Fixed tue; running the tests"));
+    assert_eq!(live.todos, Some((2, 3)));
+    assert_eq!(live.steps, 3, "the steps of the last turn only");
+    let busy = glimpse(&steps, true, Some("Drawing\u{2026}"));
+    assert_eq!(busy.doing.as_deref(), Some("Drawing\u{2026}"), "what the agent says it is busy with comes first");
+    assert_eq!(glimpse(&steps, false, Some("Drawing")).doing, None, "an ended turn is on no step");
+    let talking = glimpse(&steps[..7], true, None);
+    assert_eq!(talking.doing, None, "a turn whose agent spoke after its last step is on none");
+    let first = glimpse(&steps[..3], false, None);
+    assert_eq!(first.said.as_deref(), Some("The Tuesday times were off."));
+    assert_eq!(first.todos, None, "a turn with no list has no to-dos");
+    assert_eq!(glimpse(&[], true, None), Glimpse::default());
+
+    let tool_step = Step {
+        detail: Some(StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() }),
+        ..step(By::Agent, "Read Docs from NSH", 0)
+    };
+    let with_kind = glimpse(&[tool_step], true, None);
+    assert_eq!(with_kind.doing.as_deref(), Some("Read Docs from NSH"));
+    assert_eq!(with_kind.doing_kind, Some(StepKind::Tool));
+    let busy_override = glimpse(
+        &[Step {
+            detail: Some(StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() }),
+            ..step(By::Agent, "Read Docs", 0)
+        }],
+        true,
+        Some("Thinking\u{2026}"),
+    );
+    assert_eq!(busy_override.doing_kind, None, "busy override clears previous step's structured kind");
+    let legacy_guardian = glimpse(
+        &[Step {
+            detail: Some(StepDetail {
+                id: "guardian_assessment:7f93".into(),
+                kind: Some(StepKind::Think),
+                ..StepDetail::default()
+            }),
+            ..step(By::Agent, "Guardian Review", 0)
+        }],
+        true,
+        None,
+    );
+    assert_eq!(legacy_guardian.doing_kind, Some(StepKind::Guardian));
+}
+
+#[test]
+fn a_compacted_step_builds_a_dedicated_compaction_divider_block() {
+    let info = icebow_client::CompactionRef {
+        id: "c-1".into(),
+        status: CompactionStatus::Completed,
+        trigger: CompactionTrigger::Manual,
+        before_tokens: Some(168_000),
+        after_tokens: Some(31_000),
+        summary: "Kept auth diff.".into(),
+        error: None,
+    };
+    let steps = [
+        step(By::Person, "First ask", 1_000),
+        step(By::Answer, "First answer.", 2_000),
+        Step { compacted: Some(info), ..step(By::Compacted, "Compacted \u{00b7} 168k \u{2192} 31k", 3_000) },
+    ];
+    let blocks = build(&steps, Now::default(), None);
+    assert!(matches!(
+        blocks.last(),
+        Some(Block::Compacted(card))
+            if card.label == "Compacted \u{00b7} 168k \u{2192} 31k"
+                && card.summary == "Kept auth diff."
+                && card.before_tokens == Some(168_000)
+                && card.after_tokens == Some(31_000)
+    ));
+}
+
+#[test]
+fn a_turn_said_to_go_on_after_one_stopped_short_pins_the_list_it_left_until_it_writes_its_own() {
+    let todo = |text: &str, state| Todo { text: text.into(), state };
+    let list = |states: [TodoState; 2]| Step {
+        todos: vec![todo("Find the cause", states[0]), todo("Fix it", states[1])],
+        ..step(By::Todos, "", 0)
+    };
+    let stopped = [
+        step(By::Person, "Fix the tides", 0),
+        list([TodoState::Done, TodoState::Going]),
+        step(By::Answer, "Quota reached.", 0),
+        step(By::Person, "continue", 0),
+    ];
+    assert_eq!(pinned_todos(&stopped, true), list([TodoState::Done, TodoState::Going]).todos);
+    let mut rewritten = stopped.to_vec();
+    rewritten.push(list([TodoState::Done, TodoState::Done]));
+    assert_eq!(pinned_todos(&rewritten, true), list([TodoState::Done, TodoState::Done]).todos);
+    let mut finished = stopped.to_vec();
+    finished[1] = list([TodoState::Done, TodoState::Done]);
+    assert!(pinned_todos(&finished, true).is_empty(), "a list all done is not carried on");
+    let mut older = stopped.to_vec();
+    older.extend([step(By::Answer, "Done.", 0), step(By::Person, "Now docs", 0)]);
+    assert!(pinned_todos(&older, true).is_empty(), "only the turn just before is carried on");
+    assert_eq!(pinned_todos(&stopped[..3], false), list([TodoState::Done, TodoState::Going]).todos);
+    assert!(pinned_todos(&finished[..3], false).is_empty());
+
+    // A checklist with only Done + Skipped (cancelled) items unpins once the turn finishes.
+    let mut with_skipped = stopped.to_vec();
+    with_skipped[1] = list([TodoState::Done, TodoState::Skipped]);
+    assert!(pinned_todos(&with_skipped[..3], false).is_empty());
+    assert!(pinned_todos(&with_skipped, true).is_empty());
+
+    // An explicit `plan_removed` (empty `By::Todos`) during a live turn clears the dock
+    // instead of resurrecting the previous turn's unfinished to-dos.
+    let mut cleared = stopped.to_vec();
+    cleared.push(Step { todos: Vec::new(), ..step(By::Todos, "", 0) });
+    assert!(pinned_todos(&cleared, true).is_empty());
+
+    // An explicit `plan_removed` also drops the inline `Entry::Todos` card from the timeline.
+    let blocks = build(
+        &[
+            step(By::Person, "Plan and clear", 1_000),
+            list([TodoState::Done, TodoState::Going]),
+            Step { todos: Vec::new(), ..step(By::Todos, "", 2_000) },
+            step(By::Answer, "All set.", 3_000),
+        ],
+        Now::default(),
+        None,
+    );
+    let has_todos_card = blocks.iter().any(
+        |block| matches!(block, Block::Work(work) if work.entries.iter().any(|entry| matches!(entry, Entry::Todos(_)))),
+    );
+    assert!(!has_todos_card, "plan_removed must not leave an empty 0-of-0 to-dos card: {blocks:?}");
+}
+
+#[test]
+fn an_agents_words_read_as_one_plain_line() {
+    assert_eq!(
+        plain("## Done\n\nRan `cargo test`:\n\n```\nok\n```\n* all **green**"),
+        "Done Ran cargo test: ok all green"
+    );
+    assert_eq!(plain("  \n "), "");
+}
+
+#[test]
+fn a_reply_forks_from_before_the_next_message_or_from_the_end_and_a_message_goes_back_only_once_still() {
+    let point = Some(icebow_proto::Point { cursor: "before:1".into(), fork: true, rewind: true });
+    let second = Step { seq: 4, point, ..step(By::Person, "Second", 20) };
+    let steps = [step(By::Answer, "One", 10), second, step(By::Answer, "Two", 30)];
+    let looks = |now: Now| {
+        let blocks = build(&steps, now, first());
+        let forks: Vec<Option<Fork>> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Answer(Answer { reply: Some(reply), .. }) => Some(reply.fork),
+                _ => None,
+            })
+            .collect();
+        let backs: Vec<Option<Back>> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Said(said) => Some(said.back),
+                _ => None,
+            })
+            .collect();
+        (forks, backs)
+    };
+    let (forks, backs) = looks(Now { idle: true, forks: true, ..Now::default() });
+    assert_eq!(forks, [Some(Fork::Before(4)), Some(Fork::Latest)]);
+    assert_eq!(backs, [None, Some(Back { said: 4, fork: true, rewind: true })]);
+    let (forks, backs) = looks(Now { live: true, forks: true, ..Now::default() });
+    assert_eq!(forks, [Some(Fork::Before(4)), None], "not from the end while it works");
+    assert_eq!(backs[1], Some(Back { said: 4, fork: true, rewind: false }), "nor back while it works");
+    let (forks, _) = looks(Now { idle: true, ..Now::default() });
+    assert_eq!(forks[1], None, "an agent that cannot fork offers no fork from the end");
+}
+
+#[test]
+fn a_visual_keeps_the_proportion_its_view_box_gives() {
+    let drawn = |svg: &str| Visual { title: "Flow".into(), svg: svg.to_owned().into() };
+    assert_eq!(drawn(r#"<svg viewBox="0 0 640 320"></svg>"#).proportion(), Some(2.0));
+    assert_eq!(drawn("<svg viewBox='0,0,300,300'></svg>").proportion(), Some(1.0));
+    assert_eq!(drawn(r#"<svg width="10"></svg>"#).proportion(), None);
+}
+
+#[test]
+fn a_visual_drawn_in_a_turn_sits_between_the_work_before_and_after_it() {
+    let visual = Step { drawn: Some("<svg></svg>".into()), ..step(By::Visual, "How it flows", 20) };
+    let steps = [step(By::Agent, "Read main.rs", 10), visual, step(By::Agent, "Run tests", 30)];
+    let blocks = build(&steps, Now::default(), first());
+    let shapes: Vec<&str> = blocks
+        .iter()
+        .map(|block| match block {
+            Block::Said(_) => "said",
+            Block::Work(_) => "work",
+            Block::Answer(_) => "answer",
+            Block::Visual(_) => "visual",
+            Block::Canvas(_) => "canvas",
+            Block::PluginCard(_) => "plugin card",
+            Block::Role(_) => "role",
+            Block::Spawned(_) => "spawned",
+            Block::Compacted(_) => "compacted",
+        })
+        .collect();
+    assert_eq!(shapes, ["said", "work", "visual", "work"]);
+}
+
+#[test]
+fn an_svg_an_answer_writes_out_shows_as_a_picture_between_its_words() {
+    let svg = "<svg viewBox=\"0 0 20 10\"><rect width=\"20\" height=\"10\"/></svg>";
+    let text = format!("Here is the flow:\n\n```svg\n{svg}\n```\n\nIt starts on the phone.");
+    let blocks = answered(&text);
+    assert_eq!(
+        blocks,
+        [
+            Block::Answer("Here is the flow:".into()),
+            Block::Visual(Visual { title: SharedString::default(), svg: svg.into() }),
+            Block::Answer("It starts on the phone.".into()),
+        ]
+    );
+}
+
+#[test]
+fn what_is_not_a_whole_safe_svg_stays_as_written() {
+    let code = "```rust\nfn main() {}\n```";
+    assert_eq!(answered(code), [Block::Answer(code.into())]);
+    let scripted = "```svg\n<svg><script>alert(1)</script></svg>\n```";
+    assert_eq!(answered(scripted), [Block::Answer(scripted.into())]);
+    let unfinished = "```svg\n<svg viewBox=\"0 0 1 1\">\n```";
+    assert_eq!(answered(unfinished), [Block::Answer(unfinished.into())]);
+    let inline = "Use ```svg``` fences.";
+    assert_eq!(answered(inline), [Block::Answer(inline.into())]);
+}
+
+fn first() -> Option<Said> {
+    Some(Said { text: "Fix the tides".into(), ..Said::default() })
+}
+
+#[test]
+fn each_turn_is_what_was_said_its_work_folded_and_its_answer() {
+    let steps = [
+        step(By::Agent, "Read tides.csv", 2_000),
+        step(By::AgentSaid, "The Tuesday time is wrong.", 3_000),
+        step(By::Agent, "Edit tides.csv", 4_000),
+        step(By::Answer, "Fixed Tuesday.", 65_000),
+        step(By::Person, "Now Wednesday", 70_000),
+        step(By::Agent, "Edit tides.csv", 71_000),
+        step(By::Answer, "Added Wednesday.", 80_000),
+    ];
+    let blocks = build(&steps, Now { begun_ms: 1_000, ..Now::default() }, first());
+    let kinds: Vec<&str> = blocks
+        .iter()
+        .map(|block| match block {
+            Block::Said(_) => "said",
+            Block::Work(_) => "work",
+            Block::Answer(_) => "answer",
+            Block::Visual(_) => "visual",
+            Block::Canvas(_) => "canvas",
+            Block::PluginCard(_) => "plugin card",
+            Block::Role(_) => "role",
+            Block::Spawned(_) => "spawned",
+            Block::Compacted(_) => "compacted",
+        })
+        .collect();
+    assert_eq!(kinds, ["said", "work", "answer", "said", "work", "answer"]);
+    let Block::Work(work) = &blocks[1] else { panic!("work") };
+    assert_eq!((work.steps(), work.stands, work.to_ms - work.from_ms), (2, Stands::Done, 64_000));
+    assert_eq!(work.shown(false), [(1, Entry::Note("The Tuesday time is wrong.".into()))]);
+    let Block::Work(second) = &blocks[4] else { panic!("work") };
+    assert_eq!(second.to_ms - second.from_ms, 10_000);
+}
+
+#[test]
+fn a_step_done_again_and_again_is_one_line_that_counts() {
+    let read = |at| step(By::Agent, "Read design-guides.md", at);
+    let steps = [read(1), read(2), read(3), step(By::Agent, "Edit along.rs", 4), read(5)];
+    let blocks = build(&steps, Now::default(), None);
+    let Block::Work(work) = &blocks[0] else { panic!("work") };
+    assert_eq!(work.entries.len(), 3);
+    assert_eq!(work.entries[0], Entry::Step { text: "Read design-guides.md".into(), times: 3, detail: None });
+    assert_eq!(work.steps(), 5);
+}
+
+#[test]
+fn a_running_turn_ends_in_live_work_that_thinks_until_it_does_something() {
+    let now = |since_ms| Now { live: true, since_ms, begun_ms: 1_000, ..Now::default() };
+    let blocks = build(&[], now(1_000), first());
+    let Block::Work(thinking) = &blocks[1] else { panic!("live work") };
+    assert_eq!((thinking.stands, thinking.doing(), thinking.from_ms), (Stands::Live, None, 1_000));
+    let steps = [step(By::Agent, "Read tides.csv", 2_000), step(By::Agent, "Read tides.csv", 3_000)];
+    let saying = Now { saying: Some("Looking at Tuesday".into()), ..now(1_000) };
+    let blocks = build(&steps, saying, first());
+    let Block::Work(live) = &blocks[1] else { panic!("live work") };
+    assert_eq!(live.doing(), None, "the agent is writing");
+    assert_eq!(live.shown(false), [(1, Entry::Note("Looking at Tuesday".into()))]);
+    let blocks = build(&steps, now(1_000), first());
+    let Block::Work(live) = &blocks[1] else { panic!("live work") };
+    assert_eq!(live.doing().as_deref(), Some("Read tides.csv \u{00d7}2"));
+    let drawing = Now { busy: Some("Drawing\u{2026}".into()), ..now(1_000) };
+    let blocks = build(&steps, drawing, first());
+    let Block::Work(live) = &blocks[1] else { panic!("live work") };
+    assert_eq!(live.doing().as_deref(), Some("Drawing\u{2026}"));
+    assert_eq!(live.shown(true), [(0, Entry::Step { text: "Read tides.csv".into(), times: 2, detail: None })]);
+}
+
+#[test]
+fn work_after_a_message_mid_turn_is_timed_from_that_message_and_work_cut_short_is_stopped() {
+    let mut heads_up = step(By::Person, "Heads-up from w3", 30_000);
+    heads_up.from = Some("\u{201c}Paste files\u{201d} on The Mac".into());
+    let steps = [step(By::Agent, "Build", 5_000), heads_up, step(By::Agent, "Read message", 31_000)];
+    let live = build(&steps, Now { live: true, since_ms: 1_000, begun_ms: 1_000, ..Now::default() }, None);
+    let Block::Said(said) = &live[1] else { panic!("said") };
+    assert!(said.from.is_some());
+    let Block::Work(after) = &live[2] else { panic!("work") };
+    assert_eq!(after.from_ms, 30_000);
+    let stopped = build(&steps, Now { stopped: true, begun_ms: 1_000, ..Now::default() }, None);
+    let Block::Work(cut) = &stopped[2] else { panic!("work") };
+    assert_eq!((cut.stands, cut.to_ms - cut.from_ms), (Stands::Stopped, 1_000));
+}
+
+fn entry(text: &str) -> Entry {
+    Entry::Step { text: text.to_owned().into(), times: 1, detail: None }
+}
+
+fn note(text: &str) -> Entry {
+    Entry::Note(text.to_owned().into())
+}
+
+#[test]
+fn work_left_alone_shows_its_steps_while_it_goes_on_and_folds_once_over_but_a_choice_stays() {
+    let mut folds = Folds::default();
+    assert!(folds.open(1, true), "working, its steps show");
+    assert!(!folds.open(1, false), "once over, it folds");
+    folds.turn(1, true);
+    assert!(!folds.open(1, true) && !folds.open(1, false), "folded while it worked, it stays folded");
+    folds.turn(3, false);
+    assert!(folds.open(3, false), "opened once over, it stays open");
+    folds.turn(3, false);
+    assert!(!folds.open(3, false) && folds.open(5, true));
+}
+
+#[test]
+fn the_step_under_way_is_not_also_in_the_open_list() {
+    let work = |entries: Vec<Entry>| Work {
+        entries,
+        from_ms: 0,
+        to_ms: 0,
+        stands: Stands::Live,
+        busy: None,
+        keep_open: true,
+        subagents_live: true,
+    };
+    let running = work(vec![entry("Read"), note("Now the tests."), entry("Run the tests")]);
+    assert_eq!(running.shown(true), [(0, entry("Read")), (1, note("Now the tests."))]);
+    let thinking = work(vec![entry("Read"), note("Now the tests.")]);
+    assert_eq!(thinking.shown(true), [(0, entry("Read")), (1, note("Now the tests."))]);
+    let done = Work { stands: Stands::Done, ..running };
+    assert_eq!(done.doing(), None);
+    assert_eq!(done.shown(true).len(), 3, "a finished turn opens on every step it took");
+}
+
+#[test]
+fn what_the_agent_said_stays_in_sight_where_it_was_said_and_only_steps_fold() {
+    let entries = vec![note("Resolved."), entry("Read"), note("Passes."), entry("Run")];
+    for stands in [Stands::Live, Stands::Done, Stands::Stopped] {
+        let work = Work {
+            entries: entries.clone(),
+            from_ms: 0,
+            to_ms: 0,
+            stands,
+            busy: None,
+            keep_open: stands == Stands::Live,
+            subagents_live: stands == Stands::Live,
+        };
+        assert_eq!(work.shown(false), [(0, note("Resolved.")), (2, note("Passes."))], "{stands:?}");
+    }
+}
+
+#[test]
+fn a_moment_like_an_attachment_is_a_step_taken_not_one_under_way() {
+    let attached = step(By::Moment, "Attached tide.png", 2_000);
+    let blocks = build(&[step(By::Agent, "Read tides.csv", 1_000), attached], live(), first());
+    let Block::Work(work) = &blocks[1] else { panic!("live work") };
+    assert_eq!(work.doing(), None, "the agent is thinking");
+    assert_eq!(work.steps(), 2);
+    assert_eq!(work.shown(true).last(), Some(&(1, Entry::Moment { text: "Attached tide.png".into(), detail: None })));
+}
+
+#[test]
+fn live_work_falls_back_to_in_progress_todos_when_busy_and_last_step_are_absent() {
+    let item = |text: &str, state| icebow_proto::Todo { text: text.to_owned(), state };
+    let many = vec![
+        item("Split src/desk/mod.rs", TodoState::Going),
+        item("Split src/screens/github/mod.rs", TodoState::Going),
+        item("Split src/screens/settings/mod.rs", TodoState::Waiting),
+    ];
+    let work = Work {
+        entries: vec![Entry::Todos(many), note("Working in parallel.")],
+        from_ms: 1_000,
+        to_ms: 0,
+        stands: Stands::Live,
+        busy: None,
+        keep_open: true,
+        subagents_live: true,
+    };
+    assert_eq!(work.doing().as_deref(), Some("2 in progress \u{00b7} Split src/desk/mod.rs"));
+    assert_eq!(work.shown(true).len(), 1, "active todos fallback does not hide the trailing note");
+    let one =
+        Work { entries: vec![Entry::Todos(vec![item("Split src/desk/mod.rs", TodoState::Going)])], ..work.clone() };
+    assert_eq!(one.doing().as_deref(), Some("Split src/desk/mod.rs"));
+    let done = Work { stands: Stands::Done, ..work };
+    assert_eq!(done.doing(), None);
+}
+
+#[test]
+fn a_picture_the_agent_looked_at_stays_in_sight_once_its_address_is_known() {
+    let shot = HandedFile { name: "gallery.png".into(), bytes: 1, at: "shown".into(), place: String::new() };
+    let looked = Step { files: vec![shot], ..step(By::Picture, "gallery.png", 2_000) };
+    let steps = [step(By::Agent, "Read gallery.png", 1_000), looked];
+    let unknown = build(&steps, Now::default(), first());
+    let Block::Work(work) = &unknown[1] else { panic!("work") };
+    assert_eq!(work.entries.len(), 1, "no address yet, so nothing to show");
+    let attached = Attached { from: "http://h/".into(), files: Vec::new() };
+    let known = build(&steps, Now { attached: Some(attached), ..Now::default() }, first());
+    let Block::Work(work) = &known[1] else { panic!("work") };
+    let picture = Picture { name: "gallery.png".into(), address: "http://h/shown%2Fgallery.png".into() };
+    assert_eq!(work.shown(false), [(1, Entry::Picture(picture))]);
+    assert_eq!(work.steps(), 1);
+}
+
+#[test]
+fn a_quoted_picture_is_loaded_from_where_the_host_keeps_it() {
+    let from = "http://h/";
+    let address = "http://h/shown%2Fthe%20chip.png";
+    assert_eq!(kept_at(from, address).as_deref(), Some("icebow:shown/the%20chip.png"));
+    assert_eq!(kept_at(from, "https://example.com/chip.png"), None);
+    let quote = Quote { reply: "Why red?".into(), ..Quote::picture("The chip", "icebow:shown/the%20chip.png") };
+    let said = Step { about: vec![quote, Quote::from("at 02:14")], ..step(By::Person, "", 1_000) };
+    let attached = Attached { from: from.into(), files: Vec::new() };
+    let blocks = build(&[said], Now { attached: Some(attached), ..Now::default() }, None);
+    let Block::Said(said) = &blocks[0] else { panic!("said") };
+    assert_eq!(said.about[0].quoted_picture(), Some(("The chip", address)));
+    assert_eq!(said.about[0].reply, "Why red?");
+    assert_eq!(said.about[1], Quote::from("at 02:14"));
+}
+
+#[test]
+fn a_picture_the_agents_words_show_is_loaded_from_the_session_wherever_it_is_read() {
+    let words = "Here it is:\n\n![The chip](icebow:shown/the%20chip.png)";
+    let steps = [step(By::AgentSaid, words, 1_000), step(By::Answer, words, 2_000)];
+    assert!(shows_pictures(&steps), "the session opens where its pictures are kept");
+    assert!(!shows_pictures(&[step(By::Answer, "![a file](/Users/ada/chip.png)", 1_000)]));
+    let attached = Attached { from: "http://h/".into(), files: Vec::new() };
+    let blocks = build(&steps, Now { attached: Some(attached), ..Now::default() }, first());
+    let shown = "Here it is:\n\n![The chip](http://h/shown%2Fthe%20chip.png)";
+    let Block::Work(work) = &blocks[1] else { panic!("work") };
+    assert_eq!(work.shown(false), [(0, Entry::Note(shown.into()))]);
+    let Block::Answer(answer) = &blocks[2] else { panic!("answer") };
+    assert_eq!(answer.text, shown);
+    assert_eq!(answer.reply.as_ref().map(|reply| reply.whole.as_str()), Some(words), "copied as written");
+}
+
+#[test]
+fn the_to_dos_are_one_card_in_their_turn_that_changes_in_place_and_waits_for_the_turn_to_end() {
+    let item = |text: &str, state| Todo { text: text.into(), state };
+    let listed = |states: [TodoState; 2]| Step {
+        todos: vec![item("Rename the field", states[0]), item("Run the tests", states[1])],
+        ..step(By::Todos, "", 1_000)
+    };
+    let steps = [
+        listed([TodoState::Going, TodoState::Waiting]),
+        step(By::Agent, "Rename the field", 2_000),
+        listed([TodoState::Done, TodoState::Going]),
+        step(By::Agent, "Run the tests", 3_000),
+    ];
+    let blocks = build(&steps, live(), first());
+    let Block::Work(going) = &blocks[1] else { panic!("live work") };
+    assert_eq!(going.shown(true).iter().filter(|(_, entry)| matches!(entry, Entry::Todos(_))).count(), 0);
+    let blocks = build(&steps, Now::default(), first());
+    let Block::Work(done) = &blocks[1] else { panic!("work") };
+    let todos = vec![item("Rename the field", TodoState::Done), item("Run the tests", TodoState::Going)];
+    assert_eq!(done.shown(false), [(0, Entry::Todos(todos))]);
+    assert_eq!(done.steps(), 2);
+}
+
+#[test]
+fn a_plan_answered_stays_in_sight_in_its_turn_and_is_no_step() {
+    let plan = "# Fix the Tuesday times\n\n1. Read the tables";
+    let steps = [
+        step(By::Agent, "Read tides.csv", 1_000),
+        step(By::Proposal, plan, 2_000),
+        step(By::Moment, "You chose \u{201c}Yes, and use auto mode\u{201d}", 2_000),
+    ];
+    let blocks = build(&steps, Now::default(), first());
+    let Block::Work(work) = &blocks[1] else { panic!("work") };
+    assert_eq!(work.steps(), 2);
+    assert_eq!(work.shown(false), [(1, Entry::Proposal(plan.into()))]);
+}
+
+fn live() -> Now {
+    Now { live: true, since_ms: 1_000, begun_ms: 1_000, ..Now::default() }
+}
+
+#[test]
+fn each_message_shows_what_was_sent_with_it_and_the_first_the_rest() {
+    let file = |name: &str, at: &str| HandedFile { name: name.into(), bytes: 1, at: at.into(), place: String::new() };
+    let folder = HandedFile { name: "tides".into(), bytes: 0, at: String::new(), place: "/code/tides".into() };
+    let (tide, notes, moon) = (file("tide.png", "a1"), file("notes.txt", "a1"), file("moon.jpg", "b2"));
+    let flash = file("flash.mov", "b2");
+    let later = Step { files: vec![moon.clone(), flash.clone()], ..step(By::Person, "And this", 20) };
+    let files = vec![tide, notes.clone(), folder.clone(), moon, flash.clone()];
+    let attached = Attached { from: "http://h/".into(), files };
+    let blocks = build(std::slice::from_ref(&later), Now { attached: Some(attached), ..Now::default() }, first());
+    let said: Vec<&Said> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Said(said) => Some(said),
+            _ => None,
+        })
+        .collect();
+    let shown = |said: &Said| {
+        said.pictures.iter().filter_map(|picture| picture.ready_address().map(ToString::to_string)).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(said[0]), ["http://h/a1%2Ftide.png"]);
+    assert_eq!(
+        said[0].files,
+        [SentFile::Ready(notes), SentFile::Ready(folder)],
+        "a file and a folder go with the first message"
+    );
+    assert_eq!(shown(said[1]), ["http://h/b2%2Fmoon.jpg"]);
+    assert_eq!(said[1].files, [SentFile::Ready(flash.clone())], "a video goes with its own message, by name");
+    let unknown = build(&[later], Now::default(), first());
+    let Block::Said(said) = &unknown[1] else { panic!("what was said") };
+    assert_eq!(
+        said.pictures,
+        [SentPicture { name: "moon.jpg".into(), load: PictureLoad::Pending }],
+        "follow-up pictures reserve a pending placeholder before Update::Attached resolves their URL"
+    );
+    assert_eq!(said.files, [SentFile::Ready(flash)]);
+}
+
+#[test]
+fn pending_first_attachments_reserve_local_previews_and_uploading_files_before_host_attached() {
+    let pending = PendingFirstAttachments {
+        uploading: true,
+        items: vec![
+            LocalAttachment {
+                name: "Pasted image.png".into(),
+                local_path: "/tmp/pasted.png".into(),
+                bytes: Some(42_000),
+                is_dir: false,
+                is_picture: true,
+            },
+            LocalAttachment {
+                name: "spec.pdf".into(),
+                local_path: "/tmp/spec.pdf".into(),
+                bytes: Some(128_000),
+                is_dir: false,
+                is_picture: false,
+            },
+            LocalAttachment {
+                name: "assets".into(),
+                local_path: "/tmp/assets".into(),
+                bytes: None,
+                is_dir: true,
+                is_picture: false,
+            },
+        ],
+    };
+    let blocks = build(&[], Now { pending_first: Some(pending.clone()), ..Now::default() }, first());
+    let Block::Said(said) = &blocks[0] else { panic!("first said") };
+    assert_eq!(
+        said.pictures,
+        [SentPicture {
+            name: "Pasted image.png".into(),
+            load: PictureLoad::Uploading { local: "/tmp/pasted.png".into(), uploading: true },
+        }]
+    );
+    assert_eq!(
+        said.files,
+        [
+            SentFile::Uploading { name: "spec.pdf".into(), bytes: Some(128_000), is_dir: false, uploading: true },
+            SentFile::Uploading { name: "assets".into(), bytes: None, is_dir: true, uploading: true },
+        ]
+    );
+
+    // Once Update::Attached arrives, confirmed host attachments supersede pending_first.
+    let confirmed = Attached {
+        from: "http://h/".into(),
+        files: vec![HandedFile {
+            name: "Pasted image.png".into(),
+            bytes: 42_000,
+            at: "a1".into(),
+            place: String::new(),
+        }],
+    };
+    let resolved =
+        build(&[], Now { attached: Some(confirmed), pending_first: Some(pending), ..Now::default() }, first());
+    let Block::Said(said) = &resolved[0] else { panic!("first said") };
+    assert_eq!(
+        said.pictures,
+        [SentPicture {
+            name: "Pasted image.png".into(),
+            load: PictureLoad::Ready("http://h/a1%2FPasted%20image.png".into())
+        }]
+    );
+    assert!(said.files.is_empty());
+}
+
+#[test]
+fn cold_open_infers_turn_one_placeholders_from_attached_count_and_moment_without_shifting() {
+    // Turn 1 with mixed attachments named in By::Moment before Update::Attached arrives.
+    let steps = [step(By::Moment, "Attached Pasted image.png, notes.pdf and hero.webp", 1_000)];
+    let blocks = build(&steps, Now { attached_count: 3, ..Now::default() }, first());
+    let Block::Said(said) = &blocks[0] else { panic!("first said") };
+    assert_eq!(
+        said.pictures,
+        [
+            SentPicture { name: "Pasted image.png".into(), load: PictureLoad::Pending },
+            SentPicture { name: "hero.webp".into(), load: PictureLoad::Pending },
+        ]
+    );
+    assert_eq!(said.files, [SentFile::Pending { name: Some("notes.pdf".into()) }]);
+
+    // Single attachment whose filename contains commas and "and" stays intact.
+    let tricky = [step(By::Moment, "Attached draft, v1 and final.png", 1_000)];
+    let blocks = build(&tricky, Now { attached_count: 1, ..Now::default() }, first());
+    let Block::Said(said) = &blocks[0] else { panic!("first said") };
+    assert_eq!(said.pictures, [SentPicture { name: "draft, v1 and final.png".into(), load: PictureLoad::Pending }]);
+
+    // When all session attachments belong to a later By::Person turn, Turn 1 gets no placeholder.
+    let later = Step {
+        files: vec![HandedFile { name: "later.png".into(), bytes: 1, at: "b2".into(), place: String::new() }],
+        ..step(By::Person, "Follow-up", 2_000)
+    };
+    let blocks = build(&[later], Now { attached_count: 1, ..Now::default() }, first());
+    let Block::Said(turn1) = &blocks[0] else { panic!("turn 1") };
+    let Block::Said(turn2) = &blocks[1] else { panic!("turn 2") };
+    assert!(turn1.pictures.is_empty() && turn1.files.is_empty());
+    assert_eq!(turn2.pictures, [SentPicture { name: "later.png".into(), load: PictureLoad::Pending }]);
+
+    // Before steps arrive, fallback reserves up to 4 generic pending slots.
+    let blocks = build(&[], Now { attached_count: 6, ..Now::default() }, first());
+    let Block::Said(said) = &blocks[0] else { panic!("first said") };
+    assert_eq!(said.pictures.len(), 4);
+    assert!(said.pictures.iter().all(|p| p.load == PictureLoad::Pending));
+}
+
+#[test]
+fn the_sessions_a_message_points_at_go_with_it_the_first_message_too_and_not_into_the_work() {
+    let mention = |title: &str, on: Option<&str>| Mention { title: title.into(), on: on.map(Into::into) };
+    let (whitby, windows) = (mention("Chart Whitby", None), mention("Build for Windows", Some("The studio PC")));
+    let mentions = |sessions: Vec<Mention>| Step { mentions: sessions, ..step(By::Mentions, "", 0) };
+    let steps = [
+        step(By::Moment, "Attached tide.png", 1_000),
+        mentions(vec![whitby.clone()]),
+        step(By::Answer, "Charted", 2_000),
+        step(By::Person, "And the build", 3_000),
+        mentions(vec![windows.clone()]),
+        step(By::Agent, "Read notes.md", 4_000),
+    ];
+    let blocks = build(&steps, Now::default(), first());
+    let pointed: Vec<Vec<Mention>> = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Said(said) => Some(said.mentions.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pointed, [vec![whitby], vec![windows]]);
+    let worked: u32 = blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Work(work) => Some(work.steps()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(worked, 2, "the attachment and the read, not the pointing");
+}
+
+#[test]
+fn a_time_lasted_reads_in_seconds_then_minutes_then_hours() {
+    assert_eq!(lasted(12_400), "12s");
+    assert_eq!(lasted(192_000), "3m 12s");
+    assert_eq!(lasted(3_900_000), "1h 5m");
+}
+
+#[test]
+fn detailed_steps_do_not_coalesce_and_track_expanded_state_by_key() {
+    let make = |id: &str, range: (u32, u32)| Step {
+        detail: Some(StepDetail {
+            id: id.into(),
+            file: Some(icebow_proto::StepFile { path: "tests.rs".into(), lines: Some(range) }),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Read tests.rs", 1_000)
+    };
+    let steps = [make("c1", (1, 50)), make("c2", (560, 630))];
+    let blocks = build(&steps, Now { live: true, since_ms: 1_000, begun_ms: 1_000, ..Now::default() }, None);
+    let Block::Work(work) = &blocks[0] else { panic!("work") };
+    assert_eq!(work.entries.len(), 2, "steps with distinct details stay separate");
+    let (idx, detail) = work.doing_detail().unwrap();
+    assert_eq!(idx, 1);
+    assert_eq!(detail.id, "c2");
+
+    let mut folds = Folds::default();
+    let key = StepKey::Id("c1".into());
+    assert!(!folds.step_open(&key));
+    folds.turn_step(key.clone());
+    assert!(folds.step_open(&key));
+    folds.turn_step(key.clone());
+    assert!(!folds.step_open(&key));
+}
+
+#[test]
+fn mid_turn_message_keeps_previous_steps_open_and_subagents_live_until_turn_answers() {
+    let subagent = |id: &str, role: &str, status: icebow_proto::StepStatus| Step {
+        detail: Some(StepDetail {
+            id: id.into(),
+            status,
+            subagent: Some(Box::new(icebow_proto::StepSubagent {
+                role: role.into(),
+                kind: Some("research".into()),
+                ..icebow_proto::StepSubagent::default()
+            })),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, &format!("Subagent \u{00b7} {role}"), 1_500)
+    };
+    let steps = [
+        subagent("sub_1", "Icebowd Deadlock Auditor", icebow_proto::StepStatus::Running),
+        subagent("sub_2", "Startup Recovery Auditor", icebow_proto::StepStatus::Running),
+        step(By::Agent, "Read store/mod.rs", 2_000),
+        step(By::AgentSaid, "I'll report the root cause once the audit completes.", 2_500),
+        step(By::Person, "w1413 found a deadlock, that maybe helpful", 3_000),
+    ];
+
+    // While the steered turn is still running, the earlier Work block stays open and its
+    // subagents stay live rather than collapsing or flipping to Done.
+    let blocks = build(&steps, Now { live: true, since_ms: 1_000, begun_ms: 1_000, ..Now::default() }, first());
+    let Block::Work(before_steer) = &blocks[1] else { panic!("work before steer") };
+    assert_eq!(before_steer.stands, Stands::Done);
+    assert!(before_steer.default_open(), "previous steps must not collapse on mid-turn message");
+    assert!(before_steer.subagents_live, "subagents must stay live across mid-turn message");
+    assert!(Folds::default().open(1, before_steer.default_open()));
+
+    // Waiting on a permission/question card also keeps active-turn steps open and subagents live.
+    let waiting = build(&steps, Now { waiting: true, begun_ms: 1_000, ..Now::default() }, first());
+    let Block::Work(before_waiting) = &waiting[1] else { panic!("work while waiting") };
+    assert!(before_waiting.default_open());
+    assert!(before_waiting.subagents_live);
+
+    // Once the turn finishes with an Answer and no live background tasks, earlier subagents
+    // settle and do not resurrect when an unrelated later turn starts.
+    let mut finished = steps.to_vec();
+    finished.push(step(By::Answer, "Root cause fixed.", 4_000));
+    finished.push(step(By::Person, "Now check another thing", 5_000));
+    let later_turn = build(&finished, Now { live: true, since_ms: 5_000, begun_ms: 1_000, ..Now::default() }, first());
+    let Block::Work(old_work) = &later_turn[1] else { panic!("old work") };
+    assert!(!old_work.default_open(), "completed turn folds after its answer");
+    assert!(!old_work.subagents_live, "completed turn subagents do not resurrect on later turns");
+
+    // If background tasks are still running after a foreground Answer, running subagents stay
+    // live and their Work stretch stays open until they finish.
+    let bg_running =
+        build(&finished[..6], Now { idle: true, has_live_tasks: true, begun_ms: 1_000, ..Now::default() }, first());
+    let Block::Work(bg_work) = &bg_running[1] else { panic!("background work") };
+    assert!(bg_work.subagents_live);
+    assert!(bg_work.default_open());
+
+    // Stopping the session settles running subagents and folds the stretch.
+    let stopped = build(&steps, Now { stopped: true, begun_ms: 1_000, ..Now::default() }, first());
+    let Block::Work(cut_work) = &stopped[1] else { panic!("stopped work") };
+    assert!(!cut_work.subagents_live);
+    assert!(!cut_work.default_open());
+}
+
+#[test]
+fn busy_matching_running_step_says_waiting_on_and_exposes_detail() {
+    let running_cmd = Step {
+        detail: Some(StepDetail {
+            id: "call_339".into(),
+            kind: Some(StepKind::Command),
+            status: icebow_proto::StepStatus::Running,
+            command: Some("cargo test --lib ui::settings::tests".into()),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Run settings UI headless tests", 2_000)
+    };
+    let done_cmd = Step {
+        detail: Some(StepDetail {
+            id: "call_338".into(),
+            kind: Some(StepKind::Command),
+            status: icebow_proto::StepStatus::Done,
+            command: Some("cargo check --target aarch64-apple-ios --lib".into()),
+            ..StepDetail::default()
+        }),
+        ..step(By::Agent, "Check iOS library build", 1_500)
+    };
+    let steps = [
+        done_cmd,
+        running_cmd,
+        step(By::AgentSaid, "Thanks for the heads-up, waiting for the targeted test run now.", 2_500),
+    ];
+
+    // Exact match on a running step shown above mid-turn prose: prefix "Waiting on" and expose detail.
+    let waiting = build(
+        &steps,
+        Now {
+            live: true,
+            since_ms: 1_000,
+            begun_ms: 1_000,
+            busy: Some("Run settings UI headless tests".into()),
+            ..Now::default()
+        },
+        first(),
+    );
+    let Block::Work(work) = &waiting[1] else { panic!("live work") };
+    assert_eq!(work.doing().as_deref(), Some("Waiting on Run settings UI headless tests"));
+    let (idx, detail) = work.doing_detail().expect("running step detail attached to waiting row");
+    assert_eq!(idx, 1);
+    assert_eq!(detail.id, "call_339");
+    assert_eq!(work.shown(true).len(), 3, "already-shown step and mid-turn note remain in shown()");
+
+    // "Waiting for <cmd> to finish" and truncated forms match without double-prefixing.
+    let waiting_for = build(
+        &steps,
+        Now {
+            live: true,
+            since_ms: 1_000,
+            begun_ms: 1_000,
+            busy: Some("Waiting for cargo test --lib ui::settings::tests to finish".into()),
+            ..Now::default()
+        },
+        first(),
+    );
+    let Block::Work(work) = &waiting_for[1] else { panic!("live work") };
+    assert_eq!(work.doing().as_deref(), Some("Waiting for cargo test --lib ui::settings::tests to finish"));
+    assert_eq!(work.doing_detail().map(|(_, d)| d.id), Some("call_339".into()));
+
+    let truncated = build(
+        &steps,
+        Now {
+            live: true,
+            since_ms: 1_000,
+            begun_ms: 1_000,
+            busy: Some("Waiting for cargo test --lib ui::set\u{2026}".into()),
+            ..Now::default()
+        },
+        first(),
+    );
+    let Block::Work(work) = &truncated[1] else { panic!("live work") };
+    assert_eq!(work.doing().as_deref(), Some("Waiting for cargo test --lib ui::set\u{2026}"));
+    assert_eq!(work.doing_detail().map(|(_, d)| d.id), Some("call_339".into()));
+
+    // Completed steps, generic busy labels, parallel summaries, and resource locks do not match.
+    for non_matching in [
+        "Check iOS library build",
+        "Writing\u{2026}",
+        "Working\u{2026}",
+        "Thinking\u{2026}",
+        "2 running \u{00b7} Run settings UI headless tests",
+        "Waiting for the screen, held by \u{201c}Build\u{201d}",
+    ] {
+        let blocks = build(
+            &steps,
+            Now { live: true, since_ms: 1_000, begun_ms: 1_000, busy: Some(non_matching.into()), ..Now::default() },
+            first(),
+        );
+        let Block::Work(work) = &blocks[1] else { panic!("live work") };
+        assert_eq!(work.doing().as_deref(), Some(non_matching), "must not prefix {non_matching:?}");
+        assert_eq!(work.doing_detail(), None, "must not attach detail for {non_matching:?}");
+    }
+}

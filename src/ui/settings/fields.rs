@@ -169,7 +169,7 @@ pub(crate) struct MaskedFieldCopy {
 
 /// Shared masked write-only credential control used by Face ID unlock passwords and plugin Keychain secrets.
 #[cfg(test)]
-pub(crate) fn masked_secret_field(
+pub(super) fn masked_secret_field(
     field_label: impl Fn() -> SharedString + Copy + 'static,
     kept: impl Fn() -> bool + Copy + 'static,
     busy: impl Fn() -> bool + Copy + 'static,
@@ -288,6 +288,46 @@ pub(crate) struct SecretDrawerCopy {
     pub trim_input: bool,
 }
 
+fn drawer_header(
+    title: &'static str,
+    kept: impl Fn() -> bool + Copy + 'static,
+    saved_hint: &'static str,
+    unset_hint: &'static str,
+) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            label(title, Type::Meta)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(|| theme().muted_foreground)
+                .flex_1()
+                .min_w(px(0.0)),
+        )
+        .child(
+            label(move || SharedString::from(if kept() { saved_hint } else { unset_hint }), Type::Micro)
+                .text_color(|| theme().muted_foreground)
+                .flex_shrink_0(),
+        )
+}
+
+fn drawer_shell<H: IntoElement, F: IntoElement, A: IntoElement>(header: H, field: F, actions: A) -> View {
+    view()
+        .gap_2()
+        .p_2p5()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .bg(|| theme().muted)
+        .child(header)
+        .child(field)
+        .child(actions)
+}
+
+fn drawer_actions<C: IntoElement, K: IntoElement, S: IntoElement>(clear: C, cancel: K, save: S) -> View {
+    view().flex_row().flex_wrap().items_center().gap_2().child(clear).child(view().flex_1()).child(cancel).child(save)
+}
+
 /// Collapsible inline box for editing a write-only credential on demand (without outer indent).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn secret_edit_box(
@@ -326,23 +366,7 @@ pub(crate) fn secret_edit_box(
                 close();
                 on_save(val);
             };
-            let header = view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    label(title, Type::Meta)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(|| theme().muted_foreground)
-                        .flex_1()
-                        .min_w(px(0.0)),
-                )
-                .child(
-                    label(move || SharedString::from(if kept() { saved_hint } else { unset_hint }), Type::Micro)
-                        .text_color(|| theme().muted_foreground)
-                        .flex_shrink_0(),
-                );
+            let header = drawer_header(title, kept, saved_hint, unset_hint);
             let mut field = styled_input(
                 move || (if kept() { placeholder_saved } else { placeholder_unset }).to_owned(),
                 field_label(),
@@ -391,23 +415,8 @@ pub(crate) fn secret_edit_box(
                     commit();
                     true
                 });
-            let actions = view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(forget)
-                .child(view().flex_1())
-                .child(cancel)
-                .child(save);
-            view()
-                .gap_2()
-                .p_2p5()
-                .rounded(|| tokens::corner(Corner::Medium))
-                .bg(|| theme().muted)
-                .child(header)
-                .child(field)
-                .child(actions)
+            let actions = drawer_actions(forget, cancel, save);
+            drawer_shell(header, field, actions)
         },
     )
 }
@@ -479,26 +488,7 @@ pub(crate) fn text_edit_drawer(
                 close();
                 on_save(next);
             };
-            let header = view()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    label(copy.title, Type::Meta)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(|| theme().muted_foreground)
-                        .flex_1()
-                        .min_w(px(0.0)),
-                )
-                .child(
-                    label(
-                        move || SharedString::from(if has_kept() { copy.saved_hint } else { copy.unset_hint }),
-                        Type::Micro,
-                    )
-                    .text_color(|| theme().muted_foreground)
-                    .flex_shrink_0(),
-                );
+            let header = drawer_header(copy.title, has_kept, copy.saved_hint, copy.unset_hint);
             let mut field = styled_input(copy.placeholder, field_label())
                 .w_full()
                 .value(move || typed.get())
@@ -530,25 +520,8 @@ pub(crate) fn text_edit_drawer(
                     commit();
                     true
                 });
-            let actions = view()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(clear)
-                .child(view().flex_1())
-                .child(cancel)
-                .child(save);
-            view().pl(px(40.0)).pt_1().pb_2().child(
-                view()
-                    .gap_2()
-                    .p_2p5()
-                    .rounded(|| tokens::corner(Corner::Medium))
-                    .bg(|| theme().muted)
-                    .child(header)
-                    .child(field)
-                    .child(actions),
-            )
+            let actions = drawer_actions(clear, cancel, save);
+            view().pl(px(40.0)).pt_1().pb_2().child(drawer_shell(header, field, actions))
         },
     )
 }

@@ -57,8 +57,10 @@ enum BadgeTone {
     Muted,
 }
 
+type ColorFn = fn() -> AdaptiveColor;
+
 fn status_badge(tone: BadgeTone, text: &'static str) -> View {
-    let (bg, fg): (fn() -> AdaptiveColor, fn() -> AdaptiveColor) = match tone {
+    let (bg, fg): (ColorFn, ColorFn) = match tone {
         BadgeTone::Live => (|| ink(Ink::LiveWash), || ink(Ink::Live)),
         BadgeTone::Attention => (|| ink(Ink::AttentionWash), || ink(Ink::AttentionText)),
         BadgeTone::Muted => (|| theme().muted, || theme().muted_foreground),
@@ -77,19 +79,21 @@ fn status_badge(tone: BadgeTone, text: &'static str) -> View {
         .child(label(text, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
 }
 
-/// A whole-row button: tile, name, one line of detail, an optional exception badge, and a chevron.
-/// `in_dialog` puts it in the dialog's focus trap; otherwise it joins the page's focus scope.
-fn nav_row(
+struct NavRowSpec {
     lead: View,
-    title: impl Into<SharedString>,
-    subtitle: impl Into<SharedString>,
+    title: SharedString,
+    subtitle: SharedString,
     badge: Option<(BadgeTone, &'static str)>,
     spoken: String,
     test_id: String,
     focus: u16,
     in_dialog: bool,
-    on_press: impl Fn() + 'static,
-) -> View {
+}
+
+/// A whole-row button: tile, name, one line of detail, an optional exception badge, and a chevron.
+/// `in_dialog` puts it in the dialog's focus trap; otherwise it joins the page's focus scope.
+fn nav_row(spec: NavRowSpec, on_press: impl Fn() + 'static) -> View {
+    let NavRowSpec { lead, title, subtitle, badge, spoken, test_id, focus, in_dialog } = spec;
     let spoken = SharedString::from(spoken);
     let on_press = Rc::new(on_press);
     let on_nav = Rc::clone(&on_press);
@@ -98,8 +102,7 @@ fn nav_row(
         end = end.child(status_badge(tone, text));
     }
     end = end.child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)));
-    let subtitle: SharedString = subtitle.into();
-    let row = tile_row(lead, title.into(), note(subtitle).number_of_lines(1), end)
+    let row = tile_row(lead, title, note(subtitle).number_of_lines(1), end)
         .accessibility_label(move || Some(spoken.clone()))
         .test_id(&test_id)
         .on_press(move || on_press());
@@ -328,6 +331,142 @@ impl ConnectorsState {
         self.error.set(None);
     }
 
+    fn has_modal(self) -> bool {
+        self.modal.with(|m| m.is_some())
+    }
+
+    fn modal(self) -> Option<Modal> {
+        self.modal.get()
+    }
+
+    fn pending_auth(self) -> Option<StartedConnectorAuth> {
+        self.pending_auth.get()
+    }
+
+    fn has_pending_auth(self) -> bool {
+        self.pending_auth.with(|p| p.is_some())
+    }
+
+    fn pending_link_state(self) -> Option<String> {
+        self.pending_auth.with(|p| p.as_ref().filter(|p| !p.loopback).map(|p| p.state.clone()))
+    }
+
+    fn clear_pending_if_connected(self, provider: &str, accounts: &[MergedAccount]) {
+        let before = self.accounts_before.get_untracked();
+        if accounts.iter().any(|a| a.provider == provider && !before.contains(&a.id)) {
+            self.pending_auth.set(None);
+            self.callback_draft.set(String::new());
+            self.callback_error.set(None);
+        }
+    }
+
+    fn cancel_pending_auth(self) {
+        self.pending_auth.set(None);
+        self.callback_error.set(None);
+    }
+
+    fn callback_draft(self) -> Signal<String> {
+        self.callback_draft
+    }
+
+    fn callback_error_line(self) -> impl IntoElement {
+        error_line(self.callback_error)
+    }
+
+    fn gh_code(self) -> Option<(String, String)> {
+        self.gh_code.get()
+    }
+
+    fn clear_gh_code(self) {
+        self.gh_code.set(None);
+    }
+
+    fn copied_cmd(self) -> bool {
+        self.copied_cmd.get()
+    }
+
+    fn mark_cmd_copied(self) {
+        self.copied_cmd.set(true);
+    }
+
+    fn is_confirming_disconnect(self) -> bool {
+        self.confirming_disconnect.get()
+    }
+
+    fn set_confirming_disconnect(self, confirming: bool) {
+        self.confirming_disconnect.set(confirming);
+    }
+
+    fn has_scope(self, scope: &str) -> bool {
+        self.selected_scopes.with(|s| s.contains(scope))
+    }
+
+    fn set_scope(self, scope: &str, on: bool) {
+        let mut next = self.selected_scopes.get_untracked();
+        if on {
+            next.insert(scope.to_owned());
+        } else {
+            next.remove(scope);
+        }
+        self.selected_scopes.set(next);
+    }
+
+    fn selected_scopes(self) -> Vec<String> {
+        self.selected_scopes.get_untracked().into_iter().collect()
+    }
+
+    fn show_custom_app_fields(self) -> Signal<bool> {
+        self.show_custom_app_fields
+    }
+
+    fn toggle_custom_app_fields(self) {
+        self.show_custom_app_fields.set(!self.show_custom_app_fields.get_untracked());
+    }
+
+    fn showing_advanced_urls(self) -> bool {
+        self.show_advanced_urls.get()
+    }
+
+    fn reveal_advanced_urls(self) {
+        self.show_advanced_urls.set(true);
+    }
+
+    fn toggle_advanced_urls(self) {
+        self.show_advanced_urls.set(!self.show_advanced_urls.get_untracked());
+    }
+
+    fn query(self) -> Signal<String> {
+        self.query
+    }
+
+    fn host_draft(self) -> Signal<String> {
+        self.host_draft
+    }
+
+    fn app_id_draft(self) -> Signal<String> {
+        self.app_id_draft
+    }
+
+    fn app_secret_draft(self) -> Signal<String> {
+        self.app_secret_draft
+    }
+
+    fn custom_name_draft(self) -> Signal<String> {
+        self.custom_name_draft
+    }
+
+    fn issuer_draft(self) -> Signal<String> {
+        self.issuer_draft
+    }
+
+    fn auth_url_draft(self) -> Signal<String> {
+        self.auth_url_draft
+    }
+
+    fn token_url_draft(self) -> Signal<String> {
+        self.token_url_draft
+    }
+
     /// Saves a pasted personal API key for an app connector (such as Linear).
     fn save_connector_key(self, provider: String, close_on_success: bool) {
         let key = self.key_draft.get_untracked().trim().to_owned();
@@ -540,7 +679,7 @@ impl ConnectorsState {
                     self.pending_auth.set(Some(started));
                     self.close_modal();
                     host.look_settings();
-                    let _ = open_url(url);
+                    drop(open_url(url));
                 }
                 Some(Err(why)) => self.error.set(Some(why)),
                 None => self.error.set(Some("Could not start sign-in. Try again.".to_owned())),
@@ -736,7 +875,7 @@ impl ConnectorsState {
                 match outcome {
                     Some(Ok((code, url))) => {
                         drop(set_clipboard_text(code.clone()));
-                        let _ = open_url(url.clone());
+                        drop(open_url(url.clone()));
                         if !self.gh_code.try_set(Some((code, url))) {
                             return;
                         }
@@ -791,7 +930,7 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
 
     // The pending sign-in's link, back from the browser (phones, or another computer signing in).
     effect(move || {
-        let Some(state) = st.pending_auth.with(|p| p.as_ref().filter(|p| !p.loopback).map(|p| p.state.clone())) else {
+        let Some(state) = st.pending_link_state() else {
             return;
         };
         if let Some(answer) = desk.sign_ins().take(&state) {
@@ -801,7 +940,7 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
     // Stop waiting for a sign-in's link once it is finished, cancelled, or this page closes.
     let waited = stored(None::<String>);
     effect(move || {
-        let now = st.pending_auth.with(|p| p.as_ref().filter(|p| !p.loopback).map(|p| p.state.clone()));
+        let now = st.pending_link_state();
         if let Some(before) = waited.replace(now.clone())
             && Some(&before) != now.as_ref()
         {
@@ -816,16 +955,9 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
 
     // Clear loopback pending banner as soon as the newly connected account arrives.
     effect(move || {
-        let Some(pending) = st.pending_auth.get() else { return };
+        let Some(pending) = st.pending_auth() else { return };
         let accounts = merged_accounts(desk);
-        untracked(|| {
-            let before = st.accounts_before.get_untracked();
-            if accounts.iter().any(|a| a.provider == pending.provider && !before.contains(&a.id)) {
-                st.pending_auth.set(None);
-                st.callback_draft.set(String::new());
-                st.callback_error.set(None);
-            }
-        });
+        untracked(|| st.clear_pending_if_connected(&pending.provider, &accounts));
     });
 
     let has_host = move || desk.hosts().iter().any(|h| h.has_host());
@@ -846,9 +978,9 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
     };
 
     let overlay = when(
-        move || st.modal.with(|m| m.is_some()),
+        move || st.has_modal(),
         move || {
-            dynamic(move || match st.modal.get() {
+            dynamic(move || match st.modal() {
                 None => view().into_element(),
                 Some(Modal::Add) => add_modal(st),
                 Some(Modal::GitHub) => github_modal(st),
@@ -870,10 +1002,10 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
 
 fn pending_banner(st: ConnectorsState) -> impl IntoElement {
     when(
-        move || st.pending_auth.with(|p| p.is_some()),
+        move || st.has_pending_auth(),
         move || {
             dynamic(move || {
-                let Some(started) = st.pending_auth.get() else {
+                let Some(started) = st.pending_auth() else {
                     return view().into_element();
                 };
                 let name = provider_display_name(&started.provider);
@@ -890,11 +1022,11 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                         .child(
                             settings_input("Paste confirmation link or code", "Confirmation link", false)
                                 .test_id("connectors-callback-input")
-                                .value(move || st.callback_draft.get())
-                                .on_change(move |v: &str| st.callback_draft.set(v.to_owned()))
+                                .value(move || st.callback_draft().get())
+                                .on_change(move |v: &str| st.callback_draft().set(v.to_owned()))
                                 .on_submit(move |_: &str| st.finish_pending_auth()),
                         )
-                        .child(error_line(st.callback_error));
+                        .child(st.callback_error_line());
                 }
                 let mut actions = view().flex_row().flex_wrap().items_center().gap_2();
                 if !loopback {
@@ -910,18 +1042,15 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                         }),
                     );
                 }
-                let cancel = move || {
-                    st.pending_auth.set(None);
-                    st.callback_error.set(None);
-                };
+                let cancel = move || st.cancel_pending_auth();
                 actions = actions
                     .child(
                         icon_text_button(Variant::Default, Size::Sm, Icon::External, "Open browser again")
                             .on_press(move || {
-                                let _ = open_url(url_again.clone());
+                                drop(open_url(url_again.clone()));
                             })
                             .nav_focus_in_scope(2, 61, false, move || {
-                                let _ = open_url(url_nav.clone());
+                                drop(open_url(url_nav.clone()));
                                 true
                             }),
                     )
@@ -1014,14 +1143,16 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
         let paused = !github_enabled(desk);
         let who = if cli.account.is_empty() { "Signed in".to_owned() } else { format!("@{}", cli.account) };
         let row = nav_row(
-            provider_tile(ProviderLogo::GitHub),
-            "GitHub",
-            who,
-            paused.then_some((BadgeTone::Muted, "Off")),
-            "Manage GitHub".to_owned(),
-            "connectors-manage-github".to_owned(),
-            100,
-            false,
+            NavRowSpec {
+                lead: provider_tile(ProviderLogo::GitHub),
+                title: "GitHub".into(),
+                subtitle: who.into(),
+                badge: paused.then_some((BadgeTone::Muted, "Off")),
+                spoken: "Manage GitHub".to_owned(),
+                test_id: "connectors-manage-github".to_owned(),
+                focus: 100,
+                in_dialog: false,
+            },
             move || st.open_modal(Modal::GitHub),
         );
         rows = push_row(rows, &mut count, row);
@@ -1035,14 +1166,16 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
         let kind = f.kind;
         let host = f.host.clone();
         let row = nav_row(
-            logo_tile(forge_logo(kind), Icon::Code),
-            title,
-            sub,
-            badge,
-            spoken,
-            format!("connectors-manage-forge-{}", f.host),
-            100 + count,
-            false,
+            NavRowSpec {
+                lead: logo_tile(forge_logo(kind), Icon::Code),
+                title: title.into(),
+                subtitle: sub.into(),
+                badge,
+                spoken,
+                test_id: format!("connectors-manage-forge-{}", f.host),
+                focus: 100 + count,
+                in_dialog: false,
+            },
             move || st.open_modal(Modal::ManageForge { kind, host: host.clone() }),
         );
         rows = push_row(rows, &mut count, row);
@@ -1064,14 +1197,16 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
         let badge = needs_sign_in(&acc).then_some((BadgeTone::Attention, "Reconnect"));
         let id = acc.id.clone();
         let row = nav_row(
-            logo_tile(provider_logo(&acc.provider), Icon::Globe),
-            title.clone(),
-            sub,
-            badge,
-            format!("Manage {title} {}", acc.label),
-            format!("connectors-manage-account-{}", acc.id),
-            100 + count,
-            false,
+            NavRowSpec {
+                lead: logo_tile(provider_logo(&acc.provider), Icon::Globe),
+                title: title.clone().into(),
+                subtitle: sub.into(),
+                badge,
+                spoken: format!("Manage {title} {}", acc.label),
+                test_id: format!("connectors-manage-account-{}", acc.id),
+                focus: 100 + count,
+                in_dialog: false,
+            },
             move || st.open_modal(Modal::ManageOAuth { id: id.clone() }),
         );
         rows = push_row(rows, &mut count, row);
@@ -1105,14 +1240,16 @@ fn suggested_group(st: ConnectorsState) -> AnyElement {
         format!("GitLab CLI is signed in as @{}", cli.account)
     };
     let row = nav_row(
-        provider_tile(ProviderLogo::GitLab),
-        "GitLab",
-        sub,
-        None,
-        "Connect GitLab using GitLab CLI".to_owned(),
-        "connectors-suggest-gitlab".to_owned(),
-        320,
-        false,
+        NavRowSpec {
+            lead: provider_tile(ProviderLogo::GitLab),
+            title: "GitLab".into(),
+            subtitle: sub.into(),
+            badge: None,
+            spoken: "Connect GitLab using GitLab CLI".to_owned(),
+            test_id: "connectors-suggest-gitlab".to_owned(),
+            focus: 320,
+            in_dialog: false,
+        },
         move || st.open_modal(Modal::ConnectForge { kind: ForgeKind::GitLab, self_hosted: false }),
     );
     group_of("Suggested", row).into_element()

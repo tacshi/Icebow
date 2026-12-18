@@ -1,6 +1,6 @@
-//! Rex-specific pane header additions (Fit chip, Continue/Reconnect/mobile `•••` extra tools) and
-//! empty-state helper. Core split/float/zoom/minimize/dock/close controls are delegated to the
-//! shared [`crate::ui::pane_stage`] widget module.
+//! Rex-specific pane header additions (Fit chip, Continue/Reconnect/mobile `•••` extra tools). Core
+//! split/float/zoom/minimize/dock/close controls are delegated to the shared
+//! [`crate::ui::pane_stage`] widget module.
 
 use std::rc::Rc;
 
@@ -11,7 +11,7 @@ use crate::{
     host::RexSizeMismatch,
     keybindings::NavZone,
     ui::{
-        Corner, INSTANT, Icon, NavFocusable, Size, Type, Variant, button, corner, hint_on, icon, icon_of, label, mono,
+        Corner, INSTANT, Icon, NavFocusable, Type, corner, hint_on, icon, icon_of, mono,
         pane_stage::{
             self, PaneActionIds, SharedPaneActions, pane_action_btn_size, pane_action_btn_slop, pane_action_icon_size,
         },
@@ -239,34 +239,4 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
             on_close: actions.on_close,
         },
     )
-}
-
-pub(in crate::screens::panels::rex) fn empty_state_with_action(
-    says: impl Into<SharedString>,
-    action_title: &'static str,
-    on_press: impl Fn() + 'static,
-) -> AnyElement {
-    let says: SharedString = says.into();
-    let on_press = Rc::new(on_press);
-    let on_press_nav = Rc::clone(&on_press);
-    view()
-        .flex_1()
-        .py_8()
-        .px_6()
-        .gap_3()
-        .items_center()
-        .justify_center()
-        .child(
-            label(move || says.clone(), Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground),
-        )
-        .child(button(Variant::Default, Size::Sm, action_title).on_press(move || on_press()).nav_focus_in_scope(
-            2,
-            10,
-            true,
-            move || {
-                on_press_nav();
-                true
-            },
-        ))
-        .into_element()
 }

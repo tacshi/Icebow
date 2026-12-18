@@ -6,9 +6,10 @@
 //! buffer allocated with.
 //!
 //! Adapted from libghostty-vt 0.2.2 (MIT OR Apache-2.0).
+#[cfg(feature = "kitty-graphics")]
+use std::marker::PhantomData;
 use std::{
     borrow::Borrow,
-    marker::PhantomData,
     ops::{Deref, DerefMut},
     ptr::NonNull,
 };
@@ -37,6 +38,7 @@ impl Allocator {
     ///
     /// `raw` must point to a valid allocator for as long as the returned
     /// value is used.
+    #[cfg(feature = "kitty-graphics")]
     pub(crate) unsafe fn from_raw(raw: *const ffi::Allocator) -> Self {
         Self { inner: raw }
     }
@@ -59,12 +61,14 @@ impl<T> Object<T> {
 }
 
 /// A borrowed opaque libghostty object.
+#[cfg(feature = "kitty-graphics")]
 #[derive(Debug)]
 pub(crate) struct Ref<'a, T> {
     pub(crate) ptr: NonNull<T>,
     _phan: PhantomData<&'a ()>,
 }
 
+#[cfg(feature = "kitty-graphics")]
 impl<T> Ref<'_, T> {
     pub(crate) fn new(raw: *mut T) -> Result<Self> {
         let ptr = NonNull::new(raw).ok_or(Error::OutOfMemory)?;

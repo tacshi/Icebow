@@ -37,9 +37,10 @@ fn files_dropped_on_the_line_go_with_what_is_said() -> Result<(), String> {
     app.wait_for("label:Sent: tide notes.txt")?;
     app.wait_for("label:Sent: photos")?;
     assert_eq!(app.screen().count("label:Sent: chart.png")?, 0, "a picture shows as itself");
-    results(&mut app)?;
-    app.wait_for("label:Attached, 3 files")?;
-    app.press("label:Attached, 3 files")?;
+    app.wait_for("id:files-button")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:files-surface >> label:Attached, 3")?;
+    app.press("id:files-surface >> label:Attached, 3")?;
     app.wait_for("label:Save tide notes.txt")?;
     app.wait_for("label:Picture: chart.png")?;
     assert_eq!(app.screen().count("label:/^Picture: /")?, 1);
@@ -126,7 +127,7 @@ fn the_plus_attaches_photos_and_videos_from_the_gallery_on_a_phone() -> Result<(
         for item in &batch.items {
             if let MountItem::ComponentProps { id, props } = item {
                 let is_attach = props.iter().any(|(k, v)| {
-                    &**k == "accessibilityLabel" && v.as_ref().and_then(JsonValue::as_str) == Some("Attach")
+                    &**k == "accessibilityLabel" && v.as_ref().and_then(JsonValue::as_str) == Some("More actions")
                 });
                 if is_attach && let Some((_, Some(items))) = props.iter().find(|(k, _)| &**k == "items") {
                     *seen.lock().unwrap() = Some((*id, items.clone()));
@@ -136,7 +137,7 @@ fn the_plus_attaches_photos_and_videos_from_the_gallery_on_a_phone() -> Result<(
     });
     app.wait_for("Nothing here yet")?;
     compose(&mut app)?;
-    let (attach, menu_items) = attach_menu.lock().unwrap().clone().ok_or("no Attach system menu mounted")?;
+    let (attach, menu_items) = attach_menu.lock().unwrap().clone().ok_or("no More actions system menu mounted")?;
     assert!(
         menu_items.to_string().contains("Photos and videos"),
         "expected Photos and videos in system menu: {menu_items}"
@@ -145,7 +146,7 @@ fn the_plus_attaches_photos_and_videos_from_the_gallery_on_a_phone() -> Result<(
     app.engine().control().dispatch_event(
         attach,
         EventKind::NativeEvent,
-        EventPayload::Native { name: "select".into(), data: JsonValue::from("Photos and videos") },
+        EventPayload::Native { name: "select".into(), data: JsonValue::from("attach:photos") },
     );
     app.wait_for("label:Attached: IMG_0348.jpg")?;
     app.wait_for("label:Attached: IMG_0349.MOV")?;
@@ -163,9 +164,10 @@ fn the_plus_attaches_photos_and_videos_from_the_gallery_on_a_phone() -> Result<(
     app.wait_for("text:/^Attached IMG_0348\\.jpg and IMG_0349\\.MOV$/")?;
     app.wait_for("label:Sent: IMG_0349.MOV")?;
     assert_eq!(app.screen().count("label:Sent: IMG_0348.jpg")?, 0, "the photo shows as a picture");
-    results(&mut app)?;
-    app.wait_for("label:Attached, 2 files")?;
-    app.press("label:Attached, 2 files")?;
+    app.wait_for("id:files-button")?;
+    app.press("id:files-button")?;
+    app.wait_for("id:files-surface >> label:Attached, 2")?;
+    app.press("id:files-surface >> label:Attached, 2")?;
     app.wait_for("label:Picture: IMG_0348.jpg")?;
     app.wait_for("label:Save IMG_0349.MOV")?;
     Ok(())

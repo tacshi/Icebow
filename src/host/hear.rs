@@ -59,7 +59,11 @@ impl Host {
             Update::GitHubPullFiles { repo, number, head, files } => {
                 self.hear_github_pull_files(repo, number, head, files)
             }
-            Update::Found(found) => self.found.set(Some(found)),
+            Update::Found(found) => {
+                if self.found_query.with(|q| q.as_deref() == Some(found.query.as_str())) {
+                    self.found.set(Some(found));
+                }
+            }
             Update::Patched(patched) => self.patched.set(Some(*patched)),
             Update::Opened { session, openers, opener } => self.hear_opened(session, openers, opener),
             Update::Devices(devices) => self.hear_devices(devices),

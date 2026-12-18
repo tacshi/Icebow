@@ -1,0 +1,1429 @@
+#![allow(unused_imports)]
+
+use icebow_proto::{
+    ProjectId, RexBlockInfo, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, RexSessionInfo,
+};
+use nsh_core::prelude::*;
+
+use super::super::{
+    RexPaneRow, RexRowState, RexTarget, build_handoff_prompt, choose_initial_target, disambiguate_pane_titles,
+    flatten_panes, group_sessions, host_icon, match_project_for_pwd, matches_query, matches_session_query,
+    pane_subtitle,
+    prompt::{
+        BlockedMode, BlockedPromptStabilizer, PromptAction, attention_caption, blocked_signature,
+        classify_blocked_prompt, encode_prompt_action, select_blocked_screen,
+    },
+    sidebar::{sidebar_pane_title, sidebar_session_title},
+    split::{PaneHeaderActions, SPLIT_GUTTER, pane_actions_view, pane_head_height},
+    status_badge,
+    view::{
+        AttentionCallbacks, FolderChoice, bind_terminal_autofocus, blocked_attention_banner, context_strip_view,
+        mobile_pane_menu_items, new_pane_form, resolve_swipe_tab_step, top_bar_panes_strip,
+    },
+    watched_blocks_for_list,
+};
+use super::sample_snapshot;
+use crate::ui::{GitHubTone, Listing, PAGER_PAGE_GAP};
+
+#[test]
+fn selecting_rex_session_autofocuses_terminal_on_ipad_and_desktop() -> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        sync::{Arc, Mutex, OnceLock},
+    };
+
+    use nsh_base::{TerminalEvent, input};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static RECEIVED: OnceLock<Arc<Mutex<String>>> = OnceLock::new();
+    let received = RECEIVED.get_or_init(|| Arc::new(Mutex::new(String::new()))).clone();
+
+    fn make_bench() -> View {
+        let open = super::super::Open::new();
+        let active = signal(false);
+        let other_draft = signal(String::new());
+
+        let sidebar = view().w(px(220.0)).child(
+            nsh_base::button()
+                .test_id("rex-sidebar-session")
+                .on_press(move || {
+                    batch(|| {
+                        active.set(true);
+                        open.refocus();
+                    });
+                })
+                .child(text("Icebow")),
+        );
+
+        let center = view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(when(
+            move || active.get(),
+            move || {
+                let term_ref = component_ref::<nsh_base::Terminal>();
+                let alive = Rc::new(Cell::new(true));
+                let ended = alive.clone();
+                cleanup(move || ended.set(false));
+
+                let wants_focus = {
+                    let alive = alive.clone();
+                    move || alive.get() && active.get_untracked()
+                };
+                let focus_terminal = bind_terminal_autofocus(term_ref, move || open.focus_tick(), wants_focus.clone());
+                let first_size = Cell::new(true);
+                let log = RECEIVED.get().unwrap().clone();
+
+                nsh_base::terminal()
+                    .component_ref(&term_ref)
+                    .answers(false)
+                    .auto_resize(false)
+                    .test_id("rex-autofocus-term")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .on_data(move |data: &SharedString| {
+                        log.lock().unwrap().push_str(data.as_str());
+                    })
+                    .on_resize(move |ev: &TerminalEvent| {
+                        if matches!(ev, TerminalEvent::Resize(cols, rows) if *cols > 0 && *rows > 0)
+                            && first_size.replace(false)
+                            && wants_focus()
+                        {
+                            focus_terminal();
+                        }
+                    })
+            },
+        ));
+
+        let right_stage = view().w(px(240.0)).child(
+            input()
+                .test_id("other-stage-input")
+                .value(move || other_draft.get())
+                .on_change(move |v: &str| other_draft.set(v.to_owned())),
+        );
+
+        view().flex_row().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(sidebar).child(center).child(right_stage)
+    }
+
+    #[component]
+    fn IpadRexAutofocusBench() -> impl IntoElement {
+        make_bench()
+    }
+
+    #[component]
+    fn DesktopRexAutofocusBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(make_bench)
+    }
+
+    for (root, os, idiom, width, height) in [
+        (Root::of::<IpadRexAutofocusBench>(), Os::Ios, Idiom::Pad, 1180.0, 820.0),
+        (Root::of::<DesktopRexAutofocusBench>(), Os::MacOs, Idiom::Desktop, 1180.0, 820.0),
+    ] {
+        received.lock().unwrap().clear();
+        let mut cfg = EngineConfig::new(root);
+        cfg.environment.os = os;
+        cfg.environment.idiom = idiom;
+        cfg.viewport = nsh_core::Size::new(Points(width), Points(height));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:rex-sidebar-session")?;
+
+        // 1. Clicking the Rex session in the sidebar mounts and auto-focuses the terminal without
+        //    requiring a click inside the terminal viewport.
+        app.press("id:rex-sidebar-session")?;
+        app.wait_for("id:rex-autofocus-term")?;
+        app.press_keys(&["l", "s"])?;
+        assert_eq!(
+            received.lock().unwrap().as_str(),
+            "ls",
+            "initial Rex session selection must auto-focus terminal on {os:?}/{idiom:?}"
+        );
+
+        // 2. Move focus to another pane (like the Right Stage terminal), then click the already-
+        //    selected Rex session in the sidebar again: focus must return to the Rex terminal.
+        app.type_text("id:other-stage-input", "x")?;
+        received.lock().unwrap().clear();
+        app.press("id:rex-sidebar-session")?;
+        app.press_keys(&["p", "w", "d"])?;
+        assert_eq!(
+            received.lock().unwrap().as_str(),
+            "pwd",
+            "re-clicking an already-open Rex session must refocus terminal on {os:?}/{idiom:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn group_sessions_preserves_host_icons_and_maps_defaults() {
+    let mut snap = sample_snapshot();
+    // Add a multi-pane session on BWG (cloud) and an idle session on Studio to verify flat session
+    // grouping carries each server's icon/label and sorts by urgency then host/name.
+    snap.hosts[0].sessions.push(RexSessionInfo {
+        session_id: "sess:idle".into(),
+        label: "notes".into(),
+        blocks: vec![RexBlockInfo {
+            block_id: "block:n1".into(),
+            label: "zsh".into(),
+            creator_name: "com.superlogical.terminal".into(),
+            program_state: Some("idle".into()),
+            ..RexBlockInfo::default()
+        }],
+        ..RexSessionInfo::default()
+    });
+    snap.hosts[1].sessions.push(RexSessionInfo {
+        session_id: "sess:deploy".into(),
+        label: "deploy".into(),
+        blocks: vec![
+            RexBlockInfo {
+                block_id: "block:d1".into(),
+                label: "cargo".into(),
+                creator_name: "com.superlogical.terminal".into(),
+                program_state: Some("working".into()),
+                ..RexBlockInfo::default()
+            },
+            RexBlockInfo {
+                block_id: "block:d2".into(),
+                label: "logs".into(),
+                creator_name: "com.superlogical.terminal".into(),
+                program_state: Some("idle".into()),
+                ..RexBlockInfo::default()
+            },
+        ],
+        ..RexSessionInfo::default()
+    });
+
+    let sessions = group_sessions(&snap);
+    let ids: Vec<(&str, &str)> = sessions.iter().map(|s| (s.host_id.as_str(), s.session_id.as_str())).collect();
+    assert_eq!(ids, vec![("studio", "sess:1"), ("bwg", "sess:deploy"), ("studio", "sess:idle")]);
+
+    // Host icon hints travel on each flat session row.
+    assert_eq!(host_icon(sessions[1].host_icon.as_deref()), crate::ui::Icon::Cloud);
+    assert_eq!(host_icon(Some("cloud")), crate::ui::Icon::Cloud);
+    assert_eq!(host_icon(Some("laptop")), crate::ui::Icon::Computer);
+    assert_eq!(host_icon(Some("desktop")), crate::ui::Icon::Computer);
+    assert_eq!(host_icon(None), crate::ui::Icon::Rex);
+}
+
+#[test]
+fn new_pane_form_preselects_initial_rex_host_and_submits_it() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static CHOSEN: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    let chosen = CHOSEN.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    chosen.lock().unwrap().clear();
+
+    #[component]
+    fn PreselectedCloudBench() -> impl IntoElement {
+        type NoRemoteBrowser = Option<(fn() -> Option<Listing>, fn(Option<SharedString>))>;
+        let log = CHOSEN.get().unwrap().clone();
+        let no_remote: NoRemoteBrowser = None;
+        view().w(px(520.0)).h(px(640.0)).child(new_pane_form(
+            vec![("studio".into(), "Studio".into(), None), ("bwg".into(), "BWG".into(), Some("cloud".into()))],
+            Some("bwg".into()),
+            Vec::new(),
+            false,
+            None,
+            None,
+            no_remote,
+            || {},
+            move |host, _, _, _| {
+                log.lock().unwrap().push(host);
+            },
+        ))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<PreselectedCloudBench>());
+    config.viewport = nsh_core::Size::new(Points(520.0), Points(640.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-new-submit")?;
+    app.press("id:rex-new-submit")?;
+    assert_eq!(chosen.lock().unwrap().as_slice(), &["bwg"]);
+    Ok(())
+}
+
+#[test]
+fn acked_rex_states_settle_done_to_idle_and_repromote_after_new_run() {
+    use super::super::AckedRexStates;
+
+    let mut snap = RexListSnapshot {
+        hosts: vec![RexHostDetail {
+            id: "studio".into(),
+            label: "Studio".into(),
+            state: RexHostState::Connected,
+            sessions: vec![RexSessionInfo {
+                session_id: "sess:1".into(),
+                label: "build".into(),
+                blocks: vec![RexBlockInfo {
+                    block_id: "blk:1".into(),
+                    label: "cargo".into(),
+                    creator_name: "com.superlogical.terminal".into(),
+                    program_state: Some("done".into()),
+                    program_detail: Some("All tests passed".into()),
+                    ..RexBlockInfo::default()
+                }],
+                ..RexSessionInfo::default()
+            }],
+            ..RexHostDetail::default()
+        }],
+        rex_reply_hint: String::new(),
+    };
+
+    let mut acked = AckedRexStates::default();
+    let sessions = group_sessions(&snap);
+    assert_eq!(acked.effective_session_state("host-a", &sessions[0]), RexRowState::Done);
+
+    // Opening / acknowledging settles `Done` -> `Idle`.
+    assert!(acked.acknowledge_session("host-a", &sessions[0], false));
+    assert_eq!(acked.effective_session_state("host-a", &sessions[0]), RexRowState::Idle);
+
+    // Transitioning back to `working` prunes the old ack entry.
+    snap.hosts[0].sessions[0].blocks[0].program_state = Some("working".into());
+    snap.hosts[0].sessions[0].blocks[0].program_detail = Some("Running tests".into());
+    assert!(acked.prune_for_host("host-a", &snap));
+    let working = group_sessions(&snap);
+    assert_eq!(acked.effective_session_state("host-a", &working[0]), RexRowState::Working);
+
+    // Finishing a second time with the exact same `done` message re-promotes into `Done`.
+    snap.hosts[0].sessions[0].blocks[0].program_state = Some("done".into());
+    snap.hosts[0].sessions[0].blocks[0].program_detail = Some("All tests passed".into());
+    let done_again = group_sessions(&snap);
+    assert_eq!(acked.effective_session_state("host-a", &done_again[0]), RexRowState::Done);
+
+    // `error` stays in `Needs you` on passive view (`include_error = false`) and settles only on explicit ack.
+    snap.hosts[0].sessions[0].blocks[0].program_state = Some("error".into());
+    snap.hosts[0].sessions[0].blocks[0].program_detail = Some("Exit 1".into());
+    let errored = group_sessions(&snap);
+    assert!(!acked.acknowledge_session("host-a", &errored[0], false));
+    assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Error);
+    assert!(acked.acknowledge_session("host-a", &errored[0], true));
+    assert_eq!(acked.effective_session_state("host-a", &errored[0]), RexRowState::Idle);
+}
+
+#[test]
+fn exited_tab_selects_neighbor_even_after_list_refresh() {
+    let mut panes = super::super::session_panes(&sample_snapshot(), "studio", "Studio", "sess:1");
+    let exited = panes[1].target.block_id.clone();
+    assert_eq!(super::super::sibling_after_close(&panes, &exited), Some(panes[0].target.clone()));
+    panes.remove(1);
+    assert_eq!(super::super::sibling_after_close(&panes, &exited), Some(panes[0].target.clone()));
+    assert_eq!(super::super::sibling_after_close(&panes[..1], &panes[0].target.block_id), None);
+}
+
+#[test]
+fn rex_url_hits_only_visible_http_text() {
+    use super::super::view::terminal_url_at;
+    let url = "https://github.com/longbridge/nsh/pull/5901";
+    let line = format!("链接 ({url}). http://localhost:8080/a(b)");
+    let start = line.find(url).unwrap();
+    for i in start..start + url.len() {
+        assert_eq!(terminal_url_at(&line, i), Some(url));
+    }
+    assert_eq!(terminal_url_at(&line, start - 1), None);
+    assert_eq!(terminal_url_at(&line, start + url.len()), None);
+    assert_eq!(terminal_url_at(&line, line.len() - 1), Some("http://localhost:8080/a(b)"));
+    assert_eq!(terminal_url_at("file:///tmp/log", 5), None);
+}
+
+#[test]
+fn rex_command_click_maps_scrolled_terminal_cells_to_url() -> Result<(), Box<dyn std::error::Error>> {
+    use nsh_base::{TerminalApi, TerminalEvent};
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    #[component]
+    fn LinkBench() -> impl IntoElement {
+        crate::screens::terminal::emulators();
+        let terminal = component_ref::<nsh_base::Terminal>();
+        view().w(px(480.0)).h(px(84.0)).child(
+            nsh_base::terminal()
+                .component_ref(&terminal)
+                .test_id("link-term")
+                .auto_resize(false)
+                .flex_1()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .answers(false)
+                .px(px(14.0))
+                .py(px(8.0))
+                .font_size(px(13.0))
+                .line_height(px(17.0))
+                .on_resize(move |_: &TerminalEvent| {
+                    let api = terminal.api::<TerminalApi>().unwrap();
+                    api.set_grid_size(54, 4);
+                    api.write_bytes("1\r\n2\r\n3\r\n4\r\n5\r\n链接 \x1b[4mhttps://example.org/test\x1b[0m".as_bytes());
+                })
+                .on_command_click(move |ev: &TerminalEvent| {
+                    if let TerminalEvent::CommandClick(line, offset) = ev {
+                        assert_eq!(
+                            super::super::view::terminal_url_at(line, *offset as usize),
+                            Some("https://example.org/test")
+                        );
+                        HITS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }),
+        )
+    }
+    let mut cfg = EngineConfig::new(Root::of::<LinkBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.viewport = nsh_core::Size::new(Points(700.0), Points(400.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    let term = "id:link-term";
+    app.wait_for(term)?;
+    app.hold_keys("cmd", true)?;
+    app.press_at(term, point(px(100.0), px(67.0)))?;
+    assert_eq!(HITS.load(Ordering::Relaxed), 1);
+    app.hold_keys("cmd", false)?;
+    app.press_at(term, point(px(110.0), px(67.0)))?;
+    assert_eq!(HITS.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[test]
+fn split_layout_computes_slots_dividers_zoom_and_spatial_neighbors() {
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    snap.hosts[0].sessions[0].active_window_id = Some("win:1".into());
+    snap.hosts[0].sessions[0].windows = vec![
+        RexWindowInfo {
+            window_id: "win:1".into(),
+            label: "Window 1234abcd".into(),
+            focused_block_id: Some("block:blocked".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Split {
+                split_id: "split:h".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.4,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+                after: Box::new(RexLayoutNode::Split {
+                    split_id: "split:v".into(),
+                    direction: RexSplitDirection::Vertical,
+                    ratio: 0.5,
+                    before: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+                    after: Box::new(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                }),
+            }),
+            block_ids: vec!["block:idle".into(), "block:working".into(), "block:blocked".into()],
+            floating_layers: Vec::new(),
+        },
+        RexWindowInfo {
+            window_id: "win:2".into(),
+            label: "logs".into(),
+            focused_block_id: Some("block:idle".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+            block_ids: vec!["block:idle".into()],
+            floating_layers: Vec::new(),
+        },
+    ];
+
+    let windows = super::super::session_windows(&snap, "studio", "Studio", "sess:1");
+    assert_eq!(windows.len(), 2);
+
+    // Window titles ignore default `Window <hex>` labels and append `+N` for split windows.
+    let titles = super::super::disambiguate_window_titles(&windows);
+    assert_eq!(titles[0], "claude +2");
+    assert_eq!(titles[1], "logs");
+
+    let (slots, dividers) = super::super::compute_window_slots(&windows[0], "block:blocked");
+    assert_eq!(slots.len(), 3);
+    assert_eq!(dividers.len(), 2);
+    assert_eq!(dividers[0].direction, RexSplitDirection::Horizontal);
+    assert_eq!(dividers[0].before_block_id, "block:idle");
+    assert_eq!(dividers[0].after_block_id, "block:working");
+    assert_eq!(dividers[1].direction, RexSplitDirection::Vertical);
+    assert_eq!(dividers[1].before_block_id, "block:working");
+    assert_eq!(dividers[1].after_block_id, "block:blocked");
+
+    // Spatial focus moves cleanly left/right/up/down.
+    assert_eq!(
+        super::super::neighbor_in_direction(&slots, "block:blocked", super::super::FocusDir::Up).map(|t| t.block_id),
+        Some("block:working".into())
+    );
+    assert_eq!(
+        super::super::neighbor_in_direction(&slots, "block:blocked", super::super::FocusDir::Left).map(|t| t.block_id),
+        Some("block:idle".into())
+    );
+    assert_eq!(
+        super::super::neighbor_in_direction(&slots, "block:idle", super::super::FocusDir::Right).map(|t| t.block_id),
+        Some("block:working".into())
+    );
+
+    // Zoomed state hides sibling panes and clears dividers while preserving `split = true`.
+    let mut zoomed_win = windows[0].clone();
+    zoomed_win.zoomed_block_id = Some("block:blocked".into());
+    let (z_slots, z_divs) = super::super::compute_window_slots(&zoomed_win, "block:blocked");
+    assert!(z_divs.is_empty());
+    let visible: Vec<_> = z_slots.iter().filter(|s| s.visible).collect();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].pane.target.block_id, "block:blocked");
+    assert!(visible[0].zoomed);
+    assert!(visible[0].split);
+    assert_eq!(visible[0].rect, super::super::layout::Rect::WHOLE);
+}
+
+#[test]
+fn drop_zone_hit_test_detects_all_five_zones_and_ignores_self() {
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+        window_id: "win:1".into(),
+        label: String::new(),
+        focused_block_id: Some("block:idle".into()),
+        zoomed_block_id: None,
+        layout: Some(RexLayoutNode::Split {
+            split_id: "split:h".into(),
+            direction: RexSplitDirection::Horizontal,
+            ratio: 0.5,
+            before: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+            after: Box::new(RexLayoutNode::Block { block_id: "block:working".into() }),
+        }),
+        block_ids: vec!["block:idle".into(), "block:working".into()],
+        floating_layers: Vec::new(),
+    }];
+    let windows = super::super::session_windows(&snap, "studio", "Studio", "sess:1");
+    let (slots, _) = super::super::compute_window_slots(&windows[0], "block:idle");
+
+    // Hovering over the dragged pane itself yields no drop target.
+    assert!(super::super::hit_test_drop_target(&slots, "block:idle", 0.25, 0.5).is_none());
+
+    // Hovering over the right pane's 5 zones: Left, Right, Top, Bottom, Center (Swap).
+    let left = super::super::hit_test_drop_target(&slots, "block:idle", 0.55, 0.5).unwrap();
+    assert_eq!(left.anchor_block_id, "block:working");
+    assert_eq!(left.zone, super::super::layout::DropZone::Left);
+    assert!((left.preview_rect.x - 0.5).abs() < 0.001);
+    assert!((left.preview_rect.w - 0.25).abs() < 0.001);
+
+    let right = super::super::hit_test_drop_target(&slots, "block:idle", 0.95, 0.5).unwrap();
+    assert_eq!(right.zone, super::super::layout::DropZone::Right);
+    assert!((right.preview_rect.x - 0.75).abs() < 0.001);
+
+    let top = super::super::hit_test_drop_target(&slots, "block:idle", 0.75, 0.1).unwrap();
+    assert_eq!(top.zone, super::super::layout::DropZone::Top);
+    assert!((top.preview_rect.h - 0.5).abs() < 0.001);
+
+    let bottom = super::super::hit_test_drop_target(&slots, "block:idle", 0.75, 0.9).unwrap();
+    assert_eq!(bottom.zone, super::super::layout::DropZone::Bottom);
+    assert!((bottom.preview_rect.y - 0.5).abs() < 0.001);
+
+    let swap = super::super::hit_test_drop_target(&slots, "block:idle", 0.75, 0.5).unwrap();
+    assert_eq!(swap.zone, super::super::layout::DropZone::Swap);
+    assert!((swap.preview_rect.w - 0.5).abs() < 0.001);
+    assert!((swap.preview_rect.h - 1.0).abs() < 0.001);
+}
+
+#[test]
+fn desktop_context_strip_exposes_split_right_split_down_and_disabled_float_on_single_pane()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        rc::Rc,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    static SPLIT_R: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static SPLIT_D: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    static FLOAT: OnceLock<Arc<AtomicUsize>> = OnceLock::new();
+    let split_r = SPLIT_R.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let split_d = SPLIT_D.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    let floated = FLOAT.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    split_r.store(0, Ordering::Relaxed);
+    split_d.store(0, Ordering::Relaxed);
+    floated.store(0, Ordering::Relaxed);
+
+    #[component]
+    fn SplitButtonsBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let sr = SPLIT_R.get().unwrap().clone();
+            let sd = SPLIT_D.get().unwrap().clone();
+            let fl = FLOAT.get().unwrap().clone();
+            let copied = signal(false);
+            let sessions = group_sessions(&sample_snapshot());
+            let panes = sessions[0].panes.clone();
+            let tabs = computed(move || panes.clone());
+            view().w(px(720.0)).h(px(80.0)).child(context_strip_view(
+                true,
+                true,
+                "~/code/icebow".into(),
+                false,
+                false,
+                false,
+                false,
+                None,
+                copied,
+                || false,
+                || true,
+                || {},
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+                "block:idle".into(),
+                tabs,
+                Rc::new(|_| {}),
+                Rc::new(|| {}),
+                Rc::new(move || {
+                    sr.fetch_add(1, Ordering::Relaxed);
+                }),
+                Rc::new(move || {
+                    sd.fetch_add(1, Ordering::Relaxed);
+                }),
+                Rc::new(move || {
+                    fl.fetch_add(1, Ordering::Relaxed);
+                }),
+                Rc::new(|| {}),
+                Rc::new(|| {}),
+            ))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SplitButtonsBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(720.0), Points(120.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-split-right")?;
+    app.wait_for("id:rex-split-down")?;
+    assert!(app.screen().layout("id:rex-float-pane")?.is_none(), "float button must stay hidden on a single pane");
+    app.press("id:rex-split-right")?;
+    app.press("id:rex-split-down")?;
+    assert_eq!(split_r.load(Ordering::Relaxed), 1);
+    assert_eq!(split_d.load(Ordering::Relaxed), 1);
+    assert_eq!(floated.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
+fn swipe_tab_step_handles_left_right_edge_guard_and_bounds() {
+    // Swipe left advances from tab 0 -> tab 1 (negative destination width).
+    assert_eq!(resolve_swipe_tab_step(200.0, -120.0, -100.0, false, 840.0, 0, 3, true), Some((1, -840.0)));
+    // Swipe right returns from tab 1 -> tab 0 (positive destination width).
+    assert_eq!(resolve_swipe_tab_step(200.0, 120.0, 100.0, false, 840.0, 1, 3, true), Some((0, 840.0)));
+    // Quick horizontal flick commits even on a shorter drag.
+    assert_eq!(resolve_swipe_tab_step(300.0, -32.0, -680.0, false, 840.0, 1, 3, true), Some((2, -840.0)));
+    // Leading 24pt edge is reserved when system/sidebar edge gestures own it (tablet, or first phone pane).
+    assert_eq!(resolve_swipe_tab_step(20.0, 140.0, 200.0, false, 840.0, 1, 3, true), None);
+    // On non-first phone panes (`pop_on_swipe` disabled), leading-edge rightward drags switch to the left pane.
+    assert_eq!(resolve_swipe_tab_step(12.0, 140.0, 200.0, false, 840.0, 1, 3, false), Some((0, 840.0)));
+    // Out-of-bounds swipes (right at first tab, left at last tab) and cancelled swipes snap back.
+    assert_eq!(resolve_swipe_tab_step(200.0, 140.0, 200.0, false, 840.0, 0, 3, true), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 2, 3, true), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, true, 840.0, 0, 3, true), None);
+    assert_eq!(resolve_swipe_tab_step(200.0, -140.0, -200.0, false, 840.0, 0, 1, true), None);
+}
+
+#[test]
+fn split_and_floating_pane_header_actions_keep_consistent_order_and_float_controls()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::{
+        rc::Rc,
+        sync::{
+            Arc, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    struct Counters {
+        continued: Arc<AtomicUsize>,
+        reconnected: Arc<AtomicUsize>,
+        split_right: Arc<AtomicUsize>,
+        split_down: Arc<AtomicUsize>,
+        floated: Arc<AtomicUsize>,
+        minimized: Arc<AtomicUsize>,
+        zoomed: Arc<AtomicUsize>,
+        closed: Arc<AtomicUsize>,
+    }
+
+    static COUNTERS: OnceLock<Counters> = OnceLock::new();
+    let c = COUNTERS.get_or_init(|| Counters {
+        continued: Arc::new(AtomicUsize::new(0)),
+        reconnected: Arc::new(AtomicUsize::new(0)),
+        split_right: Arc::new(AtomicUsize::new(0)),
+        split_down: Arc::new(AtomicUsize::new(0)),
+        floated: Arc::new(AtomicUsize::new(0)),
+        minimized: Arc::new(AtomicUsize::new(0)),
+        zoomed: Arc::new(AtomicUsize::new(0)),
+        closed: Arc::new(AtomicUsize::new(0)),
+    });
+    let reset = || {
+        c.continued.store(0, Ordering::Relaxed);
+        c.reconnected.store(0, Ordering::Relaxed);
+        c.split_right.store(0, Ordering::Relaxed);
+        c.split_down.store(0, Ordering::Relaxed);
+        c.floated.store(0, Ordering::Relaxed);
+        c.minimized.store(0, Ordering::Relaxed);
+        c.zoomed.store(0, Ordering::Relaxed);
+        c.closed.store(0, Ordering::Relaxed);
+    };
+
+    fn make_header(width: f32, zoomed: bool, show_continue: bool, floating: bool, can_float: bool) -> View {
+        let c = COUNTERS.get().unwrap();
+        let cont = c.continued.clone();
+        let recon = c.reconnected.clone();
+        let sr = c.split_right.clone();
+        let sd = c.split_down.clone();
+        let fl = c.floated.clone();
+        let min = c.minimized.clone();
+        let zm = c.zoomed.clone();
+        let cl = c.closed.clone();
+        let actions = PaneHeaderActions {
+            block_id: "b1".into(),
+            show_continue: Rc::new(move || show_continue),
+            adding: Rc::new(|| false),
+            loading: Rc::new(|| false),
+            is_floating: Rc::new(move || floating),
+            can_float: Rc::new(move || can_float),
+            can_zoom: Rc::new(move || !floating && can_float),
+            on_copy: Rc::new(|| {}),
+            on_add_window: Rc::new(|| {}),
+            on_continue: Rc::new(move || {
+                cont.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_reconnect: Rc::new(move || {
+                recon.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_split_right: Rc::new(move || {
+                sr.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_split_down: Rc::new(move || {
+                sd.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_float: Rc::new(move || {
+                fl.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_minimize: Rc::new(move || {
+                min.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_zoom: Rc::new(move || {
+                zm.fetch_add(1, Ordering::Relaxed);
+            }),
+            on_close: Rc::new(move || {
+                cl.fetch_add(1, Ordering::Relaxed);
+            }),
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .w(px(width))
+            .h(px(pane_head_height()))
+            .px_2()
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .test_id("rex-test-drag-pill")
+                    .child(
+                        crate::ui::label("shibang@RockyMac:~/Code/personal/rust/Icebow", crate::ui::Type::Micro)
+                            .number_of_lines(1_u32)
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0)),
+                    ),
+            )
+            .child(view().flex_1().min_w(px(0.0)))
+            .child(pane_actions_view(move || zoomed, || true, actions))
+    }
+
+    #[component]
+    fn DesktopSplitPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(320.0, false, true, false, true))
+    }
+
+    #[component]
+    fn DesktopSplitShellPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(320.0, false, false, false, false))
+    }
+
+    #[component]
+    fn DesktopFloatingPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(420.0, false, true, true, true))
+    }
+
+    #[component]
+    fn DesktopZoomedPaneHeaderBench() -> impl IntoElement {
+        nsh_core::element::desktop::window()
+            .id("main")
+            .open(true)
+            .content(|| make_header(720.0, true, true, false, true))
+    }
+
+    #[component]
+    fn IpadSplitPaneHeaderBench() -> impl IntoElement {
+        make_header(460.0, false, true, false, true)
+    }
+
+    // Desktop split (narrow 320px pane): Continue, Refresh | Float, Zoom, Split Right, Split Down, Close.
+    reset();
+    let mut cfg = EngineConfig::new(Root::of::<DesktopSplitPaneHeaderBench>());
+    cfg.environment.os = Os::MacOs;
+    cfg.viewport = nsh_core::Size::new(Points(320.0), Points(60.0));
+    let mut desktop = Headless::start(cfg).map_err(|e| e.to_string())?;
+    desktop.wait_for("id:rex-pane-continue-b1")?;
+    assert!(desktop.screen().layout("id:rex-pane-copy-b1")?.is_none());
+
+    let pill_b = desktop.screen().layout("id:rex-test-drag-pill")?.ok_or("missing pill")?.bounds;
+    let cont_b = desktop.screen().layout("id:rex-pane-continue-b1")?.ok_or("missing continue")?.bounds;
+    let ref_b = desktop.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing refresh")?.bounds;
+    let fl_b = desktop.screen().layout("id:rex-pane-float-b1")?.ok_or("missing float")?.bounds;
+    let zm_b = desktop.screen().layout("id:rex-pane-zoom-b1")?.ok_or("missing zoom")?.bounds;
+    let sr_b = desktop.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing split-right")?.bounds;
+    let sd_b = desktop.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing split-down")?.bounds;
+    let cl_b = desktop.screen().layout("id:rex-split-close-b1")?.ok_or("missing close")?.bounds;
+
+    assert!(pill_b.origin.x.0 + pill_b.size.width.0 <= cont_b.origin.x.0 + 0.5, "pill overlaps Continue");
+    assert!(cont_b.origin.x.0 + cont_b.size.width.0 <= ref_b.origin.x.0 + 0.5, "Continue overlaps Reconnect");
+    assert!(ref_b.origin.x.0 + ref_b.size.width.0 <= fl_b.origin.x.0 + 0.5, "Reconnect overlaps Float");
+    assert!(fl_b.origin.x.0 + fl_b.size.width.0 <= zm_b.origin.x.0 + 0.5, "Float overlaps Zoom");
+    assert!(zm_b.origin.x.0 + zm_b.size.width.0 <= sr_b.origin.x.0 + 0.5, "Zoom overlaps Split right");
+    assert!(sr_b.origin.x.0 + sr_b.size.width.0 <= sd_b.origin.x.0 + 0.5, "Split right overlaps Split down");
+    assert!(sd_b.origin.x.0 + sd_b.size.width.0 <= cl_b.origin.x.0 + 0.5, "Split down overlaps Close");
+    assert!(cl_b.origin.x.0 + cl_b.size.width.0 <= 320.5, "actions overflow 320px split pane: {cl_b:?}");
+    assert!(cont_b.size.height.0 <= 23.0 && fl_b.size.height.0 <= 23.0, "buttons must stay 22px compact");
+
+    desktop.press("id:rex-pane-continue-b1")?;
+    desktop.press("id:rex-pane-refresh-b1")?;
+    desktop.press("id:rex-pane-split-right-b1")?;
+    desktop.press("id:rex-pane-split-down-b1")?;
+    desktop.press("id:rex-pane-float-b1")?;
+    desktop.press("id:rex-pane-zoom-b1")?;
+    desktop.press("id:rex-split-close-b1")?;
+    assert_eq!(c.continued.load(Ordering::Relaxed), 1);
+    assert_eq!(c.reconnected.load(Ordering::Relaxed), 1);
+    assert_eq!(c.split_right.load(Ordering::Relaxed), 1);
+    assert_eq!(c.split_down.load(Ordering::Relaxed), 1);
+    assert_eq!(c.floated.load(Ordering::Relaxed), 1);
+    assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
+    assert_eq!(c.closed.load(Ordering::Relaxed), 1);
+
+    // Desktop split shell pane with can_float=false (last remaining tiled pane): omits Continue & Float.
+    reset();
+    let mut scfg = EngineConfig::new(Root::of::<DesktopSplitShellPaneHeaderBench>());
+    scfg.environment.os = Os::MacOs;
+    scfg.viewport = nsh_core::Size::new(Points(320.0), Points(60.0));
+    let mut shell_split = Headless::start(scfg).map_err(|e| e.to_string())?;
+    shell_split.wait_for("id:rex-pane-refresh-b1")?;
+    assert!(shell_split.screen().layout("id:rex-pane-continue-b1")?.is_none());
+    assert!(
+        shell_split.screen().layout("id:rex-pane-float-b1")?.is_none(),
+        "float button should be hidden when only one tiled pane remains"
+    );
+
+    // Desktop floating pane: Continue, Refresh | Minimize, Dock (Float), Close.
+    reset();
+    let mut fcfg = EngineConfig::new(Root::of::<DesktopFloatingPaneHeaderBench>());
+    fcfg.environment.os = Os::MacOs;
+    fcfg.viewport = nsh_core::Size::new(Points(420.0), Points(60.0));
+    let mut floating = Headless::start(fcfg).map_err(|e| e.to_string())?;
+    floating.wait_for("id:rex-pane-minimize-b1")?;
+    assert!(floating.screen().layout("id:rex-pane-split-right-b1")?.is_none());
+    assert!(floating.screen().layout("id:rex-pane-zoom-b1")?.is_none());
+    let f_ref = floating.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing floating refresh")?.bounds;
+    let f_min = floating.screen().layout("id:rex-pane-minimize-b1")?.ok_or("missing floating minimize")?.bounds;
+    let f_dock = floating.screen().layout("id:rex-pane-float-b1")?.ok_or("missing floating dock")?.bounds;
+    let f_cls = floating.screen().layout("id:rex-split-close-b1")?.ok_or("missing floating close")?.bounds;
+    assert!(f_ref.origin.x.0 + f_ref.size.width.0 <= f_min.origin.x.0 + 0.5);
+    assert!(f_min.origin.x.0 + f_min.size.width.0 <= f_dock.origin.x.0 + 0.5);
+    assert!(f_dock.origin.x.0 + f_dock.size.width.0 <= f_cls.origin.x.0 + 0.5);
+    floating.press("id:rex-pane-minimize-b1")?;
+    floating.press("id:rex-pane-float-b1")?;
+    assert_eq!(c.minimized.load(Ordering::Relaxed), 1);
+    assert_eq!(c.floated.load(Ordering::Relaxed), 1);
+
+    // Desktop zoomed: Continue, Refresh stay available beside Restore split & Close.
+    reset();
+    let mut zcfg = EngineConfig::new(Root::of::<DesktopZoomedPaneHeaderBench>());
+    zcfg.environment.os = Os::MacOs;
+    zcfg.viewport = nsh_core::Size::new(Points(720.0), Points(60.0));
+    let mut zoomed = Headless::start(zcfg).map_err(|e| e.to_string())?;
+    zoomed.wait_for("id:rex-pane-zoom-restore")?;
+
+    assert!(zoomed.screen().layout("id:rex-pane-split-right-b1")?.is_none());
+    assert!(zoomed.screen().layout("id:rex-pane-split-down-b1")?.is_none());
+    assert!(zoomed.screen().layout("id:rex-pane-float-b1")?.is_none());
+    let z_cont = zoomed.screen().layout("id:rex-pane-continue-b1")?.ok_or("missing zoomed continue")?.bounds;
+    let z_ref = zoomed.screen().layout("id:rex-pane-refresh-b1")?.ok_or("missing zoomed refresh")?.bounds;
+    let z_res = zoomed.screen().layout("id:rex-pane-zoom-restore")?.ok_or("missing restore")?.bounds;
+    let z_cls = zoomed.screen().layout("id:rex-split-close-b1")?.ok_or("missing zoomed close")?.bounds;
+    assert!(z_cont.origin.x.0 + z_cont.size.width.0 <= z_ref.origin.x.0 + 0.5);
+    assert!(z_ref.origin.x.0 + z_ref.size.width.0 <= z_res.origin.x.0 + 0.5);
+    assert!(z_res.origin.x.0 + z_res.size.width.0 <= z_cls.origin.x.0 + 0.5);
+
+    zoomed.press("id:rex-pane-continue-b1")?;
+    zoomed.press("id:rex-pane-refresh-b1")?;
+    zoomed.press("id:rex-pane-zoom-restore")?;
+    zoomed.press("id:rex-split-close-b1")?;
+    assert_eq!(c.continued.load(Ordering::Relaxed), 1);
+    assert_eq!(c.reconnected.load(Ordering::Relaxed), 1);
+    assert_eq!(c.zoomed.load(Ordering::Relaxed), 1);
+    assert_eq!(c.closed.load(Ordering::Relaxed), 1);
+
+    // iPad split: larger 36pt touch buttons (`•••` + layout tools) inside a 44pt header without overlapping the title.
+    let mut icfg = EngineConfig::new(Root::of::<IpadSplitPaneHeaderBench>());
+    icfg.environment.os = Os::Ios;
+    icfg.viewport = nsh_core::Size::new(Points(920.0), Points(60.0));
+    let mut ipad = Headless::start(icfg).map_err(|e| e.to_string())?;
+    ipad.wait_for("id:rex-pane-more-b1")?;
+    ipad.wait_for("id:rex-pane-split-right-b1")?;
+    assert!(ipad.screen().layout("id:rex-pane-continue-b1")?.is_none());
+    assert!(ipad.screen().layout("id:rex-pane-refresh-b1")?.is_none());
+    let i_pill = ipad.screen().layout("id:rex-test-drag-pill")?.ok_or("missing ipad pill")?.bounds;
+    let i_more = ipad.screen().layout("id:rex-pane-more-b1")?.ok_or("missing ipad more")?.bounds;
+    let i_sr = ipad.screen().layout("id:rex-pane-split-right-b1")?.ok_or("missing ipad split-right")?.bounds;
+    let i_sd = ipad.screen().layout("id:rex-pane-split-down-b1")?.ok_or("missing ipad split-down")?.bounds;
+    let i_fl = ipad.screen().layout("id:rex-pane-float-b1")?.ok_or("missing ipad float")?.bounds;
+    let i_zm = ipad.screen().layout("id:rex-pane-zoom-b1")?.ok_or("missing ipad zoom")?.bounds;
+    let i_cl = ipad.screen().layout("id:rex-split-close-b1")?.ok_or("missing ipad close")?.bounds;
+    assert!(
+        i_sr.size.width.0 >= 35.5 && i_sr.size.height.0 >= 35.5,
+        "iPad header buttons should be touch-sized: {i_sr:?}"
+    );
+    assert!(i_pill.origin.x.0 + i_pill.size.width.0 <= i_more.origin.x.0 + 0.5, "iPad pill overlaps more");
+    assert!(i_more.origin.x.0 + i_more.size.width.0 <= i_fl.origin.x.0 + 0.5, "iPad more overlaps float");
+    assert!(i_fl.origin.x.0 + i_fl.size.width.0 <= i_zm.origin.x.0 + 0.5, "iPad float overlaps zoom");
+    assert!(i_zm.origin.x.0 + i_zm.size.width.0 <= i_sr.origin.x.0 + 0.5, "iPad zoom overlaps split-right");
+    assert!(i_sr.origin.x.0 + i_sr.size.width.0 <= i_sd.origin.x.0 + 0.5, "iPad split-right overlaps split-down");
+    assert!(i_sd.origin.x.0 + i_sd.size.width.0 <= i_cl.origin.x.0 + 0.5, "iPad split-down overlaps close");
+    assert!(i_cl.origin.x.0 + i_cl.size.width.0 <= 460.5, "iPad actions overflow 460pt split pane: {i_cl:?}");
+    Ok(())
+}
+
+#[test]
+fn floating_layout_slots_enforce_single_tiled_pane_guard_and_track_minimized_layers() {
+    use icebow_proto::{RexFloatingLayerInfo, RexLayoutNode, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    // Single tiled pane: cannot float or zoom.
+    snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+        window_id: "win:1".into(),
+        label: String::new(),
+        focused_block_id: Some("block:idle".into()),
+        zoomed_block_id: None,
+        layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+        block_ids: vec!["block:idle".into()],
+        floating_layers: Vec::new(),
+    }];
+    let single = super::super::session_windows(&snap, "studio", "Studio", "sess:1");
+    let (single_slots, _) = super::super::compute_window_slots(&single[0], "block:idle");
+    assert_eq!(single_slots.len(), 1);
+    assert!(!single_slots[0].can_float, "single pane cannot float");
+    assert!(!single_slots[0].can_zoom, "single pane cannot zoom");
+
+    // 1 tiled pane + 2 floating layers (one visible, one minimized).
+    snap.hosts[0].sessions[0].windows = vec![RexWindowInfo {
+        window_id: "win:1".into(),
+        label: String::new(),
+        focused_block_id: Some("block:working".into()),
+        zoomed_block_id: None,
+        layout: Some(RexLayoutNode::Block { block_id: "block:idle".into() }),
+        block_ids: vec!["block:idle".into(), "block:working".into(), "block:blocked".into()],
+        floating_layers: vec![
+            RexFloatingLayerInfo {
+                layer_id: "layer:f1".into(),
+                bounds: [0.16, 0.14, 0.68, 0.70],
+                minimized: false,
+                layout: Some(RexLayoutNode::Block { block_id: "block:working".into() }),
+                block_ids: vec!["block:working".into()],
+            },
+            RexFloatingLayerInfo {
+                layer_id: "layer:f2".into(),
+                bounds: [0.20, 0.18, 0.60, 0.60],
+                minimized: true,
+                layout: Some(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                block_ids: vec!["block:blocked".into()],
+            },
+        ],
+    }];
+    let mixed = super::super::session_windows(&snap, "studio", "Studio", "sess:1");
+    assert_eq!(mixed[0].tiled_pane_count(), 1);
+    let (slots, divs) = super::super::compute_window_slots(&mixed[0], "block:working");
+    assert!(divs.is_empty());
+    assert_eq!(slots.len(), 3);
+
+    let tiled = slots.iter().find(|s| s.pane.target.block_id == "block:idle").unwrap();
+    assert!(tiled.floating.is_none());
+    assert!(tiled.split, "multi-pane window frames tiled pane header");
+    assert!(!tiled.can_float, "sole remaining tiled pane cannot float");
+    assert!(!tiled.can_zoom);
+
+    let f1 = slots.iter().find(|s| s.pane.target.block_id == "block:working").unwrap();
+    assert!(f1.visible);
+    assert!(f1.can_float, "floating pane can dock back into tiled");
+    assert_eq!(f1.floating.as_ref().unwrap().layer_id, "layer:f1");
+    assert!((f1.rect.x - 0.16).abs() < 0.001 && (f1.rect.w - 0.68).abs() < 0.001);
+
+    let f2 = slots.iter().find(|s| s.pane.target.block_id == "block:blocked").unwrap();
+    assert!(!f2.visible, "minimized floating layer is hidden from main canvas");
+    assert!(f2.floating.as_ref().unwrap().minimized);
+}
+
+#[test]
+fn phone_single_tab_add_button_stays_visible_with_keyboard_open_and_dismissed() -> Result<(), Box<dyn std::error::Error>>
+{
+    use nsh_core::{geometry::Points, platform::Os};
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::{
+        screens::terminal::keys,
+        ui::{
+            Icon, PageBar, TerminalDockTab, Top, frame, leave_room_underneath, stack, stacked, steps_aside,
+            terminal_tab_dock,
+        },
+    };
+
+    #[component]
+    fn SingleTabPhoneDockBench() -> impl IntoElement {
+        leave_room_underneath();
+        let modifiers = signal(keys::Modifiers::default());
+        let tabs = computed(|| {
+            vec![TerminalDockTab {
+                key: "p1".into(),
+                title: "shell 1".into(),
+                icon: Icon::Terminal,
+                status_dot: None,
+                pinned: false,
+                panes: 1,
+                split_rects: Vec::new(),
+                test_id: Some("rex-pane-tab-p1".into()),
+            }]
+        });
+        let dock = terminal_tab_dock(
+            move || tabs.get(),
+            || 0,
+            || false,
+            "Session panes",
+            "New tab",
+            "rex-pane-add",
+            |_| {},
+            |_| {},
+            || {},
+        );
+        let bar = keys::bar_for(|_| {}, || false, modifiers);
+        let rex_body = view()
+            .flex_1()
+            .min_w(px(0.0))
+            .min_h(px(0.0))
+            .child(nsh_base::terminal().test_id("phone-term").flex_1().min_h(px(0.0)))
+            .child(dock)
+            .child(bar);
+        let under = stacked("under", None, || {}, view().flex_1());
+        let over = stacked("rex-page", Some(PageBar::new(|| "Icebow".into())), || {}, rex_body);
+        let foot = steps_aside(|| true, view().h(px(56.0)));
+        frame(
+            Top::<View>::System,
+            stack(under, Some(over)),
+            None::<View>,
+            || true,
+            None::<View>,
+            || false,
+            None::<View>,
+            foot,
+            None::<View>,
+        )
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SingleTabPhoneDockBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.keyboard_height = Points(327.0);
+    cfg.viewport = nsh_core::Size::new(Points(393.0), Points(852.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-pane-add")?;
+    app.wait_for("id:terminal-key-bar")?;
+
+    let add_open = app.screen().layout("id:rex-pane-add")?.ok_or("missing + with keyboard")?.bounds;
+    let bar_open = app.screen().layout("id:terminal-key-bar")?.ok_or("missing key bar")?.bounds;
+    assert!(
+        add_open.origin.y.0 + add_open.size.height.0 <= bar_open.origin.y.0 + 0.5,
+        "+ must sit cleanly above key bar while keyboard is open: add={add_open:?}, bar={bar_open:?}"
+    );
+
+    app.set_environment("Dismiss keyboard", |env| env.keyboard_height = Points(0.0))?;
+    app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(1))?;
+    let add_closed = app.screen().layout("id:rex-pane-add")?.ok_or("missing + when keyboard dismissed")?.bounds;
+    assert!(add_closed.origin.y.0 > add_open.origin.y.0, "+ drops down cleanly once keyboard dismisses");
+    Ok(())
+}
+
+#[test]
+fn blocked_prompt_stabilizer_prevents_sigwinch_redraw_oscillation() {
+    let key = ("rockymac-rex".to_owned(), "session:1".to_owned(), "block:1".to_owned());
+    let detail_text = "Approve Bash: rex -C icebow-rockymac do icebow.message_session session=w1361";
+    let detail = Some(detail_text);
+    let full_agy = concat!(
+        "Run this command?\n",
+        "> 1. Yes, run command\n",
+        "  2. Yes, and always allow in this conversation for commands that start with 'rex'\n",
+        "  3. Yes, and always allow for commands that start with 'rex' (Persist to settings.json)\n",
+        "  4. No, cancel\n",
+        "\n",
+        "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\n",
+        "esc to cancel                                              auto · Gemini 4 Neon · high\n",
+    );
+    let cleared_mid_sigwinch =
+        "esc to cancel                                              auto · Gemini 4 Neon · high\n";
+    let partial_top_half = "\
+Command\n\
+────────────────────────────────────────────────────────────\n\
+Reason: The command sends a message to a pre-existing session.\n\
+Requesting permission for:\n\
+  rex -C icebow-rockymac do icebow.message_session session=w1361\n";
+
+    let mut stabilizer = BlockedPromptStabilizer::default();
+
+    // 1. Initial blocked prompt resolves to VerifiedChoices with 4 options.
+    let initial = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(full_agy), Some(full_agy))
+        .expect("initial blocked state");
+    assert_eq!(initial.caption, format!("Permission \u{00b7} {detail_text}"));
+    match &initial.mode {
+        BlockedMode::VerifiedChoices { options } => {
+            assert_eq!(options.len(), 4);
+            assert!(options[0].is_primary);
+        }
+        other => panic!("expected VerifiedChoices, got {other:?}"),
+    }
+
+    // 2. Mid-SIGWINCH screen clear (only `esc to cancel` footer chrome left on live & snap)
+    //    must keep the exact same VerifiedChoices state (same mode, caption, and signature)
+    //    instead of downgrading to OpenReply and triggering a resize feedback loop.
+    let during_clear = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(cleared_mid_sigwinch), Some(cleared_mid_sigwinch))
+        .expect("retained during clear");
+    assert_eq!(during_clear, initial);
+
+    // 3. Partial top-half repaint before the bottom selector lines arrive must also retain
+    //    VerifiedChoices with zero banner churn.
+    let during_partial = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(partial_top_half), Some(cleared_mid_sigwinch))
+        .expect("retained during partial repaint");
+    assert_eq!(during_partial, initial);
+
+    // 4. Footer chrome text changes (e.g. timer or model suffix) must not churn blocked_signature.
+    let different_footer = full_agy.replace("auto · Gemini 4 Neon · high", "12s · Gemini 4 Neon · high");
+    assert_eq!(
+        blocked_signature(Some("permission"), detail, Some(full_agy)),
+        blocked_signature(Some("permission"), detail, Some(&different_footer))
+    );
+
+    // 5. Moving selection highlight in the TUI (`> 2.`) updates VerifiedChoices immediately.
+    let moved_agy = full_agy
+        .replace("> 1. Yes, run command", "  1. Yes, run command")
+        .replace("  2. Yes, and always allow in this conversation", "> 2. Yes, and always allow in this conversation");
+    let moved = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(&moved_agy), Some(full_agy))
+        .expect("moved selection");
+    match &moved.mode {
+        BlockedMode::VerifiedChoices { options } => {
+            assert!(!options[0].is_primary);
+            assert!(options[1].is_primary);
+        }
+        other => panic!("expected updated VerifiedChoices, got {other:?}"),
+    }
+
+    // 6. Explicit open free-text prompt (e.g. user switched to free-text reply) cleanly
+    //    transitions back to OpenReply even under the same (kind, detail).
+    let open_prompt = "Amend command:\n> █\nesc to cancel\n";
+    let downgraded = stabilizer
+        .resolve(&key, Some("permission"), detail, Some(open_prompt), Some(open_prompt))
+        .expect("explicit open prompt");
+    assert_eq!(downgraded.mode, BlockedMode::OpenReply);
+
+    // 7. A new (kind, detail) prompt resets retained state immediately.
+    let _ = stabilizer.resolve(&key, Some("permission"), detail, Some(full_agy), Some(full_agy));
+    let next_prompt = stabilizer
+        .resolve(&key, Some("question"), Some("Which branch?"), Some(cleared_mid_sigwinch), None)
+        .expect("new question prompt");
+    assert_eq!(next_prompt.mode, BlockedMode::OpenReply);
+    assert_eq!(next_prompt.caption, "Question \u{00b7} Which branch?");
+
+    // 8. `select_blocked_screen` prefers meaningful snapshot text when live_text is chrome-only
+    //    (and prefers live_text when live_text is meaningful and snapshot is chrome-only).
+    assert_eq!(select_blocked_screen(Some(cleared_mid_sigwinch), Some(full_agy)), Some(full_agy));
+    assert_eq!(select_blocked_screen(Some(full_agy), Some(cleared_mid_sigwinch)), Some(full_agy));
+}
+
+#[test]
+fn picking_rex_session_keeps_current_and_stage_terminal_host_unchanged() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use icebow_proto::SessionId;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    use crate::{desk::Desk, host::Host};
+
+    type BenchOutcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    #[component]
+    fn RexHostPreservationBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-rex-host-keep-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+
+            let outcome = (|| -> Result<(), String> {
+                let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+                let rex_open = super::super::Open::new();
+                let hosts = untracked(|| desk.hosts());
+                let (mac, pc) = (hosts[0], hosts[1]);
+                let terminal_host: Signal<Option<Host>> = signal(None);
+                let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
+
+                // Open an Icebow session on PC so both `desk.current()` and Stage Terminal default
+                // to PC (`terminal_host` is None, following `desk.current()`).
+                desk.open_on(&pc, &SessionId("w213".into()));
+                if untracked(|| desk.current()) != pc || active_terminal.get_untracked() != pc {
+                    return Err("expected PC to be current and active terminal host before picking Rex".to_owned());
+                }
+
+                // Clicking a Rex session hosted on Mac must open Rex without switching `desk.current()`
+                // or the Stage Terminal tab away from PC.
+                let row = super::super::RexSessionRow {
+                    host_id: "rockymac-rex".into(),
+                    host_label: "rockymac-rex".into(),
+                    host_icon: None,
+                    session_id: "icebow".into(),
+                    session_label: "Icebow".into(),
+                    panes: vec![RexPaneRow {
+                        target: RexTarget {
+                            host_id: "rockymac-rex".into(),
+                            host_label: "rockymac-rex".into(),
+                            session_id: "icebow".into(),
+                            session_label: "Icebow".into(),
+                            block_id: "b1".into(),
+                            block_label: "shell".into(),
+                        },
+                        title: Some("shell".into()),
+                        pwd: Some("~/Code/personal/rust/Icebow".into()),
+                        program_state: None,
+                        program_kind: None,
+                        program_detail: None,
+                        process: None,
+                        process_ancestors: Vec::new(),
+                    }],
+                    tabs: Vec::new(),
+                };
+                rex_open.pick_session(desk, mac, &row);
+
+                if !untracked(|| rex_open.is_session_picked(mac, "rockymac-rex", "icebow")) {
+                    return Err("expected Rex session on Mac to be active".to_owned());
+                }
+                if untracked(|| desk.current()) != pc {
+                    return Err("picking Rex session must not switch desk.current() to the Rex host".to_owned());
+                }
+                if active_terminal.get_untracked() != pc {
+                    return Err("picking Rex session must not auto-switch Stage Terminal host".to_owned());
+                }
+                if untracked(|| pc.shown_page().is_some() || mac.shown_page().is_some()) {
+                    return Err("picking Rex session must still close open Icebow sessions".to_owned());
+                }
+
+                // Starting a new Rex session on Mac must also preserve the current/terminal host.
+                rex_open.start_creating(desk, mac);
+                if !untracked(|| rex_open.is_creating()) {
+                    return Err("expected Rex creation view to be active".to_owned());
+                }
+                if untracked(|| desk.current()) != pc || active_terminal.get_untracked() != pc {
+                    return Err("starting a new Rex session must not auto-switch Stage Terminal host".to_owned());
+                }
+
+                let hosts_to_end = (mac, pc);
+                let dir_to_clean = root.clone();
+                cleanup(move || {
+                    hosts_to_end.0.end();
+                    hosts_to_end.1.end();
+                    let _ = std::fs::remove_dir_all(&dir_to_clean);
+                });
+                Ok(())
+            })();
+
+            *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+            view().w(px(40.0)).h(px(20.0)).test_id("rex-host-keep-bench-done").child(text("done"))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RexHostPreservationBench>());
+    cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-host-keep-bench-done")?;
+    drop(app);
+    result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
+}
+
+#[test]
+fn group_by_server_preserves_empty_connected_servers_and_sorts_by_urgency() {
+    let mut snap = sample_snapshot();
+    // Add an empty connected server (no sessions yet) and a disconnected server.
+    snap.hosts.push(RexHostDetail {
+        id: "empty-srv".into(),
+        label: "EmptyBox".into(),
+        state: RexHostState::Connected,
+        sessions: Vec::new(),
+        ..RexHostDetail::default()
+    });
+    snap.hosts.push(RexHostDetail {
+        id: "offline-srv".into(),
+        label: "OfflineBox".into(),
+        state: RexHostState::Disconnected,
+        sessions: Vec::new(),
+        ..RexHostDetail::default()
+    });
+    // Add a working session on BWG and an idle session on Studio.
+    snap.hosts[0].sessions.push(RexSessionInfo {
+        session_id: "sess:aaa-idle".into(),
+        label: "aaa-idle".into(),
+        blocks: vec![RexBlockInfo {
+            block_id: "blk:idle".into(),
+            label: "zsh".into(),
+            creator_name: "com.superlogical.terminal".into(),
+            program_state: Some("idle".into()),
+            ..RexBlockInfo::default()
+        }],
+        ..RexSessionInfo::default()
+    });
+    snap.hosts[1].sessions.push(RexSessionInfo {
+        session_id: "sess:work".into(),
+        label: "build".into(),
+        blocks: vec![RexBlockInfo {
+            block_id: "blk:work".into(),
+            label: "cargo".into(),
+            creator_name: "com.superlogical.terminal".into(),
+            program_state: Some("working".into()),
+            ..RexBlockInfo::default()
+        }],
+        ..RexSessionInfo::default()
+    });
+
+    let groups = super::super::group_by_server(&snap);
+    let ids: Vec<&str> = groups.iter().map(|g| g.host_id.as_str()).collect();
+    // Studio (blocked) > BWG (working) > EmptyBox (connected with 0 sessions); OfflineBox excluded.
+    assert_eq!(ids, vec!["studio", "bwg", "empty-srv"]);
+    assert_eq!(
+        groups[0].sessions.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(),
+        vec!["sess:1", "sess:aaa-idle"]
+    );
+    assert_eq!(groups[2].sessions.len(), 0);
+}
+
+#[test]
+fn sidebar_tabs_switches_between_sessions_and_rex_and_renders_badges() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    use nsh_core::geometry::Points;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::ui::{Icon, SidebarTabBadge, Tone, section_icon_button, server_group, sidebar_tabs};
+
+    static ADDED: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+    let added = ADDED.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+    added.lock().unwrap().clear();
+
+    #[component]
+    fn SidebarTabsBench() -> impl IntoElement {
+        let on_rex = signal(false);
+        let badge = signal(Some(SidebarTabBadge { count: 2, tone: Tone::Attention }));
+        let added = ADDED.get().unwrap().clone();
+        let added_for_btn = added.clone();
+
+        view()
+            .w(px(320.0))
+            .h(px(400.0))
+            .p_2()
+            .gap_2()
+            .child(sidebar_tabs(move || on_rex.get(), move || badge.get(), move |next| on_rex.set(next)))
+            .child(when(move || !on_rex.get(), move || view().test_id("sessions-body").child(text("All caught up"))))
+            .child(when(
+                move || on_rex.get(),
+                move || {
+                    let added_for_btn = added_for_btn.clone();
+                    let add = section_icon_button(Icon::Plus, || "New Rex session on rockymac-rex".into())
+                        .test_id("rex-server-add-rockymac")
+                        .on_press(move || {
+                            added_for_btn.lock().unwrap().push("rockymac".to_owned());
+                        });
+                    view().test_id("rex-body").child(server_group(
+                        "rockymac-rex",
+                        || true,
+                        || 1,
+                        add,
+                        Some("No sessions"),
+                        text("default-session"),
+                    ))
+                },
+            ))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<SidebarTabsBench>());
+    cfg.viewport = nsh_core::Size::new(Points(320.0), Points(400.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:sidebar-tabs")?;
+    app.wait_for("id:sessions-body")?;
+    app.wait_for("id:sidebar-tab-rex-badge")?;
+
+    // Switch to Rex tab -> server header and inline `+` appear.
+    app.press("id:sidebar-tab-rex")?;
+    app.wait_for("id:rex-body")?;
+    app.wait_for("rockymac-rex")?;
+    app.press("id:rex-server-add-rockymac")?;
+    assert_eq!(added.lock().unwrap().as_slice(), &["rockymac"]);
+
+    // Switch back to Sessions tab -> Sessions body returns.
+    app.press("id:sidebar-tab-sessions")?;
+    app.wait_for("id:sessions-body")?;
+    Ok(())
+}
+
+#[test]
+fn rex_sidebar_context_menu_exposes_destructive_delete_session() {
+    let normal = super::super::sidebar::session_context_acts(false);
+    let keys: Vec<&str> = normal.iter().map(|a| a.key).collect();
+    assert_eq!(keys, vec!["continue", "rename", "refresh", "delete"]);
+    let delete = normal.last().unwrap();
+    assert_eq!(delete.name, "Delete session");
+    assert_eq!(delete.symbol, "trash");
+    assert!(delete.destructive);
+    assert!(normal[..3].iter().all(|a| !a.destructive));
+
+    let with_ack = super::super::sidebar::session_context_acts(true);
+    let ack_keys: Vec<&str> = with_ack.iter().map(|a| a.key).collect();
+    assert_eq!(ack_keys, vec!["acknowledge", "continue", "rename", "refresh", "delete"]);
+    assert!(with_ack.last().unwrap().destructive);
+}

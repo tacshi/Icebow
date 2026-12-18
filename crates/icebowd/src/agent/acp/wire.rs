@@ -354,7 +354,7 @@ pub(super) struct Wire {
     next_id: u64,
     log: Option<std::fs::File>,
     cli_log: Option<PathBuf>,
-    pub(super) dialect: Dialect,
+    dialect: Dialect,
     /// Answers to other requests that came while a call waited for its own, heard next.
     strays: VecDeque<(u64, Result<Value, Refused>)>,
 }
@@ -491,6 +491,10 @@ impl Drop for Wire {
 }
 
 impl Wire {
+    pub(super) fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
     pub(super) fn apply_system_prompt(&self, place: &mut Value, told: &str) {
         self.dialect.apply_system_prompt(place, told);
     }

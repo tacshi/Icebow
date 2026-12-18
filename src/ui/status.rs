@@ -615,16 +615,11 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
             tile.bg(move || if pictured() { theme().muted } else { wash() })
                 .child(initials.style_when(pictured, |initials| initials.opacity(0.0)))
                 .child(when(pictured, move || {
-                    view()
-                        .absolute()
-                        .inset_0()
-                        .rounded(radius)
-                        .overflow_hidden()
-                        .child(
-                            image(move || ImageSrc::from(logo.get().unwrap_or_default()))
-                                .size_full()
-                                .object_fit(ResizeMode::Cover),
-                        )
+                    view().absolute().inset_0().rounded(radius).overflow_hidden().child(
+                        image(move || ImageSrc::from(logo.get().unwrap_or_default()))
+                            .size_full()
+                            .object_fit(ResizeMode::Cover),
+                    )
                 }))
         }
         None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Agent, side * 0.6)),

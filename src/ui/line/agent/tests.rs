@@ -1,0 +1,523 @@
+use super::*;
+
+fn pick(key: &str, name: &str) -> Pick {
+    Pick { key: key.to_owned().into(), name: name.to_owned().into(), about: SharedString::default() }
+}
+
+fn option(key: &str, name: &str, category: &str, choices: Vec<Pick>, chosen: &str) -> Choosable {
+    Choosable {
+        key: key.to_owned().into(),
+        name: name.to_owned().into(),
+        category: category.to_owned().into(),
+        says: chosen.to_owned().into(),
+        own: false,
+        default_value: choices.first().map(|c| c.key.clone()).unwrap_or_default(),
+        choices,
+        chosen: chosen.to_owned().into(),
+    }
+}
+
+fn taker(key: &str, name: &str, chosen: bool, models: Vec<Pick>) -> Taker {
+    Taker {
+        key: key.to_owned().into(),
+        name: name.to_owned().into(),
+        chosen,
+        quota: None,
+        quota_note: SharedString::default(),
+        model_option: "model".into(),
+        models,
+    }
+}
+
+#[test]
+fn options_classify_by_category_and_fallback_name() {
+    let model = option("model", "Model", "model", vec![pick("opus", "Opus")], "opus");
+    let thought = option("thought_level", "Reasoning", "thought_level", vec![pick("high", "High")], "high");
+    let effort_legacy = option("reasoning_effort", "Effort", "", vec![pick("max", "Max")], "max");
+    let mode = option("mode", "Mode", "mode", vec![pick("auto", "Auto")], "auto");
+    let speed = option("fast_mode", "Speed", "", vec![pick("std", "Standard"), pick("fast", "Fast")], "std");
+    assert_eq!(classify(&model), OptionKind::Model);
+    assert_eq!(classify(&thought), OptionKind::Reasoning);
+    assert_eq!(classify(&effort_legacy), OptionKind::Reasoning);
+    assert_eq!(classify(&mode), OptionKind::Mode);
+    assert_eq!(classify(&speed), OptionKind::Extra);
+}
+
+#[test]
+fn search_and_pinned_models_span_all_providers_while_provider_view_hides_redundant_icons() {
+    let claude = taker(
+        "claude-agent-acp",
+        "Claude Code",
+        true,
+        vec![pick("opus", "Claude Opus 4.6"), pick("sonnet", "Claude Sonnet 4.6")],
+    );
+    let codex = taker("codex-acp", "Codex", false, vec![pick("gpt-5.4", "GPT-5.4"), pick("o3", "o3")]);
+    let takers = [claude, codex];
+    let options = [option(
+        "model",
+        "Model",
+        "model",
+        vec![pick("opus", "Claude Opus 4.6"), pick("sonnet", "Claude Sonnet 4.6")],
+        "opus",
+    )];
+    let pins = [(SharedString::from("codex-acp"), SharedString::from("gpt-5.4"))];
+
+    // Default single-provider view: only Claude's models, no redundant provider icons.
+    let active = visible_models(&takers, &options, &pins, "", false, "Claude Code");
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().all(|m| !m.show_provider));
+    assert!(active[0].active && !active[1].active);
+
+    // Cross-provider search: finds Codex's GPT-5.4 while on Claude, with provider icon shown.
+    let found = visible_models(&takers, &options, &pins, "gpt", false, "Claude Code");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].agent_key.as_str(), "codex-acp");
+    assert!(found[0].show_provider && found[0].pinned);
+
+    // Pinned tab: lists pinned models across providers with provider icons.
+    let starred = visible_models(&takers, &options, &pins, "", true, "Claude Code");
+    assert_eq!(starred.len(), 1);
+    assert_eq!(starred[0].model_key.as_str(), "gpt-5.4");
+    assert!(starred[0].show_provider && starred[0].pinned);
+}
+
+#[test]
+fn the_system_menu_offers_the_agents_then_each_setting_as_one_choice_and_says_which_was_picked() {
+    let takers = ["Claude", "Codex"].map(|name| taker(&name.to_lowercase(), name, name == "Codex", Vec::new()));
+    let model = option("model", "Model", "model", vec![pick("opus", "Opus"), pick("sonnet", "Sonnet")], "opus");
+    let items = agent_items(&takers, "For the next session", std::slice::from_ref(&model));
+    let [agents, settings] = items.as_slice() else { panic!("two sections: {items:?}") };
+    assert!(agents.inline && agents.single_selection);
+    assert_eq!(agents.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(false), Some(true)]);
+    assert_eq!(settings.label, "For the next session");
+    let [models] = settings.items.as_slice() else { panic!("one setting") };
+    assert!(!models.inline && models.single_selection);
+    assert_eq!(models.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(true), Some(false)]);
+    assert_eq!(picked(&agents.items[0].id), Some(Picked::Agent("claude".into())));
+    assert_eq!(picked(&models.items[1].id), Some(Picked::Choice("model".into(), "sonnet".into())));
+    assert_eq!(picked("nothing"), None);
+}
+
+#[test]
+fn one_agent_is_not_offered_and_an_agent_with_no_settings_offers_none() {
+    let only = [taker("claude", "Claude", true, Vec::new())];
+    assert!(agent_items(&only, "For this session", &[]).is_empty());
+}
+
+#[component]
+fn PickerBench() -> impl IntoElement {
+    let current_agent = signal(SharedString::from("claude-agent-acp"));
+    let claude_model = signal(SharedString::from("opus"));
+    let claude_effort = signal(SharedString::from("extra_high"));
+    let claude_mode = signal(SharedString::from("auto"));
+    let claude_speed = signal(SharedString::from("standard"));
+    let codex_model = signal(SharedString::from("gpt-5.4"));
+    let codex_mode = signal(SharedString::from("auto"));
+    let pins = signal(Vec::<(SharedString, SharedString)>::new());
+
+    let claude_models = vec![
+        Pick { key: "opus".into(), name: "Claude Opus 4.6".into(), about: "Deepest reasoning".into() },
+        Pick { key: "sonnet".into(), name: "Claude Sonnet 4.6".into(), about: "Fast everyday coding".into() },
+        Pick { key: "haiku".into(), name: "Claude Haiku 4.5".into(), about: "Quick edits".into() },
+    ];
+    let codex_models = vec![
+        Pick { key: "gpt-5.4".into(), name: "GPT-5.4".into(), about: "Flagship coding".into() },
+        Pick { key: "o3".into(), name: "o3".into(), about: "Hard reasoning".into() },
+    ];
+    let takers = {
+        let claude_models = claude_models.clone();
+        let codex_models = codex_models.clone();
+        move || {
+            let active = current_agent.get();
+            vec![
+                Taker {
+                    key: "claude-agent-acp".into(),
+                    name: "Claude Code".into(),
+                    chosen: active.as_str() == "claude-agent-acp",
+                    quota: None,
+                    quota_note: SharedString::default(),
+                    model_option: "model".into(),
+                    models: claude_models.clone(),
+                },
+                Taker {
+                    key: "codex-acp".into(),
+                    name: "Codex".into(),
+                    chosen: active.as_str() == "codex-acp",
+                    quota: None,
+                    quota_note: SharedString::default(),
+                    model_option: "model".into(),
+                    models: codex_models.clone(),
+                },
+            ]
+        }
+    };
+    let options = move || {
+        if current_agent.get().as_str() == "claude-agent-acp" {
+            let m = claude_model.get();
+            let e = claude_effort.get();
+            let md = claude_mode.get();
+            let sp = claude_speed.get();
+            let name_of = |list: &[Pick], key: &str| {
+                list.iter().find(|p| p.key.as_str() == key).map(|p| p.name.clone()).unwrap_or_default()
+            };
+            let efforts = vec![
+                pick("low", "Low"),
+                pick("medium", "Medium"),
+                pick("high", "High"),
+                pick("extra_high", "Extra High"),
+                pick("max", "Max"),
+            ];
+            let modes = vec![pick("ask", "Ask"), pick("plan", "Plan"), pick("auto", "Auto")];
+            let speeds = vec![pick("standard", "Standard"), pick("fast", "Fast")];
+            vec![
+                Choosable {
+                    key: "model".into(),
+                    name: "Model".into(),
+                    category: "model".into(),
+                    says: name_of(&claude_models, &m),
+                    own: true,
+                    default_value: "sonnet".into(),
+                    choices: claude_models.clone(),
+                    chosen: m,
+                },
+                Choosable {
+                    key: "thought_level".into(),
+                    name: "Reasoning".into(),
+                    category: "thought_level".into(),
+                    says: name_of(&efforts, &e),
+                    own: true,
+                    default_value: "medium".into(),
+                    choices: efforts,
+                    chosen: e,
+                },
+                Choosable {
+                    key: "mode".into(),
+                    name: "Mode".into(),
+                    category: "mode".into(),
+                    says: name_of(&modes, &md),
+                    own: true,
+                    default_value: "auto".into(),
+                    choices: modes,
+                    chosen: md,
+                },
+                Choosable {
+                    key: "speed".into(),
+                    name: "Speed".into(),
+                    category: "".into(),
+                    says: name_of(&speeds, &sp),
+                    own: false,
+                    default_value: "standard".into(),
+                    choices: speeds,
+                    chosen: sp,
+                },
+            ]
+        } else {
+            let m = codex_model.get();
+            let md = codex_mode.get();
+            let modes = vec![pick("read", "Read only"), pick("auto", "Auto"), pick("full", "Full")];
+            let model_name = codex_models.iter().find(|p| p.key == m).map(|p| p.name.clone()).unwrap_or_default();
+            let mode_name = modes.iter().find(|p| p.key == md).map(|p| p.name.clone()).unwrap_or_default();
+            vec![
+                Choosable {
+                    key: "model".into(),
+                    name: "Model".into(),
+                    category: "model".into(),
+                    says: model_name,
+                    own: true,
+                    default_value: "gpt-5.4".into(),
+                    choices: codex_models.clone(),
+                    chosen: m,
+                },
+                Choosable {
+                    key: "mode".into(),
+                    name: "Mode".into(),
+                    category: "mode".into(),
+                    says: mode_name,
+                    own: true,
+                    default_value: "auto".into(),
+                    choices: modes,
+                    chosen: md,
+                },
+            ]
+        }
+    };
+    let on_take = move |key: &SharedString| current_agent.set(key.clone());
+    let on_choose = move |opt: &SharedString, val: &SharedString| {
+        if current_agent.get_untracked().as_str() == "claude-agent-acp" {
+            match opt.as_str() {
+                "model" => claude_model.set(val.clone()),
+                "thought_level" => claude_effort.set(val.clone()),
+                "mode" => claude_mode.set(val.clone()),
+                "speed" => claude_speed.set(val.clone()),
+                _ => {}
+            }
+        } else {
+            match opt.as_str() {
+                "model" => codex_model.set(val.clone()),
+                "mode" => codex_mode.set(val.clone()),
+                _ => {}
+            }
+        }
+    };
+    let on_pick_model = move |agent_key: &SharedString, opt: &SharedString, val: &SharedString| {
+        current_agent.set(agent_key.clone());
+        on_choose(opt, val);
+    };
+    let on_pin = move |a: &SharedString, m: &SharedString| {
+        pins.update(|list| {
+            let entry = (a.clone(), m.clone());
+            if let Some(at) = list.iter().position(|x| *x == entry) {
+                list.remove(at);
+            } else {
+                list.push(entry);
+            }
+        });
+    };
+    let takers_stored = stored(takers);
+    let options_stored = stored(options);
+    let content = move || {
+        view().flex_1().items_start().justify_end().p_6().bg(|| theme().background).child(
+            AgentMenu {
+                takers: move || takers_stored.with(|f| f()),
+                on_take,
+                title: || SharedString::from("For this session"),
+                options: move || options_stored.with(|f| f()),
+                on_open: || {},
+                on_choose,
+                on_pick_model,
+                pinned: move || pins.get(),
+                on_pin,
+            }
+            .build(move || {
+                if current_agent.get().as_str() == "claude-agent-acp" {
+                    SharedString::from("Claude Code")
+                } else {
+                    SharedString::from("Codex")
+                }
+            }),
+        )
+    };
+    nsh_core::element::desktop::window().id("main").open(true).content(content)
+}
+
+#[test]
+fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    let mut config = EngineConfig::new(Root::of::<PickerBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size { width: px(900.0), height: px(640.0) };
+    let mut app = Headless::start(config).unwrap();
+
+    // Trigger chip shows agent, model, and effort level.
+    app.wait_for("label:Agent: Claude Code \u{00b7} Claude Opus 4.6 \u{00b7} Extra High").unwrap();
+    app.wait_for("label:/^Agent: Claude Code/").unwrap();
+    app.press("label:/^Agent: Claude Code/").unwrap();
+    app.wait_for("id:agent-picker").unwrap();
+
+    // Models, Reasoning companion column, Mode segmented bar, and Speed segmented bar all visible flat.
+    app.wait_for("label:Claude Opus 4.6, chosen").unwrap();
+    app.wait_for("label:Extra High, chosen").unwrap();
+    app.wait_for("label:Mode: Auto").unwrap();
+    app.wait_for("label:Speed: Standard").unwrap();
+    // An extra setting says its own name beside its choices; the mode has its shield instead.
+    app.wait_for("text:/^Speed$/").unwrap();
+    assert_eq!(app.screen().count("text:/^Mode$/").unwrap(), 0, "the mode is not named twice");
+
+    // 1-click reasoning, mode, and speed updates without drill-down.
+    app.press("label:High").unwrap();
+    app.wait_for("label:High, chosen").unwrap();
+    app.wait_for("label:Agent: Claude Code \u{00b7} Claude Opus 4.6 \u{00b7} High").unwrap();
+    app.press("label:Plan").unwrap();
+    app.wait_for("label:Mode: Plan").unwrap();
+    app.press("label:Fast").unwrap();
+    app.wait_for("label:Speed: Fast").unwrap();
+
+    // Pin a Claude model, switch to Codex (no reasoning pane), then jump back via Pinned tab.
+    app.press("label:Pin Claude Sonnet 4.6").unwrap();
+    app.wait_for("label:Unpin Claude Sonnet 4.6").unwrap();
+    app.press("label:Codex").unwrap();
+    app.wait_for("label:Codex, chosen").unwrap();
+    app.wait_for("label:GPT-5.4, chosen").unwrap();
+    assert_eq!(app.screen().count("label:Extra High").unwrap(), 0, "Codex hides the reasoning column");
+
+    // Cross-provider search finds Claude Haiku while on Codex and switches both provider + model in 1 click.
+    app.type_text("id:model-search", "haiku").unwrap();
+    app.wait_for("label:Claude Haiku 4.5, Claude Code").unwrap();
+    app.press("label:Claude Haiku 4.5, Claude Code").unwrap();
+    app.wait_for("label:/^Agent: Claude Code \u{00b7} Claude Haiku 4.5/").unwrap();
+
+    // Pinned tab shows pinned Sonnet across providers.
+    app.press("label:Clear search").unwrap();
+    app.press("label:Pinned models").unwrap();
+    app.wait_for("label:Claude Sonnet 4.6, Claude Code").unwrap();
+    app.press("label:Claude Sonnet 4.6, Claude Code").unwrap();
+    app.wait_for("label:/^Agent: Claude Code \u{00b7} Claude Sonnet 4.6/").unwrap();
+
+    // Switch away from Pinned, close and reopen: with saves present it defaults back to Pinned.
+    app.press("label:Codex").unwrap();
+    app.wait_for("label:GPT-5.4, chosen").unwrap();
+    app.press("label:/^Agent: Codex/").unwrap();
+    app.wait_for_gone("id:agent-picker", std::time::Duration::from_secs(2)).unwrap();
+    app.press("label:/^Agent: Codex/").unwrap();
+    app.wait_for("id:agent-picker").unwrap();
+    app.wait_for("text:/^Pinned$/").unwrap();
+    app.wait_for("label:Claude Sonnet 4.6, Claude Code").unwrap();
+}
+
+#[test]
+fn compact_window_stacks_provider_and_reasoning_without_clipping() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    let mut config = EngineConfig::new(Root::of::<PickerBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size { width: px(390.0), height: px(640.0) };
+    let mut app = Headless::start(config).unwrap();
+
+    app.wait_for("label:/^Agent: Claude Code/").unwrap();
+    app.press("label:/^Agent: Claude Code/").unwrap();
+    app.wait_for("id:agent-picker").unwrap();
+    app.wait_for("label:Claude Opus 4.6, chosen").unwrap();
+    app.wait_for("label:Extra High, chosen").unwrap();
+    let picker = app.screen().layout("id:agent-picker").unwrap().unwrap().bounds;
+    assert!(picker.size.width.0 <= 390.0, "compact picker stays inside 390pt viewport: {picker:?}");
+}
+
+#[test]
+fn model_row_tip_detail_combines_provider_and_about_cleanly() {
+    let base = ModelEntry {
+        id: "a".into(),
+        agent_key: "opencode".into(),
+        agent_name: "OpenCode".into(),
+        option_key: "model".into(),
+        model_key: "deep-research".into(),
+        name: "Google / Deep Research Max Preview (Apr-2026)".into(),
+        about: SharedString::default(),
+        active: false,
+        is_default: false,
+        pinned: false,
+        show_provider: false,
+    };
+    assert_eq!(model_row_tip_detail(&base), "");
+
+    let with_about = ModelEntry { about: "Deep research mode".into(), ..base.clone() };
+    assert_eq!(model_row_tip_detail(&with_about), "Deep research mode");
+
+    let with_provider = ModelEntry { show_provider: true, ..base.clone() };
+    assert_eq!(model_row_tip_detail(&with_provider), "OpenCode");
+
+    let with_both = ModelEntry { show_provider: true, about: "Deep research mode".into(), ..base };
+    assert_eq!(model_row_tip_detail(&with_both), "OpenCode \u{00b7} Deep research mode");
+}
+
+#[component]
+fn LongModelPickerBench() -> impl IntoElement {
+    let chosen_model = signal(SharedString::from("deepseek-v41"));
+    let chosen_effort = signal(SharedString::from("high"));
+    let models = vec![
+        Pick {
+            key: "deepseek-v41".into(),
+            name: "OpenCode Go / DeepSeek V4.1 Flash 1214".into(),
+            about: SharedString::default(),
+        },
+        Pick {
+            key: "deep-research-max".into(),
+            name: "Google / Deep Research Max Preview (Apr-2026)".into(),
+            about: "Long-horizon web and code research".into(),
+        },
+    ];
+    let options = {
+        let models = models.clone();
+        move || {
+            let m = chosen_model.get();
+            let e = chosen_effort.get();
+            let efforts = vec![pick("low", "Low"), pick("high", "High"), pick("max", "Max")];
+            let model_name = models.iter().find(|p| p.key == m).map(|p| p.name.clone()).unwrap_or_default();
+            let effort_name = efforts.iter().find(|p| p.key == e).map(|p| p.name.clone()).unwrap_or_default();
+            vec![
+                Choosable {
+                    key: "model".into(),
+                    name: "Model".into(),
+                    category: "model".into(),
+                    says: model_name,
+                    own: true,
+                    default_value: "deepseek-v41".into(),
+                    choices: models.clone(),
+                    chosen: m,
+                },
+                Choosable {
+                    key: "effort".into(),
+                    name: "Effort".into(),
+                    category: "effort".into(),
+                    says: effort_name,
+                    own: true,
+                    default_value: "high".into(),
+                    choices: efforts,
+                    chosen: e,
+                },
+            ]
+        }
+    };
+    let options_stored = stored(options);
+    let content = move || {
+        view().flex_1().items_start().justify_end().p_6().bg(|| theme().background).child(
+            AgentMenu {
+                takers: Vec::new,
+                on_take: |_: &SharedString| {},
+                title: || SharedString::from("For this session"),
+                options: move || options_stored.with(|f| f()),
+                on_open: || {},
+                on_choose: move |opt: &SharedString, val: &SharedString| match opt.as_str() {
+                    "model" => chosen_model.set(val.clone()),
+                    "effort" => chosen_effort.set(val.clone()),
+                    _ => {}
+                },
+                on_pick_model: |_: &SharedString, _: &SharedString, _: &SharedString| {},
+                pinned: Vec::new,
+                on_pin: |_: &SharedString, _: &SharedString| {},
+            }
+            .build(|| SharedString::from("OpenCode")),
+        )
+    };
+    nsh_core::element::desktop::window().id("main").open(true).content(content)
+}
+
+#[test]
+fn hover_tooltips_reveal_full_model_names_on_chip_rows_and_effort_header() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    let mut config = EngineConfig::new(Root::of::<LongModelPickerBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size { width: px(900.0), height: px(640.0) };
+    let mut app = Headless::start(config).unwrap();
+
+    let trigger_sel = "label:/^Agent: OpenCode/";
+    app.wait_for(trigger_sel).unwrap();
+
+    // 1. Hovering the composer trigger chip while closed shows the full model + agent/effort tooltip.
+    app.hover(trigger_sel).unwrap();
+    app.wait_for("id:agent-chip-tooltip >> text:/^OpenCode Go \\/ DeepSeek V4\\.1 Flash 1214$/").unwrap();
+    app.wait_for("id:agent-chip-tooltip >> text:/^OpenCode \u{00b7} High$/").unwrap();
+
+    // 2. Opening the model picker suppresses the trigger chip tooltip so it never overlaps the popover.
+    app.press(trigger_sel).unwrap();
+    app.wait_for("id:agent-picker").unwrap();
+    app.wait_for_gone("id:agent-chip-tooltip", std::time::Duration::from_secs(2)).unwrap();
+
+    // 3. Hovering a model row shows a tooltip with the full model name and optional description.
+    let row_sel = "id:agent-picker >> label:Google / Deep Research Max Preview (Apr-2026)";
+    app.wait_for(row_sel).unwrap();
+    app.hover(row_sel).unwrap();
+    app.wait_for("id:model-row-tooltip >> text:/^Google \\/ Deep Research Max Preview \\(Apr-2026\\)$/").unwrap();
+    app.wait_for("id:model-row-tooltip >> text:/^Long-horizon web and code research$/").unwrap();
+
+    // 4. Hovering the truncated model label in the Effort column header shows the full model name.
+    app.hover("id:reasoning-model-label").unwrap();
+    app.wait_for("id:reasoning-model-tooltip >> text:/^OpenCode Go \\/ DeepSeek V4\\.1 Flash 1214$/").unwrap();
+}

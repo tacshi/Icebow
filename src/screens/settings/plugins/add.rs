@@ -237,7 +237,7 @@ pub(super) fn creator_card(desk: Desk, open: Open) -> View {
         })
         .collect();
 
-    let creator_card = view()
+    view()
         .mb_6()
         .p_4()
         .gap_3()
@@ -279,9 +279,7 @@ pub(super) fn creator_card(desk: Desk, open: Open) -> View {
                         ),
                 ),
         )
-        .child(view().flex_row().flex_wrap().gap_1p5().children(starter_chips));
-
-    creator_card
+        .child(view().flex_row().flex_wrap().gap_1p5().children(starter_chips))
 }
 
 /// Adds an existing plugin: an MCP server command, a local folder, or a GitHub or HTTPS source.

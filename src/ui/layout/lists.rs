@@ -1,0 +1,302 @@
+use super::*;
+
+pub(super) const INBOX: f32 = 320.0;
+
+/// Distance (in points) a mobile session list must be pulled past its top to open the Command Palette.
+pub(crate) const PULL_COMMAND_THRESHOLD: f32 = 56.0;
+
+fn ends() -> View {
+    view().min_h(relative(1.0)).pt_1().justify_between().gap_3()
+}
+
+/// Wraps a vertical `Scroll` with a Spotlight-style pull-down gesture that reveals a centered `⌘`
+/// pill in the exposed gap and invokes `on_pull` on release past [`PULL_COMMAND_THRESHOLD`].
+fn pull_command_wrap(list: Scroll, on_pull: impl Fn() + 'static) -> View {
+    let pull = animated_value(0.0);
+    let refreshing = signal(false);
+    let pill_opacity = pull.node().interpolate(&[8.0, 24.0], &[0.0, 1.0]);
+    let pill_scale = pull.node().interpolate(&[8.0, PULL_COMMAND_THRESHOLD], &[0.8, 1.0]);
+    let pill_y = pull.node().interpolate(&[0.0, PULL_COMMAND_THRESHOLD, 120.0], &[-14.0, 12.0, 32.0]);
+    let armed_opacity = pull.node().interpolate(&[PULL_COMMAND_THRESHOLD - 10.0, PULL_COMMAND_THRESHOLD], &[0.0, 1.0]);
+
+    let pill = view()
+        .test_id("pull-command-pill")
+        .relative()
+        .w(px(64.0))
+        .h(px(32.0))
+        .rounded_full()
+        .overflow_hidden()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(|| theme().border)
+        .bg(|| theme().muted)
+        .text_color(|| theme().muted_foreground)
+        .shadow_sm()
+        .bind_opacity(&pill_opacity)
+        .bind_translate_y(&pill_y)
+        .child(icon(Icon::Command, 16.0))
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .bg(|| theme().primary)
+                .text_color(|| theme().primary_foreground)
+                .bind_opacity(&armed_opacity)
+                .child(icon(Icon::Command, 16.0)),
+        );
+    let pill = if reduce_motion() { pill } else { pill.bind_scale(&pill_scale) };
+    let indicator = view()
+        .test_id("pull-command-indicator")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .items_center()
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .child(pill);
+
+    let list = list
+        .pull_value(&pull)
+        .refresh_indicator(Some(px(PULL_COMMAND_THRESHOLD)))
+        .refreshing(move || refreshing.get())
+        .on_refresh(move || {
+            if !refreshing.get_untracked() {
+                refreshing.set(true);
+                haptic(Haptic::Impact(HapticImpact::Light));
+                on_pull();
+                set_timeout(Duration::from_millis(32), move || {
+                    let _ = refreshing.try_set(false);
+                });
+            }
+        });
+
+    view().flex_1().min_h(px(0.0)).relative().overflow_hidden().child(list).child(indicator)
+}
+
+fn side_list_inner<H, G, D, F, P>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+    foot: impl IntoChild<F>,
+    on_pull_command: Option<P>,
+) -> impl IntoElement
+where
+    P: Fn() + 'static,
+{
+    let list = scrolling()
+        .flex_1()
+        .min_h(px(0.0))
+        .test_id("inbox")
+        .label("Sessions")
+        .child(ends().px_2().pb_1().child(groups).child(folds));
+    let body = match on_pull_command {
+        Some(on_pull) => pull_command_wrap(list, on_pull).into_element(),
+        None => list.into_element(),
+    };
+    let foot = view().flex_row().items_center().px_2().py_2().child(foot);
+    view().flex_1().min_h(px(0.0)).child(view().px_2().child(head)).child(body).child(foot)
+}
+
+pub fn side_list<H, G, D, F>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+    foot: impl IntoChild<F>,
+) -> impl IntoElement {
+    side_list_inner(head, groups, folds, foot, None::<fn()>)
+}
+
+pub fn side_list_with_pull<H, G, D, F>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+    foot: impl IntoChild<F>,
+    on_pull_command: impl Fn() + 'static,
+) -> impl IntoElement {
+    side_list_inner(head, groups, folds, foot, Some(on_pull_command))
+}
+
+fn column_list_inner<H, G, D, P>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+    on_pull_command: Option<P>,
+) -> impl IntoElement
+where
+    P: Fn() + 'static,
+{
+    let measure = || view().w_full().max_w(px(tokens::COLUMN));
+    let room = room_below();
+    let head = view().items_center().px(px(tokens::inset())).child(measure().child(head));
+    let list = ends().items_center().px(px(tokens::inset())).style_with(move |s| s.pb(px(20.0 + room())));
+    let scrolled = element_ref();
+    runs_underneath(scrolled);
+    let list = scrolling()
+        .test_id("feed")
+        .label("Sessions")
+        .element_ref(&scrolled)
+        .fading_edge_length(touch_bottom_fade)
+        .child(list.child(measure().child(groups)).child(measure().child(folds)));
+    let body = match on_pull_command {
+        Some(on_pull) => pull_command_wrap(list, on_pull).into_element(),
+        None => list.into_element(),
+    };
+    view().flex_1().min_h(px(0.0)).child(head).child(body)
+}
+
+pub fn column_list<H, G, D>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+) -> impl IntoElement {
+    column_list_inner(head, groups, folds, None::<fn()>)
+}
+
+pub fn column_list_with_pull<H, G, D>(
+    head: impl IntoChild<H>,
+    groups: impl IntoChild<G>,
+    folds: impl IntoChild<D>,
+    on_pull_command: impl Fn() + 'static,
+) -> impl IntoElement {
+    column_list_inner(head, groups, folds, Some(on_pull_command))
+}
+
+const SEARCHES: &str = "Search sessions";
+
+/// The frame of a field that searches a list, its glyph first.
+fn search_frame() -> View {
+    view()
+        .h(px(tokens::control()))
+        .flex_row()
+        .items_center()
+        .gap_1p5()
+        .pl_2p5()
+        .pr_0p5()
+        .rounded(|| tokens::corner(Corner::Medium))
+        .border_1()
+        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Search, 15.0)))
+}
+
+/// What is typed to search a list, asking for it as `asks` and `named` so for screen readers;
+/// `on_key` hears the keys pressed in it.
+fn search_input(
+    at: ElementRef,
+    asks: impl IntoReactive<String>,
+    named: impl IntoReactive<SharedString>,
+    typed: impl Fn() -> String + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_key: impl Fn(&str) + 'static,
+) -> Input {
+    input()
+        .element_ref(&at)
+        .test_id("search")
+        .value(typed)
+        .on_change(move |text: &str| on_type(text.to_owned()))
+        .on_key_press(move |key: &str| on_key(key))
+        .placeholder(asks)
+        .placeholder_color(|| color(theme().muted_foreground))
+        .caret_color(|| color(theme().ring))
+        .label(named)
+        .return_key_type(ReturnKeyType::Search)
+        .auto_correct(false)
+        .flex_1()
+        .min_w(px(0.0))
+        .h_full()
+        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }))
+}
+
+/// Escape ends the search.
+fn escape_ends(on_end: impl Fn() + 'static) -> impl Fn(&str) {
+    move |key| {
+        if key == "Escape" {
+            on_end();
+        }
+    }
+}
+
+fn stop_searching(on_end: impl Fn() + Copy + 'static) -> ButtonElement {
+    small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || "Stop searching".into())
+        .on_press(on_end)
+        .nav_focus_in_scope(1, 50, false, move || {
+            on_end();
+            true
+        })
+}
+
+/// The field that searches a list, brought by a button: it takes the keyboard as it comes, and its
+/// cross puts it away.
+pub fn search_field(
+    at: ElementRef,
+    typed: impl Fn() -> String + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    search_frame()
+        .border_color(|| theme().border)
+        .bg(|| theme().card)
+        .focus_within(|s| s.border_color(|| theme().ring))
+        .child(search_input(at, SEARCHES, SEARCHES, typed, on_type, escape_ends(on_end)).auto_focus(true))
+        .child(stop_searching(on_end))
+}
+
+/// The field that searches the sidebar list, always at its top: quiet until focused or typed in,
+/// with a reactive placeholder and screen-reader label (`Search` / `Search Rex`).
+pub fn side_search_with(
+    at: ElementRef,
+    placeholder: impl Fn() -> SharedString + Copy + 'static,
+    named: impl Fn() -> SharedString + Copy + 'static,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    search_frame()
+        .border_color(|| theme().border.opacity(0.0))
+        .hover(|s| {
+            s.bg(|| if is_desktop() && tokens::panes() { tokens::ink(Ink::SidebarAccent) } else { theme().muted })
+        })
+        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .child(
+            search_input(at, move || placeholder().to_string(), named, typed, on_type, escape_ends(on_end))
+                .submit_behavior(SubmitBehavior::Submit),
+        )
+        .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
+}
+
+/// A field that searches, called `named` for screen readers: quiet, its glyph and Search, until it
+/// is pointed at or typed in. Its cross, there while something is typed, clears it.
+pub fn quiet_search(
+    at: ElementRef,
+    named: &'static str,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+) -> View {
+    keyed_search(at, named, typed, on_type, on_end, escape_ends(on_end), false)
+}
+
+/// [`quiet_search`] whose keys go to `on_key`, Enter among them, keeping the keyboard after it;
+/// it takes the keyboard as it comes when `takes`.
+pub fn keyed_search(
+    at: ElementRef,
+    named: &'static str,
+    typed: impl Fn() -> String + Copy + 'static,
+    on_type: impl Fn(String) + 'static,
+    on_end: impl Fn() + Copy + 'static,
+    on_key: impl Fn(&str) + 'static,
+    takes: bool,
+) -> View {
+    search_frame()
+        .border_color(|| theme().border.opacity(0.0))
+        .hover(|s| s.bg(|| theme().muted))
+        .focus_within(|s| s.bg(|| theme().card).border_color(|| theme().ring))
+        .child(
+            search_input(at, "Search", named, typed, on_type, on_key)
+                .auto_focus(takes)
+                .submit_behavior(SubmitBehavior::Submit),
+        )
+        .child(when(move || !typed().is_empty(), move || stop_searching(on_end)))
+}

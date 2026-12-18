@@ -890,7 +890,7 @@ impl Sessions {
         };
         if let Some(old_child) = unbind_sidecar_child(&self.shared, parent, &key)? {
             let _ = self.stop(&old_child);
-            let _ = self.archive(&old_child, true);
+            let _ = self.archive_with(&old_child, true, || self.settle_sidecar_children(&old_child));
         }
         Ok(())
     }

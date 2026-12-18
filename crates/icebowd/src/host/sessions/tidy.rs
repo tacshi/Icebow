@@ -494,7 +494,12 @@ impl Sessions {
         }
     }
 
-    pub(in crate::host) fn archive(self: &Arc<Self>, session: &SessionId, archived: bool) -> Result<()> {
+    pub(super) fn archive_with(
+        self: &Arc<Self>,
+        session: &SessionId,
+        archived: bool,
+        on_archived: impl FnOnce(),
+    ) -> Result<()> {
         if archived {
             self.terminals.forget(session);
             self.results.close_doors(session);
@@ -505,7 +510,7 @@ impl Sessions {
             self.tell(Change::Shell(event));
         }
         if archived {
-            self.settle_sidecar_children(session);
+            on_archived();
             let _ = self.stage.clear(session);
             self.clear_worktrees(session);
             let session_id = session.0.clone();

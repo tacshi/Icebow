@@ -1163,10 +1163,10 @@ mod tests {
         run(&["remote", "add", "origin", remote_url]);
     }
 
-    async fn spawn_mock_gitlab(
-        routes: Arc<Mutex<Vec<(String, String, u16, String)>>>,
-        seen: Arc<Mutex<Vec<(String, String, String)>>>,
-    ) -> String {
+    type MockRoutes = Arc<Mutex<Vec<(String, String, u16, String)>>>;
+    type SeenRequests = Arc<Mutex<Vec<(String, String, String)>>>;
+
+    async fn spawn_mock_gitlab(routes: MockRoutes, seen: SeenRequests) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {

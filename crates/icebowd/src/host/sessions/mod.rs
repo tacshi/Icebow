@@ -1,19 +1,17 @@
 //! The sessions on this host: a person's or an agent's request starts or goes on with one, its
 //! agent is started and heard, and each turn is kept, settled, forked or rewound.
 
-mod approvals;
+mod attend;
 mod brought;
 mod canvases;
 
 pub(in crate::host) use canvases::Stage;
 mod compact;
+use compact::recap;
 mod dev_servers;
 #[cfg(test)]
 mod exit_tests;
-mod handover;
-mod logos;
-mod plugin_hooks;
-mod recap;
+mod gates;
 mod recover;
 mod settle;
 mod sidecars;
@@ -36,22 +34,22 @@ use std::{
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
     AGENT_AUTO, Base, Branching, Call, Event, HandedFile, Item, OptionKind, Point, Project, ProjectId, Quote, Saying,
-    Seq, SessionId, SessionState, SessionSummary, StepDetail, StepStatus, Task, active_option_name,
+    Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
     activity::Activity,
-    asking::{Answer, Asking, Ended},
-    git::{ci_watch::CiWatch, landings::Landings, pr_links::TurnPrTracker},
+    asking::{Asking, Ended},
+    git::{ci_watch::CiWatch, landings::Landings},
     plugins::PluginManager,
     results::Results,
     setup::{Has, Setup},
     shared::{Change, Screen, Shared},
 };
 use crate::{
-    agent::{self, Ask, Did, Start},
+    agent::{self, Ask, Start},
     attached::{self, Pointed},
     files::{
         self, ci,
@@ -66,9 +64,6 @@ use crate::{
 };
 
 const REWINDING: Duration = Duration::from_secs(120);
-/// How often, at most, a working agent's projects are compared again to show what it changed: each
-/// look records the whole working tree, too slow in a large one to take at every step.
-const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// What a new session says while its worktree is made, before its agent starts.
 const PREPARING: &str = "Preparing worktree\u{2026}";
@@ -330,6 +325,28 @@ impl Sessions {
             Some(project) => Ok(PathBuf::from(&project.path)),
             None => Ok(projects::home_dir().unwrap_or_else(|| self.shared.home().to_path_buf())),
         }
+    }
+
+    /// Resolves and validates a dev server working directory inside `session`'s workspace folders.
+    pub(in crate::host) fn dev_server_folder(&self, session: &SessionId, requested: Option<&str>) -> Result<PathBuf> {
+        let roots = self.folders(session)?;
+        let base = first_repository(roots.clone(), |folder| folder.join(".git").exists());
+        let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(base);
+        };
+        let path = Path::new(raw);
+        let candidate = if path.is_absolute() { path.to_path_buf() } else { base.join(path) };
+        let canonical = std::fs::canonicalize(&candidate)
+            .with_context(|| format!("Dev server folder does not exist: {}", candidate.display()))?;
+        if !canonical.is_dir() {
+            bail!("Dev server folder is not a directory: {}", canonical.display());
+        }
+        let allowed =
+            roots.iter().filter_map(|root| std::fs::canonicalize(root).ok()).any(|root| canonical.starts_with(&root));
+        if !allowed {
+            bail!("Dev server folder must stay inside this session's workspace folders.");
+        }
+        Ok(canonical)
     }
 
     /// Where the host's icebowd is now.
@@ -1265,6 +1282,7 @@ impl Sessions {
         start.disabled_tools = disabled_tools;
         start.folders = folders;
         if !self.plugin_prepare_worktree(session, start).await {
+            self.clear_worktrees(session);
             return false;
         }
         self.busy(session, |busy| busy.told = None);
@@ -1350,459 +1368,6 @@ impl Sessions {
                 Self::tidy_session(self.clone(), session, true).await;
             }
         }
-    }
-
-    async fn attend(
-        self: &Arc<Self>,
-        session: &SessionId,
-        id: u64,
-        command: Option<Vec<String>>,
-        start: Start,
-        mut asked: mpsc::UnboundedReceiver<Ask>,
-    ) {
-        let browser = start.browser.clone();
-        let (to_agent, asks) = mpsc::unbounded_channel();
-        let mut to_agent = Some(to_agent);
-        let (reports, mut reported) = mpsc::unbounded_channel();
-        let report = move |turn: u64, did: Did| drop(reports.send((turn, did)));
-        let agent = agent::run(command, self.pace, start, asks, report);
-        tokio::pin!(agent);
-        let (mut there, mut open) = (true, true);
-        // The turn whose agent moved on since its files were last looked at: they are looked at
-        // again a while after, so what it changed shows while it works, not only once it ends.
-        let mut stepped: Option<u64> = None;
-        let mut active_origin: Option<String> = None;
-        let mut out_task: Option<tokio::task::JoinHandle<()>> = None;
-        let mut pr_tracker = TurnPrTracker::default();
-        let mut looks = tokio::time::interval(LOOK_AGAIN);
-        looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // A turn that goes quiet asks the person whether to keep waiting, check in, restart, or
-        // stop: Icebow neither prompts the agent nor kills live work by itself.
-        let (stall_after, mut watch) = (self.stall_after(), recover::Watch::default());
-        let mut warning_shown = false;
-        let mut checks = tokio::time::interval(recover::STALL_CHECK);
-        checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                () = &mut agent, if there => there = false,
-                _ = checks.tick(), if stall_after.is_some() => {
-                    let (can_nudge, snooze_until, pending_check_in) = {
-                        let mut live_map = self.live();
-                        if let Some(live) = live_map.get_mut(session).filter(|l| l.id == id) {
-                            live.last_progress = Instant::now();
-                            (live.steers, live.quiet.snooze_until.take(), live.quiet.pending_check_in.is_some())
-                        } else {
-                            (false, None, false)
-                        }
-                    };
-                    if let Some(until) = snooze_until {
-                        watch.snooze_until(until);
-                        warning_shown = false;
-                    }
-                    if pending_check_in {
-                        warning_shown = false;
-                        continue;
-                    }
-                    let has_fg_tool = watch.has_foreground_tool();
-                    if self.turn_waits_or_works(session, id, has_fg_tool) {
-                        watch.touch();
-                        if warning_shown {
-                            self.keep_stall_warning(session, None);
-                            warning_shown = false;
-                        }
-                    } else {
-                        let now = Instant::now();
-                        match watch.evaluate(now, can_nudge) {
-                            recover::WatchState::Active => {
-                                if warning_shown {
-                                    self.keep_stall_warning(session, None);
-                                    warning_shown = false;
-                                }
-                            }
-                            recover::WatchState::Warn(warning) => {
-                                self.keep_stall_warning(session, Some(&warning));
-                                warning_shown = true;
-                            }
-                        }
-                    }
-                }
-                _ = looks.tick(), if stepped.is_some() => {
-                    if let Some(turn) = stepped.take()
-                        && self.live().get(session).is_some_and(|live| live.id == id && live.turn == turn)
-                    {
-                        self.keep_after(session, turn, false).await;
-                    }
-                }
-                ask = asked.recv(), if there && open => match ask {
-                    Some(Ask::Turn { turn, of, text, files, chosen, origin_plugin }) => {
-                        watch.began(turn);
-                        if let Some(live) = self.live().get_mut(session).filter(|l| l.id == id) {
-                            live.quiet = recover::QuietControl::default();
-                        }
-                        let continues = turn > 1 && of.is_none();
-                        pr_tracker.began(continues);
-                        if warning_shown {
-                            self.keep_stall_warning(session, None);
-                            warning_shown = false;
-                        }
-                        self.touch_live_progress(session, id);
-                        active_origin = origin_plugin;
-                        self.keep_before(session, turn, continues).await;
-                        let text = self.plugin_before_turn(session, turn, text, active_origin.as_deref()).await;
-                        self.touch_live_progress(session, id);
-                        let _ = to_agent.as_ref().map(|to| {
-                            to.send(Ask::Turn { turn, of, text, files, chosen, origin_plugin: active_origin.clone() })
-                        });
-                    }
-                    Some(Ask::Compact { turn, compaction_id, instructions, mode, chosen }) => {
-                        let instructions = self.plugin_before_compact(session, mode, instructions).await;
-                        let _ = to_agent.as_ref().map(|to| {
-                            to.send(Ask::Compact { turn, compaction_id, instructions, mode, chosen })
-                        });
-                    }
-                    Some(Ask::Steer { turn, text, files }) => {
-                        let check_in_at = self
-                            .live()
-                            .get_mut(session)
-                            .filter(|live| live.id == id)
-                            .and_then(|live| live.quiet.pending_check_in.take());
-                        if let Some(at) = check_in_at {
-                            watch.mark_check_in(at);
-                            warning_shown = false;
-                        } else {
-                            watch.steered();
-                        }
-                        let _ = to_agent.as_ref().map(|to| to.send(Ask::Steer { turn, text, files }));
-                    }
-                    Some(other) => drop(to_agent.as_ref().map(|to| to.send(other))),
-                    None => (open, to_agent) = (false, None),
-                },
-                report = reported.recv() => match report {
-                    Some((turn, did)) => {
-                        let asked_any = matches!(
-                            did,
-                            Did::Asked(_)
-                                | Did::Allowed(_)
-                                | Did::ApprovedPreviewEval
-                                | Did::Rewound { .. }
-                                | Did::ContextUsage(_)
-                                | Did::Steers(_)
-                        );
-                        let current =
-                            self.live().get(session).is_some_and(|live| live.id == id && (live.turn == turn || asked_any));
-                        if !current {
-                            continue;
-                        }
-                        watch.heard(&did);
-                        if matches!(did, Did::Heartbeat) {
-                            if warning_shown {
-                                self.keep_stall_warning(session, None);
-                                warning_shown = false;
-                            }
-                            continue;
-                        }
-                        if warning_shown && !matches!(did, Did::Steers(_) | Did::Offers(_) | Did::Commands(_)) {
-                            self.keep_stall_warning(session, None);
-                            warning_shown = false;
-                        }
-                        let ended = matches!(did, Did::Finished(_) | Did::Stopped | Did::Out { .. } | Did::Failed { .. });
-                        let finished = matches!(did, Did::Finished(_));
-                        match &did {
-                            Did::Finished(text) | Did::Said(text) => {
-                                pr_tracker.note_mentioned(self.forge.pulls_in(text));
-                            }
-                            Did::Step { detail: Some(detail), .. } => {
-                                let cwd = detail.cwd.as_deref().and_then(|c| pr_tracker.note_cwd(c));
-                                if detail.status == StepStatus::Done
-                                    && detail.exit_code.is_none_or(|code| code == 0)
-                                    && let Some(output) = detail.output.as_deref()
-                                {
-                                    let pulls = self.forge.pulls_in(output);
-                                    if detail.command.as_deref().is_some_and(files::is_pr_create_command) {
-                                        let strict_age = pulls.len() > 1;
-                                        for pull in pr_tracker.take_new_created(pulls.clone()) {
-                                            self.ci.link_created_pr(
-                                                session,
-                                                pull,
-                                                cwd.clone(),
-                                                pr_tracker.started_ms(),
-                                                strict_age,
-                                            );
-                                        }
-                                    }
-                                    pr_tracker.note_mentioned(pulls);
-                                }
-                            }
-                            _ => {}
-                        }
-                        let pushes = if ended {
-                            stepped = None;
-                            self.keep_after(session, turn, true).await
-                        } else if matches!(did, Did::CompactionDone { .. }) {
-                            stepped = None;
-                            Vec::new()
-                        } else {
-                            if !matches!(did, Did::Saying(_) | Did::ContextUsage(_) | Did::Compaction(_)) {
-                                stepped = Some(turn);
-                            }
-                            Vec::new()
-                        };
-                        // A file handed over is offered as it lands, while the turn goes on, not
-                        // only once it ends: looked for as the agent moves on, not as it writes.
-                        if !matches!(did, Did::Saying(_))
-                            && let Some(files) = self.results.look_handed(session)
-                        {
-                            self.plugin_file_handed(session, files, active_origin.as_deref());
-                        }
-                        if let Some(task) = self.did(session, id, turn, did) {
-                            out_task = Some(task);
-                        }
-                        if ended {
-                            if let Some(browser) = &browser {
-                                browser.close().await;
-                                self.activity.refresh_now();
-                            }
-                            let (mentioned_prs, step_cwds, turn_started_ms) = pr_tracker.take_turn_end();
-                            self.ci.turn_ended(session, pushes, mentioned_prs, step_cwds, turn_started_ms);
-                            self.landings.turn_ended();
-                            self.plugin_turn_ended(session, turn, finished, active_origin.as_deref());
-                        }
-                    }
-                    None => break,
-                },
-            }
-        }
-        if let Some(task) = out_task {
-            let _ = task.await;
-        }
-    }
-
-    fn did(
-        self: &Arc<Self>,
-        session: &SessionId,
-        agent: u64,
-        turn: u64,
-        did: Did,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        let asked = matches!(
-            did,
-            Did::Asked(_)
-                | Did::Allowed(_)
-                | Did::ApprovedPreviewEval
-                | Did::Rewound { .. }
-                | Did::ContextUsage(_)
-                | Did::Steers(_)
-        );
-        if !self.live().get(session).is_some_and(|live| live.id == agent && (live.turn == turn || asked)) {
-            return None;
-        }
-        if matches!(
-            did,
-            Did::Finished(_) | Did::CompactionDone { .. } | Did::Stopped | Did::Out { .. } | Did::Failed { .. }
-        ) {
-            self.busy(session, |busy| *busy = Busy::default());
-        }
-        let outcome = match did {
-            Did::Step { text, detail, update } => {
-                let is_in_place_update = update && detail.as_ref().is_some_and(|d| !d.id.is_empty());
-                let says = (!update).then_some(text.as_str());
-                let item = Item::Step { text: text.clone(), moment: false, detail };
-                if is_in_place_update { self.record_any(session, item) } else { self.record(session, item, says) }
-            }
-            Did::Moment(text) => self.record(session, Item::Step { text, moment: true, detail: None }, None),
-            Did::Said(text) => {
-                let text = self.pictures_kept(session, &text);
-                let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
-                self.record(session, Item::Note { text }, says.as_deref())
-            }
-            Did::Picture(picture) => {
-                let allowed_read = match picture.read.as_deref() {
-                    Some(raw) => match std::fs::canonicalize(raw) {
-                        Ok(canon) => {
-                            let roots: Vec<PathBuf> = self
-                                .session_picture_roots(session)
-                                .into_iter()
-                                .filter_map(|r| std::fs::canonicalize(r).ok())
-                                .collect();
-                            roots.iter().any(|root| canon.starts_with(root)).then_some(Some(raw))
-                        }
-                        Err(_) => Some(Some(raw)),
-                    },
-                    None => Some(None),
-                };
-                match allowed_read {
-                    Some(read) => {
-                        let kept =
-                            attached::keep_shown(self.shared.home(), session, &picture.kind, &picture.bytes, read);
-                        kept.and_then(|file| {
-                            file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None))
-                        })
-                    }
-                    None => Ok(()),
-                }
-            }
-            Did::Todos(items) => self.record(session, Item::Todos { items }, None),
-            Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
-            Did::Planned { request, option } => self.put_plan(session, request, option),
-            Did::AgentSession(id) => self.store().keep_agent_session(session, &id),
-            Did::Allowed(allowed) => self.store().keep_allowed(session, &allowed),
-            Did::ApprovedPreviewEval => {
-                let mut map = self.approved_preview_evals.lock().unwrap_or_else(|e| e.into_inner());
-                *map.entry(session.clone()).or_insert(0) += 1;
-                Ok(())
-            }
-            Did::Named(name) => self.store().name(session, &name).map(|named| {
-                if let Some(event) = named {
-                    self.tell(Change::Shell(event));
-                }
-            }),
-            Did::Offers(options) => {
-                self.speaking(session).map_or(Ok(()), |agent| self.setup.keep_options(&agent, &options))
-            }
-            Did::Switched { option, value } => self.store().prefer(session, &option, Some(&value)).map(|kept| {
-                if let Some(event) = kept {
-                    self.tell(Change::Shell(event));
-                }
-            }),
-            Did::Commands(commands) => {
-                self.speaking(session).map_or(Ok(()), |agent| self.setup.keep_commands(&agent, &commands))
-            }
-            Did::ContextUsage(usage) => self.handle_context_usage(session, usage),
-            Did::Compaction(event) => self.handle_compaction(session, event),
-            Did::CompactionDone { handoff } => self.handle_compaction_done(session, handoff),
-            Did::Finished(message) => {
-                let message = self.pictures_kept(session, &message);
-                let says = agent::opening(&message);
-                let says = if says.is_empty() { "Done." } else { &says };
-                if let Err(why) = self.record(session, Item::Message { text: message.clone(), turn }, None) {
-                    crate::host_log!("finished message for {} was not kept: {why:#}", session.0);
-                }
-                if let Some(name) = self.speaking(session) {
-                    self.go_on_with_after(&name, session);
-                }
-                self.clear_failover_tried(session);
-                self.trust_quota(session);
-                let choice = self.setup.choice_for(session);
-                self.setup.refresh_agent_quota(&choice);
-                self.asking.end(session, SessionState::Done, says).and_then(|ended| match ended {
-                    Ended::Asks => Ok(()),
-                    Ended::Now | Ended::Before => self.release(session).map(drop),
-                })
-            }
-            Did::Asked(request) => self.asking.put(session, request.clone(), Answer::Agent).map(|asked| {
-                if !asked {
-                    self.decline(session, &request);
-                }
-            }),
-            Did::Saying(text) => {
-                self.tell(Change::Saying { session: session.clone(), text });
-                Ok(())
-            }
-            Did::Busy(text) => {
-                self.busy(session, |busy| busy.told = text);
-                Ok(())
-            }
-            Did::Heartbeat => Ok(()),
-            Did::Next(next) => self.store().predict(session, next.as_deref()).map(|predicted| {
-                if let Some(event) = predicted {
-                    self.tell(Change::Shell(event));
-                }
-            }),
-            Did::Steers(steers) => {
-                if let Some(live) = self.live().get_mut(session) {
-                    live.steers = steers;
-                }
-                if steers && let Err(why) = self.steer_held(session) {
-                    crate::host_log!("could not steer held messages for {}: {why:#}", session.0);
-                }
-                Ok(())
-            }
-            Did::Tasks(listed) => {
-                let outputs: HashMap<_, _> =
-                    listed.iter().map(|known| (known.task.id.clone(), known.output.clone())).collect();
-                let tasks: Vec<Task> = listed.into_iter().map(|known| known.task).collect();
-                if let Some(live) = self.live().get_mut(session) {
-                    live.outputs = outputs;
-                    live.agent_tasks = tasks;
-                }
-                self.sync_tasks(session)
-            }
-            Did::Woke(why) => {
-                let says = if why.trim().is_empty() { "Going on" } else { why.trim() };
-                self.asking.woke(session, &agent::opening(says))
-            }
-            Did::Ran(shown) => self.folders(session).map(|mut folders| {
-                self.terminals.agent_ran(session, &folders.swap_remove(0), &shown);
-            }),
-            Did::Point { of, point } => self.mark(session, of, &point),
-            Did::Replayed(said) => self.replayed(session, &said),
-            Did::Forks(forks) => self
-                .store()
-                .keep_forks(session, forks)
-                .map(|kept| kept.into_iter().for_each(|event| self.tell(Change::Shell(event)))),
-            Did::Rewound { operation, outcome } => {
-                let waiting = {
-                    let mut pending = self.rewinds();
-                    if pending.get(session).is_some_and(|p| p.operation == operation) {
-                        pending.remove(session)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(waiting) = waiting {
-                    let recorded = outcome.and_then(|()| {
-                        let (timed, event) = self.store().rewind(session, waiting.to).map_err(|e| e.to_string())?;
-                        self.tell(Change::Item { session: session.clone(), timed });
-                        self.tell(Change::Shell(event));
-                        self.plugin_rewound(session, waiting.to);
-                        Ok(())
-                    });
-                    let _ = waiting.done.send(recorded);
-                }
-                Ok(())
-            }
-            Did::Stopped => Ok(()),
-            Did::Out { out, said } => return Some(self.out(session, out, said)),
-            Did::Failed { why, retryable } => self.end_by_itself(session, &why, retryable).map(drop),
-        };
-        if let Err(why) = outcome {
-            crate::host_log!("an agent update for {} was not kept: {why:#}", session.0);
-        }
-        None
-    }
-
-    fn session_picture_roots(&self, session: &SessionId) -> Vec<PathBuf> {
-        let mut roots = self.folders(session).unwrap_or_default();
-        let read_only = self
-            .store()
-            .summary(session)
-            .ok()
-            .flatten()
-            .and_then(|s| s.role)
-            .is_some_and(|r| r.access == icebow_proto::SidecarAccess::ReadOnly);
-        if !read_only {
-            let (attached_files, agent_session) = {
-                let store = self.store();
-                (store.attached(session).unwrap_or_default(), store.agent_session(session).ok().flatten())
-            };
-            let user_home = crate::projects::home_dir();
-            roots.extend(super::results::extra_readable_roots_scoped(
-                self.shared.home(),
-                user_home.as_deref(),
-                session,
-                agent_session.as_deref(),
-            ));
-            roots.extend(super::results::session_attached_roots(self.shared.home(), &attached_files));
-        }
-        roots
-    }
-
-    /// The agent's words with the pictures they show from this computer's files kept beside the
-    /// session, so that each device shows them.
-    fn pictures_kept(&self, session: &SessionId, text: &str) -> String {
-        let folders = self.folders(session).unwrap_or_default();
-        let roots = self.session_picture_roots(session);
-        attached::keep_pictures_in(self.shared.home(), session, folders.first().map(PathBuf::as_path), &roots, text)
     }
 
     fn busy(&self, session: &SessionId, change: impl FnOnce(&mut Busy)) {

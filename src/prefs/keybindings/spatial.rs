@@ -1058,7 +1058,7 @@ impl SpatialNav {
         let id = next_id();
         let saved_ref: Stored<Option<ElementRef>> = stored(element_ref);
         let saved_bounds: Stored<Option<FocusRect>> = stored(None);
-        if untracked(|| enabled()) {
+        if untracked(&enabled) {
             self.add_focus_entry(id, zone, scope_id, row, order, preferred, Rc::clone(&on_activate));
             if let Some(el) = element_ref {
                 self.update_focus_element_ref(id, el);

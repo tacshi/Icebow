@@ -509,7 +509,9 @@ pub(super) fn plugin_details(
                     let btn_label = move || {
                         let accounts = merged_accounts(desk);
                         match connector_status(&prov_btn.get(), &accounts) {
-                            ConnectorReadiness::Connected(_) | ConnectorReadiness::Syncing => SharedString::from("Manage"),
+                            ConnectorReadiness::Connected(_) | ConnectorReadiness::Syncing => {
+                                SharedString::from("Manage")
+                            }
                             ConnectorReadiness::NeedsReauth => SharedString::from("Reconnect"),
                             ConnectorReadiness::NotConnected => SharedString::from("Connect"),
                         }

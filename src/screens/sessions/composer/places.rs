@@ -1,0 +1,408 @@
+use super::*;
+
+fn normalize_checkout_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() && !path.is_empty() { "/" } else { trimmed }
+}
+
+pub(super) fn same_checkout_path(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_checkout_path(a), normalize_checkout_path(b));
+    if a == b {
+        return true;
+    }
+    let windows = a.as_bytes().get(1) == Some(&b':') || b.as_bytes().get(1) == Some(&b':');
+    windows && a.eq_ignore_ascii_case(b)
+}
+
+fn session_places_for(
+    host: Host,
+    session: &icebow_proto::SessionSummary,
+    recent: Vec<(icebow_proto::Project, bool, u64)>,
+) -> Vec<SessionPlace> {
+    let has_paths = !session.project_paths.is_empty();
+    let has_locked = !session.locked_project_paths.is_empty();
+    let mut locked_items = Vec::new();
+    let mut active_items = Vec::new();
+    let mut other_items = Vec::new();
+    for (project, _, _) in recent {
+        let chosen = if has_paths {
+            session.project_paths.iter().any(|p| same_checkout_path(p, &project.path))
+        } else {
+            session.projects.iter().any(|name| name == &project.name)
+        };
+        let locked = if has_locked {
+            session.locked_project_paths.iter().any(|p| same_checkout_path(p, &project.path))
+        } else if !has_paths {
+            session.projects.first().is_some_and(|name| name == &project.name)
+        } else {
+            false
+        };
+        let place = SessionPlace {
+            key: project.id.0.into(),
+            name: project.name.into(),
+            path: host.written(&project.path),
+            chosen,
+            locked,
+        };
+        if locked {
+            locked_items.push(place);
+        } else if chosen {
+            active_items.push(place);
+        } else {
+            other_items.push(place);
+        }
+    }
+    locked_items.extend(active_items);
+    locked_items.extend(other_items);
+    locked_items
+}
+
+pub(super) fn session_folders_picker(
+    desk: Desk,
+    listed: Signal<bool>,
+    trigger: Option<nsh_base::ButtonElement>,
+) -> AnyElement {
+    let places = move || {
+        let host = desk.current();
+        let Some(session) = host.open_session() else { return Vec::new() };
+        session_places_for(host, &session, host.recent_projects())
+    };
+    let working = move || {
+        let host = desk.current();
+        host.open_session().is_some_and(|session| {
+            matches!(session.state, SessionState::Running | SessionState::Waiting) || host.is_sending_to(&session.id)
+        })
+    };
+    let picker = SessionContextPicker {
+        places,
+        working,
+        browsed: move || desk.own() != Some(desk.current()),
+        on_toggle: move |place: &SharedString, include: bool| {
+            let host = desk.current();
+            if let Some(session) = host.open_session() {
+                host.set_session_project(&session.id, &ProjectId(place.to_string()), include);
+            }
+        },
+        on_add: move || desk.current().add_project(),
+        browser: FolderBrowser {
+            listing: move || desk.current().listing().map(Listing::from),
+            on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
+            on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
+        },
+        listed,
+    };
+    match trigger {
+        Some(button) => picker.build(button),
+        None => picker.build_sheet(),
+    }
+}
+
+pub(super) fn runs(desk: Desk) -> impl IntoElement {
+    let listed = signal(false);
+    let archived = computed(move || desk.current().open_session().is_some_and(|session| session.archived));
+    let names = move || {
+        let projects = desk.current().open_session().map(|session| session.projects).unwrap_or_default();
+        projects.into_iter().map(SharedString::from).collect::<Vec<_>>()
+    };
+    let branch = move || desk.current().open_branch();
+    let chip = dynamic(move || {
+        let is_archived = archived.get();
+        untracked(|| {
+            if is_archived {
+                place_mark(move || other_computer(desk, desk.current()), names, branch).into_element()
+            } else {
+                let trigger =
+                    session_place_chip(move || other_computer(desk, desk.current()), names, move || listed.get());
+                view()
+                    .flex_row()
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .items_center()
+                    .gap_1()
+                    .child(session_folders_picker(desk, listed, Some(trigger)))
+                    .child(branch_mark(branch))
+                    .into_element()
+            }
+        })
+    });
+    view().flex_row().flex_wrap().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1p5().child(chip)
+}
+
+pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
+    let build_computers = move |by_recent: bool| {
+        let current = desk.current();
+        let computer = |host: Host| {
+            let chosen = host == current;
+            let place = |(project, ticked): (icebow_proto::Project, bool)| Place {
+                key: project.id.0.into(),
+                name: project.name.into(),
+                path: host.written(&project.path),
+                repository: project.repository,
+                chosen: chosen && ticked,
+            };
+            let places = if by_recent {
+                host.recent_projects().into_iter().map(|(project, ticked, _)| place((project, ticked))).collect()
+            } else {
+                host.projects().into_iter().map(place).collect()
+            };
+            Computer {
+                key: host.key(),
+                name: host.computer_name(),
+                here: host.connected(),
+                says: link_note(desk, &host.link(), host.offline_settled()).into(),
+                chosen,
+                browsed: desk.own() != Some(host),
+                places,
+            }
+        };
+        let reached = desk.hosts().into_iter().filter(|host| host.has_host() || *host == current);
+        reached.map(computer).collect::<Vec<_>>()
+    };
+    let computers = move || build_computers(true);
+    let machines = move || build_computers(false);
+    let host_of = move |key: &SharedString| desk.hosts().into_iter().find(|host| host.key() == *key);
+    let project = |place: &SharedString| ProjectId(place.to_string());
+    let picker = WherePicker {
+        computers,
+        listed: use_context::<WhereListed>().map_or_else(|| signal(false), WhereListed::signal),
+        on_choose: move |computer: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                desk.work_on(&host);
+            }
+        },
+        on_pick: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                let id = project(place);
+                desk.start_in(&host, &id);
+            }
+        },
+        on_toggle: move |computer: &SharedString, place: &SharedString| {
+            if let Some(host) = host_of(computer) {
+                let id = project(place);
+                if untracked(|| desk.current()) != host {
+                    desk.start_in(&host, &id);
+                } else {
+                    host.toggle_project(&id);
+                }
+            }
+        },
+        on_chat: move || desk.chat_auto(),
+        on_add: move || desk.current().add_project(),
+        browser: FolderBrowser {
+            listing: move || desk.current().listing().map(Listing::from),
+            on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
+            on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
+        },
+    };
+    let several_machines = computed(move || {
+        let current = desk.current();
+        desk.hosts().into_iter().filter(|host| host.has_host() || *host == current).count() > 1
+    });
+    let machine = when(
+        move || several_machines.get(),
+        move || {
+            let picker_machines = move || {
+                let mut list = machines();
+                let current = desk.current();
+                let show_auto =
+                    current.open_session().is_none() && current.chose_none() && desk.remote_attachment_host().is_none();
+                if show_auto {
+                    let auto_active = desk.is_auto_routing();
+                    if auto_active {
+                        for item in &mut list {
+                            item.chosen = false;
+                        }
+                    }
+                    let requested = current.next_agent().or_else(|| desk.synced_default_agent());
+                    let routed = desk.routed_host_for(requested.as_deref()).unwrap_or(current);
+                    let name = if routed.connected() {
+                        SharedString::from(format!("Auto \u{00b7} {}", routed.computer_name()))
+                    } else {
+                        SharedString::from("Auto")
+                    };
+                    let says = if routed.connected() {
+                        SharedString::from("Best health, load & quota")
+                    } else {
+                        SharedString::from("Waiting for an online computer")
+                    };
+                    list.insert(
+                        0,
+                        Computer {
+                            key: AUTO_MACHINE_KEY.into(),
+                            name,
+                            here: routed.connected(),
+                            says,
+                            chosen: auto_active,
+                            browsed: false,
+                            places: Vec::new(),
+                        },
+                    );
+                }
+                list
+            };
+            MachinePicker {
+                computers: picker_machines,
+                on_choose: move |computer: &SharedString| {
+                    if computer.as_str() == AUTO_MACHINE_KEY {
+                        desk.chat_auto();
+                    } else if let Some(host) = host_of(computer) {
+                        desk.pin_machine(&host);
+                    }
+                },
+            }
+            .build()
+        },
+    );
+    let chip = where_chip(
+        move || (!several_machines.get()).then(|| other_computer(desk, desk.current())).flatten(),
+        move || desk.current().chosen_names(),
+        move || (!desk.current().chooses_branches()).then(|| desk.current().chosen_branch()).flatten(),
+    );
+    let folder_chip =
+        where_chip_group(picker.build(chip), move || !desk.current().chose_none(), move || desk.chat_auto());
+    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap(px(CHIP_GAP)).child(machine).child(folder_chip)
+}
+
+pub(super) const CHIP_GAP: f32 = 4.0;
+
+/// Where the next session's work goes, beside its folders: the branch chip and its menu, or, with a
+/// host from before the choice, the tick of a worktree.
+pub(super) fn branching(desk: Desk) -> impl IntoElement {
+    let host = move || desk.current();
+    let shown = computed(move || host().can_branch().then(|| host().chooses_branches()));
+    dynamic(move || match shown.get() {
+        None => view().into_element(),
+        Some(true) => untracked(|| branch_menu(desk)),
+        Some(false) => untracked(|| {
+            let apart = move || matches!(host().branching(), Branching::New { .. });
+            let tick = move |apart: bool| {
+                host().choose_branching(if apart { Branching::New { from: Base::Trunk } } else { Branching::Here })
+            };
+            worktree_check(apart, tick).into_element()
+        }),
+    })
+}
+
+const HERE: &str = "here";
+const FROM_TRUNK: &str = "trunk";
+const FROM_CURRENT: &str = "current";
+const BRANCH: &str = "branch:";
+const PULL: &str = "pull:";
+const FORK_PULL: &str = "fork-pull:";
+
+/// The choice a key of the branch menu names: a pull request's says its number, then its branch.
+fn branching_of(key: &str) -> Option<Branching> {
+    let existing = |branch: &str| Some(Branching::Existing { branch: branch.to_owned() });
+    match key {
+        HERE => Some(Branching::Here),
+        FROM_TRUNK => Some(Branching::New { from: Base::Trunk }),
+        FROM_CURRENT => Some(Branching::New { from: Base::Current }),
+        _ => {
+            if let Some(branch) = key.strip_prefix(BRANCH) {
+                return existing(branch);
+            }
+            if let Some((num, branch)) = key.strip_prefix(FORK_PULL).and_then(|pull| pull.split_once(':')) {
+                let number = num.parse().ok()?;
+                return Some(Branching::PullRequest { number, branch: branch.to_owned(), fork: true });
+            }
+            if let Some((num, branch)) = key.strip_prefix(PULL).and_then(|pull| pull.split_once(':')) {
+                let number = num.parse().ok()?;
+                return Some(Branching::PullRequest { number, branch: branch.to_owned(), fork: false });
+            }
+            None
+        }
+    }
+}
+
+pub(super) fn branch_menu(desk: Desk) -> AnyElement {
+    let host = move || desk.current();
+    let known = move || host().branches();
+    let current = move || {
+        let checked_out = known().and_then(|known| known.current);
+        checked_out.or_else(|| host().chosen_branch().map(|branch| branch.to_string())).unwrap_or_default()
+    };
+    let trunk = move || known().and_then(|known| known.trunk).unwrap_or_else(|| "the trunk".to_owned());
+    let choice = move |key: String, title: String, about: String, enabled: bool| {
+        let chosen = branching_of(&key).as_ref() == Some(&host().branching());
+        BranchChoice { key: key.into(), title: title.into(), about: about.into(), chosen, enabled }
+    };
+    let ways = move || {
+        let apart = || "In a folder of its own".to_owned();
+        let here_about = if known().is_some_and(|known| known.dirty) {
+            "In the folder itself \u{b7} uncommitted changes".to_owned()
+        } else {
+            "In the folder itself".to_owned()
+        };
+        let mut ways = vec![
+            choice(FROM_TRUNK.to_owned(), format!("A new branch from {}", trunk()), apart(), true),
+            choice(HERE.to_owned(), format!("Here, on {}", current()), here_about, true),
+        ];
+        if known().is_some_and(|known| known.own_work) {
+            ways.push(choice(FROM_CURRENT.to_owned(), format!("A new branch from {}", current()), apart(), true));
+        }
+        ways
+    };
+    let others = move || {
+        let Some(known) = known().filter(|_| host().can_carry_on()) else { return Vec::new() };
+        let taken = |branch: &str| {
+            let here = known.local.iter().find(|local| local.name == branch);
+            here.and_then(|local| local.checked_out.as_deref()).map(|folder| host().written(folder))
+        };
+        let in_folder = |folder: SharedString| format!("Checked out in {folder}");
+        let mut shown: Vec<String> = known.current.iter().cloned().collect();
+        let mut others = Vec::new();
+        for pull in &known.pulls {
+            if !pull.fork && shown.contains(&pull.branch) {
+                continue;
+            }
+            let prefix = if pull.fork { FORK_PULL } else { PULL };
+            let (key, title) =
+                (format!("{prefix}{}:{}", pull.number, pull.branch), format!("#{} {}", pull.number, pull.title));
+            let (about, enabled) = if pull.fork {
+                (format!("Fork \u{b7} pr/{}", pull.number), true)
+            } else {
+                (taken(&pull.branch).map_or_else(|| pull.branch.clone(), in_folder), taken(&pull.branch).is_none())
+            };
+            others.push(choice(key, title, about, enabled));
+            if !pull.fork {
+                shown.push(pull.branch.clone());
+            }
+        }
+        for branch in known.local.iter().filter(|branch| !shown.contains(&branch.name)) {
+            let taken = taken(&branch.name);
+            let about = taken.clone().map(in_folder).unwrap_or_default();
+            others.push(choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), about, taken.is_none()));
+        }
+        let remote = known.remote.iter().filter(|branch| !shown.contains(&branch.name));
+        others.extend(remote.map(|branch| {
+            choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), "On the remote".to_owned(), true)
+        }));
+        others
+    };
+    let take = move |key: &SharedString| {
+        if let Some(branching) = branching_of(key) {
+            host().choose_branching(branching);
+        }
+    };
+    let from = move |from: Base| match from {
+        Base::Trunk => trunk(),
+        Base::Current => current(),
+    };
+    let says = move || {
+        SharedString::from(match host().branching() {
+            Branching::Here => current(),
+            Branching::New { from: base } => format!("New from {}", from(base)),
+            Branching::Existing { branch } => format!("Carry on {branch}"),
+            Branching::PullRequest { number, .. } => format!("PR #{number}"),
+        })
+    };
+    let spoken = move || {
+        SharedString::from(match host().branching() {
+            Branching::Here => format!("Branch: {}, in the folder itself", current()),
+            Branching::New { from: base } => format!("Branch: a new one from {}, in a folder of its own", from(base)),
+            Branching::Existing { branch } => format!("Branch: carry on {branch}, in a folder of its own"),
+            Branching::PullRequest { number, .. } => format!("Pull request #{number}, in a folder of its own"),
+        })
+    };
+    BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)
+}

@@ -14,8 +14,8 @@ pub(crate) use binding::{Binding, GlyphStyle, key_event_to_binding};
 pub(crate) use binding::{PadButton, PadChord};
 pub(crate) use catalog::{ActionGroup, ActionId, PluginPresetSpec, Preset};
 pub(crate) use dispatch::{
-    CardHandlers, CardPriority, ExternalMicProvider, InputPluginSpec, Keybindings, LastInput, PaneActive,
-    current_keybindings, enable_hardware_input, focus_scope, hardware_input_enabled,
+    CardHandlers, CardPriority, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput,
+    PaneActive, current_keybindings, enable_hardware_input, focus_scope, hardware_input_enabled,
 };
 #[cfg(test)]
 pub(crate) use gamepad::GamepadInfo;

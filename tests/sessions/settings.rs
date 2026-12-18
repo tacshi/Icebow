@@ -115,22 +115,36 @@ fn what_icebow_tells_agents_is_changed_or_turned_off_in_settings_and_its_own_wor
     app.wait_for_gone("text:/^Yours$/", GONE)?;
     let back = kept(&app, "label:Tidying up after a merge")?;
     assert!(back.starts_with("If this session uses an Icebow worktree"), "{back}");
-    // Toggle off and back on with the switch (consistent with Agents).
-    app.press("id:instruction-parallel >> label:Use Working in parallel")?;
-    app.wait_for("id:instruction-parallel >> text:/^Off$/")?;
-    assert_eq!(app.screen().count("label:Working in parallel")?, 0, "a piece turned off stays folded");
-    app.press("id:instruction-parallel >> label:Use Working in parallel")?;
-    app.wait_for_gone("id:instruction-parallel >> text:/^Off$/", GONE)?;
+    // Toggle off and back on with the switch (consistent with Agents). The row drops out of the
+    // total word budget rather than rendering an "Off" pill.
+    let budget = |screen: &nsh_testing::Screen| -> Option<usize> {
+        let mut out = None;
+        for line in screen.texts() {
+            if let Some((_, rest)) = line.split_once("up to ")
+                && let Some((num, _)) = rest.split_once(" words")
+                && let Ok(n) = num.parse::<usize>()
+            {
+                out = Some(n);
+            }
+        }
+        out
+    };
+    let before = budget(app.screen()).expect("instruction word budget shown");
+    app.press("id:instruction-tools >> label:Use Icebow\u{2019}s tools")?;
+    app.wait_until("instruction budget drops", GONE, |screen| budget(screen).is_some_and(|n| n < before))?;
+    assert_eq!(app.screen().count("label:Icebow\u{2019}s tools")?, 0, "a piece turned off stays folded");
+    app.press("id:instruction-tools >> label:Use Icebow\u{2019}s tools")?;
+    app.wait_until("instruction budget restores", GONE, |screen| budget(screen) == Some(before))?;
     // Delete a seed template from its unfolded details, then restore it.
-    app.press("id:instruction-parallel >> text:/^Working in parallel$/")?;
-    app.wait_for("id:instruction-parallel >> text:/^Delete$/")?;
-    app.press("id:instruction-parallel >> text:/^Delete$/")?;
-    app.wait_for_gone("id:instruction-parallel", GONE)?;
+    app.press("id:instruction-tools >> text:/^Icebow\u{2019}s tools$/")?;
+    app.wait_for("id:instruction-tools >> text:/^Delete$/")?;
+    app.press("id:instruction-tools >> text:/^Delete$/")?;
+    app.wait_for_gone("id:instruction-tools", GONE)?;
     app.wait_for("text:/^Restore removed \\(1\\)$/")?;
     app.press("text:/^Restore removed \\(1\\)$/")?;
-    app.wait_for("label:Restore Working in parallel")?;
-    app.press("label:Restore Working in parallel")?;
-    app.wait_for("id:instruction-parallel")?;
+    app.wait_for("label:Restore Icebow\u{2019}s tools")?;
+    app.press("label:Restore Icebow\u{2019}s tools")?;
+    app.wait_for("id:instruction-tools")?;
     app.wait_for_gone("text:/^Restore removed/", GONE)?;
     let mut phone = bench.app(PHONE);
     phone.wait_for("label:Settings")?;
@@ -209,7 +223,7 @@ fn the_agent_is_chosen_in_settings_among_those_installed() -> Result<(), String>
     assert_eq!(app.screen().count("label:/^Another agent, /")?, 0);
     app.press("label:Add another agent")?;
     app.wait_for("label:Agent command")?;
-    app.wait_for("text:/^Give the command that starts it/")?;
+    app.wait_for("text:/^Enter a command above to use it in new sessions\\.$/")?;
     assert_eq!(app.screen().count("text:/^Make default$/")?, 0, "with no command there is nothing to start");
     app.type_text("label:Agent command", &scripted)?;
     app.press("text:/^Save$/")?;

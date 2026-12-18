@@ -263,7 +263,7 @@ async fn oauth_apps_and_accounts_sync_metadata_secrets_and_tombstones() {
     assert_eq!(pc.list_accounts()[0].secret_version, 0);
 
     let app_secs = mac.export_app_secrets(&["linear".into()]);
-    let acc_secs = mac.export_account_secrets(&[acc.id.clone()]);
+    let acc_secs = mac.export_account_secrets(std::slice::from_ref(&acc.id));
     assert!(pc.import_app_secrets(&app_secs).unwrap());
     assert!(pc.import_account_secrets(&acc_secs).unwrap());
     assert!(!pc.import_account_secrets(&acc_secs).unwrap());
@@ -304,7 +304,7 @@ async fn a_pasted_api_key_is_issued_bare_with_every_permission_and_syncs_to_pair
 
     assert!(pc.apply_synced_accounts(&mac.synced_accounts()).unwrap());
     assert_eq!(pc.list_accounts()[0].credential, ConnectorCredential::ApiKey);
-    assert!(pc.import_account_secrets(&mac.export_account_secrets(&[acc.id.clone()])).unwrap());
+    assert!(pc.import_account_secrets(&mac.export_account_secrets(std::slice::from_ref(&acc.id))).unwrap());
     let synced = pc.get_access_token("linear", None, &["write".into()]).await.unwrap();
     assert_eq!(synced.access_token, "lin_api_456");
     assert_eq!(synced.credential, ConnectorCredential::ApiKey);

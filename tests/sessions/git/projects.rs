@@ -1,5 +1,13 @@
 use crate::*;
 
+fn pick_project_in_narrow(app: &mut Headless, name: &str) -> Result<(), String> {
+    app.press("label:Where: No project")?;
+    let label = format!("label:{name}");
+    app.wait_for(&label)?;
+    app.press(&label)?;
+    app.press_key("Escape")
+}
+
 #[test]
 fn a_project_is_ticked_in_the_line_and_the_session_runs_in_it() -> Result<(), String> {
     let bench = Bench::new("place");
@@ -47,16 +55,15 @@ fn the_line_names_the_branch_of_the_folder_chosen_and_follows_it_when_switched()
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Where: No project")?;
-    app.press("label:tide-tables")?;
-    app.press_key("Escape")?;
+    pick_project_in_narrow(&mut app, "tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     on_main(&mut app)?;
     git(&bench.home.join("code/tide-tables"), &["switch", "--quiet", "-c", "tide-fix"]);
     app.wait_for("label:Branch: tide-fix, in the folder itself")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    app.wait_for("label:Runs in tide-tables, add or remove folders")?;
+    app.wait_for("label:/^Branch tide-fix$/")?;
     Ok(())
 }
 
@@ -70,9 +77,7 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
     bench.repository("tide-tables");
     let folder = bench.home.join("code/tide-tables");
     git(&folder, &["switch", "--quiet", "-c", "tide-fix"]);
-    app.press("label:Where: No project")?;
-    app.press("label:tide-tables")?;
-    app.press_key("Escape")?;
+    pick_project_in_narrow(&mut app, "tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
     app.press("label:/^Branch: /")?;
     app.wait_for("label:A new branch from main, chosen")?;
@@ -88,7 +93,8 @@ fn a_new_branch_starts_from_main_or_from_the_branch_checked_out_once_that_holds_
     app.wait_for(NEW_FROM_MAIN)?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:/^Runs in tide-tables, branch w[0-9]+$/")?;
+    app.wait_for("label:Runs in tide-tables, add or remove folders")?;
+    app.wait_for("label:/^Branch w-[a-z0-9]{6}$/")?;
     let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
     let session = worktrees.flatten().next().expect("the session's worktree").path();
     let started = git(&session.join("tide-tables"), &["rev-parse", "HEAD"]);
@@ -110,10 +116,8 @@ fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_ow
     git(&folder, &["branch", "tide-fix"]);
     git(&folder, &["branch", "harbour-lights"]);
     std::fs::write(folder.join(".git/fake-open-pr"), "tide-fix").unwrap();
-    app.press("label:Where: No project")?;
-    app.press("label:tide-tables")?;
+    pick_project_in_narrow(&mut app, "tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
-    app.press_key("Escape")?;
     app.press("label:/^Branch: /")?;
     app.wait_for("label:Carry on a branch")?;
     app.press("label:Carry on a branch")?;
@@ -125,7 +129,8 @@ fn a_session_carries_on_an_open_pull_request_on_its_branch_in_a_folder_of_its_ow
     app.wait_for("label:Pull request #12, in a folder of its own")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    app.wait_for("label:Runs in tide-tables, add or remove folders")?;
+    app.wait_for("label:/^Branch tide-fix$/")?;
     assert_eq!(git(&folder, &["branch", "--show-current"]), "main", "the folder itself stays on main");
     Ok(())
 }
@@ -137,17 +142,17 @@ fn a_session_in_a_worktree_shows_the_branch_it_is_on_once_it_is_renamed_there() 
     let mut app = bench.mac(COLUMN);
     app.wait_for("Nothing here yet")?;
     bench.repository("tide-tables");
-    app.press("label:Where: No project")?;
-    app.press("label:tide-tables")?;
+    pick_project_in_narrow(&mut app, "tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
-    app.press_key("Escape")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for("label:/^Runs in tide-tables, branch w[0-9]+$/")?;
+    app.wait_for("label:Runs in tide-tables, add or remove folders")?;
+    app.wait_for("label:/^Branch w-[a-z0-9]{6}$/")?;
     let worktrees = std::fs::read_dir(bench.home.join("worktrees")).unwrap();
     let session = worktrees.flatten().next().expect("the session's worktree").path();
     git(&session.join("tide-tables"), &["branch", "--move", "tide-fix"]);
-    app.wait_for("label:Runs in tide-tables, branch tide-fix")?;
+    app.wait_for("label:Runs in tide-tables, add or remove folders")?;
+    app.wait_for("label:/^Branch tide-fix$/")?;
     Ok(())
 }
 
@@ -201,10 +206,8 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
     git(&folder, &["commit", "--quiet", "-m", "first"]);
     git(&folder, &["branch", "tide-fix"]);
     bench.project("tide-tables");
-    app.press("label:Where: No project")?;
-    app.press("label:tide-tables")?;
+    pick_project_in_narrow(&mut app, "tide-tables")?;
     app.wait_for(NEW_FROM_MAIN)?;
-    app.press_key("Escape")?;
     app.press("label:/^Branch: /")?;
     app.wait_for("label:Carry on a branch")?;
     app.press("label:Carry on a branch")?;
@@ -299,7 +302,7 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
 
     // Wait for BetaPC to appear and its projects snapshot to arrive.
     app.wait_for("id:machine-chip")?;
-    app.wait_for("label:/^No project on BetaPC/")?;
+    app.wait_for("text:Full agent \u{00b7} routes to the best computer")?;
     app.wait_until("BetaPC projects arrived", Duration::from_secs(10), |s| {
         s.count("label:Work in Icebow").unwrap_or(0) == 2
     })?;
@@ -338,16 +341,21 @@ fn switching_machines_keeps_a_shared_project_and_falls_back_to_just_chat() -> Re
     app.wait_for("label:Machine: BetaPC")?;
     app.wait_for("label:Where: No project")?;
 
-    // Tapping BetaPC's No project inline pill while Icebow is selected on This Mac still explicitly
-    // switches to No project on BetaPC.
+    // Tapping the No project row while Icebow is selected on This Mac enters No project with
+    // auto-routing, and the machine chip can then pin BetaPC.
     app.press("id:machine-chip")?;
-    app.wait_for("label:This Mac")?;
-    app.press("label:This Mac")?;
+    app.wait_for("label:/^This Mac(, chosen)?$/")?;
+    app.press("label:/^This Mac(, chosen)?$/")?;
     app.press("label:/^Where: /")?;
     app.wait_for("label:/^Icebow(, chosen)?$/")?;
     app.press("label:/^Icebow(, chosen)?$/")?;
     app.wait_for("label:Where: Icebow")?;
-    app.press("label:/^No project on BetaPC/")?;
+    app.press("id:just-chat-row")?;
+    app.wait_for("label:Where: No project")?;
+    app.wait_for("label:/^Machine: Auto/")?;
+    app.press("id:machine-chip")?;
+    app.wait_for("label:/^BetaPC$/")?;
+    app.press("label:/^BetaPC$/")?;
     app.wait_for("label:Machine: BetaPC")?;
     app.wait_for("label:Where: No project")?;
 
