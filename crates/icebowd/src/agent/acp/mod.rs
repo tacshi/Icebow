@@ -1457,8 +1457,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.noticed(listed, can_wake);
         let turned = self.tasks.turned(update);
         if turned == Noticed::Rested && matches!(self.doing, Doing::OnItsOwn { .. }) {
-            state_update_result(update)
-                .map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
+            state_update_result(update).map_err(|why| anyhow::Error::new(why).context("The agent could not go on"))?;
         }
         self.noticed(turned, can_wake);
         let kind = update["sessionUpdate"].as_str().unwrap_or_default();

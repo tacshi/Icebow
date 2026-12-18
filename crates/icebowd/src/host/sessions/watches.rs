@@ -465,7 +465,9 @@ impl Sessions {
         let repo = req.repo.clone().or_else(|| crate::files::repo_slug(&cwd));
         let initial = match req.run_id {
             Some(run_id) => fetch_workflow_run_by_id(&cwd, repo.as_deref(), run_id).await?,
-            None => find_latest_workflow_run(&cwd, repo.as_deref(), req.workflow.as_deref(), req.branch.as_deref()).await?,
+            None => {
+                find_latest_workflow_run(&cwd, repo.as_deref(), req.workflow.as_deref(), req.branch.as_deref()).await?
+            }
         };
         let name = if !req.name.trim().is_empty() {
             req.name.trim().to_owned()
@@ -581,11 +583,8 @@ impl Sessions {
             }
         });
 
-        let wake_note = if wake_on_done {
-            " Icebow will wake this session automatically when it finishes."
-        } else {
-            ""
-        };
+        let wake_note =
+            if wake_on_done { " Icebow will wake this session automatically when it finishes." } else { "" };
         Ok(json!({
             "task_id": id,
             "run_id": initial.id,
@@ -660,11 +659,8 @@ impl Sessions {
         }
 
         let id = format!("watch-{}", NEXT_WATCH_ID.fetch_add(1, Ordering::Relaxed));
-        let name = if !req.name.trim().is_empty() {
-            req.name.trim().to_owned()
-        } else {
-            command.chars().take(64).collect()
-        };
+        let name =
+            if !req.name.trim().is_empty() { req.name.trim().to_owned() } else { command.chars().take(64).collect() };
         let log_path = watch_log_path(self.shared.home(), session, &id);
         let mut log_file = std::fs::File::create(&log_path).context("Could not create watch log file.")?;
         let mut written = 0usize;
@@ -793,19 +789,14 @@ impl Sessions {
                 if wake_on_done {
                     let tail = read_tail_lines(&log_path, WAKE_TAIL_LINES);
                     let prompt = format_command_wakeup(&watch_name, code, &tail, on_done.as_deref());
-                    let _ = sessions.send(
-                        &Saying { text: prompt, session: Some(sid.clone()), ..Saying::default() },
-                        Screen::Own,
-                    );
+                    let _ = sessions
+                        .send(&Saying { text: prompt, session: Some(sid.clone()), ..Saying::default() }, Screen::Own);
                 }
             }
         });
 
-        let wake_note = if wake_on_done {
-            " Icebow will wake this session automatically when it finishes."
-        } else {
-            ""
-        };
+        let wake_note =
+            if wake_on_done { " Icebow will wake this session automatically when it finishes." } else { "" };
         Ok(json!({
             "task_id": id,
             "status": "running",

@@ -646,7 +646,9 @@ pub(crate) fn build_plugin_save_request(
     if !m.resolved_skills.is_empty() {
         let names = m.skill_names();
         lines.push(format!("Bundled skills ({}): {}", names.len(), names.join(", ")));
-        lines.push("\u{26a0} Bundled skills add instructions that main-session agents can discover and read.".to_owned());
+        lines.push(
+            "\u{26a0} Bundled skills add instructions that main-session agents can discover and read.".to_owned(),
+        );
     }
     if !m.schedules.is_empty() {
         let scheds: Vec<&str> = m.schedules.iter().map(|s| s.id.as_str()).collect();
