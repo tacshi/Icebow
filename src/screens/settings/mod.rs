@@ -125,10 +125,10 @@ fn parts(desk: Desk) -> Vec<Part> {
     ));
     parts.push(part(
         CONNECTIONS,
-        "Connections",
+        "Connectors",
         Icon::Plug,
         workspace,
-        "connections accounts services sync github gitlab codeberg gitea forgejo bitbucket self-hosted google calendar gmail microsoft outlook linear slack notion atlassian jira figma discord oauth oidc sso token pat keychain",
+        "connectors connections accounts services sync github gitlab codeberg gitea forgejo bitbucket self-hosted google calendar gmail microsoft outlook linear slack notion atlassian jira figma discord oauth oidc sso token pat keychain",
     ));
     if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.supports_plugins)) {
         parts.push(part(
@@ -192,7 +192,7 @@ fn host_sidebar_detail(
     }
 }
 
-fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
+fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<String>>) -> AnyElement {
     match (part, desk.own()) {
         (GENERAL, own) => general(desk, own).into_element(),
         (SHORTCUTS, _) => shortcuts::shortcuts(desk).into_element(),
@@ -200,8 +200,8 @@ fn body(desk: Desk, open: Open, part: &'static str) -> AnyElement {
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
-        (CONNECTIONS, _) => connections::page(desk, open).into_element(),
-        (PLUGINS, _) => plugins::page(desk, open).into_element(),
+        (CONNECTIONS, _) => connections::page(desk, open, connect).into_element(),
+        (PLUGINS, _) => plugins::page(desk, open, connect).into_element(),
         (SESSIONS, _) => sessions_page(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
         (PAIRED, None) => paired_elsewhere(desk, open).into_element(),
@@ -216,6 +216,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
     // populated when its tab is shown, instead of flashing the empty state behind the probe.
     // Tab switches while open don't re-warm; hear_link covers reconnects.
     let warmed = stored(false);
+    let connect: Signal<Option<String>> = signal(None);
     effect(move || {
         if open.with(Option::is_some) {
             if !warmed.replace(true) {
@@ -223,10 +224,11 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
             }
         } else {
             let _ = warmed.replace(false);
+            connect.set(None);
         }
     });
     if on_sheet() {
-        return sheet(desk, open).into_element();
+        return sheet(desk, open, connect).into_element();
     }
     let is_open = move || open.with(Option::is_some);
     let last_part = signal(GENERAL);
@@ -254,7 +256,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
                 let body = dynamic(move || {
                     let part = shown();
                     let _own = desk.own();
-                    untracked(|| body(desk, open, part))
+                    untracked(|| body(desk, open, part, connect))
                 });
                 let host_status = move || {
                     let host = desk.own().unwrap_or_else(|| desk.current());
@@ -292,7 +294,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
 
 /// The system's sheet, its parts listed on a first page and each pushed
 /// over it as a page of its own.
-fn sheet(desk: Desk, open: Open) -> impl IntoElement {
+fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoElement {
     let close = move || open.set(None);
     let done = move || BarButton::new("close-settings", Icon::Check, "checkmark", || "Done".into(), close);
     let named = move |part: &'static str| {
@@ -308,7 +310,7 @@ fn sheet(desk: Desk, open: Open) -> impl IntoElement {
             let part = shown();
             untracked(|| {
                 let bar = PageBar::new(move || named(part).into()).trail([done()]);
-                stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part))), None::<View>)
+                stack(stacked(part, Some(bar), || {}, grouped_page(body(desk, open, part, connect))), None::<View>)
             })
         });
         let side = view().w(px(SIDE)).flex_shrink_0().border_r(px(0.5)).border_color(|| theme().border).child(list);
@@ -329,7 +331,7 @@ fn sheet(desk: Desk, open: Open) -> impl IntoElement {
                 shown.map(|part| {
                     let back = move || open.set(Some(LIST));
                     let bar = PageBar::new(move || named(part).into());
-                    stacked(part, Some(bar), back, grouped_page(body(desk, open, part)))
+                    stacked(part, Some(bar), back, grouped_page(body(desk, open, part, connect)))
                 })
             })
         });

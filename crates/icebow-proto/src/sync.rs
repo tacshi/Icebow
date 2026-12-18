@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConnectionStatus, ForgeKind, valid_plugin_id};
+use crate::{ConnectionCredential, ConnectionStatus, ForgeKind, valid_plugin_id};
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -92,6 +92,8 @@ pub struct SyncedConnection {
     pub scopes: Vec<String>,
     #[serde(default)]
     pub status: ConnectionStatus,
+    #[serde(default, skip_serializing_if = "ConnectionCredential::is_oauth")]
+    pub credential: ConnectionCredential,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub expires_at_ms: u64,
     #[serde(default, skip_serializing_if = "is_zero")]

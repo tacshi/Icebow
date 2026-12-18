@@ -140,8 +140,8 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     assert_eq!(removed["removed"], true);
 
     // 7. Phase 3: Install Tier 0 `release-checklist` fixture and Tier 1 `linear` (backed by a local
-    //    mock Linear GraphQL API), exercise `@linear:` source query, schema config updates,
-    //    write-only secrets, and `HostSettings.plugins` wire projection.
+    //    mock Linear GraphQL API), sign it in through a Linear connector, exercise `@linear:` source
+    //    query, schema config updates, and `HostSettings.plugins` wire projection.
     let checklist_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/release-checklist");
     let added_checklist =
         icebow_client::ask_once(&home, Call::AddPlugin { path: checklist_dir.to_string_lossy().into_owned() }).unwrap();
@@ -150,7 +150,7 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     assert_eq!(checklist_sum.commands[0].name, "release-check");
     assert!(!checklist_sum.running);
 
-    let mock_linear_url = spawn_sync_mock_linear_graphql("lin_api_integration_xyz");
+    let mock_linear_url = spawn_sync_mock_linear_graphql("Bearer lin_oauth_integration_xyz");
     let linear_src = repo_plugin_dir("linear");
     let linear_dir = ext_dir.join("linear-live");
     std::fs::create_dir_all(linear_dir.join("ui")).unwrap();
@@ -169,21 +169,44 @@ fn host_installs_and_runs_bundled_and_fixture_plugins_end_to_end() {
     assert_eq!(linear_sum.sources[0].prefix, "linear");
     assert_eq!(linear_sum.commands[0].name, "linear-triage");
 
-    let sec_updated = icebow_client::ask_once(
+    assert_eq!(linear_sum.auth[0].provider, "linear");
+    assert!(linear_sum.secrets.is_empty());
+
+    let token_url = mock_linear_url.replace("/graphql", "/token");
+    icebow_client::ask_once(
         &home,
-        Call::SetPluginSecret {
-            plugin: "linear".into(),
-            key: "LINEAR_API_KEY".into(),
-            value: Some("lin_api_integration_xyz".into()),
+        Call::ConfigureOAuthApp {
+            provider: "linear".into(),
+            client_id: "lin-client".into(),
+            client_secret: None,
+            authorize_url: Some(token_url.clone()),
+            token_url: Some(token_url),
         },
     )
     .unwrap();
-    assert_eq!(sec_updated["plugin"]["secrets"][0]["configured"], true);
+    let started = icebow_client::ask_once(
+        &home,
+        Call::StartConnectionAuth {
+            provider: "linear".into(),
+            scopes: vec!["read".into(), "write".into()],
+            mobile_callback: true,
+        },
+    )
+    .unwrap();
+    icebow_client::ask_once(
+        &home,
+        Call::FinishConnectionAuth {
+            state: started["auth"]["state"].as_str().unwrap().to_owned(),
+            code: "code_lin".into(),
+            label: Some("ada@acme.com".into()),
+        },
+    )
+    .unwrap();
     let settings_wire = icebow_client::ask_once(&home, Call::Settings {}).unwrap().to_string();
     assert!(settings_wire.contains("\"linear\""));
     assert!(
-        !settings_wire.contains("lin_api_integration_xyz"),
-        "secret value must never leak in Call::Settings response"
+        !settings_wire.contains("lin_oauth_integration_xyz"),
+        "connector token must never leak in Call::Settings response"
     );
 
     let queried = icebow_client::ask_once(
@@ -758,7 +781,10 @@ fn spawn_sync_mock_linear_graphql(expected_key: &'static str) -> String {
                 line.split_once(':')
                     .is_some_and(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.trim() == expected_key)
             });
-            let (status, resp_body) = if !auth_ok {
+            let (status, resp_body) = if hdr_text.starts_with("POST /token ") {
+                // The Linear connector's OAuth token exchange.
+                ("200 OK", json!({ "access_token": "lin_oauth_integration_xyz", "expires_in": 3600 }))
+            } else if !auth_ok {
                 ("401 Unauthorized", json!({ "errors": [{ "message": "Invalid API key" }] }))
             } else {
                 let req: Value = serde_json::from_slice(&raw[end..end + content_len]).unwrap_or_default();

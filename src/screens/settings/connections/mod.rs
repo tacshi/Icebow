@@ -1,0 +1,1078 @@
+//! Settings → Connectors: unified, synced account catalog across all paired computers.
+//!
+//! Non-secret connection metadata and deletion tombstones sync via `SharedConfig` LWW rules.
+//! Sign-in keys and OAuth tokens stay strictly inside each host's OS Keychain (`SecretVault`) and
+//! relay in memory over encrypted `icebow/2` when paired hosts are online together.
+
+use std::{collections::BTreeSet, rc::Rc, time::Duration};
+
+use icebow_proto::{
+    Call, ConnectionAccountSummary, ConnectionStatus, ForgeCliStatus, ForgeKind, StartedConnectionAuth,
+};
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use super::{
+    sync,
+    workspace::{Open, offline_sync_note},
+};
+use crate::{
+    desk::Desk,
+    host::off_thread,
+    ui::{
+        Icon, Ink, NavFocusable, ProviderLogo, Size, Type, Variant, button, glyph_tile, group_of, icon,
+        icon_text_button, ink, label, note, provider_tile, rule_inset, settings_input, spaced, tile_row,
+    },
+};
+
+mod catalog;
+mod connect;
+mod fleet;
+mod manage;
+
+use super::sync::{primary_connected_host, primary_host};
+use catalog::{
+    api_key_url, default_host_for_forge, default_scopes_for_provider, forge_for_provider, forge_label, forge_logo,
+    logo_tile, parse_oauth_callback_input, plain_scope_summary, provider_display_name, provider_logo,
+};
+use connect::{add_modal, connect_forge_modal, connect_oauth_modal, custom_modal, github_modal};
+pub(super) use fleet::{MergedAccount, merged_accounts, refresh_primary_forge_clis};
+use fleet::{github_enabled, merged_apps, merged_forges, provider_ready, set_github_enabled_all, waiting_text};
+use manage::{manage_forge_modal, manage_oauth_modal};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Modal {
+    Add,
+    GitHub,
+    ConnectForge { kind: ForgeKind, self_hosted: bool },
+    ConnectOAuth { provider: String },
+    Custom,
+    ManageForge { kind: ForgeKind, host: String },
+    ManageOAuth { id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BadgeTone {
+    Live,
+    Attention,
+    Muted,
+}
+
+fn status_badge(tone: BadgeTone, text: &'static str) -> View {
+    let (bg, fg): (fn() -> AdaptiveColor, fn() -> AdaptiveColor) = match tone {
+        BadgeTone::Live => (|| ink(Ink::LiveWash), || ink(Ink::Live)),
+        BadgeTone::Attention => (|| ink(Ink::AttentionWash), || ink(Ink::AttentionText)),
+        BadgeTone::Muted => (|| theme().muted, || theme().muted_foreground),
+    };
+    view()
+        .flex_shrink_0()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py(px(2.0))
+        .rounded_full()
+        .bg(bg)
+        .text_color(fg)
+        .child(when(move || tone == BadgeTone::Live, move || icon(Icon::Check, 12.0)))
+        .child(label(text, Type::Micro).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+}
+
+/// A whole-row button: tile, name, one line of detail, an optional exception badge, and a chevron.
+/// `in_dialog` puts it in the dialog's focus trap; otherwise it joins the page's focus scope.
+fn nav_row(
+    lead: View,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    badge: Option<(BadgeTone, &'static str)>,
+    spoken: String,
+    test_id: String,
+    focus: u16,
+    in_dialog: bool,
+    on_press: impl Fn() + 'static,
+) -> View {
+    let spoken = SharedString::from(spoken);
+    let on_press = Rc::new(on_press);
+    let on_nav = Rc::clone(&on_press);
+    let mut end = view().flex_shrink_0().flex_row().items_center().gap_2();
+    if let Some((tone, text)) = badge {
+        end = end.child(status_badge(tone, text));
+    }
+    end = end.child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 14.0)));
+    let subtitle: SharedString = subtitle.into();
+    let row = tile_row(lead, title.into(), note(subtitle).number_of_lines(1), end)
+        .accessibility_label(move || Some(spoken.clone()))
+        .test_id(&test_id)
+        .on_press(move || on_press());
+    let row = if in_dialog {
+        row.nav_focus_in_trap(0, focus, false, move || {
+            on_nav();
+            true
+        })
+    } else {
+        row.nav_focus_in_scope(2, focus, false, move || {
+            on_nav();
+            true
+        })
+    };
+    view().mx(px(-6.0)).child(row)
+}
+
+fn error_line(err: Signal<Option<String>>) -> impl IntoElement {
+    when(
+        move || err.with(|e| e.is_some()),
+        move || {
+            label(move || SharedString::from(err.get().unwrap_or_default()), Type::Micro)
+                .text_pretty()
+                .text_color(|| theme().destructive)
+                .test_id("connections-error")
+        },
+    )
+}
+
+fn labeled<M>(title: &'static str, field: impl nsh_core::element::IntoChild<M>) -> View {
+    view().gap_1().child(label(title, Type::Micro).font_weight(FontWeight::MEDIUM)).child(field)
+}
+
+#[derive(Clone, Copy)]
+struct ConnectionsState {
+    desk: Desk,
+    /// The page's owner. Work that must outlive the view that started it (the GitHub sign-in
+    /// watch, whose button is replaced by the code view) runs under this instead.
+    owner: Owner,
+    modal: Signal<Option<Modal>>,
+    busy: Signal<bool>,
+    discover_busy: Signal<bool>,
+    error: Signal<Option<String>>,
+    key_draft: Signal<String>,
+    host_draft: Signal<String>,
+    app_id_draft: Signal<String>,
+    app_secret_draft: Signal<String>,
+    auth_url_draft: Signal<String>,
+    token_url_draft: Signal<String>,
+    query: Signal<String>,
+    custom_name_draft: Signal<String>,
+    issuer_draft: Signal<String>,
+    show_custom_app_fields: Signal<bool>,
+    use_api_key: Signal<bool>,
+    show_advanced_urls: Signal<bool>,
+    show_update_key: Signal<bool>,
+    confirming_disconnect: Signal<bool>,
+    copied_cmd: Signal<bool>,
+    /// GitHub device sign-in in progress: (one-time code, approval page).
+    gh_code: Signal<Option<(String, String)>>,
+    gh_busy: Signal<bool>,
+    selected_scopes: Signal<BTreeSet<String>>,
+    pending_auth: Signal<Option<StartedConnectionAuth>>,
+    accounts_before: Signal<BTreeSet<String>>,
+    callback_draft: Signal<String>,
+    callback_busy: Signal<bool>,
+    callback_error: Signal<Option<String>>,
+}
+
+impl ConnectionsState {
+    fn new(desk: Desk) -> Self {
+        Self {
+            desk,
+            owner: Owner::current(),
+            modal: signal(None),
+            busy: signal(false),
+            discover_busy: signal(false),
+            error: signal(None),
+            key_draft: signal(String::new()),
+            host_draft: signal(String::new()),
+            app_id_draft: signal(String::new()),
+            app_secret_draft: signal(String::new()),
+            auth_url_draft: signal(String::new()),
+            token_url_draft: signal(String::new()),
+            query: signal(String::new()),
+            custom_name_draft: signal(String::new()),
+            issuer_draft: signal(String::new()),
+            show_custom_app_fields: signal(false),
+            use_api_key: signal(false),
+            show_advanced_urls: signal(false),
+            show_update_key: signal(false),
+            confirming_disconnect: signal(false),
+            copied_cmd: signal(false),
+            gh_code: signal(None),
+            gh_busy: signal(false),
+            selected_scopes: signal(BTreeSet::new()),
+            pending_auth: signal(None),
+            accounts_before: signal(BTreeSet::new()),
+            callback_draft: signal(String::new()),
+            callback_busy: signal(false),
+            callback_error: signal(None),
+        }
+    }
+
+    fn clear_form(self) {
+        self.busy.set(false);
+        self.discover_busy.set(false);
+        self.error.set(None);
+        self.key_draft.set(String::new());
+        self.host_draft.set(String::new());
+        self.app_id_draft.set(String::new());
+        self.app_secret_draft.set(String::new());
+        self.auth_url_draft.set(String::new());
+        self.token_url_draft.set(String::new());
+        self.custom_name_draft.set(String::new());
+        self.issuer_draft.set(String::new());
+        self.show_custom_app_fields.set(false);
+        self.use_api_key.set(false);
+        self.show_advanced_urls.set(false);
+        self.show_update_key.set(false);
+        self.confirming_disconnect.set(false);
+        self.copied_cmd.set(false);
+        self.gh_code.set(None);
+        self.gh_busy.set(false);
+    }
+
+    fn open_modal(self, next: Modal) {
+        self.clear_form();
+        match &next {
+            Modal::ConnectForge { kind, self_hosted } => {
+                if !self_hosted {
+                    self.host_draft.set(default_host_for_forge(*kind).to_owned());
+                }
+            }
+            Modal::ConnectOAuth { provider } => {
+                let defaults: BTreeSet<String> = default_scopes_for_provider(provider).into_iter().collect();
+                self.selected_scopes.set(defaults);
+                let default_key = api_key_url(provider).is_some() && !untracked(|| provider_ready(self.desk, provider));
+                self.use_api_key.set(default_key);
+                if let Some(app) = untracked(|| merged_apps(self.desk)).get(provider) {
+                    self.app_id_draft.set(app.client_id.clone());
+                    self.auth_url_draft.set(app.authorize_url.clone());
+                    self.token_url_draft.set(app.token_url.clone());
+                }
+            }
+            Modal::Add => self.query.set(String::new()),
+            Modal::GitHub | Modal::Custom | Modal::ManageForge { .. } | Modal::ManageOAuth { .. } => {}
+        }
+        self.modal.set(Some(next));
+    }
+
+    fn open_provider(self, provider: String) {
+        let trimmed = provider.trim().to_ascii_lowercase();
+        let next = if trimmed == "github" {
+            Modal::GitHub
+        } else if let Some(kind) = forge_for_provider(&trimmed) {
+            Modal::ConnectForge { kind, self_hosted: false }
+        } else {
+            Modal::ConnectOAuth { provider: trimmed }
+        };
+        self.open_modal(next);
+    }
+
+    fn close_modal(self) {
+        self.modal.set(None);
+        self.clear_form();
+    }
+
+    fn cli_statuses(self) -> Option<Vec<ForgeCliStatus>> {
+        primary_connected_host(self.desk).and_then(|h| h.forge_clis())
+    }
+
+    fn cli_for(self, kind: ForgeKind, host: &str) -> Option<ForgeCliStatus> {
+        self.cli_statuses()
+            .and_then(|list| list.into_iter().find(|c| c.kind == kind && c.host.eq_ignore_ascii_case(host)))
+    }
+
+    fn probe_clis_now(self) {
+        refresh_primary_forge_clis(self.desk);
+    }
+
+    /// The latest problem with what the user just tried, if there is one.
+    fn error_line(self) -> impl IntoElement {
+        error_line(self.error)
+    }
+
+    fn fail(self, why: &str) {
+        self.error.set(Some(why.to_owned()));
+    }
+
+    fn clear_error(self) {
+        self.error.set(None);
+    }
+
+    /// The field where the user pastes a code host's sign-in key; Enter runs `submit`.
+    fn key_input(self, placeholder: &'static str, field_label: &'static str, submit: impl Fn() + 'static) -> Input {
+        settings_input(placeholder, field_label, true)
+            .value(move || self.key_draft.get())
+            .on_change(move |v: &str| self.key_draft.set(v.to_owned()))
+            .on_submit(move |_: &str| submit())
+    }
+
+    /// Shows an empty key field in place of the kept key.
+    fn start_replacing_key(self) {
+        self.key_draft.set(String::new());
+        self.error.set(None);
+        self.show_update_key.set(true);
+    }
+
+    fn is_replacing_key(self) -> bool {
+        self.show_update_key.get()
+    }
+
+    fn cancel_replacing_key(self) {
+        self.show_update_key.set(false);
+        self.error.set(None);
+    }
+
+    fn using_api_key(self) -> bool {
+        self.use_api_key.get()
+    }
+
+    fn set_use_api_key(self, on: bool) {
+        self.use_api_key.set(on);
+        self.error.set(None);
+    }
+
+    /// Saves a pasted personal API key for an app connector (such as Linear).
+    fn save_connection_key(self, provider: String, close_on_success: bool) {
+        let key = self.key_draft.get_untracked().trim().to_owned();
+        if key.is_empty() {
+            self.error.set(Some("Paste your API key to continue.".to_owned()));
+            return;
+        }
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.busy.set(true);
+        self.error.set(None);
+        spawn(async move {
+            let outcome = off_thread(move || {
+                asker.ask(Call::AddConnectionKey { provider, key, label: None }, Duration::from_secs(20))?;
+                Ok::<(), String>(())
+            })
+            .await;
+            self.busy.set(false);
+            match outcome {
+                Some(Ok(())) => {
+                    host.look_settings();
+                    if close_on_success {
+                        self.close_modal();
+                    } else {
+                        self.key_draft.set(String::new());
+                        self.show_update_key.set(false);
+                    }
+                }
+                Some(Err(why)) => self.error.set(Some(why)),
+                None => self.error.set(Some("Could not save that key. Try again.".to_owned())),
+            }
+        });
+    }
+
+    /// Saves the pasted key for the code host at `raw_host`.
+    fn save_forge(self, kind: ForgeKind, raw_host: String, close_on_success: bool) {
+        let host_text = raw_host.trim().to_owned();
+        let key_text = self.key_draft.get_untracked().trim().to_owned();
+        if host_text.is_empty() {
+            self.error.set(Some("Enter the server address first.".to_owned()));
+            return;
+        }
+        if key_text.is_empty() {
+            self.error.set(Some("Paste your sign-in key to continue.".to_owned()));
+            return;
+        }
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.busy.set(true);
+        self.error.set(None);
+        spawn(async move {
+            let outcome = off_thread(move || {
+                let verified = asker.ask(
+                    Call::VerifyForgeConnection { kind, host: host_text.clone(), token: Some(key_text.clone()) },
+                    Duration::from_secs(15),
+                )?;
+                let account = verified
+                    .get("account")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                asker.ask(
+                    Call::SetForgeConnection { kind, host: host_text, token: Some(key_text), account },
+                    Duration::from_secs(15),
+                )?;
+                Ok::<(), String>(())
+            })
+            .await;
+            self.busy.set(false);
+            match outcome {
+                Some(Ok(())) => {
+                    host.look_settings();
+                    if close_on_success {
+                        self.close_modal();
+                    } else {
+                        self.key_draft.set(String::new());
+                        self.show_update_key.set(false);
+                    }
+                }
+                Some(Err(why)) => self.error.set(Some(why)),
+                None => self.error.set(Some("Could not save that connection. Try again.".to_owned())),
+            }
+        });
+    }
+
+    fn import_cli(self, kind: ForgeKind, raw_host: String) {
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.busy.set(true);
+        self.error.set(None);
+        spawn(async move {
+            let outcome = off_thread(move || {
+                asker.ask(Call::ImportForgeCli { kind, host: raw_host }, Duration::from_secs(15))?;
+                Ok::<(), String>(())
+            })
+            .await;
+            self.busy.set(false);
+            match outcome {
+                Some(Ok(())) => {
+                    host.look_settings();
+                    self.close_modal();
+                }
+                Some(Err(why)) => self.error.set(Some(why)),
+                None => self.error.set(Some("Could not import the CLI sign-in. Try again.".to_owned())),
+            }
+        });
+    }
+
+    fn remove_forge(self, kind: ForgeKind, raw_host: String) {
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.busy.set(true);
+        self.error.set(None);
+        spawn(async move {
+            let outcome = off_thread(move || {
+                asker.ask(Call::RemoveForgeConnection { kind, host: raw_host }, Duration::from_secs(15))?;
+                Ok::<(), String>(())
+            })
+            .await;
+            self.busy.set(false);
+            match outcome {
+                Some(Ok(())) => {
+                    host.look_settings();
+                    self.close_modal();
+                }
+                Some(Err(why)) => self.error.set(Some(why)),
+                None => self.error.set(Some("Could not disconnect that service. Try again.".to_owned())),
+            }
+        });
+    }
+
+    fn start_oauth(self, provider: String, scopes: Vec<String>, configure_app: bool) {
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let client_id = self.app_id_draft.get_untracked().trim().to_owned();
+        let client_secret = {
+            let s = self.app_secret_draft.get_untracked().trim().to_owned();
+            (!s.is_empty()).then_some(s)
+        };
+        let authorize_url = {
+            let s = self.auth_url_draft.get_untracked().trim().to_owned();
+            (!s.is_empty()).then_some(s)
+        };
+        let token_url = {
+            let s = self.token_url_draft.get_untracked().trim().to_owned();
+            (!s.is_empty()).then_some(s)
+        };
+        if configure_app && client_id.is_empty() {
+            self.error.set(Some("Enter the client ID to continue.".to_owned()));
+            return;
+        }
+        let mobile_callback = !is_desktop() || host.elsewhere();
+        let asker = host.asker();
+        let before: BTreeSet<String> = untracked(|| merged_accounts(self.desk))
+            .into_iter()
+            .filter(|a| a.provider == provider)
+            .map(|a| a.id)
+            .collect();
+        self.accounts_before.set(before);
+        self.busy.set(true);
+        self.error.set(None);
+        self.callback_draft.set(String::new());
+        self.callback_error.set(None);
+        let prov_clone = provider.clone();
+        spawn(async move {
+            let outcome = off_thread(move || {
+                if configure_app {
+                    asker.ask(
+                        Call::ConfigureOAuthApp {
+                            provider: prov_clone.clone(),
+                            client_id,
+                            client_secret,
+                            authorize_url,
+                            token_url,
+                        },
+                        Duration::from_secs(15),
+                    )?;
+                }
+                let raw = asker.ask(
+                    Call::StartConnectionAuth { provider: prov_clone, scopes, mobile_callback },
+                    Duration::from_secs(20),
+                )?;
+                let auth_val = raw.get("auth").cloned().unwrap_or(raw);
+                serde_json::from_value::<StartedConnectionAuth>(auth_val)
+                    .map_err(|why| format!("Unexpected sign-in response: {why}"))
+            })
+            .await;
+            self.busy.set(false);
+            match outcome {
+                Some(Ok(started)) => {
+                    let url = started.authorize_url.clone();
+                    self.pending_auth.set(Some(started));
+                    self.close_modal();
+                    host.look_settings();
+                    let _ = open_url(url);
+                }
+                Some(Err(why)) => self.error.set(Some(why)),
+                None => self.error.set(Some("Could not start sign-in. Try again.".to_owned())),
+            }
+        });
+    }
+
+    fn finish_pending_auth(self) {
+        let Some(started) = self.pending_auth.get_untracked() else { return };
+        let Some((code, pasted_state)) = parse_oauth_callback_input(&self.callback_draft.get_untracked()) else {
+            self.callback_error.set(Some("Paste the confirmation link or code from your browser.".to_owned()));
+            return;
+        };
+        let state_val = pasted_state.unwrap_or_else(|| started.state.clone());
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.callback_error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.callback_busy.set(true);
+        self.callback_error.set(None);
+        spawn(async move {
+            let outcome = off_thread(move || {
+                asker
+                    .ask(Call::FinishConnectionAuth { state: state_val, code, label: None }, Duration::from_secs(20))?;
+                Ok::<(), String>(())
+            })
+            .await;
+            self.callback_busy.set(false);
+            match outcome {
+                Some(Ok(())) => {
+                    self.pending_auth.set(None);
+                    self.callback_draft.set(String::new());
+                    host.look_settings();
+                }
+                Some(Err(why)) => self.callback_error.set(Some(why)),
+                None => self.callback_error.set(Some("Could not finish sign-in. Try again.".to_owned())),
+            }
+        });
+    }
+
+    fn remove_account(self, id: String) {
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.busy.set(true);
+        self.error.set(None);
+        spawn(async move {
+            let outcome = off_thread(move || {
+                let raw = asker.ask(Call::RemoveConnection { id }, Duration::from_secs(15))?;
+                let _ = raw
+                    .get("connections")
+                    .and_then(|v| serde_json::from_value::<Vec<ConnectionAccountSummary>>(v.clone()).ok());
+                Ok::<(), String>(())
+            })
+            .await;
+            self.busy.set(false);
+            match outcome {
+                Some(Ok(())) => {
+                    host.look_settings();
+                    self.close_modal();
+                }
+                Some(Err(why)) => self.error.set(Some(why)),
+                None => self.error.set(Some("Could not disconnect that account. Try again.".to_owned())),
+            }
+        });
+    }
+
+    fn discover_custom_oauth(self) {
+        let issuer = self.issuer_draft.get_untracked().trim().to_owned();
+        if issuer.is_empty() {
+            self.error.set(Some("Enter the service domain first.".to_owned()));
+            return;
+        }
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.discover_busy.set(true);
+        self.error.set(None);
+        spawn(async move {
+            let outcome = off_thread(move || {
+                let raw = asker.ask(Call::DiscoverOAuth { issuer }, Duration::from_secs(15))?;
+                let auth = raw.get("authorize_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                let token = raw.get("token_url").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                if auth.is_empty() || token.is_empty() {
+                    return Err(
+                        "Could not find sign-in details automatically. Enter them under More options.".to_owned()
+                    );
+                }
+                Ok::<(String, String), String>((auth, token))
+            })
+            .await;
+            self.discover_busy.set(false);
+            match outcome {
+                Some(Ok((auth, token))) => {
+                    self.auth_url_draft.set(auth);
+                    self.token_url_draft.set(token);
+                    self.show_advanced_urls.set(true);
+                }
+                Some(Err(why)) => {
+                    self.show_advanced_urls.set(true);
+                    self.error.set(Some(why));
+                }
+                None => self.error.set(Some("Could not find sign-in details automatically.".to_owned())),
+            }
+        });
+    }
+
+    /// Signs GitHub CLI out on the online computer and refreshes what it reports.
+    fn sign_out_github(self) {
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.busy.set(true);
+        self.error.set(None);
+        self.gh_code.set(None);
+        // Under the page's owner: the confirmation view goes away as soon as the status changes.
+        self.owner.run(|| {
+            spawn(async move {
+                let outcome = off_thread(move || {
+                    let raw = asker.ask(Call::ForgeCliLogout { kind: ForgeKind::GitHub }, Duration::from_secs(20))?;
+                    let val = raw.get("clis").cloned().unwrap_or(raw);
+                    serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
+                })
+                .await;
+                let _ = self.busy.try_set(false);
+                match outcome {
+                    Some(Ok(list)) => {
+                        let _ = self.confirming_disconnect.try_set(false);
+                        host.set_forge_clis(list);
+                    }
+                    Some(Err(why)) => {
+                        let _ = self.error.try_set(Some(why));
+                    }
+                    None => {
+                        let _ = self.error.try_set(Some("Could not sign out of GitHub. Try again.".to_owned()));
+                    }
+                }
+            })
+        });
+    }
+
+    /// Starts GitHub CLI's browser sign-in on the online computer, shows its one-time code, and
+    /// watches until GitHub CLI reports signed in (or the dialog closes, or 15 minutes pass).
+    fn start_github_login(self) {
+        let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
+            self.error.set(Some("No paired computer is currently online.".to_owned()));
+            return;
+        };
+        let asker = host.asker();
+        self.gh_busy.set(true);
+        self.error.set(None);
+        // Under the page's owner: the button's view is disposed once the code view replaces it,
+        // and a task owned by it would be cancelled before it ever saw the sign-in finish.
+        self.owner.run(|| {
+            spawn(async move {
+                let outcome = off_thread(move || {
+                    let raw =
+                        asker.ask(Call::StartForgeCliLogin { kind: ForgeKind::GitHub }, Duration::from_secs(25))?;
+                    let code = raw.get("code").and_then(|v| v.as_str()).unwrap_or_default().trim().to_owned();
+                    let url = raw
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("https://github.com/login/device")
+                        .to_owned();
+                    if code.is_empty() {
+                        return Err("GitHub did not send a sign-in code. Try again.".to_owned());
+                    }
+                    Ok::<(String, String), String>((code, url))
+                })
+                .await;
+                let _ = self.gh_busy.try_set(false);
+                match outcome {
+                    Some(Ok((code, url))) => {
+                        drop(set_clipboard_text(code.clone()));
+                        let _ = open_url(url.clone());
+                        if !self.gh_code.try_set(Some((code, url))) {
+                            return;
+                        }
+                        for _ in 0..360 {
+                            let _ = off_thread(|| std::thread::sleep(Duration::from_millis(2500))).await;
+                            if self.gh_code.try_get().flatten().is_none() {
+                                return;
+                            }
+                            let signed_in = host.forge_clis_untracked().is_some_and(|list| {
+                                list.iter().any(|c| c.kind == ForgeKind::GitHub && c.authenticated)
+                            });
+                            if signed_in {
+                                let _ = self.gh_code.try_set(None);
+                                set_github_enabled_all(self.desk, true);
+                                return;
+                            }
+                            host.refresh_forge_clis();
+                        }
+                        let _ = self.gh_code.try_set(None);
+                    }
+                    Some(Err(why)) => {
+                        let _ = self.error.try_set(Some(why));
+                    }
+                    None => {
+                        let _ = self.error.try_set(Some("Could not start GitHub sign-in. Try again.".to_owned()));
+                    }
+                }
+            })
+        });
+    }
+}
+
+pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<String>>) -> impl IntoElement {
+    sync::look_all_settings(desk);
+    let st = ConnectionsState::new(desk);
+
+    // Open a specific provider's connect dialog when jumped here from Settings → Plugins.
+    effect(move || {
+        if let Some(provider) = pending_connect.get() {
+            untracked(|| {
+                pending_connect.set(None);
+                if !provider.trim().is_empty() {
+                    st.open_provider(provider);
+                }
+            });
+        }
+    });
+
+    // Refresh `gh` / `glab` CLI sign-in status when the page opens or its host connects. The
+    // host's cached answer keeps the list populated while the probe runs.
+    effect(move || refresh_primary_forge_clis(desk));
+
+    // Clear loopback pending banner as soon as the newly connected account arrives.
+    effect(move || {
+        let Some(pending) = st.pending_auth.get() else { return };
+        let accounts = merged_accounts(desk);
+        untracked(|| {
+            let before = st.accounts_before.get_untracked();
+            if accounts.iter().any(|a| a.provider == pending.provider && !before.contains(&a.id)) {
+                st.pending_auth.set(None);
+                st.callback_draft.set(String::new());
+                st.callback_error.set(None);
+            }
+        });
+    });
+
+    let has_host = move || desk.hosts().iter().any(|h| h.has_host());
+
+    let main_content = move || {
+        let intro = view()
+            .mb_4()
+            .gap_1()
+            .px_1()
+            .child(note("Connect your accounts once. They stay in sync on all your paired computers."))
+            .child(offline_sync_note(desk));
+
+        view()
+            .child(intro)
+            .child(pending_banner(st))
+            .child(dynamic(move || connected_group(st)))
+            .child(dynamic(move || suggested_group(st)))
+    };
+
+    let overlay = when(
+        move || st.modal.with(|m| m.is_some()),
+        move || {
+            dynamic(move || match st.modal.get() {
+                None => view().into_element(),
+                Some(Modal::Add) => add_modal(st),
+                Some(Modal::GitHub) => github_modal(st),
+                Some(Modal::ConnectForge { kind, self_hosted }) => connect_forge_modal(st, kind, self_hosted),
+                Some(Modal::ConnectOAuth { provider }) => connect_oauth_modal(st, provider),
+                Some(Modal::Custom) => custom_modal(st),
+                Some(Modal::ManageForge { kind, host }) => manage_forge_modal(st, kind, host),
+                Some(Modal::ManageOAuth { id }) => manage_oauth_modal(st, id),
+            })
+        },
+    );
+
+    view()
+        .test_id("connections-page")
+        .child(when(move || !has_host(), || note("Pair a computer first to connect and sync your accounts.")))
+        .child(when(has_host, main_content))
+        .child(overlay)
+}
+
+fn pending_banner(st: ConnectionsState) -> impl IntoElement {
+    when(
+        move || st.pending_auth.with(|p| p.is_some()),
+        move || {
+            dynamic(move || {
+                let Some(started) = st.pending_auth.get() else {
+                    return view().into_element();
+                };
+                let name = provider_display_name(&started.provider);
+                let url_again = started.authorize_url.clone();
+                let url_nav = url_again.clone();
+                let loopback = started.loopback;
+                let mut body = view().gap_2p5().test_id("connections-pending-auth").child(note(if loopback {
+                    "Approve it in your browser. This page updates by itself."
+                } else {
+                    "Approve it in your browser, then paste the confirmation link or code here."
+                }));
+                if !loopback {
+                    body = body
+                        .child(
+                            settings_input("Paste confirmation link or code", "Confirmation link", false)
+                                .test_id("connections-callback-input")
+                                .value(move || st.callback_draft.get())
+                                .on_change(move |v: &str| st.callback_draft.set(v.to_owned()))
+                                .on_submit(move |_: &str| st.finish_pending_auth()),
+                        )
+                        .child(error_line(st.callback_error));
+                }
+                let mut actions = view().flex_row().flex_wrap().items_center().gap_2();
+                if !loopback {
+                    actions = actions.child(
+                        button(Variant::Primary, Size::Sm, move || {
+                            if st.callback_busy.get() { "Finishing\u{2026}" } else { "Finish" }
+                        })
+                        .disabled(move || st.callback_busy.get())
+                        .on_press(move || st.finish_pending_auth())
+                        .nav_focus_in_scope(2, 60, false, move || {
+                            st.finish_pending_auth();
+                            true
+                        }),
+                    );
+                }
+                let cancel = move || {
+                    st.pending_auth.set(None);
+                    st.callback_error.set(None);
+                };
+                actions = actions
+                    .child(
+                        icon_text_button(Variant::Default, Size::Sm, Icon::External, "Open browser again")
+                            .on_press(move || {
+                                let _ = open_url(url_again.clone());
+                            })
+                            .nav_focus_in_scope(2, 61, false, move || {
+                                let _ = open_url(url_nav.clone());
+                                true
+                            }),
+                    )
+                    .child(button(Variant::Ghost, Size::Sm, "Cancel").on_press(cancel).nav_focus_in_scope(
+                        2,
+                        62,
+                        false,
+                        move || {
+                            cancel();
+                            true
+                        },
+                    ));
+                group_of(format!("Finish signing in to {name}"), spaced(body.child(actions))).into_element()
+            })
+        },
+    )
+}
+
+/// Public code hosts already connected (through a key, a browser sign-in, or GitHub CLI), so the
+/// picker does not offer them twice.
+fn connected_public_forges(st: ConnectionsState) -> Vec<ForgeKind> {
+    let mut out = Vec::new();
+    let mut add = |kind: ForgeKind| {
+        if !out.contains(&kind) {
+            out.push(kind);
+        }
+    };
+    for f in merged_forges(st.desk) {
+        if f.host == default_host_for_forge(f.kind) {
+            add(f.kind);
+        }
+    }
+    for acc in merged_accounts(st.desk) {
+        if let Some(kind) = forge_for_provider(&acc.provider) {
+            add(kind);
+        }
+    }
+    if st.cli_for(ForgeKind::GitHub, "github.com").is_some_and(|c| c.authenticated) {
+        add(ForgeKind::GitHub);
+    }
+    out
+}
+
+fn add_row(st: ConnectionsState, focus: u16) -> View {
+    let row = tile_row(glyph_tile(Icon::Plus), "Add connection\u{2026}", None::<View>, view())
+        .test_id("connections-add")
+        .on_press(move || st.open_modal(Modal::Add))
+        .nav_focus_in_scope(2, focus, false, move || {
+            st.open_modal(Modal::Add);
+            true
+        });
+    view().mx(px(-6.0)).child(row)
+}
+
+fn push_row(rows: View, count: &mut u16, row: View) -> View {
+    let rows = if *count > 0 { rows.child(rule_inset()) } else { rows };
+    *count += 1;
+    rows.child(row)
+}
+
+/// Whose connection to a code host it is; the host itself only when it is not the usual one.
+fn forge_who(kind: ForgeKind, host: &str, account: &str) -> String {
+    match (account.is_empty(), default_host_for_forge(kind) == host) {
+        (true, _) => host.to_owned(),
+        (false, true) => format!("@{account}"),
+        (false, false) => format!("@{account} \u{00b7} {host}"),
+    }
+}
+
+fn needs_sign_in(acc: &MergedAccount) -> bool {
+    !acc.syncing && matches!(acc.status, ConnectionStatus::NeedsReauth | ConnectionStatus::Error)
+}
+
+fn connected_group(st: ConnectionsState) -> AnyElement {
+    let desk = st.desk;
+    let forges = merged_forges(desk);
+    let accounts = merged_accounts(desk);
+    let primary = primary_connected_host(desk);
+    let cli_statuses = primary.and_then(|h| h.forge_clis());
+    let cli_loading = primary.is_some() && cli_statuses.is_none();
+    let gh_cli = cli_statuses
+        .and_then(|list| {
+            list.into_iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))
+        })
+        .filter(|c| c.authenticated);
+    let mut rows = view().test_id("connections-connected-list");
+    let mut count = 0u16;
+
+    if let Some(cli) = gh_cli {
+        let paused = !github_enabled(desk);
+        let who = if cli.account.is_empty() { "Signed in".to_owned() } else { format!("@{}", cli.account) };
+        let row = nav_row(
+            provider_tile(ProviderLogo::GitHub),
+            "GitHub",
+            who,
+            paused.then_some((BadgeTone::Muted, "Off")),
+            "Manage GitHub".to_owned(),
+            "connections-manage-github".to_owned(),
+            100,
+            false,
+            move || st.open_modal(Modal::GitHub),
+        );
+        rows = push_row(rows, &mut count, row);
+    }
+    for f in forges {
+        let title = forge_label(f.kind);
+        let who = forge_who(f.kind, &f.host, &f.account);
+        let spoken = format!("Manage {title} {who}");
+        let sub = if f.syncing { format!("{who} \u{00b7} {}", waiting_text(desk)) } else { who };
+        let badge = (!f.syncing && !f.configured_on_primary).then_some((BadgeTone::Attention, "Needs key"));
+        let kind = f.kind;
+        let host = f.host.clone();
+        let row = nav_row(
+            logo_tile(forge_logo(kind), Icon::Code),
+            title,
+            sub,
+            badge,
+            spoken,
+            format!("connections-manage-forge-{}", f.host),
+            100 + count,
+            false,
+            move || st.open_modal(Modal::ManageForge { kind, host: host.clone() }),
+        );
+        rows = push_row(rows, &mut count, row);
+    }
+    for acc in accounts {
+        let title = provider_display_name(&acc.provider);
+        let sub = if acc.syncing {
+            format!("{} \u{00b7} {}", acc.label, waiting_text(desk))
+        } else if acc.credential.is_api_key() {
+            if acc.label.eq_ignore_ascii_case("API key") {
+                acc.label.clone()
+            } else {
+                format!("{} \u{00b7} API key", acc.label)
+            }
+        } else {
+            let access = plain_scope_summary(&acc.provider, &acc.scopes);
+            if access.is_empty() { acc.label.clone() } else { format!("{} \u{00b7} {access}", acc.label) }
+        };
+        let badge = needs_sign_in(&acc).then_some((BadgeTone::Attention, "Reconnect"));
+        let id = acc.id.clone();
+        let row = nav_row(
+            logo_tile(provider_logo(&acc.provider), Icon::Globe),
+            title.clone(),
+            sub,
+            badge,
+            format!("Manage {title} {}", acc.label),
+            format!("connections-manage-account-{}", acc.id),
+            100 + count,
+            false,
+            move || st.open_modal(Modal::ManageOAuth { id: id.clone() }),
+        );
+        rows = push_row(rows, &mut count, row);
+    }
+
+    let empty = count == 0;
+    if empty {
+        let message = if cli_loading {
+            "Checking connections\u{2026}"
+        } else {
+            "Nothing yet. Add GitHub, GitLab, Google, Slack, and more."
+        };
+        rows = rows.child(view().py_2().child(note(message)));
+    }
+    rows = rows.child(rule_inset()).child(add_row(st, 300));
+    group_of("Connected", rows).into_element()
+}
+
+/// Shortcuts for sign-ins Icebow already found on this computer.
+fn suggested_group(st: ConnectionsState) -> AnyElement {
+    let taken = connected_public_forges(st);
+    let Some(cli) = st.cli_for(ForgeKind::GitLab, "gitlab.com").filter(|c| c.authenticated) else {
+        return view().into_element();
+    };
+    if taken.contains(&ForgeKind::GitLab) {
+        return view().into_element();
+    }
+    let sub = if cli.account.is_empty() {
+        "GitLab CLI is signed in on this computer".to_owned()
+    } else {
+        format!("GitLab CLI is signed in as @{}", cli.account)
+    };
+    let row = nav_row(
+        provider_tile(ProviderLogo::GitLab),
+        "GitLab",
+        sub,
+        None,
+        "Connect GitLab using GitLab CLI".to_owned(),
+        "connections-suggest-gitlab".to_owned(),
+        320,
+        false,
+        move || st.open_modal(Modal::ConnectForge { kind: ForgeKind::GitLab, self_hosted: false }),
+    );
+    group_of("Suggested", row).into_element()
+}

@@ -706,6 +706,7 @@ async fn dispatch_auth_get_token(ctx: &HostContext, params: &Value) -> Result<Va
     Ok(json!({
         "account_id": issued.account_id,
         "access_token": issued.access_token,
+        "credential": issued.credential,
         "expires_at_ms": issued.expires_at_ms,
         "scopes": issued.scopes,
     }))

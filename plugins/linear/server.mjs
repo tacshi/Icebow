@@ -1,8 +1,9 @@
 import { createInterface } from 'node:readline';
 
 const LINEAR_API_URL = process.env.LINEAR_API_URL || 'https://api.linear.app/graphql';
-const MISSING_KEY_MSG =
-  'Linear API key is not configured. Add LINEAR_API_KEY in Settings → Plugins → Linear Issues & Triage.';
+const NOT_CONNECTED_MSG = 'Linear is not connected. Connect your Linear account in Settings → Connectors.';
+const NO_WRITE_MSG =
+  'Your Linear connection can only read. Reconnect Linear in Settings → Connectors and allow creating and updating issues.';
 
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
@@ -73,21 +74,35 @@ function normalizedTeamKey(override) {
     .toUpperCase();
 }
 
-async function readApiKey() {
+/**
+ * The `Authorization` header for the Linear connector: OAuth tokens go as `Bearer <token>`, and a
+ * personal API key goes bare, as Linear asks.
+ */
+function authorizationOf(res) {
+  const token = typeof res?.access_token === 'string' ? res.access_token.trim() : '';
+  if (!token) return null;
+  return res.credential === 'api_key' ? token : `Bearer ${token}`;
+}
+
+/** The Linear connector's `Authorization` header, or null when no Linear account is connected. */
+async function readAuth() {
   try {
-    const res = await hostCall('secrets.get', { key: 'LINEAR_API_KEY' });
-    return typeof res?.value === 'string' && res.value.trim() ? res.value.trim() : null;
+    return authorizationOf(await hostCall('auth.get_token', { auth_id: 'linear', scopes: ['read'] }));
   } catch {
     return null;
   }
 }
 
-async function requireApiKey() {
-  const apiKey = await readApiKey();
-  if (!apiKey) {
-    throw new Error(MISSING_KEY_MSG);
+/** The `Authorization` header for `scope`, or an error that says how to fix the connection. */
+async function requireAuth(scope = 'read') {
+  try {
+    const auth = authorizationOf(await hostCall('auth.get_token', { auth_id: 'linear', scopes: [scope] }));
+    if (auth) return auth;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (scope === 'write' && msg.includes('not granted')) throw new Error(NO_WRITE_MSG);
   }
-  return apiKey;
+  throw new Error(NOT_CONNECTED_MSG);
 }
 
 function normalizeIssue(n) {
@@ -115,12 +130,12 @@ function normalizeIssue(n) {
   };
 }
 
-async function linearGraphQL(apiKey, query, variables = {}) {
+async function linearGraphQL(auth, query, variables = {}) {
   const resp = await fetch(LINEAR_API_URL, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      authorization: apiKey,
+      authorization: auth,
     },
     body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(10000),
@@ -157,11 +172,11 @@ function isIssueIdentifier(raw) {
   return /^[A-Z][A-Z0-9]*-\d+$/i.test(String(raw || '').trim());
 }
 
-async function fetchIssueById(apiKey, idOrKey) {
+async function fetchIssueById(auth, idOrKey) {
   const clean = String(idOrKey || '').trim();
   if (!clean) return null;
   const data = await linearGraphQL(
-    apiKey,
+    auth,
     `query IssueById($id: String!) {
       issue(id: $id) {
         ${ISSUE_FIELDS}
@@ -172,13 +187,13 @@ async function fetchIssueById(apiKey, idOrKey) {
   return data.issue ? normalizeIssue(data.issue) : null;
 }
 
-async function fetchIssues(apiKey, queryText = '') {
+async function fetchIssues(auth, queryText = '') {
   const q = String(queryText || '').trim();
   const teamKey = normalizedTeamKey();
 
   if (isIssueIdentifier(q)) {
     try {
-      const exact = await fetchIssueById(apiKey, q.toUpperCase());
+      const exact = await fetchIssueById(auth, q.toUpperCase());
       if (exact) return [exact];
     } catch {
       // Fall through to filtered list query if exact lookup fails.
@@ -202,7 +217,7 @@ async function fetchIssues(apiKey, queryText = '') {
 
   const hasFilter = Object.keys(filter).length > 0;
   const data = await linearGraphQL(
-    apiKey,
+    auth,
     `query ListIssues($filter: IssueFilter) {
       issues(first: 25, filter: $filter, orderBy: updatedAt) {
         nodes {
@@ -219,17 +234,17 @@ async function fetchIssues(apiKey, queryText = '') {
   return nodes.map(normalizeIssue);
 }
 
-async function listIssues(queryText = '', { requireKey = false } = {}) {
+async function listIssues(queryText = '', { strict = false } = {}) {
   await refreshConfig();
   const teamKey = normalizedTeamKey();
-  const apiKey = await readApiKey();
-  if (!apiKey) {
-    await syncBoard({ issues: [], mode: 'unconfigured', team_key: teamKey, error: MISSING_KEY_MSG });
-    if (requireKey) throw new Error(MISSING_KEY_MSG);
-    return { issues: [], mode: 'unconfigured', error: MISSING_KEY_MSG };
+  const auth = await readAuth();
+  if (!auth) {
+    await syncBoard({ issues: [], mode: 'unconfigured', team_key: teamKey, error: NOT_CONNECTED_MSG });
+    if (strict) throw new Error(NOT_CONNECTED_MSG);
+    return { issues: [], mode: 'unconfigured', error: NOT_CONNECTED_MSG };
   }
   try {
-    const issues = await fetchIssues(apiKey, queryText);
+    const issues = await fetchIssues(auth, queryText);
     await syncBoard({ issues, mode: 'linear_api', team_key: teamKey, error: '' });
     return { issues, mode: 'linear_api' };
   } catch (err) {
@@ -239,9 +254,9 @@ async function listIssues(queryText = '', { requireKey = false } = {}) {
   }
 }
 
-async function resolveTeam(apiKey, preferredKey) {
+async function resolveTeam(auth, preferredKey) {
   const data = await linearGraphQL(
-    apiKey,
+    auth,
     `query ListTeams {
       teams(first: 50) {
         nodes { id key name }
@@ -269,8 +284,8 @@ async function createIssue(args) {
   const title = String(args?.title || '').trim();
   if (!title) throw new Error('Issue title is required.');
 
-  const apiKey = await requireApiKey();
-  const team = await resolveTeam(apiKey, args?.team_key);
+  const auth = await requireAuth('write');
+  const team = await resolveTeam(auth, args?.team_key);
   const input = { title, teamId: team.id };
 
   const description = String(args?.description || '').trim();
@@ -282,7 +297,7 @@ async function createIssue(args) {
   }
 
   const data = await linearGraphQL(
-    apiKey,
+    auth,
     `mutation IssueCreate($input: IssueCreateInput!) {
       issueCreate(input: $input) {
         success
@@ -304,9 +319,9 @@ async function createIssue(args) {
   };
 }
 
-async function resolveWorkflowState(apiKey, teamId, wantedName) {
+async function resolveWorkflowState(auth, teamId, wantedName) {
   const data = await linearGraphQL(
-    apiKey,
+    auth,
     `query TeamWorkflowStates($filter: WorkflowStateFilter) {
       workflowStates(filter: $filter) {
         nodes { id name type position }
@@ -338,14 +353,14 @@ async function setIssueState(args) {
   if (!id) throw new Error('Issue id is required.');
   if (!nextStateName) throw new Error('Target state is required.');
 
-  const apiKey = await requireApiKey();
-  const existing = await fetchIssueById(apiKey, id);
+  const auth = await requireAuth('write');
+  const existing = await fetchIssueById(auth, id);
   if (!existing) throw new Error(`Linear issue ${id} not found.`);
   if (!existing.team_id) throw new Error(`Linear issue ${existing.id} is missing a team id.`);
 
-  const targetState = await resolveWorkflowState(apiKey, existing.team_id, nextStateName);
+  const targetState = await resolveWorkflowState(auth, existing.team_id, nextStateName);
   const data = await linearGraphQL(
-    apiKey,
+    auth,
     `mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) {
       issueUpdate(id: $id, input: $input) {
         success
@@ -407,10 +422,10 @@ async function postCardForIssue(session, issue) {
 
 async function dispatch(method, args, session) {
   if (method === 'list') {
-    return listIssues(args?.query || '', { requireKey: false });
+    return listIssues(args?.query || '', { strict: false });
   }
   if (method === 'search_issues') {
-    return listIssues(args?.query || '', { requireKey: true });
+    return listIssues(args?.query || '', { strict: true });
   }
   if (method === 'create_issue') {
     return createIssue(args || {});
@@ -422,8 +437,8 @@ async function dispatch(method, args, session) {
     await refreshConfig();
     const wanted = String(args?.id || '').trim();
     if (!wanted) throw new Error('Issue identifier is required.');
-    const apiKey = await requireApiKey();
-    const found = await fetchIssueById(apiKey, wanted);
+    const auth = await requireAuth();
+    const found = await fetchIssueById(auth, wanted);
     if (!found) throw new Error(`Linear issue ${wanted} not found.`);
     await postCardForIssue(session, found);
     return { posted: found.id };
@@ -493,12 +508,12 @@ rl.on('line', async (line) => {
     } else if (frame.method === 'plugin.tool_call') {
       reply(await dispatch(frame.params?.tool, frame.params?.arguments, frame.params?.session));
     } else if (frame.method === 'plugin.source_query') {
-      const apiKey = await readApiKey();
-      if (!apiKey) {
+      const auth = await readAuth();
+      if (!auth) {
         reply({ items: [] });
         return;
       }
-      const { issues } = await listIssues(frame.params?.query || '', { requireKey: true });
+      const { issues } = await listIssues(frame.params?.query || '', { strict: true });
       reply({
         items: issues.map((i) => ({
           id: i.id,
@@ -509,13 +524,13 @@ rl.on('line', async (line) => {
       });
     } else if (frame.method === 'plugin.source_resolve') {
       await refreshConfig();
-      const apiKey = await readApiKey();
+      const auth = await readAuth();
       const wanted = String(frame.params?.id || '').trim();
-      if (!apiKey || !wanted) {
+      if (!auth || !wanted) {
         reply({});
         return;
       }
-      const found = await fetchIssueById(apiKey, wanted);
+      const found = await fetchIssueById(auth, wanted);
       if (!found) {
         reply({});
         return;
@@ -540,13 +555,13 @@ rl.on('line', async (line) => {
       await refreshConfig();
       const args = String(frame.params?.args || '').trim();
       const session = frame.params?.session;
-      const apiKey = await requireApiKey();
+      const auth = await requireAuth();
       let target = null;
       if (isIssueIdentifier(args)) {
-        target = await fetchIssueById(apiKey, args.toUpperCase());
+        target = await fetchIssueById(auth, args.toUpperCase());
       }
       if (!target) {
-        const { issues } = await listIssues(args, { requireKey: true });
+        const { issues } = await listIssues(args, { strict: true });
         target = issues[0] || null;
       }
       if (target && session) {

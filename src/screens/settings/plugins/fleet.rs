@@ -1,0 +1,707 @@
+//! Each plugin as one entry across every paired computer: which computers have it, whether
+//! they agree, and which computer to ask when the user acts on it.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+use icebow_proto::{
+    BuiltInPlugin, MAX_PINNED_DOCK_ITEMS, PluginSourceInfo, PluginSourceKind, PluginSummary, PluginSyncState,
+    PluginTier, SharedConfig, SyncedPlugin, SyncedPluginSource,
+};
+use nsh_core::prelude::*;
+
+use crate::screens::settings::sync::primary_connected_host;
+use crate::{desk::Desk, host::Host};
+
+/// Computes the next `pinned_dock` list after toggling `key`, returning `None` when `key` is not
+/// pinned and `MAX_PINNED_DOCK_ITEMS` are already pinned.
+pub(super) fn toggle_pin_key(current: &[String], key: &str) -> Option<Vec<String>> {
+    if current.iter().any(|existing| existing == key) {
+        return Some(current.iter().filter(|existing| existing.as_str() != key).cloned().collect());
+    }
+    if current.len() >= MAX_PINNED_DOCK_ITEMS {
+        return None;
+    }
+    let mut next = current.to_vec();
+    next.push(key.to_owned());
+    Some(next)
+}
+
+pub(super) fn format_platforms_label(platforms: &[String]) -> Option<String> {
+    if platforms.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = platforms
+        .iter()
+        .filter_map(|p| match p.trim().to_ascii_lowercase().as_str() {
+            "macos" => Some("macOS"),
+            "windows" => Some("Windows"),
+            "linux" => Some("Linux"),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() || names.len() >= 3 {
+        return None;
+    }
+    Some(format!("{} only", names.join(" / ")))
+}
+
+pub(super) fn is_portable_kind(kind: PluginSourceKind) -> bool {
+    matches!(
+        kind,
+        PluginSourceKind::BuiltIn
+            | PluginSourceKind::GitHub
+            | PluginSourceKind::RemoteUrl
+            | PluginSourceKind::Mcp
+            | PluginSourceKind::Custom
+    )
+}
+
+pub(super) fn now_unix_ms() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| (d.as_millis() as u64).max(1))
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct HostSnapshot {
+    pub(super) home: PathBuf,
+    pub(super) host_id: String,
+    pub(super) name: String,
+    pub(super) is_own: bool,
+    pub(super) connected: bool,
+    pub(super) supports_plugins: bool,
+    pub(super) plugins: Vec<PluginSummary>,
+    pub(super) sync_states: BTreeMap<String, PluginSyncState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HostPluginEntry {
+    pub(super) home: PathBuf,
+    pub(super) host_id: String,
+    pub(super) name: String,
+    pub(super) is_own: bool,
+    pub(super) connected: bool,
+    pub(super) summary: Option<PluginSummary>,
+    pub(super) sync_state: Option<PluginSyncState>,
+    pub(super) missing_secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MergedPlugin {
+    /// Stable list key (`id` for synced plugins, `id@home` for local-only plugins).
+    pub(super) key: String,
+    pub(super) id: String,
+    pub(super) canonical: PluginSummary,
+    pub(super) fleet_enabled: bool,
+    pub(super) platforms: Vec<String>,
+    pub(super) schedule_host: Option<String>,
+    pub(super) synced: bool,
+    pub(super) local_only_host: Option<String>,
+    pub(super) local_only_home: Option<PathBuf>,
+    pub(super) any_installed: bool,
+    pub(super) any_installing: bool,
+    pub(super) any_secret_syncing: bool,
+    pub(super) any_error: bool,
+    pub(super) divergence_note: String,
+    pub(super) hosts: Vec<HostPluginEntry>,
+}
+
+pub(super) fn stub_summary_from_synced(id: &str, synced: &SyncedPlugin, built_ins: &[BuiltInPlugin]) -> PluginSummary {
+    let builtin = built_ins.iter().find(|b| b.id == id);
+    let (source_kind, location, tier, built_in) = match synced.source.as_ref() {
+        Some(SyncedPluginSource::BuiltIn) => {
+            (PluginSourceKind::BuiltIn, String::new(), builtin.map_or(PluginTier::Unknown, |b| b.tier), true)
+        }
+        Some(SyncedPluginSource::GitHub { repo, subdir }) => (
+            PluginSourceKind::GitHub,
+            match subdir {
+                Some(sub) if !sub.is_empty() => format!("{repo}:{sub}"),
+                _ => repo.clone(),
+            },
+            PluginTier::Unknown,
+            false,
+        ),
+        Some(SyncedPluginSource::RemoteUrl { url }) => {
+            (PluginSourceKind::RemoteUrl, url.clone(), PluginTier::Unknown, false)
+        }
+        Some(SyncedPluginSource::Mcp { .. }) => (PluginSourceKind::Mcp, String::new(), PluginTier::Mcp, false),
+        Some(SyncedPluginSource::Bundle { .. }) => {
+            (PluginSourceKind::Custom, String::new(), PluginTier::Unknown, false)
+        }
+        Some(SyncedPluginSource::Unknown) | None => {
+            (PluginSourceKind::Unknown, String::new(), PluginTier::Unknown, false)
+        }
+    };
+    let name = if !synced.name.is_empty() {
+        synced.name.clone()
+    } else if let Some(b) = builtin {
+        b.name.clone()
+    } else {
+        id.to_owned()
+    };
+    PluginSummary {
+        id: id.to_owned(),
+        name,
+        version: builtin.map_or_else(String::new, |b| b.version.clone()),
+        description: builtin.map_or_else(String::new, |b| b.description.clone()),
+        tier,
+        built_in,
+        source: PluginSourceInfo { kind: source_kind, location },
+        installed_hash: synced.installed_hash.clone(),
+        update: None,
+        enabled: synced.enabled,
+        running: false,
+        sandboxed: false,
+        inject: Vec::new(),
+        tools: Vec::new(),
+        canvases: Vec::new(),
+        hooks: Vec::new(),
+        interceptors: Vec::new(),
+        commands: Vec::new(),
+        skills: Vec::new(),
+        sources: Vec::new(),
+        config_schema: Vec::new(),
+        config_values: synced.config.iter().map(|(k, v)| (k.clone(), v.value.clone())).collect(),
+        secrets: Vec::new(),
+        schedules: Vec::new(),
+        openers: Vec::new(),
+        dock: Vec::new(),
+        auth: Vec::new(),
+        providers: Vec::new(),
+        trouble: String::new(),
+        platforms: synced.platforms.clone(),
+        local_enabled_override: None,
+        scorecard: Default::default(),
+    }
+}
+
+pub(super) fn format_host_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        [first, rest @ ..] => format!("{first} and {} others", rest.len()),
+    }
+}
+
+pub(super) fn host_has_error(entry: &HostPluginEntry) -> bool {
+    if let Some(ref s) = entry.summary
+        && (s.scorecard.breaker_open || !s.trouble.is_empty())
+    {
+        return true;
+    }
+    matches!(
+        entry.sync_state,
+        Some(PluginSyncState::HashMismatch | PluginSyncState::Unsupported | PluginSyncState::Failed { .. })
+    )
+}
+
+pub(super) fn host_status_text(entry: &HostPluginEntry, platforms: &[String]) -> String {
+    if !entry.connected {
+        return "Offline".to_owned();
+    }
+    if let Some(ref state) = entry.sync_state {
+        match state {
+            PluginSyncState::Installing => return "Installing\u{2026}".to_owned(),
+            PluginSyncState::WaitingForSource => return "Waiting for source computer\u{2026}".to_owned(),
+            PluginSyncState::UnsupportedPlatform => {
+                return format_platforms_label(platforms).unwrap_or_else(|| "Not available on this OS".to_owned());
+            }
+            PluginSyncState::IdConflict => return "Different local plugin with same ID".to_owned(),
+            PluginSyncState::HashMismatch => return "Hash mismatch \u{2014} check update".to_owned(),
+            PluginSyncState::Unsupported => return "Requires newer Icebow".to_owned(),
+            PluginSyncState::Failed { message } if !message.is_empty() => return format!("Sync failed: {message}"),
+            PluginSyncState::Failed { .. } => return "Sync failed".to_owned(),
+            PluginSyncState::Unknown => return "Syncing\u{2026}".to_owned(),
+        }
+    }
+    let Some(ref s) = entry.summary else {
+        return "Waiting to sync\u{2026}".to_owned();
+    };
+    if entry.missing_secret {
+        return "Syncing secret\u{2026}".to_owned();
+    }
+    if !s.enabled {
+        return if s.local_enabled_override == Some(false) {
+            "Off on this computer".to_owned()
+        } else {
+            "Disabled".to_owned()
+        };
+    }
+    if s.scorecard.breaker_open {
+        return "Stopped after errors".to_owned();
+    }
+    if !s.trouble.is_empty() {
+        return "Error".to_owned();
+    }
+    let tier = match s.tier {
+        PluginTier::Declarative => "Ready",
+        PluginTier::Subprocess | PluginTier::Mcp if s.sandboxed => "Sandboxed",
+        PluginTier::Subprocess | PluginTier::Mcp => "Installed",
+        PluginTier::Unknown => "Ready",
+    };
+    let base = if s.scorecard.calls_ok > 0 {
+        format!("{tier} \u{00b7} {}ms", s.scorecard.p50_latency_ms)
+    } else if s.running {
+        format!("Running \u{00b7} {tier}")
+    } else {
+        tier.to_owned()
+    };
+    if s.local_enabled_override == Some(true) { format!("{base} \u{00b7} On locally") } else { base }
+}
+
+pub(super) fn merge_plugin_snapshots(
+    cfg: &SharedConfig,
+    snapshots: &[HostSnapshot],
+    built_ins: &[BuiltInPlugin],
+    primary_home: Option<&Path>,
+) -> Vec<MergedPlugin> {
+    let mut synced_ids: BTreeSet<String> = BTreeSet::new();
+    for (id, entry) in &cfg.plugins {
+        if !entry.deleted {
+            synced_ids.insert(id.clone());
+        }
+    }
+    let mut local_only: Vec<MergedPlugin> = Vec::new();
+    for snap in snapshots {
+        if !snap.connected || !snap.supports_plugins {
+            continue;
+        }
+        for p in &snap.plugins {
+            let tombstoned = cfg.plugins.get(&p.id).is_some_and(|e| e.deleted);
+            let is_conflict = matches!(snap.sync_states.get(&p.id), Some(PluginSyncState::IdConflict));
+            // Oversized, legacy unshared, or conflicting `Custom` plugins stay local-only.
+            let is_synced = !is_conflict
+                && is_portable_kind(p.source.kind)
+                && (p.source.kind != PluginSourceKind::Custom || cfg.plugins.get(&p.id).is_some_and(|e| !e.deleted));
+            if is_synced {
+                if !tombstoned {
+                    synced_ids.insert(p.id.clone());
+                }
+            } else {
+                let has_err = p.scorecard.breaker_open || !p.trouble.is_empty();
+                let entry = HostPluginEntry {
+                    home: snap.home.clone(),
+                    host_id: snap.host_id.clone(),
+                    name: snap.name.clone(),
+                    is_own: snap.is_own,
+                    connected: true,
+                    summary: Some(p.clone()),
+                    sync_state: None,
+                    missing_secret: false,
+                };
+                local_only.push(MergedPlugin {
+                    key: format!("{}@{}", p.id, snap.home.display()),
+                    id: p.id.clone(),
+                    fleet_enabled: p.enabled,
+                    platforms: p.platforms.clone(),
+                    schedule_host: None,
+                    canonical: p.clone(),
+                    synced: false,
+                    local_only_host: Some(snap.name.clone()),
+                    local_only_home: Some(snap.home.clone()),
+                    any_installed: true,
+                    any_installing: false,
+                    any_secret_syncing: false,
+                    any_error: has_err,
+                    divergence_note: format!("Only on {}", snap.name),
+                    hosts: vec![entry],
+                });
+            }
+        }
+    }
+
+    let mut out: Vec<MergedPlugin> = Vec::with_capacity(synced_ids.len() + local_only.len());
+    for id in synced_ids {
+        let meta = cfg.plugins.get(&id);
+        let mut canonical: Option<PluginSummary> = None;
+        let mut canonical_is_primary = false;
+        let mut hosts: Vec<HostPluginEntry> = Vec::new();
+        let mut installing_names: Vec<&str> = Vec::new();
+        let mut secret_names: Vec<&str> = Vec::new();
+        let mut error_names: Vec<&str> = Vec::new();
+        let mut conflict_names: Vec<&str> = Vec::new();
+        let mut offline_names: Vec<&str> = Vec::new();
+        let mut any_installed = false;
+
+        for snap in snapshots {
+            if snap.connected && !snap.supports_plugins {
+                continue;
+            }
+            let sync_state = snap.sync_states.get(&id).cloned();
+            let is_conflict = matches!(sync_state, Some(PluginSyncState::IdConflict));
+            let summary = if is_conflict {
+                None
+            } else {
+                snap.plugins.iter().find(|p| p.id == id && is_portable_kind(p.source.kind)).cloned()
+            };
+            let missing_secret = match (&summary, meta) {
+                (Some(s), Some(m)) if snap.connected => m.secrets.iter().any(|(k, sm)| {
+                    sm.configured
+                        && sm.secret_version > 0
+                        && s.secrets.iter().any(|ls| ls.key == *k && ls.secret_version < sm.secret_version)
+                }),
+                _ => false,
+            };
+            if let Some(ref s) = summary {
+                any_installed = true;
+                let is_primary = primary_home.is_some_and(|ph| ph == snap.home) || snap.is_own;
+                if canonical.is_none() || (is_primary && !canonical_is_primary) {
+                    canonical = Some(s.clone());
+                    canonical_is_primary = is_primary;
+                }
+            }
+            let entry = HostPluginEntry {
+                home: snap.home.clone(),
+                host_id: snap.host_id.clone(),
+                name: snap.name.clone(),
+                is_own: snap.is_own,
+                connected: snap.connected,
+                summary,
+                sync_state,
+                missing_secret,
+            };
+            if !entry.connected {
+                if meta.is_some() {
+                    offline_names.push(snap.name.as_str());
+                }
+            } else if matches!(entry.sync_state, Some(PluginSyncState::UnsupportedPlatform)) {
+                // Intentionally quiet: plugin declares `platforms` excluding this OS.
+            } else if matches!(entry.sync_state, Some(PluginSyncState::IdConflict)) {
+                // Quietly surfaced without treating the unrelated local plugin as an error.
+                conflict_names.push(snap.name.as_str());
+            } else if host_has_error(&entry) {
+                error_names.push(snap.name.as_str());
+            } else if matches!(
+                entry.sync_state,
+                Some(PluginSyncState::Installing | PluginSyncState::WaitingForSource | PluginSyncState::Unknown)
+            ) || (entry.summary.is_none() && meta.is_some())
+            {
+                installing_names.push(snap.name.as_str());
+            } else if entry.missing_secret {
+                secret_names.push(snap.name.as_str());
+            }
+            hosts.push(entry);
+        }
+
+        let Some(canonical) = canonical.or_else(|| meta.map(|m| stub_summary_from_synced(&id, m, built_ins))) else {
+            continue;
+        };
+
+        let multi = snapshots.len() > 1;
+        let divergence_note = if !error_names.is_empty() && multi {
+            format!("Issue on {}", format_host_list(&error_names))
+        } else if !installing_names.is_empty() {
+            if multi {
+                format!("Syncing to {}\u{2026}", format_host_list(&installing_names))
+            } else {
+                "Installing\u{2026}".to_owned()
+            }
+        } else if !secret_names.is_empty() {
+            if multi {
+                format!("Syncing secret to {}\u{2026}", format_host_list(&secret_names))
+            } else {
+                "Syncing secret\u{2026}".to_owned()
+            }
+        } else if !conflict_names.is_empty() && multi {
+            format!("Local conflict on {}", format_host_list(&conflict_names))
+        } else if !offline_names.is_empty() && multi {
+            format!("Waiting for {}", format_host_list(&offline_names))
+        } else {
+            String::new()
+        };
+
+        let fleet_enabled = meta.map_or(canonical.enabled, |m| m.enabled);
+        let platforms =
+            meta.map(|m| m.platforms.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| canonical.platforms.clone());
+        let schedule_host = meta.and_then(|m| m.schedule_host.clone());
+
+        out.push(MergedPlugin {
+            key: id.clone(),
+            id,
+            canonical,
+            fleet_enabled,
+            platforms,
+            schedule_host,
+            synced: true,
+            local_only_host: None,
+            local_only_home: None,
+            any_installed,
+            any_installing: !installing_names.is_empty(),
+            any_secret_syncing: !secret_names.is_empty(),
+            any_error: !error_names.is_empty(),
+            divergence_note,
+            hosts,
+        });
+    }
+
+    out.extend(local_only);
+    out.sort_by(|a, b| a.canonical.name.to_lowercase().cmp(&b.canonical.name.to_lowercase()).then(a.key.cmp(&b.key)));
+    out
+}
+
+pub(super) fn host_by_home(desk: Desk, home: &Path) -> Option<Host> {
+    untracked(|| desk.hosts().into_iter().find(|h| h.place().home().as_path() == home))
+}
+
+pub(super) fn connected_plugin_hosts(desk: Desk) -> Vec<Host> {
+    desk.hosts()
+        .into_iter()
+        .filter(|h| h.has_host() && h.connected() && h.settings().is_some_and(|s| s.supports_plugins))
+        .collect()
+}
+
+pub(super) fn target_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
+    if !mp.synced {
+        return mp.local_only_home.as_deref().and_then(|h| host_by_home(desk, h));
+    }
+    if let Some(primary) = untracked(|| primary_connected_host(desk))
+        && mp.hosts.iter().any(|h| h.home == *primary.place().home() && h.connected && h.summary.is_some())
+    {
+        return Some(primary);
+    }
+    if let Some(installed) = mp.hosts.iter().find(|h| h.connected && h.summary.is_some())
+        && let Some(host) = host_by_home(desk, &installed.home)
+    {
+        return Some(host);
+    }
+    untracked(|| primary_connected_host(desk))
+}
+
+pub(super) fn stage_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
+    if !mp.synced {
+        return mp.local_only_home.as_deref().and_then(|h| host_by_home(desk, h));
+    }
+    let current = untracked(|| desk.current());
+    if mp.hosts.iter().any(|h| h.home == *current.place().home() && h.connected && h.summary.is_some()) {
+        return Some(current);
+    }
+    target_host_for_plugin(desk, mp)
+}
+
+pub(super) fn update_host_for_plugin(desk: Desk, mp: &MergedPlugin) -> Option<Host> {
+    if !mp.synced {
+        return mp.local_only_home.as_deref().and_then(|h| host_by_home(desk, h));
+    }
+    if let Some(own) = untracked(|| desk.own().filter(|h| h.connected()))
+        && mp
+            .hosts
+            .iter()
+            .any(|h| h.home == *own.place().home() && h.summary.as_ref().is_some_and(|s| s.update.is_some()))
+    {
+        return Some(own);
+    }
+    if let Some(found) = mp.hosts.iter().find(|h| h.connected && h.summary.as_ref().is_some_and(|s| s.update.is_some()))
+    {
+        return host_by_home(desk, &found.home);
+    }
+    target_host_for_plugin(desk, mp)
+}
+
+pub(super) fn merged_built_ins(desk: Desk) -> Vec<BuiltInPlugin> {
+    let mut map: BTreeMap<String, BuiltInPlugin> = BTreeMap::new();
+    for h in desk.hosts() {
+        if !h.connected() {
+            continue;
+        }
+        let Some(settings) = h.settings() else { continue };
+        for b in settings.built_in_plugins {
+            map.entry(b.id.clone()).or_insert(b);
+        }
+    }
+    map.into_values().collect()
+}
+
+pub(super) fn merged_plugins(desk: Desk) -> Vec<MergedPlugin> {
+    let cfg = desk.shared_config();
+    let built_ins = merged_built_ins(desk);
+    let primary_home = primary_connected_host(desk).map(|h| h.place().home().clone());
+    let snapshots: Vec<HostSnapshot> = desk
+        .hosts()
+        .into_iter()
+        .filter(|h| h.has_host())
+        .map(|h| {
+            let connected = h.connected();
+            let settings = if connected { h.settings() } else { None };
+            HostSnapshot {
+                home: h.place().home().clone(),
+                host_id: settings.as_ref().map(|s| s.host_id.clone()).unwrap_or_default(),
+                name: h.computer_name().to_string(),
+                is_own: !h.elsewhere(),
+                connected,
+                supports_plugins: settings.as_ref().is_some_and(|s| s.supports_plugins),
+                plugins: settings.as_ref().map(|s| s.plugins.clone()).unwrap_or_default(),
+                sync_states: settings.as_ref().map(|s| s.plugin_sync_states.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
+    merge_plugin_snapshots(&cfg, &snapshots, &built_ins, primary_home.as_deref())
+}
+
+pub(super) fn synced_pinned_dock(desk: Desk) -> Vec<String> {
+    if let Some(primary) = primary_connected_host(desk)
+        && let Some(settings) = primary.settings()
+    {
+        return settings.pinned_dock;
+    }
+    desk.shared_config().pinned_dock.items
+}
+
+pub(super) fn write_synced_pinned_dock(desk: Desk, next: &[String]) {
+    if let Some(primary) = untracked(|| primary_connected_host(desk)) {
+        primary.set("pinned_dock", &next.join(","));
+    } else {
+        desk.update_shared_config(|cfg| {
+            let prev = cfg.pinned_dock.updated_ms;
+            cfg.pinned_dock.updated_ms = now_unix_ms().max(prev.saturating_add(1));
+            cfg.pinned_dock.items = next.to_vec();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_pin_key_enforces_three_item_cap_and_unpins_cleanly() {
+        let empty: Vec<String> = Vec::new();
+        let one = toggle_pin_key(&empty, "a:1").unwrap();
+        assert_eq!(one, vec!["a:1"]);
+        let two = toggle_pin_key(&one, "b:2").unwrap();
+        let three = toggle_pin_key(&two, "c:3").unwrap();
+        assert_eq!(three, vec!["a:1", "b:2", "c:3"]);
+        assert!(toggle_pin_key(&three, "d:4").is_none(), "4th pin must be refused");
+        let unpinned = toggle_pin_key(&three, "b:2").unwrap();
+        assert_eq!(unpinned, vec!["a:1", "c:3"]);
+    }
+
+    fn sample_summary(id: &str, name: &str, kind: PluginSourceKind) -> PluginSummary {
+        PluginSummary {
+            id: id.into(),
+            name: name.into(),
+            version: "0.1.0".into(),
+            description: String::new(),
+            tier: PluginTier::Subprocess,
+            built_in: kind == PluginSourceKind::BuiltIn,
+            source: PluginSourceInfo { kind, location: String::new() },
+            installed_hash: String::new(),
+            update: None,
+            enabled: true,
+            running: false,
+            sandboxed: true,
+            inject: Vec::new(),
+            tools: Vec::new(),
+            canvases: Vec::new(),
+            hooks: Vec::new(),
+            interceptors: Vec::new(),
+            commands: Vec::new(),
+            skills: Vec::new(),
+            sources: Vec::new(),
+            config_schema: Vec::new(),
+            config_values: BTreeMap::new(),
+            secrets: Vec::new(),
+            schedules: Vec::new(),
+            openers: Vec::new(),
+            dock: Vec::new(),
+            auth: Vec::new(),
+            providers: Vec::new(),
+            trouble: String::new(),
+            platforms: Vec::new(),
+            local_enabled_override: None,
+            scorecard: Default::default(),
+        }
+    }
+
+    #[test]
+    fn merge_plugin_snapshots_stays_quiet_when_healthy_and_surfaces_divergence() {
+        let mut cfg = SharedConfig::default();
+        cfg.plugins.insert(
+            "linear".into(),
+            SyncedPlugin {
+                updated_ms: 100,
+                source: Some(SyncedPluginSource::BuiltIn),
+                name: "Linear".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        cfg.plugins.insert(
+            "removed".into(),
+            SyncedPlugin { updated_ms: 200, deleted: true, purged_ms: 200, ..Default::default() },
+        );
+
+        let mac = HostSnapshot {
+            home: PathBuf::from("/mac"),
+            host_id: "host-mac".into(),
+            name: "This Mac".into(),
+            is_own: true,
+            connected: true,
+            supports_plugins: true,
+            plugins: vec![
+                sample_summary("linear", "Linear", PluginSourceKind::BuiltIn),
+                sample_summary("local", "Local", PluginSourceKind::LocalDir),
+            ],
+            sync_states: BTreeMap::new(),
+        };
+        let mut pc = HostSnapshot {
+            home: PathBuf::from("/pc"),
+            host_id: "host-pc".into(),
+            name: "ROCKYPC".into(),
+            is_own: false,
+            connected: true,
+            supports_plugins: true,
+            plugins: vec![
+                sample_summary("linear", "Linear", PluginSourceKind::BuiltIn),
+                sample_summary("removed", "Removed", PluginSourceKind::BuiltIn),
+            ],
+            sync_states: BTreeMap::new(),
+        };
+
+        // Healthy fleet: no divergence note on `linear`, tombstoned `removed` hidden, `local` labeled.
+        let merged = merge_plugin_snapshots(&cfg, &[mac.clone(), pc.clone()], &[], Some(Path::new("/mac")));
+        assert_eq!(merged.len(), 2);
+        let linear = merged.iter().find(|m| m.id == "linear").unwrap();
+        assert_eq!(linear.divergence_note, "");
+        assert!(!linear.any_error);
+        let local = merged.iter().find(|m| m.id == "local").unwrap();
+        assert!(!local.synced);
+        assert_eq!(local.divergence_note, "Only on This Mac");
+
+        // Offline PC: `Waiting for ROCKYPC`.
+        pc.connected = false;
+        let merged = merge_plugin_snapshots(&cfg, &[mac.clone(), pc.clone()], &[], Some(Path::new("/mac")));
+        assert_eq!(merged.iter().find(|m| m.id == "linear").unwrap().divergence_note, "Waiting for ROCKYPC");
+
+        // Online PC missing `linear` and installing: `Syncing to ROCKYPC…`.
+        pc.connected = true;
+        pc.plugins.clear();
+        pc.sync_states.insert("linear".into(), PluginSyncState::Installing);
+        let merged = merge_plugin_snapshots(&cfg, &[mac.clone(), pc.clone()], &[], Some(Path::new("/mac")));
+        assert_eq!(merged.iter().find(|m| m.id == "linear").unwrap().divergence_note, "Syncing to ROCKYPC\u{2026}");
+
+        // Hash mismatch on PC: `Issue on ROCKYPC`.
+        pc.sync_states.insert("linear".into(), PluginSyncState::HashMismatch);
+        let merged = merge_plugin_snapshots(&cfg, &[mac.clone(), pc.clone()], &[], Some(Path::new("/mac")));
+        let linear = merged.iter().find(|m| m.id == "linear").unwrap();
+        assert!(linear.any_error);
+        assert_eq!(linear.divergence_note, "Issue on ROCKYPC");
+
+        // UnsupportedPlatform on PC stays quiet (no error, no divergence note).
+        pc.sync_states.insert("linear".into(), PluginSyncState::UnsupportedPlatform);
+        let merged = merge_plugin_snapshots(&cfg, &[mac.clone(), pc.clone()], &[], Some(Path::new("/mac")));
+        let linear = merged.iter().find(|m| m.id == "linear").unwrap();
+        assert!(!linear.any_error);
+        assert_eq!(linear.divergence_note, "");
+        assert_eq!(format_platforms_label(&["macos".into()]), Some("macOS only".into()));
+
+        // IdConflict on PC is shown quietly (not an error) and keeps the local copy visible.
+        pc.sync_states.insert("linear".into(), PluginSyncState::IdConflict);
+        let merged = merge_plugin_snapshots(&cfg, &[mac, pc], &[], Some(Path::new("/mac")));
+        let linear = merged.iter().find(|m| m.id == "linear").unwrap();
+        assert!(!linear.any_error);
+        assert_eq!(linear.divergence_note, "Local conflict on ROCKYPC");
+    }
+}

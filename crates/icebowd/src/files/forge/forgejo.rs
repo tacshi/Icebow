@@ -130,7 +130,7 @@ impl ForgejoProvider {
     async fn require_token(&self, remote: &ForgeRemote) -> Result<String> {
         self.connections.credential_for(remote.kind, &remote.host).await.with_context(|| {
             format!(
-                "{} is not connected for {}. Connect it in Settings \u{2192} Connections.",
+                "{} is not connected for {}. Connect it in Settings \u{2192} Connectors.",
                 remote.kind.display_name(),
                 remote.host
             )

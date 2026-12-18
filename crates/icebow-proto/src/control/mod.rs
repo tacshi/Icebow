@@ -846,6 +846,15 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },
+    /// Connects `provider` with a personal API key instead of an OAuth sign-in. The key goes
+    /// straight into the host's Keychain and syncs to paired hosts like a token.
+    #[serde(rename = "connections.addKey")]
+    AddConnectionKey {
+        provider: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
     /// Removes a host-owned OAuth connection and deletes its Keychain tokens.
     #[serde(rename = "connections.remove")]
     RemoveConnection { id: String },

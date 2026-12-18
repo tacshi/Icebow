@@ -121,9 +121,10 @@ impl GitLabProvider {
     }
 
     async fn require_token(&self, host: &str) -> Result<String> {
-        self.connections.credential_for(ForgeKind::GitLab, host).await.with_context(|| {
-            format!("GitLab is not connected for {host}. Connect it in Settings \u{2192} Connections.")
-        })
+        self.connections
+            .credential_for(ForgeKind::GitLab, host)
+            .await
+            .with_context(|| format!("GitLab is not connected for {host}. Connect it in Settings \u{2192} Connectors."))
     }
 
     async fn api_json(

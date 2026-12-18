@@ -1,0 +1,257 @@
+//! Connected accounts and code hosts as one list across every paired computer, and which
+//! sign-ins are still on their way to the others.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use icebow_proto::{ConnectionCredential, ConnectionStatus, ForgeKind, OAuthAppSummary};
+use nsh_core::prelude::*;
+
+use crate::{
+    desk::Desk,
+    screens::settings::sync::{self, primary_connected_host, primary_host},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MergedForge {
+    pub(super) kind: ForgeKind,
+    pub(super) host: String,
+    pub(super) account: String,
+    pub(super) configured_on_primary: bool,
+    pub(super) syncing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::screens::settings) struct MergedAccount {
+    pub(super) id: String,
+    pub(in crate::screens::settings) provider: String,
+    pub(in crate::screens::settings) label: String,
+    pub(super) scopes: Vec<String>,
+    pub(super) scope_warnings: Vec<String>,
+    pub(in crate::screens::settings) status: ConnectionStatus,
+    pub(super) credential: ConnectionCredential,
+    pub(in crate::screens::settings) syncing: bool,
+}
+
+#[cfg(test)]
+impl MergedAccount {
+    pub(in crate::screens::settings) fn stub(
+        provider: &str,
+        label: &str,
+        status: ConnectionStatus,
+        syncing: bool,
+    ) -> Self {
+        Self {
+            id: format!("{provider}:{label}"),
+            provider: provider.to_owned(),
+            label: label.to_owned(),
+            scopes: Vec::new(),
+            scope_warnings: Vec::new(),
+            status,
+            credential: ConnectionCredential::OAuth,
+            syncing,
+        }
+    }
+}
+
+/// Refreshes the GitHub/GitLab CLI sign-in probe for the primary connected host Connections reads from.
+pub(in crate::screens::settings) fn refresh_primary_forge_clis(desk: Desk) {
+    if let Some(host) = primary_connected_host(desk) {
+        host.refresh_forge_clis();
+    }
+}
+
+pub(super) fn merged_forges(desk: Desk) -> Vec<MergedForge> {
+    let cfg = desk.shared_config();
+    let primary_home = primary_host(desk).filter(|h| h.connected()).map(|h| h.place().home().clone());
+    let mut map: BTreeMap<String, (ForgeKind, String, u64)> = BTreeMap::new();
+    for (host, entry) in &cfg.forges {
+        if !entry.deleted {
+            map.insert(
+                host.clone(),
+                (entry.kind, entry.account.clone(), if entry.has_secret { entry.secret_version } else { 0 }),
+            );
+        }
+    }
+    let hosts = desk.hosts();
+    for h in &hosts {
+        if !h.connected() {
+            continue;
+        }
+        let Some(settings) = h.settings() else { continue };
+        for f in settings.forge_connections {
+            if cfg.forges.get(&f.host).is_some_and(|m| m.deleted) {
+                continue;
+            }
+            let entry = map.entry(f.host).or_insert((f.kind, String::new(), 0));
+            if entry.1.is_empty() && !f.account.is_empty() {
+                entry.1 = f.account;
+            }
+            entry.2 = entry.2.max(f.secret_version);
+        }
+    }
+    let mut out = Vec::with_capacity(map.len());
+    for (host, (kind, account, target_v)) in map {
+        let primary_ready = primary_home.as_ref().is_none_or(|ph| {
+            hosts.iter().find(|h| h.place().home() == ph).and_then(|h| h.settings()).is_some_and(|s| {
+                s.forge_connections.iter().any(|f| f.host == host && f.configured && f.secret_version >= target_v)
+            })
+        });
+        let syncing = target_v > 0 && !primary_ready;
+        out.push(MergedForge { kind, host, account, configured_on_primary: primary_ready, syncing });
+    }
+    out
+}
+
+pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAccount> {
+    let cfg = desk.shared_config();
+    let primary_home = primary_host(desk).filter(|h| h.connected()).map(|h| h.place().home().clone());
+    let mut map: BTreeMap<String, (MergedAccount, u64)> = BTreeMap::new();
+    for (id, entry) in &cfg.connections {
+        if !entry.deleted {
+            map.insert(
+                id.clone(),
+                (
+                    MergedAccount {
+                        id: id.clone(),
+                        provider: entry.provider.clone(),
+                        label: entry.label.clone(),
+                        scopes: entry.scopes.clone(),
+                        scope_warnings: Vec::new(),
+                        status: entry.status,
+                        credential: entry.credential,
+                        syncing: false,
+                    },
+                    entry.secret_version,
+                ),
+            );
+        }
+    }
+    let hosts = desk.hosts();
+    for h in &hosts {
+        if !h.connected() {
+            continue;
+        }
+        let Some(settings) = h.settings() else { continue };
+        for acc in settings.connections {
+            if cfg.connections.get(&acc.id).is_some_and(|m| m.deleted) {
+                continue;
+            }
+            let entry = map.entry(acc.id.clone()).or_insert_with(|| {
+                (
+                    MergedAccount {
+                        id: acc.id.clone(),
+                        provider: acc.provider.clone(),
+                        label: acc.label.clone(),
+                        scopes: acc.scopes.clone(),
+                        scope_warnings: acc.scope_warnings.clone(),
+                        status: acc.status,
+                        credential: acc.credential,
+                        syncing: false,
+                    },
+                    acc.secret_version,
+                )
+            });
+            if entry.0.scope_warnings.is_empty() && !acc.scope_warnings.is_empty() {
+                entry.0.scope_warnings = acc.scope_warnings;
+            }
+            if entry.0.credential.is_oauth() && acc.credential.is_api_key() && acc.secret_version >= entry.1 {
+                entry.0.credential = acc.credential;
+            }
+            entry.1 = entry.1.max(acc.secret_version);
+        }
+    }
+    let mut out = Vec::with_capacity(map.len());
+    for (id, (mut acc, target_v)) in map {
+        let primary_ready = primary_home.as_ref().is_none_or(|ph| {
+            hosts
+                .iter()
+                .find(|h| h.place().home() == ph)
+                .and_then(|h| h.settings())
+                .is_some_and(|s| s.connections.iter().any(|c| c.id == id && c.secret_version >= target_v))
+        });
+        acc.syncing = target_v > 0 && !primary_ready;
+        out.push(acc);
+    }
+    out
+}
+
+pub(super) fn merged_apps(desk: Desk) -> BTreeMap<String, OAuthAppSummary> {
+    let cfg = desk.shared_config();
+    let mut map: BTreeMap<String, OAuthAppSummary> = BTreeMap::new();
+    for (prov, entry) in &cfg.oauth_apps {
+        if !entry.deleted {
+            map.insert(
+                prov.clone(),
+                OAuthAppSummary {
+                    provider: prov.clone(),
+                    client_id: entry.client_id.clone(),
+                    has_client_secret: entry.has_secret,
+                    authorize_url: entry.authorize_url.clone(),
+                    token_url: entry.token_url.clone(),
+                    secret_version: entry.secret_version,
+                },
+            );
+        }
+    }
+    for h in desk.hosts() {
+        if !h.connected() {
+            continue;
+        }
+        let Some(settings) = h.settings() else { continue };
+        for app in settings.oauth_apps {
+            if !cfg.oauth_apps.get(&app.provider).is_some_and(|m| m.deleted) {
+                map.entry(app.provider.clone()).or_insert(app);
+            }
+        }
+    }
+    map
+}
+
+pub(super) fn builtin_ready_providers(desk: Desk) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for h in desk.hosts() {
+        if !h.connected() {
+            continue;
+        }
+        if let Some(settings) = h.settings() {
+            for p in settings.builtin_oauth_providers {
+                out.insert(p);
+            }
+        }
+    }
+    out
+}
+
+/// Whether Icebow can open a browser sign-in for `provider` right now: either a sign-in app ships
+/// with Icebow, or someone already registered one and it synced here.
+pub(super) fn provider_ready(desk: Desk, provider: &str) -> bool {
+    builtin_ready_providers(desk).contains(provider) || merged_apps(desk).contains_key(provider)
+}
+
+/// Plain "waiting for …" text naming the offline computers that still need the latest sign-in.
+pub(super) fn waiting_text(desk: Desk) -> String {
+    let names = sync::offline_computers(desk);
+    match names.as_slice() {
+        [] => "Waiting for another computer to come online".to_owned(),
+        [one] => format!("Waiting for {one} to come online"),
+        many => {
+            let list = many.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+            format!("Waiting for {list} to come online")
+        }
+    }
+}
+
+pub(super) fn github_enabled(desk: Desk) -> bool {
+    primary_host(desk)
+        .map(|h| h.github_enabled())
+        .unwrap_or_else(|| desk.hosts().iter().any(|h| h.connected() && h.github_enabled()))
+}
+
+pub(super) fn set_github_enabled_all(desk: Desk, on: bool) {
+    let val = if on { "true" } else { "false" };
+    for h in untracked(|| desk.hosts()) {
+        if h.connected() {
+            h.set("github", val);
+        }
+    }
+}

@@ -449,8 +449,12 @@ rl.on('line', (line) => {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// Serves the Linear GraphQL API at `/graphql` and its OAuth token exchange at `/token`; GraphQL
+/// calls must carry `expected_key` or the bare personal API key as their `Authorization` header.
 async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const OAUTH_TOKEN: &str = "lin_oauth_unit_token";
+    const API_KEY: &str = "lin_api_unit_key";
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -525,10 +529,14 @@ async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio
                 let Some(end) = header_end else { return };
                 let hdr_text = String::from_utf8_lossy(&raw[..end]);
                 let auth_ok = hdr_text.lines().any(|line| {
-                    line.split_once(':')
-                        .is_some_and(|(k, v)| k.eq_ignore_ascii_case("authorization") && v.trim() == expected_key)
+                    line.split_once(':').is_some_and(|(k, v)| {
+                        k.eq_ignore_ascii_case("authorization") && (v.trim() == expected_key || v.trim() == API_KEY)
+                    })
                 });
-                let (status, resp_body) = if !auth_ok {
+                let (status, resp_body) = if hdr_text.starts_with("POST /token ") {
+                    // The Linear connector's OAuth token exchange.
+                    ("200 OK", json!({ "access_token": OAUTH_TOKEN, "expires_in": 3600 }))
+                } else if !auth_ok {
                     ("401 Unauthorized", json!({ "errors": [{ "message": "Invalid API key" }] }))
                 } else {
                     let req: Value = serde_json::from_slice(&raw[end..end + content_len]).unwrap_or_default();
@@ -679,7 +687,7 @@ fn stage_linear_plugin_with_url(plugins_root: &Path, dst: &Path, api_url: &str) 
 }
 
 #[tokio::test]
-async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_links_config_and_secrets() {
+async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_links_config_and_connector() {
     allow_unsandboxed_plugins_on_unsupported_os();
     let tmp = std::env::temp_dir().join(format!("icebow-phase3-unit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -689,12 +697,15 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
         .expect("workspace root")
         .join("plugins");
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let (api_url, server) = spawn_mock_linear_graphql("lin_api_unit_token").await;
+    let (api_url, server) = spawn_mock_linear_graphql("Bearer lin_oauth_unit_token").await;
     let linear_src = tmp.join("src-linear");
     stage_linear_plugin_with_url(&root, &linear_src, &api_url);
 
     let bridge = Arc::new(FakeBridge::default());
-    let (mgr, _) = open_manager(&tmp, bridge.clone());
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let connections = HostConnections::open(&home).unwrap();
+    let mgr = PluginManager::open(&home, bridge.clone(), Shared::open(&home).unwrap(), connections.clone()).unwrap();
 
     let rel_sum = mgr.add_from_dir(&fixtures.join("release-checklist")).await.unwrap();
     assert_eq!(rel_sum.tier, PluginTier::Declarative);
@@ -710,19 +721,19 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
     let lin_sum = mgr.add_from_dir(&linear_src).await.unwrap();
     assert_eq!(lin_sum.sources.len(), 1);
     assert_eq!(lin_sum.sources[0].prefix, "linear");
-    assert_eq!(lin_sum.secrets[0].key, "LINEAR_API_KEY");
-    assert!(!lin_sum.secrets[0].configured);
+    assert!(lin_sum.secrets.is_empty(), "Linear signs in with the connector, not a key of its own");
+    assert_eq!(lin_sum.auth[0].provider, "linear");
 
-    // Without an API key, Linear returns no fabricated issues and rejects mutations cleanly.
+    // Without a Linear connector, Linear returns no fabricated issues and rejects mutations cleanly.
     assert!(mgr.query_source("linear", "412", Some(&w1)).await.unwrap().is_empty());
     let unconf_err =
-        mgr.call_tool(&w1, "linear", "create_issue", json!({ "title": "Should require API key" })).await.unwrap_err();
-    assert!(unconf_err.to_string().contains("LINEAR_API_KEY"), "{unconf_err}");
+        mgr.call_tool(&w1, "linear", "create_issue", json!({ "title": "Should require Linear" })).await.unwrap_err();
+    assert!(unconf_err.to_string().contains("Settings → Connectors"), "{unconf_err}");
 
-    let sec_sum = mgr.set_secret("linear", "LINEAR_API_KEY", Some("lin_api_unit_token")).unwrap();
-    assert!(sec_sum.secrets[0].configured);
-    let wire_summary = serde_json::to_string(&sec_sum).unwrap();
-    assert!(!wire_summary.contains("lin_api_unit_token"), "secret value must never serialize in PluginSummary");
+    let token_url = api_url.replace("/graphql", "/token");
+    connections.configure_app("linear", "lin-client", None, Some(&token_url), Some(&token_url)).unwrap();
+    let started = connections.start_auth("linear", vec!["read".into(), "write".into()], true, None).await.unwrap();
+    let _ = connections.finish_auth(&started.state, "code_lin", Some("ada@acme.com")).await.unwrap();
 
     let items = mgr.query_source("linear", "412", Some(&w1)).await.unwrap();
     assert_eq!(items.len(), 1);
@@ -767,6 +778,14 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
         .unwrap();
     assert!(created["issue"]["id"].as_str().unwrap().starts_with("OPS-"));
     assert_eq!(created["issue"]["priority"], "High");
+
+    // A pasted personal API key works in place of the OAuth sign-in, sent without `Bearer`.
+    for account in connections.list_accounts() {
+        connections.remove_account(&account.id).unwrap();
+    }
+    connections.add_key("linear", "lin_api_unit_key", None).unwrap();
+    let by_key = mgr.query_source("linear", "ENG-412", Some(&w1)).await.unwrap();
+    assert_eq!(by_key[0].id, "ENG-412");
 
     mgr.set_enabled("linear", false).await.unwrap();
     assert!(bridge.links.lock().unwrap().is_empty());

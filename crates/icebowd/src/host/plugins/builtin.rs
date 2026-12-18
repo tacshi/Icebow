@@ -6,7 +6,7 @@
 use std::{path::Path, sync::OnceLock};
 
 use anyhow::{Context, Result, bail};
-use icebow_proto::BuiltInPlugin;
+use icebow_proto::{BuiltInPlugin, PluginAuthSpec};
 
 use super::{
     manifest::{MANIFEST_FILE, PluginManifest, hash_files},
@@ -61,6 +61,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
 
 fn manifest_to_catalog_entry(manifest: PluginManifest, files: &[(&str, &str)]) -> BuiltInPlugin {
     let skills = manifest.skills.as_deref().map(|rel| extract_bundled_skill_names(rel, files)).unwrap_or_default();
+    let connectors = manifest.declared_auth_specs().into_iter().map(|a| connector_label(&a)).collect();
     BuiltInPlugin {
         id: manifest.id,
         name: manifest.name,
@@ -74,8 +75,13 @@ fn manifest_to_catalog_entry(manifest: PluginManifest, files: &[(&str, &str)]) -
         tools: manifest.tools.into_iter().map(|t| t.name).collect(),
         schedules: manifest.schedules.into_iter().map(|s| s.id).collect(),
         secrets: manifest.secrets.into_iter().map(|s| s.key).collect(),
+        connectors,
         platforms: manifest.platforms,
     }
+}
+
+fn connector_label(auth: &PluginAuthSpec) -> String {
+    if auth.label.is_empty() { auth.provider.clone() } else { auth.label.clone() }
 }
 
 /// Returns the catalog of all first-party plugins bundled into `icebowd`.

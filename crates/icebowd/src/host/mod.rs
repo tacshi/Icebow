@@ -993,6 +993,18 @@ impl Host {
                 let started = self.connections.start_auth(&provider, scopes, mobile_callback, Some(on_done)).await?;
                 Ok(json!({ "auth": started }))
             }
+            Call::AddConnectionKey { provider, key, label } => {
+                let label = match label {
+                    Some(label) => Some(label),
+                    None => plugins::identify_key(&provider, &key).await?,
+                };
+                let account = self.connections.add_key(&provider, &key, label.as_deref())?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({
+                    "account": account,
+                    "connections": self.connections.list_accounts(),
+                }))
+            }
             Call::FinishConnectionAuth { state, code, label } => {
                 let account = self.connections.finish_auth(&state, &code, label.as_deref()).await?;
                 self.shared.tell(Change::Settings);
