@@ -1528,6 +1528,11 @@ impl Stage {
         self.folder_file.with(Option::is_some)
     }
 
+    /// The path of the file the Folder tab shows, if any.
+    pub(crate) fn folder_file(&self) -> Option<String> {
+        self.folder_file.get()
+    }
+
     /// The path of the file the Folder tab holds, when `host` serves it.
     pub(crate) fn folder_file_of(&self, host: Host) -> Option<String> {
         let held = self.folder_file.get_untracked()?;

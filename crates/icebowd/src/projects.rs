@@ -536,13 +536,19 @@ pub(crate) fn browse_files(
         }
     }
     entries.truncate(MOST_LISTED);
-    let changed = files::changed_within(&folder.path);
-    for entry in &mut entries {
+    Ok(FileListing { at, up, entries, unreadable: None })
+}
+
+/// Marks each entry of `listing` with what git says changed under it. Kept apart from listing
+/// itself because git can be slow on a cold repository, and the entries should not wait for it.
+pub(crate) fn mark_changed(listing: &mut FileListing) {
+    let Some(at) = listing.at.as_deref() else { return };
+    let changed = files::changed_within(Path::new(at));
+    for entry in &mut listing.entries {
         if let Some(status) = changed.get(&entry.name) {
             entry.status = *status;
         }
     }
-    Ok(FileListing { at, up, entries, unreadable: None })
 }
 
 pub(crate) fn file_places(session_folders: &[PathBuf], projects: &[String]) -> FileListing {

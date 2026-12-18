@@ -1,6 +1,7 @@
 //! The Right Stage's Files surface: a session's folders, what it changed, and the files it handed
-//! over or was given, as three tabs of one surface. A file opened from the folders shows in place
-//! of the tabs, with a way back to them.
+//! over or was given, as three tabs of one surface. A file opened from the folders shows beside the
+//! tree while the surface is wide; while it is narrow, it shows in place of the tabs, with a way
+//! back to them.
 
 use icebow_proto::SessionId;
 use nsh_base::theme;
@@ -16,10 +17,11 @@ use crate::{
     host::Host,
     keybindings::{ActionId, NavZone},
     screens::panels::file::FileSurface,
-    stage::{FilesTab, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
+    stage::{FilesTab, Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         BarButton, Corner, GhDetailTab, GitHubTone, Icon, LineField, NavFocusable, STRONG, Type, action_tooltip,
-        bindable, corner, gh_detail_tabs_in_stage, icon, icon_of, label, pressable, small_icon_button, tool_button,
+        bindable, corner, gh_detail_tabs_in_stage, icon, icon_of, label, note, panes, pressable, small_icon_button,
+        tool_button,
     },
 };
 use changes::ChangesTab;
@@ -30,6 +32,8 @@ pub(super) use handed::looked_at;
 const FOLDER: &str = "folder";
 const CHANGES: &str = "changes";
 const HANDED: &str = "handed";
+/// How wide the folder tree stands beside an opened file.
+const TREE_W: f32 = 280.0;
 
 fn key_of(tab: FilesTab) -> &'static str {
     match tab {
@@ -85,9 +89,79 @@ impl FilesSurface {
         })
     }
 
-    fn part(desk: Desk) -> Memo<Part> {
+    /// Whether the surface is wide enough to show an opened file beside the folder tree.
+    fn wide(ctx: SurfaceContext) -> bool {
+        panes() && ctx.presentation.get() == Presentation::Full
+    }
+
+    fn part(desk: Desk, ctx: SurfaceContext) -> Memo<Part> {
         let stage = desk.stage();
-        computed(move || if stage.shows_folder_file() { Part::File } else { Part::Tab(stage.files_tab()) })
+        computed(
+            move || {
+                if stage.shows_folder_file() && !Self::wide(ctx) { Part::File } else { Part::Tab(stage.files_tab()) }
+            },
+        )
+    }
+
+    /// The Folder tab while the surface is wide: the tree, and beside it the file opened from it.
+    fn folder_beside(desk: Desk, folder: FolderTab, ctx: SurfaceContext) -> AnyElement {
+        let stage = desk.stage();
+        let shown = dynamic(move || {
+            if !stage.shows_folder_file() {
+                return view()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .child(note("Pick a file to see it here."))
+                    .into_element();
+            }
+            untracked(|| {
+                let file = FileSurface::new(desk);
+                let close = move || stage.leave_folder_file();
+                let bar = view()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .h(px(36.0))
+                    .px_1p5()
+                    .border_b_1()
+                    .border_color(|| theme().border.opacity(0.6))
+                    .child(file.header_leading(ctx))
+                    .child(file.header_tools(ctx))
+                    .child(
+                        small_icon_button(Icon::Close, || "Close file".into())
+                            .test_id("folder-file-close")
+                            .on_press(close)
+                            .nav_focus_scoped(NavZone::Stage, 0, 495, false, move || {
+                                close();
+                                true
+                            }),
+                    );
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .child(bar)
+                    .child(view().flex_1().min_h(px(0.0)).child(file.body(ctx)))
+                    .into_element()
+            })
+        });
+        view()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.0))
+            .child(
+                view()
+                    .w(px(TREE_W))
+                    .flex_shrink_0()
+                    .min_h(px(0.0))
+                    .border_r_1()
+                    .border_color(|| theme().border.opacity(0.6))
+                    .child(folder.body()),
+            )
+            .child(view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(shown))
+            .into_element()
     }
 
     fn tabs(desk: Desk) -> AnyElement {
@@ -150,7 +224,7 @@ impl Surface for FilesSurface {
     fn header_leading(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
         let stage = desk.stage();
-        let part = Self::part(desk);
+        let part = Self::part(desk, ctx);
         let in_file = computed(move || part.get() == Part::File);
         Some(
             dynamic(move || {
@@ -198,7 +272,7 @@ impl Surface for FilesSurface {
     fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
         let folder = self.folder;
-        let part = Self::part(desk);
+        let part = Self::part(desk, ctx);
         Some(
             dynamic(move || {
                 let part = part.get();
@@ -216,11 +290,14 @@ impl Surface for FilesSurface {
     fn body(&self, ctx: SurfaceContext) -> AnyElement {
         let desk = self.desk;
         let folder = self.folder;
-        let part = Self::part(desk);
+        let part = Self::part(desk, ctx);
+        let wide = computed(move || Self::wide(ctx));
         let shown = dynamic(move || {
             let part = part.get();
+            let wide = wide.get();
             untracked(|| match part {
                 Part::File => FileSurface::new(desk).body(ctx),
+                Part::Tab(FilesTab::Folder) if wide => Self::folder_beside(desk, folder, ctx),
                 Part::Tab(FilesTab::Folder) => folder.body(),
                 Part::Tab(FilesTab::Changes) => ChangesTab::new(desk).body(ctx),
                 Part::Tab(FilesTab::Handed) => HandedTab::new(desk).body(ctx),
