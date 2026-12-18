@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
 use super::{
-    button::NavFocusable,
+    button::{NavFocusable, TILE},
     icons::{Icon, icon, svg_layer},
     motion,
     text::{Type, label},
@@ -585,11 +585,18 @@ fn tint(name: &str) -> (impl Fn() -> AdaptiveColor + Copy + use<>, impl Fn() -> 
     (ink, wash)
 }
 
+/// Corner radius for a square tile of `side`, matching [`Corner::Small`] at [`TILE`] and scaling
+/// proportionally at smaller badge sizes.
+fn tile_radius(side: f32) -> impl Fn() -> Length + Copy + 'static {
+    move || px(theme().number("radius-sm").unwrap_or(7.0) * (side / TILE)).into()
+}
+
 /// A project's tile: its logo, or else a picture of its initials, painted over it rather than set in
 /// its flow, so that a tile in a line of words (a session's chip) leaves the line's baseline to the
 /// words.
 fn tile(name: Option<&SharedString>, side: f32) -> View {
-    let tile = view().size(px(side)).flex_shrink_0().items_center().justify_center().rounded(px(side * 0.3));
+    let radius = tile_radius(side);
+    let tile = view().size(px(side)).flex_shrink_0().items_center().justify_center().rounded(radius);
     match name {
         Some(name) => {
             let (ink, wash) = tint(name);
@@ -606,13 +613,18 @@ fn tile(name: Option<&SharedString>, side: f32) -> View {
                 .text_color(ink);
             let pictured = move || logo.with(Option::is_some);
             tile.bg(move || if pictured() { theme().muted } else { wash() })
-                .style_when(pictured, |tile| tile.overflow_hidden())
                 .child(initials.style_when(pictured, |initials| initials.opacity(0.0)))
                 .child(when(pictured, move || {
-                    image(move || ImageSrc::from(logo.get().unwrap_or_default()))
+                    view()
                         .absolute()
-                        .inset(px(side * 0.06))
-                        .object_fit(ResizeMode::Contain)
+                        .inset_0()
+                        .rounded(radius)
+                        .overflow_hidden()
+                        .child(
+                            image(move || ImageSrc::from(logo.get().unwrap_or_default()))
+                                .size_full()
+                                .object_fit(ResizeMode::Cover),
+                        )
                 }))
         }
         None => tile.bg(|| theme().muted).text_color(|| theme().muted_foreground).child(icon(Icon::Agent, side * 0.6)),
