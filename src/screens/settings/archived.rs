@@ -198,9 +198,7 @@ pub(super) fn about(desk: Desk) -> impl IntoElement {
                 .min_w(px(0.0))
                 .max_h(px(260.0))
                 .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .border_color(|| theme().border)
-                .bg(|| theme().background)
+                .bg(|| if crate::ui::grouped() { theme().background } else { theme().muted })
                 .p_2p5()
                 .child(
                     mono(
