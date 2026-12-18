@@ -44,6 +44,23 @@ const CTRL_KEYS: [&str; 26] = [
     "ctrl+s", "ctrl+t", "ctrl+u", "ctrl+v", "ctrl+w", "ctrl+x", "ctrl+y", "ctrl+z",
 ];
 
+/// Non-letter ASCII C0 control chords (NUL, ESC, FS, GS, RS, US, DEL) as
+/// xterm sends them: `Ctrl+Space` / `Ctrl+@`, `Ctrl+[`, `Ctrl+\`, `Ctrl+]`,
+/// `Ctrl+^` (`Ctrl+6`), `Ctrl+_` (`Ctrl+-` / `Ctrl+/`), and `Ctrl+?`.
+const CTRL_EXTRA: [(&str, &str); 11] = [
+    ("ctrl+space", "\x00"),
+    ("ctrl+shift+2", "\x00"),
+    ("ctrl+[", "\x1b"),
+    ("ctrl+\\", "\x1c"),
+    ("ctrl+]", "\x1d"),
+    ("ctrl+6", "\x1e"),
+    ("ctrl+shift+6", "\x1e"),
+    ("ctrl+-", "\x1f"),
+    ("ctrl+shift+-", "\x1f"),
+    ("ctrl+/", "\x1f"),
+    ("ctrl+shift+/", "\x7f"),
+];
+
 /// The function keys as xterm sends them: F1–F4 as `ESC O P`–`S`, the
 /// rest as `ESC [ n ~`.
 const FUNCTION_KEYS: [(&str, &str); 12] = [
@@ -83,7 +100,13 @@ pub(super) fn bindings(apple: bool) -> Vec<(String, KeyBytes)> {
     use KeyBytes::*;
     let mut out: Vec<(String, KeyBytes)> = [
         ("enter", Fixed("\r")),
+        ("shift+enter", Fixed("\x1b\r")),
+        ("alt+enter", Fixed("\x1b\r")),
+        ("shift+alt+enter", Fixed("\x1b\r")),
         ("backspace", Fixed("\x7f")),
+        ("shift+backspace", Fixed("\x7f")),
+        ("ctrl+backspace", Fixed("\x08")),
+        ("ctrl+alt+backspace", Fixed("\x1b\x08")),
         ("tab", Fixed("\t")),
         ("shift+tab", Fixed("\x1b[Z")),
         ("escape", Fixed("\x1b")),
@@ -93,12 +116,14 @@ pub(super) fn bindings(apple: bool) -> Vec<(String, KeyBytes)> {
         ("left", Cursor('D')),
         ("home", Cursor('H')),
         ("end", Cursor('F')),
+        ("insert", Fixed("\x1b[2~")),
         ("delete", Fixed("\x1b[3~")),
         ("pageup", Fixed("\x1b[5~")),
         ("pagedown", Fixed("\x1b[6~")),
         ("alt+left", Fixed("\x1bb")),
         ("alt+right", Fixed("\x1bf")),
         ("alt+backspace", Fixed("\x1b\x7f")),
+        ("alt+delete", Fixed("\x1bd")),
     ]
     .into_iter()
     .map(|(keys, bytes)| (keys.to_owned(), bytes))
@@ -108,6 +133,9 @@ pub(super) fn bindings(apple: bool) -> Vec<(String, KeyBytes)> {
             continue;
         }
         out.push((keys.to_string(), Fixed(bytes)));
+    }
+    for (keys, bytes) in CTRL_EXTRA {
+        out.push((keys.to_owned(), Fixed(bytes)));
     }
     for (keys, bytes) in FUNCTION_KEYS {
         if !apple && keys == "f11" {
@@ -130,7 +158,11 @@ pub(super) fn bindings(apple: bool) -> Vec<(String, KeyBytes)> {
             }
             out.push((format!("{prefix}{key}"), ModCursor(c, m)));
         }
-        for (key, n) in [("delete", 3), ("pageup", 5), ("pagedown", 6)] {
+        for (key, n) in [("insert", 2), ("delete", 3), ("pageup", 5), ("pagedown", 6)] {
+            // Alt+Delete keeps readline's forward-kill-word (above).
+            if prefix == "alt+" && key == "delete" {
+                continue;
+            }
             out.push((format!("{prefix}{key}"), ModTilde(n, m)));
         }
     }
@@ -189,12 +221,17 @@ pub(super) fn encode_paste(text: &str, bracketed: bool) -> String {
 
 /// Command's line editing keys on Apple platforms, sent as Ghostty sends
 /// them, for the moves they make in a text field: Command+Backspace
-/// deletes to the line's start (Ctrl+U), Command+Left and Command+Right go
-/// to its start and end (Ctrl+A, Ctrl+E).
-const APPLE_LINE_EDITING: [(&str, &str); 3] = [
+/// deletes to the line's start (Ctrl+U), Command+Delete deletes to its end
+/// (Ctrl+K), and Command+Left / Command+Right go to its start and end
+/// (Ctrl+A, Ctrl+E). Option+Tab is also free on Apple (Command+Tab switches
+/// apps).
+const APPLE_LINE_EDITING: [(&str, &str); 6] = [
     ("cmd+backspace", "\x15"),
+    ("cmd+delete", "\x0b"),
     ("cmd+left", "\x01"),
     ("cmd+right", "\x05"),
+    ("alt+tab", "\x1b\t"),
+    ("shift+alt+tab", "\x1b\x1b[Z"),
 ];
 
 #[cfg(test)]
@@ -223,9 +260,19 @@ mod tests {
                 .map(|(_, bytes)| bytes.encode(TerminalModes::default()))
         };
         assert_eq!(sends(true, "cmd+backspace").as_deref(), Some("\x15"));
+        assert_eq!(sends(true, "cmd+delete").as_deref(), Some("\x0b"));
         assert_eq!(sends(true, "cmd+left").as_deref(), Some("\x01"));
         assert_eq!(sends(true, "cmd+right").as_deref(), Some("\x05"));
-        for keys in ["cmd+backspace", "cmd+left", "cmd+right"] {
+        assert_eq!(sends(true, "alt+tab").as_deref(), Some("\x1b\t"));
+        assert_eq!(sends(true, "shift+alt+tab").as_deref(), Some("\x1b\x1b[Z"));
+        for keys in [
+            "cmd+backspace",
+            "cmd+delete",
+            "cmd+left",
+            "cmd+right",
+            "alt+tab",
+            "shift+alt+tab",
+        ] {
             assert_eq!(sends(false, keys), None, "{keys} stays the system's");
         }
     }
@@ -247,6 +294,24 @@ mod tests {
         assert_eq!(sends(true, "ctrl+shift+end").as_deref(), Some("\x1b[1;6F"));
         assert_eq!(sends(false, "alt+up").as_deref(), Some("\x1b[1;3A"));
         assert_eq!(sends(false, "shift+delete").as_deref(), Some("\x1b[3;2~"));
+        assert_eq!(sends(true, "alt+delete").as_deref(), Some("\x1bd"));
+        assert_eq!(sends(false, "alt+delete").as_deref(), Some("\x1bd"));
+        assert_eq!(sends(true, "alt+backspace").as_deref(), Some("\x1b\x7f"));
+        assert_eq!(sends(false, "ctrl+backspace").as_deref(), Some("\x08"));
+        assert_eq!(sends(false, "ctrl+alt+backspace").as_deref(), Some("\x1b\x08"));
+        assert_eq!(sends(false, "shift+backspace").as_deref(), Some("\x7f"));
+        assert_eq!(sends(false, "shift+enter").as_deref(), Some("\x1b\r"));
+        assert_eq!(sends(true, "alt+enter").as_deref(), Some("\x1b\r"));
+        assert_eq!(sends(true, "shift+alt+enter").as_deref(), Some("\x1b\r"));
+        assert_eq!(sends(false, "insert").as_deref(), Some("\x1b[2~"));
+        assert_eq!(sends(false, "shift+insert").as_deref(), Some("\x1b[2;2~"));
+        assert_eq!(sends(true, "ctrl+space").as_deref(), Some("\x00"));
+        assert_eq!(sends(true, "ctrl+[").as_deref(), Some("\x1b"));
+        assert_eq!(sends(true, "ctrl+\\").as_deref(), Some("\x1c"));
+        assert_eq!(sends(true, "ctrl+]").as_deref(), Some("\x1d"));
+        assert_eq!(sends(true, "ctrl+6").as_deref(), Some("\x1e"));
+        assert_eq!(sends(true, "ctrl+-").as_deref(), Some("\x1f"));
+        assert_eq!(sends(true, "ctrl+/").as_deref(), Some("\x1f"));
         assert_eq!(sends(false, "ctrl+pageup").as_deref(), Some("\x1b[5;5~"));
         assert_eq!(sends(false, "alt+left").as_deref(), Some("\x1bb"));
         assert_eq!(sends(false, "alt+b").as_deref(), Some("\x1bb"));

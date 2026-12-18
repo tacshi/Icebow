@@ -934,7 +934,7 @@ impl Term {
                         }
                         let data = bytes.encode(modes);
                         term.send_input(&data);
-                        if data == "\r" {
+                        if data == "\r" || data == "\x1b\r" {
                             term.clear_input();
                         }
                     },

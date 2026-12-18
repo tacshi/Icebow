@@ -1171,6 +1171,9 @@ fn rex_split_pane(
         computed(move || pane_drag.session.with(|d| d.as_ref().is_some_and(|st| st.block_id == block_for_drag_dim)));
     let being_dragged = move || being_dragged_memo.get();
     let body_ref = element_ref();
+    if let Some(kb) = crate::keybindings::current_keybindings() {
+        kb.track_terminal_focus(body_ref);
+    }
     {
         let focus_on_body = focus_this_pane.clone();
         body_ref.on_focus_in(move || {

@@ -658,10 +658,11 @@ impl ActionId {
     }
 
     /// Whether this action's keyboard binding should only be mounted while an active handler can
-    /// handle it, allowing chords like `Cmd+W` to fall through to the focused OS window when no
-    /// inner closable pane or Stage tab has focus.
+    /// handle it, allowing chords like `Cmd+W` to fall through to the focused OS window and
+    /// modified card chords (`Option+Delete`, `Option+Enter`, `Option+Shift+Enter`) to reach text
+    /// inputs and terminals when no active card handles them.
     pub(crate) fn conditional_capture(self) -> bool {
-        matches!(self, Self::CloseFocused)
+        matches!(self, Self::CloseFocused | Self::CardPrimary | Self::CardSecondary | Self::CardReject)
     }
 
     /// Default desktop keyboard bindings for `self` on `os`.

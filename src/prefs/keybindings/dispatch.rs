@@ -2,6 +2,7 @@
 //! safety guard, NSH keyboard/gamepad bridge, and pluggable input-plugin extension seam.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::PathBuf,
     rc::Rc,
@@ -110,6 +111,25 @@ pub(crate) struct CardHandlers {
 }
 
 impl CardHandlers {
+    fn has_handler(&self, action: ActionId) -> bool {
+        match action {
+            ActionId::CardPrimary => self.primary.is_some(),
+            ActionId::CardSecondary => self.secondary.is_some(),
+            ActionId::CardReject => self.reject.is_some(),
+            ActionId::CardRejectAlways => self.reject_always.is_some(),
+            ActionId::CardInspect => self.inspect.is_some(),
+            ActionId::CardChoice1 => !self.choices.is_empty(),
+            ActionId::CardChoice2 => self.choices.len() > 1,
+            ActionId::CardChoice3 => self.choices.len() > 2,
+            ActionId::CardChoice4 => self.choices.len() > 3,
+            ActionId::CardChoice5 => self.choices.len() > 4,
+            ActionId::CardPrevPage => self.prev_page.is_some(),
+            ActionId::CardNextPage => self.next_page.is_some(),
+            ActionId::CardSkip => self.skip.is_some(),
+            _ => false,
+        }
+    }
+
     fn invoke(&self, action: ActionId) -> bool {
         let call = |slot: &Option<Rc<dyn Fn() -> bool>>| slot.as_ref().is_some_and(|f| f());
         match action {
@@ -197,6 +217,8 @@ pub(crate) struct Keybindings {
     /// True while the remote screen viewer surface has keyboard capture, suspending Icebow's global
     /// shortcut bindings so chords like Cmd/Ctrl+K/N/T/F/P/Escape reach the remote computer.
     remote_screen_capturing: Signal<bool>,
+    /// Number of mounted interactive terminal views currently holding keyboard focus.
+    terminal_focus_count: Signal<usize>,
     handlers: Stored<HashMap<ActionId, Vec<RegisteredHandler>>>,
     handlers_version: Signal<u64>,
     cards: Stored<Vec<CardRegistration>>,
@@ -253,6 +275,7 @@ impl Keybindings {
             plugin_capture: stored(None),
             is_recording: signal(false),
             remote_screen_capturing: signal(false),
+            terminal_focus_count: signal(0),
             handlers: stored(HashMap::new()),
             handlers_version: signal(0),
             cards: stored(Vec::new()),
@@ -1027,6 +1050,37 @@ impl Keybindings {
         }
     }
 
+    pub(crate) fn terminal_focused(self) -> bool {
+        self.terminal_focus_count.get() > 0
+    }
+
+    /// Tracks focus of an interactive terminal container (built-in or Rex) so terminal-owned
+    /// chords such as `Option+Delete`, `Option+Enter`, `Option+Shift+Enter`, and non-Apple
+    /// `Alt+Left`/`Alt+Right` are never stolen by global card or navigation bindings while the
+    /// terminal holds keyboard focus.
+    pub(crate) fn track_terminal_focus(self, host_ref: ElementRef) {
+        let held = Rc::new(Cell::new(false));
+        let enter_held = held.clone();
+        host_ref.on_focus_in(move || {
+            if !enter_held.replace(true) {
+                self.terminal_focus_count.update(|n| *n += 1);
+            }
+        });
+        let leave_held = held.clone();
+        host_ref.on_focus_out(move || {
+            if leave_held.replace(false) {
+                self.terminal_focus_count.update(|n| *n = n.saturating_sub(1));
+            }
+        });
+        cleanup(move || {
+            if held.replace(false)
+                && let Some(n) = untracked(|| self.terminal_focus_count.try_get())
+            {
+                let _ = self.terminal_focus_count.try_set(n.saturating_sub(1));
+            }
+        });
+    }
+
     pub(crate) fn set_overlay_blocks_cards(self, blocked: bool) {
         if self.overlay_blocks_cards.get_untracked() != blocked {
             self.overlay_blocks_cards.set(blocked);
@@ -1082,10 +1136,27 @@ impl Keybindings {
         });
     }
 
+    fn active_card_handles(self, actions: &[ActionId]) -> bool {
+        let Some(active_id) = self.active_card_id() else {
+            return false;
+        };
+        self.cards
+            .try_with(|cards| {
+                cards
+                    .iter()
+                    .find(|c| c.id == active_id)
+                    .is_some_and(|c| actions.iter().any(|&a| c.handlers.has_handler(a)))
+            })
+            .unwrap_or(false)
+    }
+
     fn any_conditional_handler_active(self, actions: &[ActionId]) -> bool {
         let _ = self.handlers_version.get();
         if self.is_recording.get() || self.quick_bind.with(Option::is_some) || self.overlay_blocks_cards.get() {
             return false;
+        }
+        if actions.iter().any(|a| a.scope() == ActionScope::Card) && self.active_card_handles(actions) {
+            return true;
         }
         let predicates: Vec<Option<ActionGate>> = self
             .handlers
@@ -1405,13 +1476,18 @@ impl Keybindings {
                     let over_focused = in_text_ok.into();
                     let pass_through = is_escape;
                     let options = KeyOptions { when, repeat, pass_through, over_focused, ..KeyOptions::default() };
-                    let conditional = actions.iter().all(|a| a.conditional_capture());
-                    if conditional {
+                    let conditional = actions.iter().all(|a| a.conditional_capture())
+                        && (in_text_ok || actions.iter().all(|a| a.scope() != ActionScope::Card));
+                    let yield_to_terminal = in_text_ok && yields_to_focused_terminal(parsed, &actions);
+                    if conditional || yield_to_terminal {
                         let stroke_text = raw.clone();
                         let raw_key = raw;
                         let gated_actions = actions;
                         effect(move || {
-                            if !self.any_conditional_handler_active(&gated_actions) {
+                            if yield_to_terminal && self.terminal_focused() {
+                                return;
+                            }
+                            if conditional && !self.any_conditional_handler_active(&gated_actions) {
                                 return;
                             }
                             let stroke_text = stroke_text.clone();
@@ -1443,6 +1519,25 @@ fn is_standard_edit_chord(stroke: Keystroke) -> bool {
         return false;
     }
     matches!(stroke.key, nsh_core::keymap::Key::Char('a' | 'c' | 'v' | 'x' | 'y' | 'z'))
+}
+
+fn yields_to_focused_terminal(stroke: Keystroke, actions: &[ActionId]) -> bool {
+    if actions.iter().all(|a| a.scope() == ActionScope::Card) {
+        return true;
+    }
+    let m = stroke.modifiers;
+    m.alt
+        && !m.cmd
+        && !m.ctrl
+        && matches!(
+            stroke.key,
+            nsh_core::keymap::Key::Backspace
+                | nsh_core::keymap::Key::Delete
+                | nsh_core::keymap::Key::Enter
+                | nsh_core::keymap::Key::Left
+                | nsh_core::keymap::Key::Right
+        )
+        && actions.iter().all(|a| matches!(a, ActionId::NavBack | ActionId::NavForward))
 }
 
 fn scope_rank(scope: ActionScope) -> u8 {
@@ -1841,6 +1936,211 @@ mod tests {
         app.press_key("cmd+w")?;
         assert_eq!(PANE_CLOSES.load(Ordering::SeqCst), 1);
         assert_eq!(WINDOW_FALLTHROUGH.load(Ordering::SeqCst), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_shortcuts_reach_focused_terminal_even_when_card_is_active() -> Result<(), String> {
+        use std::sync::{Mutex, OnceLock};
+
+        static SENT: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+        static PRIMARY: AtomicUsize = AtomicUsize::new(0);
+        static SECONDARY: AtomicUsize = AtomicUsize::new(0);
+        static REJECT: AtomicUsize = AtomicUsize::new(0);
+        static FALLTHROUGH_ALT_BS: AtomicUsize = AtomicUsize::new(0);
+        SENT.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+        PRIMARY.store(0, Ordering::SeqCst);
+        SECONDARY.store(0, Ordering::SeqCst);
+        REJECT.store(0, Ordering::SeqCst);
+        FALLTHROUGH_ALT_BS.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn TerminalShortcutHarness() -> impl IntoElement {
+            let kb = Keybindings::in_memory(KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() });
+            provide_context(kb);
+
+            // Simulates a focused text input receiving Option+Delete when no card captures it.
+            on_key_with(
+                "alt+backspace",
+                KeyOptions { when: When::Always, ..KeyOptions::default() },
+                move |_| {
+                    FALLTHROUGH_ALT_BS.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+
+            let show_card = signal(true);
+            let term_ref = element_ref();
+            kb.track_terminal_focus(term_ref);
+
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(kb.keyboard_host())
+                    .child(dynamic(move || {
+                        show_card.get().then(|| {
+                            kb.register_card(
+                                CardPriority::Request,
+                                CardHandlers {
+                                    primary: Some(Rc::new(|| {
+                                        PRIMARY.fetch_add(1, Ordering::SeqCst);
+                                        true
+                                    })),
+                                    secondary: Some(Rc::new(|| {
+                                        SECONDARY.fetch_add(1, Ordering::SeqCst);
+                                        true
+                                    })),
+                                    reject: Some(Rc::new(|| {
+                                        REJECT.fetch_add(1, Ordering::SeqCst);
+                                        true
+                                    })),
+                                    ..CardHandlers::default()
+                                },
+                            );
+                            text("card")
+                        })
+                    }))
+                    .child(nsh_base::input().test_id("composer").h(px(32.0)))
+                    .child(
+                        nsh_base::button()
+                            .test_id("hide-card")
+                            .on_press(move || show_card.set(false))
+                            .child(text("Hide")),
+                    )
+                    .child(
+                        view().element_ref(&term_ref).flex_1().child(
+                            nsh_base::terminal().test_id("term").flex_1().on_data(move |data: &SharedString| {
+                                SENT.get().unwrap().lock().unwrap().push(data.to_string());
+                            }),
+                        ),
+                    )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<TerminalShortcutHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(640.0), Points(480.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:term")?;
+
+        // Focus the terminal while an active card is mounted: all terminal shortcuts must reach it.
+        app.press("id:term")?;
+        let cases = [
+            ("alt+backspace", "\x1b\x7f"),
+            ("alt+delete", "\x1bd"),
+            ("alt+enter", "\x1b\r"),
+            ("shift+alt+enter", "\x1b\r"),
+            ("shift+enter", "\x1b\r"),
+            ("cmd+backspace", "\x15"),
+            ("cmd+delete", "\x0b"),
+            ("cmd+left", "\x01"),
+            ("cmd+right", "\x05"),
+            ("alt+tab", "\x1b\t"),
+            ("shift+alt+tab", "\x1b\x1b[Z"),
+            ("shift+backspace", "\x7f"),
+            ("ctrl+backspace", "\x08"),
+            ("ctrl+alt+backspace", "\x1b\x08"),
+            ("ctrl+space", "\x00"),
+            ("ctrl+shift+2", "\x00"),
+            ("ctrl+[", "\x1b"),
+            ("ctrl+\\", "\x1c"),
+            ("ctrl+]", "\x1d"),
+            ("ctrl+6", "\x1e"),
+            ("ctrl+shift+6", "\x1e"),
+            ("ctrl+-", "\x1f"),
+            ("ctrl+shift+-", "\x1f"),
+            ("ctrl+/", "\x1f"),
+            ("ctrl+shift+/", "\x7f"),
+            ("insert", "\x1b[2~"),
+            ("shift+insert", "\x1b[2;2~"),
+        ];
+        for (key, expected) in cases {
+            SENT.get().unwrap().lock().unwrap().clear();
+            app.press_key(key)?;
+            let got = SENT.get().unwrap().lock().unwrap().join("");
+            assert_eq!(got, expected, "expected {key} to send {expected:?}, got {got:?}");
+        }
+        assert_eq!(PRIMARY.load(Ordering::SeqCst), 0);
+        assert_eq!(SECONDARY.load(Ordering::SeqCst), 0);
+        assert_eq!(REJECT.load(Ordering::SeqCst), 0);
+
+        // Moving focus to the composer while the card is active restores card chords.
+        app.type_text("id:composer", "hi")?;
+        app.press_key("alt+enter")?;
+        app.press_key("alt+shift+enter")?;
+        app.press_key("alt+backspace")?;
+        assert_eq!(PRIMARY.load(Ordering::SeqCst), 1);
+        assert_eq!(SECONDARY.load(Ordering::SeqCst), 1);
+        assert_eq!(REJECT.load(Ordering::SeqCst), 1);
+
+        // Once the card is gone, Option+Delete is no longer captured by Keybindings.
+        app.press("id:hide-card")?;
+        app.type_text("id:composer", "!")?;
+        app.press_key("alt+backspace")?;
+        assert_eq!(REJECT.load(Ordering::SeqCst), 1);
+        assert_eq!(FALLTHROUGH_ALT_BS.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn non_apple_alt_arrows_reach_focused_terminal_instead_of_nav_history() -> Result<(), String> {
+        use std::sync::{Mutex, OnceLock};
+
+        static SENT: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+        static BACK: AtomicUsize = AtomicUsize::new(0);
+        static FORWARD: AtomicUsize = AtomicUsize::new(0);
+        SENT.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap().clear();
+        BACK.store(0, Ordering::SeqCst);
+        FORWARD.store(0, Ordering::SeqCst);
+
+        #[component]
+        fn LinuxAltArrowHarness() -> impl IntoElement {
+            let kb = Keybindings::in_memory(KeybindingsConfig::default());
+            provide_context(kb);
+            kb.register_action(ActionId::NavBack, || {
+                BACK.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+            kb.register_action(ActionId::NavForward, || {
+                FORWARD.fetch_add(1, Ordering::SeqCst);
+                true
+            });
+
+            let term_ref = element_ref();
+            kb.track_terminal_focus(term_ref);
+
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(kb.keyboard_host())
+                    .child(nsh_base::input().test_id("composer").h(px(32.0)))
+                    .child(
+                        view().element_ref(&term_ref).flex_1().child(
+                            nsh_base::terminal().test_id("term").flex_1().on_data(move |data: &SharedString| {
+                                SENT.get().unwrap().lock().unwrap().push(data.to_string());
+                            }),
+                        ),
+                    )
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<LinuxAltArrowHarness>());
+        config.environment.os = Os::Linux;
+        config.viewport = Size::new(Points(640.0), Points(480.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:term")?;
+
+        app.press("id:term")?;
+        app.press_key("alt+left")?;
+        app.press_key("alt+right")?;
+        assert_eq!(SENT.get().unwrap().lock().unwrap().join(""), "\x1bb\x1bf");
+        assert_eq!(BACK.load(Ordering::SeqCst), 0);
+        assert_eq!(FORWARD.load(Ordering::SeqCst), 0);
+
+        app.type_text("id:composer", "hi")?;
+        app.press_key("alt+left")?;
+        app.press_key("alt+right")?;
+        assert_eq!(BACK.load(Ordering::SeqCst), 1);
+        assert_eq!(FORWARD.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

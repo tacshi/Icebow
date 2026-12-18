@@ -1162,7 +1162,13 @@ fn phone_rex_pane(
         None
     });
 
+    let pane_ref = element_ref();
+    if let Some(kb) = crate::keybindings::current_keybindings() {
+        kb.track_terminal_focus(pane_ref);
+    }
+
     view()
+        .element_ref(&pane_ref)
         .absolute()
         .top(px(0.0))
         .bottom(px(0.0))
