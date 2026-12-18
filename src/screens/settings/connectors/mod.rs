@@ -7,7 +7,7 @@
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 
 use icebow_proto::{
-    Call, ConnectionAccountSummary, ConnectionStatus, ForgeCliStatus, ForgeKind, StartedConnectionAuth,
+    Call, ConnectorAccountSummary, ConnectorStatus, ForgeCliStatus, ForgeKind, StartedConnectorAuth,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -31,9 +31,10 @@ mod fleet;
 mod manage;
 
 use super::sync::{primary_connected_host, primary_host};
+pub(super) use catalog::provider_display_name;
 use catalog::{
     api_key_url, default_host_for_forge, default_scopes_for_provider, forge_for_provider, forge_label, forge_logo,
-    logo_tile, parse_oauth_callback_input, plain_scope_summary, provider_display_name, provider_logo,
+    logo_tile, parse_oauth_callback_input, plain_scope_summary, provider_logo,
 };
 use connect::{add_modal, connect_forge_modal, connect_oauth_modal, custom_modal, github_modal};
 pub(super) use fleet::{MergedAccount, merged_accounts, refresh_primary_forge_clis};
@@ -125,7 +126,7 @@ fn error_line(err: Signal<Option<String>>) -> impl IntoElement {
             label(move || SharedString::from(err.get().unwrap_or_default()), Type::Micro)
                 .text_pretty()
                 .text_color(|| theme().destructive)
-                .test_id("connections-error")
+                .test_id("connectors-error")
         },
     )
 }
@@ -135,7 +136,7 @@ fn labeled<M>(title: &'static str, field: impl nsh_core::element::IntoChild<M>) 
 }
 
 #[derive(Clone, Copy)]
-struct ConnectionsState {
+struct ConnectorsState {
     desk: Desk,
     /// The page's owner. Work that must outlive the view that started it (the GitHub sign-in
     /// watch, whose button is replaced by the code view) runs under this instead.
@@ -163,14 +164,14 @@ struct ConnectionsState {
     gh_code: Signal<Option<(String, String)>>,
     gh_busy: Signal<bool>,
     selected_scopes: Signal<BTreeSet<String>>,
-    pending_auth: Signal<Option<StartedConnectionAuth>>,
+    pending_auth: Signal<Option<StartedConnectorAuth>>,
     accounts_before: Signal<BTreeSet<String>>,
     callback_draft: Signal<String>,
     callback_busy: Signal<bool>,
     callback_error: Signal<Option<String>>,
 }
 
-impl ConnectionsState {
+impl ConnectorsState {
     fn new(desk: Desk) -> Self {
         Self {
             desk,
@@ -329,7 +330,7 @@ impl ConnectionsState {
     }
 
     /// Saves a pasted personal API key for an app connector (such as Linear).
-    fn save_connection_key(self, provider: String, close_on_success: bool) {
+    fn save_connector_key(self, provider: String, close_on_success: bool) {
         let key = self.key_draft.get_untracked().trim().to_owned();
         if key.is_empty() {
             self.error.set(Some("Paste your API key to continue.".to_owned()));
@@ -344,7 +345,7 @@ impl ConnectionsState {
         self.error.set(None);
         spawn(async move {
             let outcome = off_thread(move || {
-                asker.ask(Call::AddConnectionKey { provider, key, label: None }, Duration::from_secs(20))?;
+                asker.ask(Call::AddConnectorKey { provider, key, label: None }, Duration::from_secs(20))?;
                 Ok::<(), String>(())
             })
             .await;
@@ -522,11 +523,11 @@ impl ConnectionsState {
                     )?;
                 }
                 let raw = asker.ask(
-                    Call::StartConnectionAuth { provider: prov_clone, scopes, mobile_callback },
+                    Call::StartConnectorAuth { provider: prov_clone, scopes, mobile_callback },
                     Duration::from_secs(20),
                 )?;
                 let auth_val = raw.get("auth").cloned().unwrap_or(raw);
-                serde_json::from_value::<StartedConnectionAuth>(auth_val)
+                serde_json::from_value::<StartedConnectorAuth>(auth_val)
                     .map_err(|why| format!("Unexpected sign-in response: {why}"))
             })
             .await;
@@ -562,7 +563,7 @@ impl ConnectionsState {
         spawn(async move {
             let outcome = off_thread(move || {
                 asker
-                    .ask(Call::FinishConnectionAuth { state: state_val, code, label: None }, Duration::from_secs(20))?;
+                    .ask(Call::FinishConnectorAuth { state: state_val, code, label: None }, Duration::from_secs(20))?;
                 Ok::<(), String>(())
             })
             .await;
@@ -589,10 +590,10 @@ impl ConnectionsState {
         self.error.set(None);
         spawn(async move {
             let outcome = off_thread(move || {
-                let raw = asker.ask(Call::RemoveConnection { id }, Duration::from_secs(15))?;
+                let raw = asker.ask(Call::RemoveConnector { id }, Duration::from_secs(15))?;
                 let _ = raw
-                    .get("connections")
-                    .and_then(|v| serde_json::from_value::<Vec<ConnectionAccountSummary>>(v.clone()).ok());
+                    .get("connectors")
+                    .and_then(|v| serde_json::from_value::<Vec<ConnectorAccountSummary>>(v.clone()).ok());
                 Ok::<(), String>(())
             })
             .await;
@@ -755,7 +756,7 @@ impl ConnectionsState {
 
 pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<String>>) -> impl IntoElement {
     sync::look_all_settings(desk);
-    let st = ConnectionsState::new(desk);
+    let st = ConnectorsState::new(desk);
 
     // Open a specific provider's connect dialog when jumped here from Settings → Plugins.
     effect(move || {
@@ -821,13 +822,13 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
     );
 
     view()
-        .test_id("connections-page")
+        .test_id("connectors-page")
         .child(when(move || !has_host(), || note("Pair a computer first to connect and sync your accounts.")))
         .child(when(has_host, main_content))
         .child(overlay)
 }
 
-fn pending_banner(st: ConnectionsState) -> impl IntoElement {
+fn pending_banner(st: ConnectorsState) -> impl IntoElement {
     when(
         move || st.pending_auth.with(|p| p.is_some()),
         move || {
@@ -839,7 +840,7 @@ fn pending_banner(st: ConnectionsState) -> impl IntoElement {
                 let url_again = started.authorize_url.clone();
                 let url_nav = url_again.clone();
                 let loopback = started.loopback;
-                let mut body = view().gap_2p5().test_id("connections-pending-auth").child(note(if loopback {
+                let mut body = view().gap_2p5().test_id("connectors-pending-auth").child(note(if loopback {
                     "Approve it in your browser. This page updates by itself."
                 } else {
                     "Approve it in your browser, then paste the confirmation link or code here."
@@ -848,7 +849,7 @@ fn pending_banner(st: ConnectionsState) -> impl IntoElement {
                     body = body
                         .child(
                             settings_input("Paste confirmation link or code", "Confirmation link", false)
-                                .test_id("connections-callback-input")
+                                .test_id("connectors-callback-input")
                                 .value(move || st.callback_draft.get())
                                 .on_change(move |v: &str| st.callback_draft.set(v.to_owned()))
                                 .on_submit(move |_: &str| st.finish_pending_auth()),
@@ -901,7 +902,7 @@ fn pending_banner(st: ConnectionsState) -> impl IntoElement {
 
 /// Public code hosts already connected (through a key, a browser sign-in, or GitHub CLI), so the
 /// picker does not offer them twice.
-fn connected_public_forges(st: ConnectionsState) -> Vec<ForgeKind> {
+fn connected_public_forges(st: ConnectorsState) -> Vec<ForgeKind> {
     let mut out = Vec::new();
     let mut add = |kind: ForgeKind| {
         if !out.contains(&kind) {
@@ -924,9 +925,9 @@ fn connected_public_forges(st: ConnectionsState) -> Vec<ForgeKind> {
     out
 }
 
-fn add_row(st: ConnectionsState, focus: u16) -> View {
+fn add_row(st: ConnectorsState, focus: u16) -> View {
     let row = tile_row(glyph_tile(Icon::Plus), "Add connection\u{2026}", None::<View>, view())
-        .test_id("connections-add")
+        .test_id("connectors-add")
         .on_press(move || st.open_modal(Modal::Add))
         .nav_focus_in_scope(2, focus, false, move || {
             st.open_modal(Modal::Add);
@@ -951,10 +952,10 @@ fn forge_who(kind: ForgeKind, host: &str, account: &str) -> String {
 }
 
 fn needs_sign_in(acc: &MergedAccount) -> bool {
-    !acc.syncing && matches!(acc.status, ConnectionStatus::NeedsReauth | ConnectionStatus::Error)
+    !acc.syncing && matches!(acc.status, ConnectorStatus::NeedsReauth | ConnectorStatus::Error)
 }
 
-fn connected_group(st: ConnectionsState) -> AnyElement {
+fn connected_group(st: ConnectorsState) -> AnyElement {
     let desk = st.desk;
     let forges = merged_forges(desk);
     let accounts = merged_accounts(desk);
@@ -966,7 +967,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
             list.into_iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))
         })
         .filter(|c| c.authenticated);
-    let mut rows = view().test_id("connections-connected-list");
+    let mut rows = view().test_id("connectors-connected-list");
     let mut count = 0u16;
 
     if let Some(cli) = gh_cli {
@@ -978,7 +979,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
             who,
             paused.then_some((BadgeTone::Muted, "Off")),
             "Manage GitHub".to_owned(),
-            "connections-manage-github".to_owned(),
+            "connectors-manage-github".to_owned(),
             100,
             false,
             move || st.open_modal(Modal::GitHub),
@@ -999,7 +1000,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
             sub,
             badge,
             spoken,
-            format!("connections-manage-forge-{}", f.host),
+            format!("connectors-manage-forge-{}", f.host),
             100 + count,
             false,
             move || st.open_modal(Modal::ManageForge { kind, host: host.clone() }),
@@ -1028,7 +1029,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
             sub,
             badge,
             format!("Manage {title} {}", acc.label),
-            format!("connections-manage-account-{}", acc.id),
+            format!("connectors-manage-account-{}", acc.id),
             100 + count,
             false,
             move || st.open_modal(Modal::ManageOAuth { id: id.clone() }),
@@ -1039,7 +1040,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
     let empty = count == 0;
     if empty {
         let message = if cli_loading {
-            "Checking connections\u{2026}"
+            "Checking connectors\u{2026}"
         } else {
             "Nothing yet. Add GitHub, GitLab, Google, Slack, and more."
         };
@@ -1050,7 +1051,7 @@ fn connected_group(st: ConnectionsState) -> AnyElement {
 }
 
 /// Shortcuts for sign-ins Icebow already found on this computer.
-fn suggested_group(st: ConnectionsState) -> AnyElement {
+fn suggested_group(st: ConnectorsState) -> AnyElement {
     let taken = connected_public_forges(st);
     let Some(cli) = st.cli_for(ForgeKind::GitLab, "gitlab.com").filter(|c| c.authenticated) else {
         return view().into_element();
@@ -1069,7 +1070,7 @@ fn suggested_group(st: ConnectionsState) -> AnyElement {
         sub,
         None,
         "Connect GitLab using GitLab CLI".to_owned(),
-        "connections-suggest-gitlab".to_owned(),
+        "connectors-suggest-gitlab".to_owned(),
         320,
         false,
         move || st.open_modal(Modal::ConnectForge { kind: ForgeKind::GitLab, self_hosted: false }),

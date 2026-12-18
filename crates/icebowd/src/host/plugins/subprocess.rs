@@ -25,7 +25,7 @@ use tokio::{
 };
 
 use super::{
-    connections::HostConnections,
+    connectors::HostConnectors,
     manifest::PermissionsSpec,
     sandbox::{self, SandboxPaths, SpawnConfig},
     scope::{EffectScope, PluginStorage},
@@ -322,7 +322,7 @@ pub(super) struct HostContext {
     pub(super) scope: Arc<Mutex<EffectScope>>,
     pub(super) storage: Arc<PluginStorage>,
     pub(super) secrets: Arc<SecretVault>,
-    pub(super) connections: Arc<HostConnections>,
+    pub(super) connectors: Arc<HostConnectors>,
     pub(super) bridge: Arc<dyn HostBridge>,
     pub(super) schedules: Arc<Schedules>,
     pub(super) pgids: PgidRegistry,
@@ -700,7 +700,7 @@ async fn dispatch_auth_get_token(ctx: &HostContext, params: &Value) -> Result<Va
             bail!("Scope `{scope}` is not declared in `auth` (`{}`) for plugin `{}`.", spec.id, ctx.plugin_id);
         }
     }
-    let issued = ctx.connections.get_access_token(&spec.provider, account_id, &requested_scopes).await?;
+    let issued = ctx.connectors.get_access_token(&spec.provider, account_id, &requested_scopes).await?;
     // Register issued short-lived token for automatic stderr / host.log redaction.
     ctx.secrets.register_ephemeral_scrub_value(&ctx.plugin_id, &issued.access_token);
     Ok(json!({
@@ -925,7 +925,7 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
         }
         "auth.list_accounts" => {
             let spec = resolve_authorized_auth_spec(ctx, params)?;
-            let accounts = ctx.connections.list_accounts_for_provider(&spec.provider);
+            let accounts = ctx.connectors.list_accounts_for_provider(&spec.provider);
             Ok(json!({ "accounts": accounts }))
         }
         "sessions.list" => Ok(json!({ "sessions": ctx.bridge.sessions_list()? })),

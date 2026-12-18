@@ -1,12 +1,12 @@
 //! The small labels on plugin rows that say what a plugin adds and what it needs.
 
-use icebow_proto::{BuiltInPlugin, ConnectionStatus, PluginAuthSpec};
+use icebow_proto::{BuiltInPlugin, ConnectorStatus, PluginAuthSpec};
 use nsh_base::theme;
 use nsh_core::{color::rgb, prelude::*};
 
 use crate::{
     desk::Desk,
-    screens::settings::connections::{MergedAccount, merged_accounts},
+    screens::settings::connectors::{MergedAccount, merged_accounts},
     ui::{Corner, Ink, Type, corner, ink, label},
 };
 
@@ -49,7 +49,7 @@ pub(super) fn built_in_capability_pills(p: &BuiltInPlugin) -> Vec<AnyElement> {
 
 /// Live connection state of a single connector required by a plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ConnectorStatus {
+pub(super) enum ConnectorReadiness {
     Connected(String),
     Syncing,
     NeedsReauth,
@@ -61,7 +61,7 @@ pub(super) fn connector_display_label(auth: &PluginAuthSpec) -> &str {
 }
 
 /// Summarizes whether any synced account satisfies `provider` across paired computers.
-pub(super) fn connector_status(provider: &str, accounts: &[MergedAccount]) -> ConnectorStatus {
+pub(super) fn connector_status(provider: &str, accounts: &[MergedAccount]) -> ConnectorReadiness {
     let mut syncing = false;
     let mut needs_reauth = false;
     for acc in accounts {
@@ -70,18 +70,18 @@ pub(super) fn connector_status(provider: &str, accounts: &[MergedAccount]) -> Co
         }
         if acc.syncing {
             syncing = true;
-        } else if matches!(acc.status, ConnectionStatus::NeedsReauth | ConnectionStatus::Error) {
+        } else if matches!(acc.status, ConnectorStatus::NeedsReauth | ConnectorStatus::Error) {
             needs_reauth = true;
         } else {
-            return ConnectorStatus::Connected(acc.label.clone());
+            return ConnectorReadiness::Connected(acc.label.clone());
         }
     }
     if syncing {
-        ConnectorStatus::Syncing
+        ConnectorReadiness::Syncing
     } else if needs_reauth {
-        ConnectorStatus::NeedsReauth
+        ConnectorReadiness::NeedsReauth
     } else {
-        ConnectorStatus::NotConnected
+        ConnectorReadiness::NotConnected
     }
 }
 
@@ -167,16 +167,16 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
             for auth in &p.auth {
                 let name = connector_display_label(auth);
                 let pill = match connector_status(&auth.provider, &accounts) {
-                    ConnectorStatus::Connected(_) => {
+                    ConnectorReadiness::Connected(_) => {
                         status_pill(format!("{name} connected"), || ink(Ink::LiveWash), || ink(Ink::Live))
                     }
-                    ConnectorStatus::Syncing => {
+                    ConnectorReadiness::Syncing => {
                         status_pill(format!("{name} syncing"), || ink(Ink::AttentionWash), || ink(Ink::AttentionText))
                     }
-                    ConnectorStatus::NeedsReauth => {
+                    ConnectorReadiness::NeedsReauth => {
                         status_pill(format!("Reconnect {name}"), || ink(Ink::AttentionWash), || ink(Ink::AttentionText))
                     }
-                    ConnectorStatus::NotConnected => {
+                    ConnectorReadiness::NotConnected => {
                         status_pill(format!("Needs {name}"), || ink(Ink::AttentionWash), || ink(Ink::AttentionText))
                     }
                 };
@@ -211,21 +211,21 @@ mod tests {
 
     #[test]
     fn connector_status_picks_best_matching_account() {
-        assert_eq!(connector_status("linear", &[]), ConnectorStatus::NotConnected);
+        assert_eq!(connector_status("linear", &[]), ConnectorReadiness::NotConnected);
 
-        let reauth = MergedAccount::stub("linear", "old@acme.com", ConnectionStatus::NeedsReauth, false);
-        assert_eq!(connector_status("Linear", std::slice::from_ref(&reauth)), ConnectorStatus::NeedsReauth);
+        let reauth = MergedAccount::stub("linear", "old@acme.com", ConnectorStatus::NeedsReauth, false);
+        assert_eq!(connector_status("Linear", std::slice::from_ref(&reauth)), ConnectorReadiness::NeedsReauth);
 
-        let syncing = MergedAccount::stub("linear", "sync@acme.com", ConnectionStatus::Connected, true);
-        assert_eq!(connector_status("linear", &[reauth.clone(), syncing.clone()]), ConnectorStatus::Syncing);
+        let syncing = MergedAccount::stub("linear", "sync@acme.com", ConnectorStatus::Connected, true);
+        assert_eq!(connector_status("linear", &[reauth.clone(), syncing.clone()]), ConnectorReadiness::Syncing);
 
-        let live = MergedAccount::stub("linear", "me@acme.com", ConnectionStatus::Connected, false);
+        let live = MergedAccount::stub("linear", "me@acme.com", ConnectorStatus::Connected, false);
         assert_eq!(
             connector_status("linear", &[reauth, syncing, live]),
-            ConnectorStatus::Connected("me@acme.com".to_owned())
+            ConnectorReadiness::Connected("me@acme.com".to_owned())
         );
 
-        let other = MergedAccount::stub("google", "me@gmail.com", ConnectionStatus::Connected, false);
-        assert_eq!(connector_status("linear", &[other]), ConnectorStatus::NotConnected);
+        let other = MergedAccount::stub("google", "me@gmail.com", ConnectorStatus::Connected, false);
+        assert_eq!(connector_status("linear", &[other]), ConnectorReadiness::NotConnected);
     }
 }

@@ -7,8 +7,8 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
-    CONNECTIONS,
-    connections::merged_accounts,
+    CONNECTORS,
+    connectors::merged_accounts,
     sync::{self, primary_connected_host},
     workspace::{Open, offline_sync_note},
 };
@@ -27,7 +27,7 @@ mod details;
 mod fleet;
 
 use add::{creator_card, install_section};
-use badges::{ConnectorStatus, built_in_capability_pills, connector_display_label, connector_status, installed_badges};
+use badges::{ConnectorReadiness, built_in_capability_pills, connector_display_label, connector_status, installed_badges};
 use details::plugin_details;
 use fleet::{
     MergedPlugin, connected_plugin_hosts, merged_built_ins, merged_plugins, stage_host_for_plugin,
@@ -240,13 +240,13 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                 m.canonical.auth.iter().find_map(|auth| {
                     let status = connector_status(&auth.provider, &accounts);
                     match status {
-                        ConnectorStatus::NotConnected | ConnectorStatus::NeedsReauth => {
+                        ConnectorReadiness::NotConnected | ConnectorReadiness::NeedsReauth => {
                             let verb =
-                                if matches!(status, ConnectorStatus::NeedsReauth) { "Reconnect" } else { "Connect" };
+                                if matches!(status, ConnectorReadiness::NeedsReauth) { "Reconnect" } else { "Connect" };
                             let caption = format!("{verb} {}", connector_display_label(auth));
                             Some((m.id.clone(), auth.provider.clone(), caption))
                         }
-                        ConnectorStatus::Connected(_) | ConnectorStatus::Syncing => None,
+                        ConnectorReadiness::Connected(_) | ConnectorReadiness::Syncing => None,
                     }
                 })
             })
@@ -265,11 +265,11 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                             .test_id(&tid)
                             .on_press(move || {
                                 connect.set(Some(provider.clone()));
-                                open.set(Some(CONNECTIONS));
+                                open.set(Some(CONNECTORS));
                             })
                             .nav_focus_in_trap(2, 128, false, move || {
                                 connect.set(Some(prov_nav.clone()));
-                                open.set(Some(CONNECTIONS));
+                                open.set(Some(CONNECTORS));
                                 true
                             })
                             .into_element()

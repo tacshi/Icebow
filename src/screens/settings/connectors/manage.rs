@@ -9,10 +9,10 @@ use super::catalog::{
     api_key_url, forge_approval_url, forge_for_provider, forge_label, plain_scope_summary, provider_display_name,
 };
 use super::fleet::{merged_accounts, merged_forges, waiting_text};
-use super::{ConnectionsState, Modal, forge_who, labeled, needs_sign_in};
+use super::{ConnectorsState, Modal, forge_who, labeled, needs_sign_in};
 
 /// Sign out of GitHub: one quiet button, then a confirmation that says what else loses access.
-pub(super) fn github_sign_out(st: ConnectionsState) -> AnyElement {
+pub(super) fn github_sign_out(st: ConnectorsState) -> AnyElement {
     dynamic(move || {
         if !st.confirming_disconnect.get() {
             let ask = move || {
@@ -23,7 +23,7 @@ pub(super) fn github_sign_out(st: ConnectionsState) -> AnyElement {
                 .flex_row()
                 .child(
                     row_button("Sign out\u{2026}", true)
-                        .test_id("connections-github-sign-out")
+                        .test_id("connectors-github-sign-out")
                         .on_press(ask)
                         .nav_focus_in_trap(0, 220, false, move || {
                             ask();
@@ -60,7 +60,7 @@ pub(super) fn github_sign_out(st: ConnectionsState) -> AnyElement {
                     ))
                     .child(
                         row_button(move || if st.busy.get() { "Signing out\u{2026}" } else { "Sign out" }, true)
-                            .test_id("connections-github-confirm-sign-out")
+                            .test_id("connectors-github-confirm-sign-out")
                             .disabled(move || st.busy.get())
                             .on_press(confirm)
                             .nav_focus_in_trap(0, 230, false, move || {
@@ -75,7 +75,7 @@ pub(super) fn github_sign_out(st: ConnectionsState) -> AnyElement {
 }
 
 /// Inline confirmation step: disconnecting removes the account from every paired computer.
-pub(super) fn disconnect_confirm(st: ConnectionsState, on_confirm: impl Fn() + Clone + 'static) -> View {
+pub(super) fn disconnect_confirm(st: ConnectorsState, on_confirm: impl Fn() + Clone + 'static) -> View {
     let confirm_nav = on_confirm.clone();
     let back = move || {
         st.confirming_disconnect.set(false);
@@ -105,7 +105,7 @@ pub(super) fn disconnect_confirm(st: ConnectionsState, on_confirm: impl Fn() + C
                         move || if st.busy.get() { "Disconnecting\u{2026}" } else { "Disconnect everywhere" },
                         true,
                     )
-                    .test_id("connections-confirm-disconnect")
+                    .test_id("connectors-confirm-disconnect")
                     .disabled(move || st.busy.get())
                     .on_press(move || on_confirm())
                     .nav_focus_in_trap(0, 190, false, move || {
@@ -116,7 +116,7 @@ pub(super) fn disconnect_confirm(st: ConnectionsState, on_confirm: impl Fn() + C
         )
 }
 
-pub(super) fn manage_forge_modal(st: ConnectionsState, kind: ForgeKind, host: String) -> AnyElement {
+pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: String) -> AnyElement {
     let title = forge_label(kind);
     let entry_now = {
         let host = host.clone();
@@ -244,7 +244,7 @@ pub(super) fn manage_forge_modal(st: ConnectionsState, kind: ForgeKind, host: St
     dialog_frame(title, who, move || st.close_modal(), body)
 }
 
-pub(super) fn manage_oauth_modal(st: ConnectionsState, id: String) -> AnyElement {
+pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement {
     let acc_now = untracked(|| merged_accounts(st.desk)).into_iter().find(|a| a.id == id);
     let (title, who) = acc_now
         .map(|a| (provider_display_name(&a.provider), SharedString::from(a.label)))
@@ -263,7 +263,7 @@ pub(super) fn manage_oauth_modal(st: ConnectionsState, id: String) -> AnyElement
         }
         if acc.credential.is_api_key() && st.is_replacing_key() {
             let prov_update = acc.provider.clone();
-            let submit = move || st.save_connection_key(prov_update.clone(), false);
+            let submit = move || st.save_connector_key(prov_update.clone(), false);
             let submit_nav = submit.clone();
             let submit_enter = submit.clone();
             let key_page = api_key_url(&acc.provider);

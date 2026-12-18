@@ -10,7 +10,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 use serde_json::Value;
 
-use crate::screens::settings::{CONNECTIONS, connections::merged_accounts, workspace::Open};
+use crate::screens::settings::{CONNECTORS, connectors::merged_accounts, workspace::Open};
 use crate::{
     desk::Desk,
     stage::SurfaceId,
@@ -21,7 +21,7 @@ use crate::{
     },
 };
 
-use super::badges::{ConnectorStatus, connector_display_label, connector_status};
+use super::badges::{ConnectorReadiness, connector_display_label, connector_status};
 use super::fleet::{
     HostPluginEntry, MergedPlugin, host_by_home, host_has_error, host_status_text, now_unix_ms, stage_host_for_plugin,
     synced_pinned_dock, target_host_for_plugin, toggle_pin_key, update_host_for_plugin, write_synced_pinned_dock,
@@ -497,21 +497,21 @@ pub(super) fn plugin_details(
                     let status_text = move || {
                         let accounts = merged_accounts(desk);
                         match connector_status(&prov_status.get(), &accounts) {
-                            ConnectorStatus::Connected(who) if !who.is_empty() => {
+                            ConnectorReadiness::Connected(who) if !who.is_empty() => {
                                 SharedString::from(format!("Connected as {who}"))
                             }
-                            ConnectorStatus::Connected(_) => SharedString::from("Connected"),
-                            ConnectorStatus::Syncing => SharedString::from("Syncing from another computer"),
-                            ConnectorStatus::NeedsReauth => SharedString::from("Needs you to reconnect"),
-                            ConnectorStatus::NotConnected => SharedString::from("Not connected"),
+                            ConnectorReadiness::Connected(_) => SharedString::from("Connected"),
+                            ConnectorReadiness::Syncing => SharedString::from("Syncing from another computer"),
+                            ConnectorReadiness::NeedsReauth => SharedString::from("Needs you to reconnect"),
+                            ConnectorReadiness::NotConnected => SharedString::from("Not connected"),
                         }
                     };
                     let btn_label = move || {
                         let accounts = merged_accounts(desk);
                         match connector_status(&prov_btn.get(), &accounts) {
-                            ConnectorStatus::Connected(_) | ConnectorStatus::Syncing => SharedString::from("Manage"),
-                            ConnectorStatus::NeedsReauth => SharedString::from("Reconnect"),
-                            ConnectorStatus::NotConnected => SharedString::from("Connect"),
+                            ConnectorReadiness::Connected(_) | ConnectorReadiness::Syncing => SharedString::from("Manage"),
+                            ConnectorReadiness::NeedsReauth => SharedString::from("Reconnect"),
+                            ConnectorReadiness::NotConnected => SharedString::from("Connect"),
                         }
                     };
                     let prov_press = provider.clone();
@@ -520,11 +520,11 @@ pub(super) fn plugin_details(
                         let accounts = untracked(|| merged_accounts(desk));
                         if matches!(
                             connector_status(&p, &accounts),
-                            ConnectorStatus::NotConnected | ConnectorStatus::NeedsReauth
+                            ConnectorReadiness::NotConnected | ConnectorReadiness::NeedsReauth
                         ) {
                             connect.set(Some(p));
                         }
-                        open.set(Some(CONNECTIONS));
+                        open.set(Some(CONNECTORS));
                     };
                     let go_nav = go.clone();
                     let action = button(Variant::Soft, Size::Xs, btn_label)

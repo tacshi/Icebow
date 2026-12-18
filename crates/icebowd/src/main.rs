@@ -1282,6 +1282,8 @@ fn plugin_cmd(args: &[String]) -> Result<String, String> {
                     command: parsed.command,
                     env: parsed.env,
                     secret_env: parsed.secret_env,
+                    url: None,
+                    auth_provider: None,
                 },
             )?;
             let p: icebow_proto::PluginSummary =

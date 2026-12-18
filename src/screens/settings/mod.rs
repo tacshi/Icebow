@@ -1,6 +1,6 @@
 mod agents;
 mod archived;
-mod connections;
+mod connectors;
 mod general;
 mod network;
 mod own_relay;
@@ -42,7 +42,7 @@ const AGENT: &str = "agent";
 const INSTRUCTIONS: &str = "instructions";
 const PERMISSIONS: &str = "permissions";
 const PROJECTS: &str = "projects";
-pub(crate) const CONNECTIONS: &str = "connections";
+pub(crate) const CONNECTORS: &str = "connectors";
 const PLUGINS: &str = "plugins";
 const SESSIONS: &str = "sessions";
 pub(crate) const PAIRED: &str = "paired";
@@ -124,11 +124,11 @@ fn parts(desk: Desk) -> Vec<Part> {
         "folders add remove repositories github pull requests issues",
     ));
     parts.push(part(
-        CONNECTIONS,
+        CONNECTORS,
         "Connectors",
         Icon::Plug,
         workspace,
-        "connectors connections accounts services sync github gitlab codeberg gitea forgejo bitbucket self-hosted google calendar gmail microsoft outlook linear slack notion atlassian jira figma discord oauth oidc sso token pat keychain",
+        "connectors accounts services sync github gitlab codeberg gitea forgejo bitbucket self-hosted google calendar gmail microsoft outlook linear slack notion atlassian jira figma discord oauth oidc sso token pat keychain",
     ));
     if desk.hosts().iter().any(|host| host.settings().is_some_and(|s| s.supports_plugins)) {
         parts.push(part(
@@ -136,7 +136,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "Plugins",
             Icon::Plugin,
             workspace,
-            "plugins extensions built-in builtin stage canvas spells @linear @sentry keychain secrets linear preview-tunnel ios-ota tv-remote xiaomi remote",
+            "plugins extensions built-in builtin stage canvas spells @linear @notion @sentry keychain secrets linear notion figma slack discord atlassian jira confluence preview-tunnel ios-ota tv-remote xiaomi remote",
         ));
     }
     parts.push(part(
@@ -200,7 +200,7 @@ fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<Strin
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
         (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
-        (CONNECTIONS, _) => connections::page(desk, open, connect).into_element(),
+        (CONNECTORS, _) => connectors::page(desk, open, connect).into_element(),
         (PLUGINS, _) => plugins::page(desk, open, connect).into_element(),
         (SESSIONS, _) => sessions_page(desk, open).into_element(),
         (PAIRED, Some(own)) => paired_here(desk, own, open).into_element(),
@@ -220,7 +220,7 @@ pub(crate) fn settings(desk: Desk, open: Open) -> AnyElement {
     effect(move || {
         if open.with(Option::is_some) {
             if !warmed.replace(true) {
-                connections::refresh_primary_forge_clis(desk);
+                connectors::refresh_primary_forge_clis(desk);
             }
         } else {
             let _ = warmed.replace(false);

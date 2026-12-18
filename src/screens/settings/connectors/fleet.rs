@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use icebow_proto::{ConnectionCredential, ConnectionStatus, ForgeKind, OAuthAppSummary};
+use icebow_proto::{ConnectorCredential, ConnectorStatus, ForgeKind, OAuthAppSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -27,8 +27,8 @@ pub(in crate::screens::settings) struct MergedAccount {
     pub(in crate::screens::settings) label: String,
     pub(super) scopes: Vec<String>,
     pub(super) scope_warnings: Vec<String>,
-    pub(in crate::screens::settings) status: ConnectionStatus,
-    pub(super) credential: ConnectionCredential,
+    pub(in crate::screens::settings) status: ConnectorStatus,
+    pub(super) credential: ConnectorCredential,
     pub(in crate::screens::settings) syncing: bool,
 }
 
@@ -37,7 +37,7 @@ impl MergedAccount {
     pub(in crate::screens::settings) fn stub(
         provider: &str,
         label: &str,
-        status: ConnectionStatus,
+        status: ConnectorStatus,
         syncing: bool,
     ) -> Self {
         Self {
@@ -47,7 +47,7 @@ impl MergedAccount {
             scopes: Vec::new(),
             scope_warnings: Vec::new(),
             status,
-            credential: ConnectionCredential::OAuth,
+            credential: ConnectorCredential::OAuth,
             syncing,
         }
     }
@@ -106,7 +106,7 @@ pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAcc
     let cfg = desk.shared_config();
     let primary_home = primary_host(desk).filter(|h| h.connected()).map(|h| h.place().home().clone());
     let mut map: BTreeMap<String, (MergedAccount, u64)> = BTreeMap::new();
-    for (id, entry) in &cfg.connections {
+    for (id, entry) in &cfg.connectors {
         if !entry.deleted {
             map.insert(
                 id.clone(),
@@ -132,8 +132,8 @@ pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAcc
             continue;
         }
         let Some(settings) = h.settings() else { continue };
-        for acc in settings.connections {
-            if cfg.connections.get(&acc.id).is_some_and(|m| m.deleted) {
+        for acc in settings.connectors {
+            if cfg.connectors.get(&acc.id).is_some_and(|m| m.deleted) {
                 continue;
             }
             let entry = map.entry(acc.id.clone()).or_insert_with(|| {
@@ -167,7 +167,7 @@ pub(in crate::screens::settings) fn merged_accounts(desk: Desk) -> Vec<MergedAcc
                 .iter()
                 .find(|h| h.place().home() == ph)
                 .and_then(|h| h.settings())
-                .is_some_and(|s| s.connections.iter().any(|c| c.id == id && c.secret_version >= target_v))
+                .is_some_and(|s| s.connectors.iter().any(|c| c.id == id && c.secret_version >= target_v))
         });
         acc.syncing = target_v > 0 && !primary_ready;
         out.push(acc);

@@ -13,7 +13,7 @@ pub(super) const GITHUB_CLI_URL: &str = "https://cli.github.com";
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CodeService {
     pub(super) kind: ForgeKind,
-    /// Picker row test-id slug (`connections-connect-{slug}`); distinct per row even when two
+    /// Picker row test-id slug (`connectors-connect-{slug}`); distinct per row even when two
     /// rows share a [`ForgeKind`] (self-hosted GitLab, Gitea, and Forgejo).
     pub(super) slug: &'static str,
     pub(super) name: &'static str,
@@ -124,7 +124,7 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         subtitle: "Channels and messages",
         logo: ProviderLogo::Slack,
         console: "https://api.slack.com/apps",
-        api_key_url: None,
+        api_key_url: Some("https://api.slack.com/apps"),
     },
     AppService {
         id: "notion",
@@ -132,7 +132,7 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         subtitle: "Pages and databases",
         logo: ProviderLogo::Notion,
         console: "https://www.notion.so/profile/integrations",
-        api_key_url: None,
+        api_key_url: Some("https://www.notion.so/profile/integrations"),
     },
     AppService {
         id: "atlassian",
@@ -140,7 +140,7 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         subtitle: "Jira and Confluence",
         logo: ProviderLogo::Atlassian,
         console: "https://developer.atlassian.com/console/myapps/",
-        api_key_url: None,
+        api_key_url: Some("https://id.atlassian.com/manage-profile/security/api-tokens"),
     },
     AppService {
         id: "figma",
@@ -148,7 +148,7 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         subtitle: "Designs and comments",
         logo: ProviderLogo::Figma,
         console: "https://www.figma.com/developers/apps",
-        api_key_url: None,
+        api_key_url: Some("https://www.figma.com/settings"),
     },
     AppService {
         id: "discord",
@@ -156,7 +156,7 @@ pub(super) const APP_SERVICES: &[AppService] = &[
         subtitle: "Servers and channels",
         logo: ProviderLogo::Discord,
         console: "https://discord.com/developers/applications",
-        api_key_url: None,
+        api_key_url: Some("https://discord.com/developers/applications"),
     },
 ];
 
@@ -191,6 +191,17 @@ pub(super) fn console_url(provider: &str) -> Option<&'static str> {
 
 pub(super) fn api_key_url(provider: &str) -> Option<&'static str> {
     app_service(provider.trim()).and_then(|s| s.api_key_url)
+}
+
+pub(super) fn api_key_hint(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "slack" => Some("Create a Bot or User OAuth token (xoxb- or xoxp-) in Slack, then paste it below."),
+        "discord" => Some("Copy your bot token from your Discord application, then paste it below."),
+        "atlassian" => Some(
+            "Create an API token in Atlassian, then paste it as email:token (or a Data Center personal access token).",
+        ),
+        _ => None,
+    }
 }
 
 /// Case-insensitive picker filter over a service's name and subtitle.
@@ -291,7 +302,7 @@ pub(super) fn app_service(provider: &str) -> Option<&'static AppService> {
     APP_SERVICES.iter().find(|s| s.id.eq_ignore_ascii_case(provider))
 }
 
-pub(super) fn provider_display_name(provider: &str) -> String {
+pub(in crate::screens::settings) fn provider_display_name(provider: &str) -> String {
     if let Some(svc) = app_service(provider) {
         return svc.name.to_owned();
     }
@@ -543,6 +554,15 @@ mod tests {
         assert!(forge_oauth(ForgeKind::Gitea).is_none());
         assert!(console_url("google").is_some_and(|u| u.starts_with("https://")));
         assert!(api_key_url("linear").is_some_and(|u| u.starts_with("https://")));
+        assert!(api_key_url("notion").is_some_and(|u| u.starts_with("https://")));
+        assert!(api_key_url("figma").is_some_and(|u| u.starts_with("https://")));
+        assert!(api_key_url("slack").is_some_and(|u| u.starts_with("https://")));
+        assert!(api_key_url("atlassian").is_some_and(|u| u.starts_with("https://")));
+        assert!(api_key_url("discord").is_some_and(|u| u.starts_with("https://")));
+        assert!(api_key_hint("slack").is_some());
+        assert!(api_key_hint("atlassian").is_some_and(|h| h.contains("email:token")));
+        assert!(api_key_hint("discord").is_some());
+        assert!(api_key_hint("linear").is_none());
         assert!(api_key_url("google").is_none());
         assert!(app_service("google").is_some_and(|s| !s.subtitle.contains("files")));
     }

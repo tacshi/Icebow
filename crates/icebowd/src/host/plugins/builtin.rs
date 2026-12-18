@@ -38,6 +38,31 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         ],
     },
     BundledPlugin {
+        id: "notion",
+        seeded: false,
+        files: &[bundled_file!("notion", "icebow-plugin.json"), bundled_file!("notion", "server.mjs")],
+    },
+    BundledPlugin {
+        id: "figma",
+        seeded: false,
+        files: &[bundled_file!("figma", "icebow-plugin.json"), bundled_file!("figma", "server.mjs")],
+    },
+    BundledPlugin {
+        id: "slack",
+        seeded: false,
+        files: &[bundled_file!("slack", "icebow-plugin.json"), bundled_file!("slack", "server.mjs")],
+    },
+    BundledPlugin {
+        id: "discord",
+        seeded: false,
+        files: &[bundled_file!("discord", "icebow-plugin.json"), bundled_file!("discord", "server.mjs")],
+    },
+    BundledPlugin {
+        id: "atlassian",
+        seeded: false,
+        files: &[bundled_file!("atlassian", "icebow-plugin.json"), bundled_file!("atlassian", "server.mjs")],
+    },
+    BundledPlugin {
         id: "preview-tunnel",
         seeded: true,
         files: &[

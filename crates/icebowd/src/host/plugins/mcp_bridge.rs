@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use super::{
-    connections::HostConnections,
+    connectors::{HostConnectors, auth_header_for},
     manifest::PermissionsSpec,
     sandbox::{self, SandboxPaths, SpawnConfig},
     subprocess::{
@@ -682,14 +682,14 @@ pub(super) fn extract_mcp_app_title(call_result: &Value, arguments: &Value, fall
 
 /// Remote MCP client speaking Streamable HTTP JSON-RPC 2.0 (`transport: "streamable_http"`).
 ///
-/// Injects and automatically refreshes `Authorization: Bearer <token>` from `HostConnections`
+/// Injects and automatically refreshes OAuth Bearer tokens or personal API keys from `HostConnectors`
 /// when `runtime.auth` is declared, opens another session when the server has ended the one it had,
 /// and accepts both `application/json` and `text/event-stream` SSE responses.
 pub(super) struct StreamableHttpMcpClient {
     plugin_id: String,
     url: String,
     auth: Option<PluginAuthSpec>,
-    connections: Arc<HostConnections>,
+    connectors: Arc<HostConnectors>,
     alive: AtomicBool,
     next_id: AtomicU64,
     session: Mutex<HttpSession>,
@@ -726,7 +726,7 @@ impl StreamableHttpMcpClient {
             plugin_id: ctx.plugin_id.clone(),
             url,
             auth,
-            connections: ctx.connections.clone(),
+            connectors: ctx.connectors.clone(),
             alive: AtomicBool::new(true),
             next_id: AtomicU64::new(1),
             session: Mutex::default(),
@@ -807,16 +807,14 @@ impl StreamableHttpMcpClient {
         if !text.is_empty() { Ok(json!({ "text": text, "raw": res })) } else { Ok(res) }
     }
 
-    async fn bearer_header(&self) -> std::result::Result<Option<String>, RpcCallError> {
+    async fn auth_header(&self) -> std::result::Result<Option<(&'static str, String)>, RpcCallError> {
         let Some(auth) = &self.auth else {
             return Ok(None);
         };
-        let issued = self
-            .connections
-            .get_access_token(&auth.provider, None, &auth.scopes)
-            .await
-            .map_err(|e| RpcCallError::App(format!("OAuth token unavailable for `{}`: {e:#}", self.plugin_id)))?;
-        Ok(Some(issued.access_token))
+        let issued = self.connectors.get_access_token(&auth.provider, None, &auth.scopes).await.map_err(|e| {
+            RpcCallError::App(format!("Connector credential unavailable for `{}`: {e:#}", self.plugin_id))
+        })?;
+        Ok(Some(auth_header_for(&auth.provider, issued.credential, &issued.access_token)))
     }
 
     fn session(&self) -> HttpSession {
@@ -884,8 +882,8 @@ impl StreamableHttpMcpClient {
         let client = http::client(timeout)
             .map_err(|e| RpcCallError::Transport(format!("HTTP client error for `{}`: {e:#}", self.plugin_id)))?;
         let mut req = client.post(&self.url).header("Accept", "application/json, text/event-stream").json(payload);
-        if let Some(tok) = self.bearer_header().await? {
-            req = req.bearer_auth(tok);
+        if let Some((name, value)) = self.auth_header().await? {
+            req = req.header(name, value);
         }
         if let Some(protocol) = &session.protocol {
             req = req.header("MCP-Protocol-Version", protocol);

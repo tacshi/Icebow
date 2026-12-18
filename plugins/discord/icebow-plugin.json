@@ -1,0 +1,78 @@
+{
+  "id": "discord",
+  "name": "Discord Channels & Messages",
+  "version": "0.1.0",
+  "description": "List Discord servers and channels, read messages, and post messages using your Discord connector.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["tools", "auth"],
+  "permissions": {
+    "network": true,
+    "filesystem": "none",
+    "auth": ["discord"]
+  },
+  "auth": [
+    {
+      "id": "discord",
+      "provider": "discord",
+      "label": "Discord"
+    }
+  ],
+  "tools": [
+    {
+      "name": "list_guilds",
+      "description": "Lists Discord servers (guilds) accessible to the connected bot or account.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "list_channels",
+      "description": "Lists channels in a Discord server (guild).",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "guild_id": { "type": "string", "description": "Discord server (guild) ID." }
+        },
+        "required": ["guild_id"]
+      }
+    },
+    {
+      "name": "read_messages",
+      "description": "Reads recent messages from a Discord channel.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "channel_id": { "type": "string", "description": "Discord channel ID." },
+          "limit": { "type": "integer", "description": "Number of recent messages (1-100, default 20)." }
+        },
+        "required": ["channel_id"]
+      }
+    },
+    {
+      "name": "post_message",
+      "description": "Posts a message to a Discord channel.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "channel_id": { "type": "string", "description": "Discord channel ID." },
+          "content": { "type": "string", "description": "Message text to post." }
+        },
+        "required": ["channel_id", "content"]
+      }
+    }
+  ]
+}

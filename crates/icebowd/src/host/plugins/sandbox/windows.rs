@@ -106,7 +106,7 @@ const SDDL_MEDIUM_NO_WRITE_DIR: &str = "S:(ML;OICI;NW;;;ME)";
 const SDDL_LOW_WRITABLE_DIR: &str = "S:(ML;OICI;NW;;;LW)";
 const SDDL_LOW_TRAVERSE_PARENT_DIR: &str = "S:(ML;;NW;;;LW)";
 
-const PRIVATE_ICEBOW_SUBDIRS: &[&str] = &["hosts", "tsnet", "forges", "connections", "plugins\\secrets"];
+const PRIVATE_ICEBOW_SUBDIRS: &[&str] = &["hosts", "tsnet", "forges", "connectors", "plugins\\secrets"];
 const NODE_NO_NET_FILENAME: &str = ".icebow-no-net.cjs";
 
 const NODE_NO_NET_PRELOAD: &str = r#"'use strict';

@@ -2,27 +2,34 @@
 
 use std::collections::BTreeMap;
 
-use icebow_proto::Call;
+use icebow_proto::{Call, ConnectorStatus};
 use nsh_base::{input, theme};
 use nsh_core::{file_dialog::OpenDialog, prelude::*};
 
-use crate::screens::settings::{sync::primary_connected_host, workspace::Open};
+use crate::screens::settings::{
+    connectors::{MergedAccount, merged_accounts, provider_display_name},
+    sync::primary_connected_host,
+    workspace::Open,
+};
 use crate::{
     desk::Desk,
     ui::{
-        Corner, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, label, note,
-        plugin_install_bar, plugin_source_card, segmented,
+        Corner, NavFocusable, Pick, PickStyle, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers,
+        label, note, pick, plugin_install_bar, plugin_source_card, segmented,
     },
 };
 
 pub(super) const ADD_MCP: &str = "mcp";
 pub(super) const ADD_FOLDER: &str = "folder";
+pub(super) const MCP_STDIO: &str = "stdio";
+pub(super) const MCP_HTTP: &str = "http";
 
 pub(super) const STARTERS: &[(&str, &str)] = &[
     (
         "@linear: issue lookup",
         "Create an Icebow plugin (`icebow-plugin.json`) that adds a `@linear:` live context source so I can reference \
-         Linear issues inline, stores `LINEAR_API_KEY` in the host Keychain, tests it, and proposes it with `propose_plugin`.",
+         Linear issues inline, uses the Linear connector via `auth` (Settings -> Connectors) instead of a plugin secret, \
+         tests it, and proposes it with `propose_plugin`.",
     ),
     (
         "Deploy Stage canvas",
@@ -88,6 +95,62 @@ pub(super) fn slugify_plugin_id(name: &str, command: &[String]) -> String {
         }
     }
     out
+}
+
+/// Converts a human plugin name or remote MCP URL into a valid Icebow plugin id.
+pub(super) fn slugify_mcp_url(name: &str, url: &str) -> String {
+    if !name.trim().is_empty() {
+        return slugify_plugin_id(name, &[]);
+    }
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+        .unwrap_or(trimmed);
+    let host = without_scheme.split(['/', '?', '#', ':']).next().unwrap_or("");
+    if host.is_empty() { "mcp-plugin".to_owned() } else { slugify_plugin_id(host, &[]) }
+}
+
+/// Builds connector dropdown choices from synced accounts, deduplicated by provider.
+pub(super) fn connector_choices(accounts: &[MergedAccount]) -> Vec<Pick> {
+    let mut by_provider: BTreeMap<String, (u8, String)> = BTreeMap::new();
+    for acc in accounts {
+        let prov = acc.provider.trim().to_ascii_lowercase();
+        if prov.is_empty() {
+            continue;
+        }
+        let (rank, about) = if acc.syncing {
+            (1, "Syncing from another computer".to_owned())
+        } else if matches!(acc.status, ConnectorStatus::NeedsReauth | ConnectorStatus::Error) {
+            (2, "Needs you to reconnect".to_owned())
+        } else if acc.label.trim().is_empty() {
+            (0, "Connected".to_owned())
+        } else {
+            (0, acc.label.trim().to_owned())
+        };
+        match by_provider.get(&prov) {
+            Some((prev_rank, _)) if *prev_rank <= rank => {}
+            _ => {
+                by_provider.insert(prov, (rank, about));
+            }
+        }
+    }
+    let mut choices = Vec::with_capacity(by_provider.len() + 1);
+    choices.push(Pick {
+        key: SharedString::new_static(""),
+        name: SharedString::new_static("No connector"),
+        about: SharedString::new_static("Public server or no auth"),
+    });
+    for (prov, (_, about)) in by_provider {
+        choices.push(Pick {
+            name: SharedString::from(provider_display_name(&prov)),
+            key: SharedString::from(prov),
+            about: SharedString::from(about),
+        });
+    }
+    choices
 }
 
 /// Splits a command line string into argv tokens, honoring single and double quotes.
@@ -224,10 +287,13 @@ pub(super) fn creator_card(desk: Desk, open: Open) -> View {
 /// Adds an existing plugin: an MCP server command, a local folder, or a GitHub or HTTPS source.
 pub(super) fn install_section(desk: Desk) -> impl IntoElement {
     let add_mode: Signal<&'static str> = signal(ADD_MCP);
+    let mcp_transport: Signal<&'static str> = signal(MCP_STDIO);
     let install_path = signal(String::new());
     let mcp_name = signal(String::new());
     let mcp_command = signal(String::new());
     let mcp_secret = signal(String::new());
+    let mcp_url = signal(String::new());
+    let mcp_auth = signal(SharedString::new_static(""));
     dynamic(move || {
         let Some(own_host) = desk.own().filter(|h| h.connected()) else {
             return view()
@@ -251,13 +317,35 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
         };
 
         let submit_mcp = move || {
+            let raw_name = mcp_name.get_untracked().trim().to_owned();
+            let name = (!raw_name.is_empty()).then_some(raw_name.clone());
+            if mcp_transport.get_untracked() == MCP_HTTP {
+                let raw_url = mcp_url.get_untracked().trim().to_owned();
+                if raw_url.is_empty() {
+                    return;
+                }
+                let id = slugify_mcp_url(&raw_name, &raw_url);
+                let chosen_auth = mcp_auth.get_untracked();
+                let auth_provider = (!chosen_auth.trim().is_empty()).then(|| chosen_auth.trim().to_owned());
+                mcp_name.set(String::new());
+                mcp_url.set(String::new());
+                mcp_auth.set(SharedString::new_static(""));
+                own_host.command(Call::AddMcpPlugin {
+                    id,
+                    name,
+                    command: Vec::new(),
+                    env: BTreeMap::new(),
+                    secret_env: BTreeMap::new(),
+                    url: Some(raw_url),
+                    auth_provider,
+                });
+                return;
+            }
             let command = split_command_line(&mcp_command.get_untracked());
             if command.is_empty() {
                 return;
             }
-            let raw_name = mcp_name.get_untracked().trim().to_owned();
             let id = slugify_plugin_id(&raw_name, &command);
-            let name = (!raw_name.is_empty()).then_some(raw_name);
             let mut secret_env = BTreeMap::new();
             let raw_sec = mcp_secret.get_untracked().trim().to_owned();
             if !raw_sec.is_empty() {
@@ -266,7 +354,15 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
             mcp_name.set(String::new());
             mcp_command.set(String::new());
             mcp_secret.set(String::new());
-            own_host.command(Call::AddMcpPlugin { id, name, command, env: BTreeMap::new(), secret_env });
+            own_host.command(Call::AddMcpPlugin {
+                id,
+                name,
+                command,
+                env: BTreeMap::new(),
+                secret_env,
+                url: None,
+                auth_provider: None,
+            });
         };
 
         let switcher = segmented(
@@ -280,15 +376,16 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
         let mcp_box = when(
             move || add_mode.get() == ADD_MCP,
             move || {
-                view()
-                    .gap_2()
-                    .p_3()
-                    .rounded(|| corner(Corner::Medium))
-                    .border_1()
-                    .border_color(|| theme().border.opacity(0.6))
-                    .bg(|| theme().card)
-                    .test_id("plugins-mcp-form")
-                    .child(
+                let transport_switcher = segmented(
+                    "MCP transport",
+                    SegmentedStyle::Compact,
+                    vec![(MCP_STDIO, None, "Command"), (MCP_HTTP, None, "Remote URL")],
+                    move || mcp_transport.get(),
+                    move |next| mcp_transport.set(next),
+                );
+                let stdio_row = when(
+                    move || mcp_transport.get() == MCP_STDIO,
+                    move || {
                         view()
                             .flex_row()
                             .flex_wrap()
@@ -327,11 +424,89 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                                             true
                                         },
                                     ),
-                            ),
-                    )
-                    .child(note(
-                        "Runs sandboxed and syncs to your other computers. Secrets stay in each computer's Keychain.",
-                    ))
+                            )
+                    },
+                );
+                let http_row = when(
+                    move || mcp_transport.get() == MCP_HTTP,
+                    move || {
+                        let choices = move || connector_choices(&merged_accounts(desk));
+                        let no_connectors = move || merged_accounts(desk).is_empty();
+                        view()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(view().w(px(140.0)).flex_grow(1.0).child(mcp_text_field(
+                                mcp_name,
+                                "Name (e.g. Linear)",
+                                "MCP plugin name",
+                                false,
+                            )))
+                            .child(view().min_w(px(210.0)).flex_grow(2.0).child(mcp_text_field(
+                                mcp_url,
+                                "https://mcp.example.com/mcp",
+                                "Remote MCP server URL",
+                                true,
+                            )))
+                            .child(pick(
+                                PickStyle::Standard,
+                                || SharedString::new_static("Connector"),
+                                choices,
+                                move || mcp_auth.get(),
+                                no_connectors,
+                                move |chosen: &SharedString| mcp_auth.set(chosen.clone()),
+                            ))
+                            .child(
+                                button(Variant::Soft, Size::Md, "Add")
+                                    .test_id("plugins-add-mcp-http")
+                                    .disabled(move || mcp_url.with(|s| s.trim().is_empty()))
+                                    .on_press(submit_mcp)
+                                    .nav_focus_in_trap_when(
+                                        2,
+                                        115,
+                                        false,
+                                        move || !mcp_url.with(|s| s.trim().is_empty()),
+                                        move || {
+                                            submit_mcp();
+                                            true
+                                        },
+                                    ),
+                            )
+                    },
+                );
+                let mcp_note = move || {
+                    if mcp_transport.get() == MCP_HTTP {
+                        if merged_accounts(desk).is_empty() {
+                            SharedString::new_static(
+                                "Connects over Streamable HTTP and syncs to your other computers. Add accounts in \
+                                 Settings \u{2192} Connectors to authenticate private servers.",
+                            )
+                        } else {
+                            SharedString::new_static(
+                                "Connects over Streamable HTTP and syncs to your other computers. Attached connector \
+                                 credentials stay in each computer's Keychain.",
+                            )
+                        }
+                    } else {
+                        SharedString::new_static(
+                            "Runs sandboxed and syncs to your other computers. Secrets stay in each computer's \
+                             Keychain.",
+                        )
+                    }
+                };
+                view()
+                    .gap_2()
+                    .p_3()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border.opacity(0.6))
+                    .bg(|| theme().card)
+                    .test_id("plugins-mcp-form")
+                    .child(view().flex_row().items_center().child(transport_switcher))
+                    .child(stdio_row)
+                    .child(http_row)
+                    .child(note(mcp_note))
             },
         );
 
@@ -401,5 +576,40 @@ mod tests {
             vec!["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/ada/My Docs"]
         );
         assert_eq!(split_command_line("   "), Vec::<String>::new());
+    }
+
+    #[test]
+    fn slugify_mcp_url_uses_name_or_host() {
+        assert_eq!(slugify_mcp_url("Linear Remote", "https://mcp.linear.app/mcp"), "linear-remote");
+        assert_eq!(slugify_mcp_url("", "https://mcp.linear.app/mcp?foo=bar"), "mcp-linear-app");
+        assert_eq!(slugify_mcp_url("", "http://127.0.0.1:8080/mcp"), "p-127-0-0-1");
+        assert_eq!(slugify_mcp_url("", "   "), "mcp-plugin");
+    }
+
+    #[test]
+    fn connector_choices_deduplicates_providers_and_prefers_connected() {
+        let accounts = vec![
+            MergedAccount::stub("linear", "old@acme.com", ConnectorStatus::NeedsReauth, false),
+            MergedAccount::stub("Linear", "ada@acme.com", ConnectorStatus::Connected, false),
+            MergedAccount::stub("notion", "Acme", ConnectorStatus::Connected, true),
+        ];
+        let choices = connector_choices(&accounts);
+        assert_eq!(choices.len(), 3);
+        assert_eq!(choices[0].key.as_ref(), "");
+        assert_eq!(choices[0].name.as_ref(), "No connector");
+        assert_eq!(choices[1].key.as_ref(), "linear");
+        assert_eq!(choices[1].name.as_ref(), "Linear");
+        assert_eq!(choices[1].about.as_ref(), "ada@acme.com");
+        assert_eq!(choices[2].key.as_ref(), "notion");
+        assert_eq!(choices[2].name.as_ref(), "Notion");
+        assert_eq!(choices[2].about.as_ref(), "Syncing from another computer");
+    }
+
+    #[test]
+    fn linear_starter_uses_connector_auth_not_plugin_secret() {
+        let (_, prompt) = STARTERS.iter().find(|(caption, _)| *caption == "@linear: issue lookup").unwrap();
+        assert!(prompt.contains("auth"), "expected connector auth in prompt: {prompt}");
+        assert!(prompt.contains("Connectors"), "expected Connectors reference in prompt: {prompt}");
+        assert!(!prompt.contains("LINEAR_API_KEY"), "should not ask for LINEAR_API_KEY secret: {prompt}");
     }
 }

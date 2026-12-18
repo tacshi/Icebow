@@ -6,7 +6,7 @@
 //! breaker, executes durable schedules, and drains `Seq` post-hooks from `state.sqlite`.
 
 mod builtin;
-mod connections;
+mod connectors;
 mod extensions;
 mod intercept;
 mod manifest;
@@ -48,8 +48,8 @@ use super::shared::Shared;
 use crate::machine::vault::SecretVault;
 
 pub(crate) use self::{
-    connections::{HostConnections, discover_oauth, identify_key},
-    extensions::{PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
+    connectors::{HostConnectors, discover_oauth, identify_key},
+    extensions::{McpSpec, PluginOpenTarget, build_plugin_delete_request, build_plugin_save_request},
     intercept::{PluginVerdict, SpawnInterceptPatch, TurnInterceptPatch, WorktreeSetupPatch},
     subprocess::{BridgeFuture, CanvasMutation, CanvasUpsert, HostBridge, MAX_APPROVAL_TEXT, PluginApprovalPrompt},
 };
@@ -157,7 +157,7 @@ struct PluginSlot {
     scope: Arc<Mutex<EffectScope>>,
     storage: Arc<PluginStorage>,
     secrets: Arc<SecretVault>,
-    connections: Arc<HostConnections>,
+    connectors: Arc<HostConnectors>,
     pgids: PgidRegistry,
     backend: Arc<tokio::sync::Mutex<SlotBackend>>,
 }
@@ -294,7 +294,7 @@ impl PluginSlot {
             scope: self.scope.clone(),
             storage: self.storage.clone(),
             secrets: self.secrets.clone(),
-            connections: self.connections.clone(),
+            connectors: self.connectors.clone(),
             bridge: bridge.clone(),
             schedules: triggers.clone(),
             pgids: self.pgids.clone(),
@@ -566,7 +566,7 @@ pub(crate) struct PluginManager {
     data_root: PathBuf,
     shared: Arc<Shared>,
     secrets: Arc<SecretVault>,
-    connections: Arc<HostConnections>,
+    connectors: Arc<HostConnectors>,
     quotas: Arc<ProviderQuotaStore>,
     pgids: PgidRegistry,
     bridge: Arc<dyn HostBridge>,
@@ -593,7 +593,7 @@ impl PluginManager {
         home: &Path,
         bridge: Arc<dyn HostBridge>,
         shared: Arc<Shared>,
-        connections: Arc<HostConnections>,
+        connectors: Arc<HostConnectors>,
     ) -> Result<Arc<Self>> {
         let plugins_root = home.join("plugins");
         let data_root = plugins_root.join("data");
@@ -605,7 +605,7 @@ impl PluginManager {
             data_root,
             shared: shared.clone(),
             secrets,
-            connections,
+            connectors,
             quotas: Arc::new(ProviderQuotaStore::default()),
             pgids: Arc::new(Mutex::new(HashSet::new())),
             bridge,
@@ -727,7 +727,7 @@ impl PluginManager {
             scope: Arc::new(Mutex::new(scope_inner)),
             storage,
             secrets: self.secrets.clone(),
-            connections: self.connections.clone(),
+            connectors: self.connectors.clone(),
             pgids: self.pgids.clone(),
             backend: Arc::new(tokio::sync::Mutex::new(SlotBackend::None)),
         });

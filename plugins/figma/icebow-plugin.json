@@ -1,0 +1,99 @@
+{
+  "id": "figma",
+  "name": "Figma Designs & Comments",
+  "version": "0.1.0",
+  "description": "Inspect Figma files, browse team projects, and read or post design comments using your Figma connector.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": false
+  },
+  "inject": ["tools", "auth"],
+  "permissions": {
+    "network": true,
+    "filesystem": "none",
+    "auth": ["figma"]
+  },
+  "auth": [
+    {
+      "id": "figma",
+      "provider": "figma",
+      "label": "Figma"
+    }
+  ],
+  "tools": [
+    {
+      "name": "get_file",
+      "description": "Reads a Figma file's metadata, pages, and top-level frames from a file key or Figma URL.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_key": { "type": "string", "description": "Figma file key or full figma.com file/design URL." },
+          "depth": { "type": "integer", "description": "Optional node tree depth (1-4, default 2)." }
+        },
+        "required": ["file_key"]
+      }
+    },
+    {
+      "name": "get_comments",
+      "description": "Lists comments on a Figma file.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_key": { "type": "string", "description": "Figma file key or full figma.com file/design URL." }
+        },
+        "required": ["file_key"]
+      }
+    },
+    {
+      "name": "post_comment",
+      "description": "Posts a new comment or replies to an existing comment on a Figma file.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_key": { "type": "string", "description": "Figma file key or full figma.com file/design URL." },
+          "message": { "type": "string", "description": "Comment text to post." },
+          "comment_id": { "type": "string", "description": "Optional parent comment ID to reply to." }
+        },
+        "required": ["file_key", "message"]
+      }
+    },
+    {
+      "name": "get_team_projects",
+      "description": "Lists projects belonging to a Figma team.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "team_id": { "type": "string", "description": "Figma team ID." }
+        },
+        "required": ["team_id"]
+      }
+    },
+    {
+      "name": "get_project_files",
+      "description": "Lists files inside a Figma project.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": { "type": "string", "description": "Figma project ID." }
+        },
+        "required": ["project_id"]
+      }
+    }
+  ]
+}

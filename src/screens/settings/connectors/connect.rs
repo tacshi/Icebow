@@ -12,20 +12,21 @@ use crate::ui::{
 };
 
 use super::catalog::{
-    APP_SERVICES, CODE_SERVICES, GITHUB_CLI_URL, LOCAL_CALLBACK, api_key_url, console_url, default_host_for_forge,
-    forge_approval_url, forge_label, forge_oauth, matches_query, permissions_for_provider, provider_display_name,
+    APP_SERVICES, CODE_SERVICES, GITHUB_CLI_URL, LOCAL_CALLBACK, api_key_hint, api_key_url, console_url,
+    default_host_for_forge, forge_approval_url, forge_label, forge_oauth, matches_query, permissions_for_provider,
+    provider_display_name,
 };
 use super::fleet::{github_enabled, merged_accounts, provider_ready, set_github_enabled_all};
 use super::manage::github_sign_out;
-use super::{ConnectionsState, Modal, connected_public_forges, labeled, nav_row};
+use super::{ConnectorsState, Modal, connected_public_forges, labeled, nav_row};
 
 pub(super) fn picker_section(title: &'static str, rows: View) -> View {
     view().gap_1().child(label(title, Type::Meta).px_1().text_color(|| theme().muted_foreground)).child(rows)
 }
 
-pub(super) fn add_modal(st: ConnectionsState) -> AnyElement {
+pub(super) fn add_modal(st: ConnectorsState) -> AnyElement {
     let search = settings_input("Search services", "Search services", false)
-        .test_id("connections-search")
+        .test_id("connectors-search")
         .auto_capitalize(AutoCapitalize::None)
         .auto_correct(false)
         .value(move || st.query.get())
@@ -34,13 +35,13 @@ pub(super) fn add_modal(st: ConnectionsState) -> AnyElement {
     dialog_frame("Add connection", "", move || st.close_modal(), body)
 }
 
-pub(super) fn picker_list(st: ConnectionsState) -> AnyElement {
+pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
     let desk = st.desk;
     let q = st.query.get();
     let taken = connected_public_forges(st);
     let accounts = merged_accounts(desk);
     let gitlab_cli = st.cli_for(ForgeKind::GitLab, "gitlab.com").is_some_and(|c| c.authenticated);
-    let mut col = view().gap_4().test_id("connections-picker");
+    let mut col = view().gap_4().test_id("connectors-picker");
     let mut focus = 100u16;
 
     let mut code = view();
@@ -56,7 +57,7 @@ pub(super) fn picker_list(st: ConnectionsState) -> AnyElement {
         };
         let kind = svc.kind;
         let self_hosted = svc.self_hosted;
-        let tid = format!("connections-connect-{}", svc.slug);
+        let tid = format!("connectors-connect-{}", svc.slug);
         code = code.child(nav_row(
             provider_tile(svc.logo),
             svc.name,
@@ -102,7 +103,7 @@ pub(super) fn picker_list(st: ConnectionsState) -> AnyElement {
             sub,
             None,
             format!("Connect {}", svc.name),
-            format!("connections-connect-{id}"),
+            format!("connectors-connect-{id}"),
             focus,
             true,
             move || st.open_modal(Modal::ConnectOAuth { provider: id.to_owned() }),
@@ -132,7 +133,7 @@ pub(super) fn picker_list(st: ConnectionsState) -> AnyElement {
         "Anything with browser sign-in, like your company login",
         None,
         "Connect another service".to_owned(),
-        "connections-add-custom".to_owned(),
+        "connectors-add-custom".to_owned(),
         focus,
         true,
         move || st.open_modal(Modal::Custom),
@@ -140,7 +141,7 @@ pub(super) fn picker_list(st: ConnectionsState) -> AnyElement {
     col.child(other).into_element()
 }
 
-pub(super) fn github_modal(st: ConnectionsState) -> AnyElement {
+pub(super) fn github_modal(st: ConnectorsState) -> AnyElement {
     let body = dynamic(move || {
         let cli = st.cli_for(ForgeKind::GitHub, "github.com");
         let installed = cli.as_ref().is_some_and(|c| c.installed);
@@ -217,7 +218,7 @@ pub(super) fn github_modal(st: ConnectionsState) -> AnyElement {
                         button(Variant::Primary, Size::Md, move || {
                             if st.gh_busy.get() { "Starting\u{2026}" } else { "Sign in with GitHub" }
                         })
-                        .test_id("connections-github-sign-in")
+                        .test_id("connectors-github-sign-in")
                         .disabled(move || st.gh_busy.get())
                         .on_press(start)
                         .nav_focus_in_trap(0, 210, false, move || {
@@ -270,7 +271,7 @@ pub(super) fn github_modal(st: ConnectionsState) -> AnyElement {
 }
 
 /// Selectable text with a Copy button: a one-time code or an address to paste elsewhere.
-pub(super) fn copy_box(st: ConnectionsState, text: String, size: Type, focus: u16) -> View {
+pub(super) fn copy_box(st: ConnectorsState, text: String, size: Type, focus: u16) -> View {
     let text_nav = text.clone();
     view()
         .flex_row()
@@ -299,7 +300,7 @@ pub(super) fn copy_box(st: ConnectionsState, text: String, size: Type, focus: u1
         )
 }
 
-pub(super) fn connect_forge_modal(st: ConnectionsState, kind: ForgeKind, self_hosted: bool) -> AnyElement {
+pub(super) fn connect_forge_modal(st: ConnectorsState, kind: ForgeKind, self_hosted: bool) -> AnyElement {
     let name = forge_label(kind);
     let title = if self_hosted { format!("Connect {name} on your server") } else { format!("Connect {name}") };
     let browser = if self_hosted {
@@ -320,7 +321,7 @@ pub(super) fn connect_forge_modal(st: ConnectionsState, kind: ForgeKind, self_ho
                         button(Variant::Primary, Size::Md, move || {
                             if st.busy.get() { "Opening\u{2026}" } else { "Continue in browser" }
                         })
-                        .test_id("connections-forge-continue")
+                        .test_id("connectors-forge-continue")
                         .disabled(move || st.busy.get())
                         .on_press(submit)
                         .nav_focus_in_trap(0, 210, false, move || {
@@ -337,7 +338,7 @@ pub(super) fn connect_forge_modal(st: ConnectionsState, kind: ForgeKind, self_ho
 
 /// Key-based setup for code hosts without browser sign-in (self-hosted servers, or public hosts
 /// before Icebow has a sign-in app for them).
-pub(super) fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hosted: bool) -> View {
+pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_hosted: bool) -> View {
     let name = forge_label(kind);
     let default_host = default_host_for_forge(kind);
     let cli_section = dynamic(move || {
@@ -384,7 +385,7 @@ pub(super) fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hos
         move || {
             view().mb_3().gap_1().child(label("Server address", Type::Micro).font_weight(FontWeight::MEDIUM)).child(
                 settings_input("git.company.com", "Server address", false)
-                    .test_id("connections-forge-host")
+                    .test_id("connectors-forge-host")
                     .auto_capitalize(AutoCapitalize::None)
                     .auto_correct(false)
                     .value(move || st.host_draft.get())
@@ -424,7 +425,7 @@ pub(super) fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hos
 
     let actions = view().flex_row().justify_end().items_center().child(
         button(Variant::Primary, Size::Md, move || if st.busy.get() { "Checking\u{2026}" } else { "Connect" })
-            .test_id("connections-forge-submit")
+            .test_id("connectors-forge-submit")
             .disabled(move || st.busy.get())
             .on_press(submit)
             .nav_focus_in_trap(0, 210, false, move || {
@@ -442,7 +443,7 @@ pub(super) fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hos
             view()
                 .gap_1()
                 .child(label(format!("Key from {name}"), Type::Micro).font_weight(FontWeight::MEDIUM))
-                .child(st.key_input(key_placeholder, "Key", submit).test_id("connections-forge-key")),
+                .child(st.key_input(key_placeholder, "Key", submit).test_id("connectors-forge-key")),
         )
         .child(st.error_line())
         .child(actions);
@@ -450,7 +451,7 @@ pub(super) fn forge_setup_fields(st: ConnectionsState, kind: ForgeKind, self_hos
 }
 
 /// Client ID / secret fields plus the callback address, for registering your own sign-in app.
-pub(super) fn own_app_fields(st: ConnectionsState) -> View {
+pub(super) fn own_app_fields(st: ConnectorsState) -> View {
     view()
         .gap_3()
         .child(
@@ -465,7 +466,7 @@ pub(super) fn own_app_fields(st: ConnectionsState) -> View {
         .child(labeled(
             "Client ID",
             settings_input("Paste client ID", "Client ID", false)
-                .test_id("connections-oauth-client-id")
+                .test_id("connectors-oauth-client-id")
                 .auto_capitalize(AutoCapitalize::None)
                 .auto_correct(false)
                 .value(move || st.app_id_draft.get())
@@ -474,13 +475,13 @@ pub(super) fn own_app_fields(st: ConnectionsState) -> View {
         .child(labeled(
             "Client secret",
             settings_input("Leave empty if there is none", "Client secret", true)
-                .test_id("connections-oauth-client-secret")
+                .test_id("connectors-oauth-client-secret")
                 .value(move || st.app_secret_draft.get())
                 .on_change(move |v: &str| st.app_secret_draft.set(v.to_owned())),
         ))
 }
 
-pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> AnyElement {
+pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyElement {
     let name = provider_display_name(&provider);
     let title = format!("Connect {name}");
     let ready = untracked(|| provider_ready(st.desk, &provider));
@@ -494,7 +495,7 @@ pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> Any
             && st.using_api_key()
         {
             let prov_submit = prov.clone();
-            let submit = move || st.save_connection_key(prov_submit.clone(), true);
+            let submit = move || st.save_connector_key(prov_submit.clone(), true);
             let submit_nav = submit.clone();
             let submit_enter = submit.clone();
             let open = move || {
@@ -504,7 +505,10 @@ pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> Any
             return view()
                 .p_4()
                 .gap_4()
-                .child(note(format!("Create a personal API key in {name}, then paste it below.")))
+                .child(note(api_key_hint(&prov).map_or_else(
+                    || format!("Create a personal API key in {name}, then paste it below."),
+                    str::to_owned,
+                )))
                 .child(
                     view().flex_row().child(
                         icon_text_button(Variant::Default, Size::Sm, Icon::External, format!("Open {name}"))
@@ -517,12 +521,12 @@ pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> Any
                 )
                 .child(labeled(
                     "Personal API key",
-                    st.key_input("Paste API key", "Personal API key", submit_enter).test_id("connections-oauth-key"),
+                    st.key_input("Paste API key", "Personal API key", submit_enter).test_id("connectors-oauth-key"),
                 ))
                 .child(
                     view().flex_row().child(
                         icon_text_button(Variant::Ghost, Size::Xs, Icon::ChevronRight, switch_label)
-                            .test_id("connections-oauth-use-app")
+                            .test_id("connectors-oauth-use-app")
                             .on_press(move || st.set_use_api_key(false))
                             .nav_focus_in_trap(0, 150, false, move || {
                                 st.set_use_api_key(false);
@@ -540,7 +544,7 @@ pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> Any
                                 if st.busy.get() { "Checking\u{2026}" } else { "Connect" }
                             },
                         )
-                        .test_id("connections-oauth-key-submit")
+                        .test_id("connectors-oauth-key-submit")
                         .disabled(move || st.busy.get())
                         .on_press(submit)
                         .nav_focus_in_trap(0, 210, false, move || {
@@ -627,7 +631,7 @@ pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> Any
             col = col.child(
                 view().flex_row().child(
                     icon_text_button(Variant::Ghost, Size::Xs, Icon::ChevronRight, "Use a personal API key instead")
-                        .test_id("connections-oauth-use-key")
+                        .test_id("connectors-oauth-use-key")
                         .on_press(move || st.set_use_api_key(true))
                         .nav_focus_in_trap(0, 155, false, move || {
                             st.set_use_api_key(true);
@@ -650,7 +654,7 @@ pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> Any
                 button(Variant::Primary, Size::Md, move || {
                     if st.busy.get() { "Opening\u{2026}" } else { "Continue in browser" }
                 })
-                .test_id("connections-oauth-continue")
+                .test_id("connectors-oauth-continue")
                 .disabled(move || st.busy.get())
                 .on_press(submit)
                 .nav_focus_in_trap(0, 210, false, move || {
@@ -663,7 +667,7 @@ pub(super) fn connect_oauth_modal(st: ConnectionsState, provider: String) -> Any
     dialog_frame(title, "", move || st.close_modal(), body)
 }
 
-pub(super) fn custom_modal(st: ConnectionsState) -> AnyElement {
+pub(super) fn custom_modal(st: ConnectorsState) -> AnyElement {
     let body = dynamic(move || {
         let show_more = st.show_advanced_urls.get();
         let chevron = if show_more { Icon::ChevronDown } else { Icon::ChevronRight };

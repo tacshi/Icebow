@@ -1231,16 +1231,16 @@ mod tests {
         std::fs::create_dir_all(&sibling_data_dir).unwrap();
         std::fs::create_dir_all(&secrets_dir).unwrap();
         let forges_dir = icebow_home.join("forges");
-        let connections_dir = icebow_home.join("connections");
+        let connectors_dir = icebow_home.join("connectors");
         std::fs::create_dir_all(&forges_dir).unwrap();
-        std::fs::create_dir_all(&connections_dir).unwrap();
+        std::fs::create_dir_all(&connectors_dir).unwrap();
         std::fs::create_dir_all(&user_repo).unwrap();
         std::fs::write(icebow_home.join("icebowd.local"), r#"{"port":9999,"secret":"topsecret"}"#).unwrap();
         std::fs::write(icebow_home.join("state.sqlite"), "sqlite-secret").unwrap();
         std::fs::write(sibling_data_dir.join("storage.json"), r#"{"token":"sibling-secret"}"#).unwrap();
         std::fs::write(secrets_dir.join("linear.vault.json"), r#"{"LINEAR_API_KEY":"dpapi:deadbeef"}"#).unwrap();
         std::fs::write(forges_dir.join("connections.json"), r#"[{"kind":"gitlab","host":"git.corp"}]"#).unwrap();
-        std::fs::write(connections_dir.join("state.json"), r#"{"apps":{},"accounts":{}}"#).unwrap();
+        std::fs::write(connectors_dir.join("state.json"), r#"{"apps":{},"accounts":{}}"#).unwrap();
         std::fs::write(plugin_dir.join("ok.txt"), "readable").unwrap();
 
         let probe_script = plugin_dir.join("probe.mjs");
@@ -1263,7 +1263,7 @@ const result = {
   readSqliteErr: null,
   readSecretErr: null,
   readForgesErr: null,
-  readConnectionsErr: null,
+  readConnectorsErr: null,
   readSiblingDataErr: null,
   writeSiblingDataErr: null,
   writePluginErr: null,
@@ -1303,9 +1303,9 @@ try {
   result.readForgesErr = e.code || String(e);
 }
 try {
-  fs.readFileSync(path.join(icebowHome, 'connections', 'state.json'), 'utf8');
+  fs.readFileSync(path.join(icebowHome, 'connectors', 'state.json'), 'utf8');
 } catch (e) {
-  result.readConnectionsErr = e.code || String(e);
+  result.readConnectorsErr = e.code || String(e);
 }
 try {
   fs.readFileSync(path.join(icebowHome, 'plugins', 'data', 'other-plugin', 'storage.json'), 'utf8');
@@ -1387,7 +1387,7 @@ process.stdout.write(JSON.stringify(result) + '\n');
         assert!(parsed["readSqliteErr"].is_string(), "sandbox must deny reading state.sqlite: {parsed}");
         assert!(parsed["readSecretErr"].is_string(), "sandbox must deny reading plugins/secrets: {parsed}");
         assert!(parsed["readForgesErr"].is_string(), "sandbox must deny reading forges/: {parsed}");
-        assert!(parsed["readConnectionsErr"].is_string(), "sandbox must deny reading connections/: {parsed}");
+        assert!(parsed["readConnectorsErr"].is_string(), "sandbox must deny reading connectors/: {parsed}");
         assert!(parsed["readSiblingDataErr"].is_string(), "sandbox must deny reading sibling plugin data: {parsed}");
         assert!(parsed["writeSiblingDataErr"].is_string(), "sandbox must deny writing sibling plugin data: {parsed}");
         assert!(parsed["writePluginErr"].is_string(), "sandbox must deny modifying plugin_dir: {parsed}");
