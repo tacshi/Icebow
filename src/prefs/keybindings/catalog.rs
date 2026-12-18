@@ -722,7 +722,7 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
         ActionId::SessionFiles => Vec::new(),
         ActionId::SessionPr => Vec::new(),
         ActionId::NavGlance => vec![k("mod+shift+\\")],
-        ActionId::NavSidebar => vec![k("mod+b")],
+        ActionId::NavSidebar => vec![k("mod+/")],
         ActionId::NavBack => {
             if apple {
                 vec![k("mod+[")]

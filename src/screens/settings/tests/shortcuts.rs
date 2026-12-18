@@ -186,6 +186,9 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
         );
         assert_eq!(kb.bindings_for(ActionId::StageToggleTerminal), vec![Binding::key("mod+j"), Binding::key("ctrl+`")]);
         assert_eq!(kb.bindings_for(ActionId::StageToggleFiles), vec![Binding::key("mod+shift+e")]);
+        let sidebar = kb.bindings_for(ActionId::NavSidebar);
+        assert!(sidebar.contains(&Binding::key("mod+/")), "the sidebar toggles as Rex's does");
+        assert!(!sidebar.contains(&Binding::key("mod+b")), "mod+b is left to bold text in the composer");
         assert_eq!(
             kb.bindings_for(ActionId::StageToggleFull),
             vec![Binding::plugin(RemoteTrigger::double_tap(RemoteButton::Tv).canonical())]
