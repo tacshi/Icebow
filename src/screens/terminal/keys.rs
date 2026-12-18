@@ -441,8 +441,8 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
         return data.to_owned();
     }
 
-    // Re-encode bare arrow/home/end escape sequences if a touch modifier was armed alongside a
-    // hardware keyboard press (e.g. on iPad).
+    // Re-encode bare arrow/home/end/tilde escape sequences if a touch modifier was armed alongside
+    // a hardware keyboard press (e.g. on iPad).
     if let Some(code) = data
         .strip_prefix("\x1b[")
         .or_else(|| data.strip_prefix("\x1bO"))
@@ -451,6 +451,18 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
         .filter(|c| matches!(c, 'A' | 'B' | 'C' | 'D' | 'H' | 'F'))
     {
         return encode_cursor(code, mods, false);
+    }
+    if let Some(number) = match data {
+        "\x1b[2~" => Some(2),
+        "\x1b[3~" => Some(3),
+        "\x1b[5~" => Some(5),
+        "\x1b[6~" => Some(6),
+        _ => None,
+    } {
+        if number == 3 && mods.alt && !mods.ctrl && !mods.shift {
+            return "\x1bd".to_owned();
+        }
+        return encode_tilde(number, mods);
     }
 
     let mut chars = data.chars();
@@ -471,7 +483,9 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
             }
         }
         '\x7f' => {
-            if mods.alt && !mods.ctrl {
+            if mods.ctrl && mods.alt {
+                "\x1b\x08".to_owned()
+            } else if mods.alt {
                 "\x1b\x7f".to_owned()
             } else if mods.ctrl {
                 "\x08".to_owned()
@@ -868,6 +882,10 @@ mod tests {
         assert_eq!(apply_modifiers("\t", SHIFT), "\x1b[Z");
         assert_eq!(apply_modifiers("\x7f", ALT), "\x1b\x7f");
         assert_eq!(apply_modifiers("\x7f", CTRL), "\x08");
+        assert_eq!(apply_modifiers("\x7f", CTRL_ALT), "\x1b\x08");
+        assert_eq!(apply_modifiers("\x1b[3~", ALT), "\x1bd");
+        assert_eq!(apply_modifiers("\x1b[3~", CTRL), "\x1b[3;5~");
+        assert_eq!(apply_modifiers("\x1b[2~", SHIFT), "\x1b[2;2~");
         assert_eq!(apply_modifiers("b", ALT), "\x1bb");
         assert_eq!(apply_modifiers("b", Modifiers { ctrl: false, shift: true, alt: true }), "\x1bB");
 

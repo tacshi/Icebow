@@ -394,8 +394,14 @@ fn shell_view(
     let frozen_w = frozen_size.clone();
     let frozen_h = frozen_size;
 
+    let body_ref = element_ref();
+    if let Some(kb) = crate::keybindings::current_keybindings() {
+        kb.track_terminal_focus(body_ref);
+    }
+
     view().flex_1().min_h(px(0.0)).child(shell_status_strip(desk, host, shells, is_local, start)).child(
         view()
+            .element_ref(&body_ref)
             .relative()
             .flex_1()
             .min_w(px(0.0))
