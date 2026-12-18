@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ConnectionStatus, ForgeKind};
+use crate::{ConnectionStatus, ForgeKind, valid_plugin_id};
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -100,8 +100,104 @@ pub struct SyncedConnection {
     pub deleted: bool,
 }
 
-/// Portable cross-device LWW sync snapshot for user settings (instructions and non-secret
-/// connection metadata).
+/// Synced LWW string list (used for `pinned_dock`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedStringList {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<String>,
+}
+
+fn is_default_synced_string_list(v: &SyncedStringList) -> bool {
+    v.updated_ms == 0 && v.items.is_empty()
+}
+
+/// Portable install provenance for a synced plugin (never carries secret values).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SyncedPluginSource {
+    BuiltIn,
+    GitHub {
+        repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subdir: Option<String>,
+    },
+    RemoteUrl {
+        url: String,
+    },
+    /// Synthesized `icebow-plugin.json` for an MCP bridge (stdio or Streamable HTTP).
+    Mcp {
+        manifest_json: String,
+    },
+    /// Custom or shared plugin directory relayed on demand over encrypted `icebow/2`
+    /// (`plugins.exportBundle` / `plugins.importBundle`). File bytes never enter `SharedConfig`.
+    Bundle {
+        #[serde(default)]
+        byte_size: u64,
+        #[serde(default)]
+        file_count: u32,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Per-key LWW config value for a synced plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedConfigValue {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default)]
+    pub value: serde_json::Value,
+}
+
+/// Per-key write-only secret metadata for a synced plugin (values never enter `SharedConfig`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedSecretMeta {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub secret_version: u64,
+}
+
+/// Synced non-secret LWW metadata for one portable plugin (keyed by plugin id).
+///
+/// `updated_ms` governs install/source/enabled/deleted/`installed_hash`. `purged_ms` tracks the
+/// highest deletion timestamp so re-installing after a removal clears older `config` and `secrets`
+/// associatively across offline hosts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SyncedPlugin {
+    #[serde(default)]
+    pub updated_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SyncedPluginSource>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub installed_hash: String,
+    /// Optional OS family allowlist (`"macos"`, `"windows"`, `"linux"`). Empty means all platforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
+    /// Optional stable host ID (`HostId`) that owns global `schedules` for this plugin so crons do
+    /// not double-fire across paired computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_host: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub purged_ms: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, SyncedConfigValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, SyncedSecretMeta>,
+}
+
+/// Portable cross-device LWW sync snapshot for user settings (instructions, non-secret
+/// connection metadata, portable plugins, and pinned dock order).
 ///
 /// Merging two `SharedConfig` values is commutative, associative, and idempotent:
 /// newer `updated_ms` wins per key, with a deterministic tie-breaker on equal timestamps.
@@ -117,6 +213,10 @@ pub struct SharedConfig {
     pub oauth_apps: BTreeMap<String, SyncedOAuthApp>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connections: BTreeMap<String, SyncedConnection>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugins: BTreeMap<String, SyncedPlugin>,
+    #[serde(default, skip_serializing_if = "is_default_synced_string_list")]
+    pub pinned_dock: SyncedStringList,
 }
 
 fn lww_wins<T: Serialize + PartialEq>(current_ms: u64, current: &T, incoming_ms: u64, incoming: &T) -> bool {
@@ -165,14 +265,106 @@ fn merge_lww_map<T: Clone + Serialize + PartialEq>(
     changed
 }
 
+#[derive(PartialEq, Eq, Serialize)]
+struct SyncedPluginBase<'a> {
+    source: &'a Option<SyncedPluginSource>,
+    name: &'a str,
+    installed_hash: &'a str,
+    platforms: &'a [String],
+    schedule_host: &'a Option<String>,
+    enabled: bool,
+    deleted: bool,
+}
+
+impl SyncedPlugin {
+    fn base(&self) -> SyncedPluginBase<'_> {
+        SyncedPluginBase {
+            source: &self.source,
+            name: &self.name,
+            installed_hash: &self.installed_hash,
+            platforms: &self.platforms,
+            schedule_host: &self.schedule_host,
+            enabled: self.enabled,
+            deleted: self.deleted,
+        }
+    }
+
+    /// Normalizes `purged_ms` and prunes `config`/`secrets` entries at or before `purged_ms`
+    /// (and any inert entries with `updated_ms == 0` or empty keys).
+    pub fn normalize(&mut self) -> bool {
+        let mut changed = false;
+        if self.deleted && self.updated_ms > self.purged_ms {
+            self.purged_ms = self.updated_ms;
+            changed = true;
+        }
+        let cutoff = self.purged_ms;
+        let cfg_before = self.config.len();
+        self.config.retain(|k, v| !k.trim().is_empty() && v.updated_ms > cutoff);
+        changed |= self.config.len() != cfg_before;
+        let sec_before = self.secrets.len();
+        self.secrets.retain(|k, v| !k.trim().is_empty() && v.updated_ms > cutoff);
+        changed |= self.secrets.len() != sec_before;
+        changed
+    }
+
+    /// Merges `incoming` into `self` associatively, commutatively, and idempotently.
+    pub fn merge(&mut self, incoming: &SyncedPlugin) -> bool {
+        let mut changed = self.normalize();
+        let next_purged = self
+            .purged_ms
+            .max(incoming.purged_ms)
+            .max(if incoming.deleted { incoming.updated_ms } else { 0 });
+        if next_purged > self.purged_ms {
+            self.purged_ms = next_purged;
+            changed = true;
+        }
+        if lww_wins(self.updated_ms, &self.base(), incoming.updated_ms, &incoming.base()) {
+            self.updated_ms = incoming.updated_ms;
+            self.source = incoming.source.clone();
+            self.name = incoming.name.clone();
+            self.installed_hash = incoming.installed_hash.clone();
+            self.platforms = incoming.platforms.clone();
+            self.schedule_host = incoming.schedule_host.clone();
+            self.enabled = incoming.enabled;
+            self.deleted = incoming.deleted;
+            changed = true;
+        } else if incoming.updated_ms > self.updated_ms {
+            // Identical base fields with a newer timestamp (e.g. re-install after a tombstone)
+            // must still advance `updated_ms` so merging stays associative.
+            self.updated_ms = incoming.updated_ms;
+            changed = true;
+        }
+        let cutoff = self.purged_ms;
+        changed |= merge_lww_map(&mut self.config, &incoming.config, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
+        changed |=
+            merge_lww_map(&mut self.secrets, &incoming.secrets, |v| v.updated_ms, |_, v| v.updated_ms > cutoff);
+        changed |= self.normalize();
+        changed
+    }
+}
+
 impl SharedConfig {
     fn prune_inert(&mut self) -> bool {
-        let before = self.instructions.len() + self.forges.len() + self.oauth_apps.len() + self.connections.len();
+        let before = self.instructions.len()
+            + self.forges.len()
+            + self.oauth_apps.len()
+            + self.connections.len()
+            + self.plugins.len();
         self.instructions.retain(|id, p| is_active_instruction_piece(id, p));
         self.forges.retain(|id, f| !id.trim().is_empty() && f.updated_ms > 0);
         self.oauth_apps.retain(|id, a| !id.trim().is_empty() && a.updated_ms > 0);
         self.connections.retain(|id, c| !id.trim().is_empty() && c.updated_ms > 0);
-        self.instructions.len() + self.forges.len() + self.oauth_apps.len() + self.connections.len() != before
+        self.plugins.retain(|id, p| valid_plugin_id(id) && p.updated_ms > 0);
+        let mut changed = self.instructions.len()
+            + self.forges.len()
+            + self.oauth_apps.len()
+            + self.connections.len()
+            + self.plugins.len()
+            != before;
+        for plugin in self.plugins.values_mut() {
+            changed |= plugin.normalize();
+        }
+        changed
     }
 
     /// Merges `incoming` into `self` using per-entry LWW rules.
@@ -189,8 +381,33 @@ impl SharedConfig {
         changed |= merge_lww_map(&mut self.oauth_apps, &incoming.oauth_apps, |a| a.updated_ms, |_, a| a.updated_ms > 0);
         changed |=
             merge_lww_map(&mut self.connections, &incoming.connections, |c| c.updated_ms, |_, c| c.updated_ms > 0);
+        for (id, value) in &incoming.plugins {
+            if !valid_plugin_id(id) || value.updated_ms == 0 {
+                continue;
+            }
+            match self.plugins.get_mut(id) {
+                None => {
+                    let mut entry = value.clone();
+                    entry.normalize();
+                    self.plugins.insert(id.clone(), entry);
+                    changed = true;
+                }
+                Some(current) => {
+                    changed |= current.merge(value);
+                }
+            }
+        }
         if lww_wins(self.own_words.updated_ms, &self.own_words, incoming.own_words.updated_ms, &incoming.own_words) {
             self.own_words = incoming.own_words.clone();
+            changed = true;
+        }
+        if lww_wins(
+            self.pinned_dock.updated_ms,
+            &self.pinned_dock,
+            incoming.pinned_dock.updated_ms,
+            &incoming.pinned_dock,
+        ) {
+            self.pinned_dock = incoming.pinned_dock.clone();
             changed = true;
         }
         changed
@@ -268,5 +485,102 @@ mod tests {
         assert!(mac.merge(&pc));
         assert!(mac.forges["gitlab.com"].deleted);
         assert!(!mac.merge(&pc));
+    }
+
+    #[test]
+    fn shared_config_merges_plugins_and_pinned_dock_associatively_with_purged_tombstones() {
+        let mut a = SharedConfig::default();
+        let mut a_cfg = BTreeMap::new();
+        a_cfg.insert("team_key".into(), SyncedConfigValue { updated_ms: 500, value: serde_json::json!("OLD") });
+        a.plugins.insert(
+            "linear".into(),
+            SyncedPlugin {
+                updated_ms: 100,
+                source: Some(SyncedPluginSource::BuiltIn),
+                name: "Linear".into(),
+                installed_hash: "h1".into(),
+                platforms: Vec::new(),
+                schedule_host: None,
+                enabled: true,
+                deleted: false,
+                purged_ms: 0,
+                config: a_cfg,
+                secrets: BTreeMap::new(),
+            },
+        );
+        // Inert untouched seeded entry (`updated_ms == 0`) must be pruned.
+        a.plugins.insert(
+            "preview-tunnel".into(),
+            SyncedPlugin { updated_ms: 0, source: Some(SyncedPluginSource::BuiltIn), ..Default::default() },
+        );
+
+        let mut b = SharedConfig::default();
+        b.plugins.insert(
+            "linear".into(),
+            SyncedPlugin { updated_ms: 1_000, deleted: true, purged_ms: 1_000, ..Default::default() },
+        );
+
+        let mut c = SharedConfig::default();
+        let mut c_cfg = BTreeMap::new();
+        c_cfg.insert("team_key".into(), SyncedConfigValue { updated_ms: 2_001, value: serde_json::json!("ENG") });
+        let mut c_sec = BTreeMap::new();
+        c_sec.insert(
+            "LINEAR_API_KEY".into(),
+            SyncedSecretMeta { updated_ms: 2_002, configured: true, secret_version: 2 },
+        );
+        c.plugins.insert(
+            "linear".into(),
+            SyncedPlugin {
+                updated_ms: 2_000,
+                source: Some(SyncedPluginSource::BuiltIn),
+                name: "Linear".into(),
+                installed_hash: "h1".into(),
+                platforms: Vec::new(),
+                schedule_host: None,
+                enabled: true,
+                deleted: false,
+                purged_ms: 0,
+                config: c_cfg,
+                secrets: c_sec,
+            },
+        );
+        c.pinned_dock = SyncedStringList { updated_ms: 3_000, items: vec!["linear:board".into()] };
+
+        // ((a + b) + c) == (a + (b + c)) == ((c + a) + b)
+        let mut ab_c = a.clone();
+        ab_c.merge(&b);
+        ab_c.merge(&c);
+
+        let mut bc = b.clone();
+        bc.merge(&c);
+        let mut a_bc = a.clone();
+        a_bc.merge(&bc);
+
+        let mut ca_b = c.clone();
+        ca_b.merge(&a);
+        ca_b.merge(&b);
+
+        assert_eq!(ab_c, a_bc, "merge must be associative");
+        assert_eq!(ab_c, ca_b, "merge must be commutative");
+        assert!(!ab_c.merge(&b), "merge must be idempotent");
+        assert!(!ab_c.plugins.contains_key("preview-tunnel"), "updated_ms == 0 must be pruned");
+        assert!(!ab_c.plugins["linear"].deleted);
+        assert_eq!(ab_c.plugins["linear"].purged_ms, 1_000);
+        assert_eq!(ab_c.plugins["linear"].config["team_key"].value, serde_json::json!("ENG"));
+        assert_eq!(ab_c.plugins["linear"].secrets["LINEAR_API_KEY"].secret_version, 2);
+        assert_eq!(ab_c.pinned_dock.items, vec!["linear:board"]);
+    }
+
+    #[test]
+    fn plugin_secret_entry_debug_redacts_value() {
+        let entry = crate::PluginSecretEntry {
+            plugin: "linear".into(),
+            key: "LINEAR_API_KEY".into(),
+            secret_version: 1,
+            value: "lin_api_super_secret".into(),
+        };
+        let dbg = format!("{entry:?}");
+        assert!(!dbg.contains("lin_api_super_secret"));
+        assert!(dbg.contains("<redacted>"));
     }
 }

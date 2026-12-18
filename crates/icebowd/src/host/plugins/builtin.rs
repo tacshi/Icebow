@@ -74,6 +74,7 @@ fn manifest_to_catalog_entry(manifest: PluginManifest, files: &[(&str, &str)]) -
         tools: manifest.tools.into_iter().map(|t| t.name).collect(),
         schedules: manifest.schedules.into_iter().map(|s| s.id).collect(),
         secrets: manifest.secrets.into_iter().map(|s| s.key).collect(),
+        platforms: manifest.platforms,
     }
 }
 

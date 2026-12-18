@@ -5,6 +5,7 @@
   "description": "Serves signed iOS .ipa builds over short-lived HTTPS links (Tailscale Serve/Funnel or Cloudflare Quick Tunnel) with one-tap itms-services install cards and QR codes.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
+  "platforms": ["macos"],
   "skills": "skills",
   "runtime": {
     "command": ["node", "server.mjs"],

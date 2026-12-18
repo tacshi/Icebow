@@ -274,6 +274,7 @@ mod tests {
             tier: icebow_proto::PluginTier::Declarative,
             built_in: false,
             source: Default::default(),
+            installed_hash: String::new(),
             update: None,
             enabled,
             running: false,
@@ -295,6 +296,8 @@ mod tests {
             auth: Vec::new(),
             providers: Vec::new(),
             trouble: String::new(),
+            platforms: Vec::new(),
+            local_enabled_override: None,
             scorecard: Default::default(),
         }
     }

@@ -15,8 +15,8 @@ use anyhow::{Result, bail};
 use icebow_proto::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentSource, Cells, Event, HostId, HostSettings,
     KeepAwake, MAX_PINNED_DOCK_ITEMS, MachineInfo, OptionKind, ProxyMode, ProxySettings, SessionId, SessionState,
-    SharedConfig, Shell, SyncedPiece, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState, provider_handles,
-    valid_plugin_id, valid_plugin_tool_name,
+    SharedConfig, Shell, SyncedPiece, SyncedStringList, SyncedText, THIS_COMPUTER, TailscaleLoginRequest, TaskState,
+    provider_handles, valid_plugin_id, valid_plugin_tool_name,
 };
 
 mod told;
@@ -56,6 +56,7 @@ const AUTO_FAILOVER: &str = "auto_failover";
 const FAILOVER_ORDER: &str = "failover_order";
 const COMPACT_AT: &str = "compact_at";
 const PINNED_DOCK: &str = "pinned_dock";
+const PINNED_DOCK_AT: &str = "pinned-dock-at";
 const BRING_IN_NEW: &str = "bring_in_new";
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
 const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
@@ -104,6 +105,17 @@ fn clamp_timestamps(config: &mut SharedConfig, max_ms: u64) {
     for conn in config.connections.values_mut() {
         conn.updated_ms = conn.updated_ms.min(max_ms);
     }
+    for plugin in config.plugins.values_mut() {
+        plugin.updated_ms = plugin.updated_ms.min(max_ms);
+        plugin.purged_ms = plugin.purged_ms.min(max_ms);
+        for cfg in plugin.config.values_mut() {
+            cfg.updated_ms = cfg.updated_ms.min(max_ms);
+        }
+        for sec in plugin.secrets.values_mut() {
+            sec.updated_ms = sec.updated_ms.min(max_ms);
+        }
+    }
+    config.pinned_dock.updated_ms = config.pinned_dock.updated_ms.min(max_ms);
 }
 
 const HOST_NAME: usize = 40;
@@ -439,7 +451,7 @@ impl Setup {
 
     /// Builds the full cross-device LWW snapshot for this host (instructions + own_words).
     pub(super) fn shared_config(&self) -> SharedConfig {
-        let (instructions, own_words) = Settings::read(&self.shared, |s| {
+        let (instructions, own_words, pinned_dock) = Settings::read(&self.shared, |s| {
             let mut instructions = BTreeMap::new();
             for id in told::changeable_ids() {
                 let raw_words = s.get(&format!("{INSTRUCTION}{id}"))?;
@@ -466,7 +478,24 @@ impl Setup {
                 None if !own.is_empty() => SyncedText { updated_ms: 1, text: own },
                 None => SyncedText::default(),
             };
-            Ok((instructions, own_words))
+            let mut pinned_items = Vec::new();
+            if let Some(raw_pinned) = s.get(PINNED_DOCK)? {
+                for part in raw_pinned.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+                    if pinned_items.len() >= MAX_PINNED_DOCK_ITEMS {
+                        break;
+                    }
+                    if !pinned_items.iter().any(|existing: &String| existing == part) {
+                        pinned_items.push(part.to_owned());
+                    }
+                }
+            }
+            let pinned_at = s.get(PINNED_DOCK_AT)?.and_then(|v| v.parse::<u64>().ok());
+            let pinned_dock = match pinned_at {
+                Some(ts) => SyncedStringList { updated_ms: ts, items: pinned_items },
+                None if !pinned_items.is_empty() => SyncedStringList { updated_ms: 1, items: pinned_items },
+                None => SyncedStringList::default(),
+            };
+            Ok((instructions, own_words, pinned_dock))
         })
         .unwrap_or_default();
 
@@ -476,6 +505,8 @@ impl Setup {
             forges: self.forges.synced_snapshot(),
             oauth_apps: self.connections.synced_apps(),
             connections: self.connections.synced_accounts(),
+            plugins: self.plugins.get().map(|m| m.synced_snapshot()).unwrap_or_default(),
+            pinned_dock,
         }
     }
 
@@ -552,6 +583,37 @@ impl Setup {
         }
         if merged.connections != before.connections {
             any_applied |= self.connections.apply_synced_accounts(&merged.connections)?;
+        }
+        if merged.pinned_dock != before.pinned_dock {
+            let mut valid = Vec::new();
+            for part in &merged.pinned_dock.items {
+                let trimmed = part.trim();
+                let Some((plugin_id, dock_id)) = trimmed.split_once(':') else { continue };
+                if !valid_plugin_id(plugin_id) || !valid_plugin_tool_name(dock_id) {
+                    continue;
+                }
+                if !valid.iter().any(|existing: &String| existing == trimmed) {
+                    valid.push(trimmed.to_owned());
+                    if valid.len() >= MAX_PINNED_DOCK_ITEMS {
+                        break;
+                    }
+                }
+            }
+            Settings::write(&self.shared, |s| {
+                if valid.is_empty() {
+                    s.unset(PINNED_DOCK)?;
+                } else {
+                    s.set(PINNED_DOCK, &valid.join(","))?;
+                }
+                s.set(PINNED_DOCK_AT, &merged.pinned_dock.updated_ms.to_string())?;
+                Ok(())
+            })?;
+            any_applied = true;
+        }
+        if merged.plugins != before.plugins
+            && let Some(plugins) = self.plugins.get()
+        {
+            any_applied |= plugins.apply_synced(&merged.plugins)?;
         }
 
         if any_applied {
@@ -1089,6 +1151,7 @@ impl Setup {
             relays: self.relays().unwrap_or_else(|| icebow_link::Relays::Public.name().to_owned()),
             tailnet: self.pairing.tailnet(),
             tailscale: self.pairing.tailscale(),
+            host_id: icebow_link::own_host(self.shared.home()).map(|id| id.0).unwrap_or_default(),
             build: env!("CARGO_PKG_VERSION").to_owned(),
             system: system.to_owned(),
             machine,
@@ -1117,6 +1180,7 @@ impl Setup {
             prefer_managed_agents: !self.prefer_global_agents(),
             supports_plugins: true,
             plugins: self.plugins.get().map(|m| m.list()).unwrap_or_default(),
+            plugin_sync_states: self.plugins.get().map(|m| m.sync_states()).unwrap_or_default(),
             built_in_plugins: self.plugins.get().map(|m| m.built_in_catalog()).unwrap_or_default(),
             pinned_dock: self.pinned_dock(),
         }
@@ -1687,11 +1751,17 @@ impl Setup {
                     keys.push(part.to_owned());
                 }
             }
-            let res = if keys.is_empty() {
-                self.unset_setting(PINNED_DOCK)
-            } else {
-                self.set_setting(PINNED_DOCK, &keys.join(","))
-            };
+            let prev_ts = self.setting(PINNED_DOCK_AT).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let next_ts = bump_ms(prev_ts);
+            let res = Settings::write(&self.shared, |s| {
+                if keys.is_empty() {
+                    s.unset(PINNED_DOCK)?;
+                } else {
+                    s.set(PINNED_DOCK, &keys.join(","))?;
+                }
+                s.set(PINNED_DOCK_AT, &next_ts.to_string())?;
+                Ok(())
+            });
             if res.is_ok() {
                 self.tell(Change::Settings);
             }

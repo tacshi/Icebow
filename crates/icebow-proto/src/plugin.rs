@@ -11,6 +11,12 @@ pub const MAX_PLUGIN_LINKS_PER_SESSION: usize = 8;
 pub const MAX_SOURCE_ITEM_ID_LEN: usize = 64;
 pub const MAX_PLUGIN_DOCK_ITEMS: usize = 2;
 pub const MAX_PINNED_DOCK_ITEMS: usize = 3;
+/// Maximum byte length of a synced synthesized MCP `icebow-plugin.json` manifest in `SharedConfig`.
+pub const MAX_SYNCED_MCP_MANIFEST_BYTES: usize = 32 * 1024;
+/// Maximum total raw byte size of a custom plugin bundle relayed in a single `icebow/2` frame.
+pub const MAX_PLUGIN_BUNDLE_BYTES: usize = 512 * 1024;
+/// Maximum number of files allowed in a relayed custom plugin bundle.
+pub const MAX_PLUGIN_BUNDLE_FILES: usize = 64;
 
 /// Runtime tier of an installed Icebow plugin.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +134,9 @@ pub struct PluginSecretStatus {
     pub description: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub configured: bool,
+    /// Monotonic version of the secret value currently held in this host's Keychain vault (`0` when absent).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub secret_version: u64,
 }
 
 /// Semantic visual tone of an `Item::PluginCard` in the session timeline.
@@ -433,6 +442,34 @@ impl std::fmt::Debug for ConnectionSecretEntry {
     }
 }
 
+/// Identifier pair referencing one synced plugin secret key for `connections.exportSecrets`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PluginSecretRef {
+    pub plugin: String,
+    pub key: String,
+}
+
+/// One plugin secret value relayed strictly in memory over encrypted `icebow/2` between paired
+/// hosts' Keychain vaults.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSecretEntry {
+    pub plugin: String,
+    pub key: String,
+    pub secret_version: u64,
+    pub value: String,
+}
+
+impl std::fmt::Debug for PluginSecretEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginSecretEntry")
+            .field("plugin", &self.plugin)
+            .field("key", &self.key)
+            .field("secret_version", &self.secret_version)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Bundle of connection secrets relayed strictly in memory over encrypted `icebow/2` between
 /// paired hosts' Keychain vaults.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -443,11 +480,13 @@ pub struct ConnectionSecretBundle {
     pub oauth_apps: Vec<OAuthAppSecretEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<ConnectionSecretEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<PluginSecretEntry>,
 }
 
 impl ConnectionSecretBundle {
     pub fn is_empty(&self) -> bool {
-        self.forges.is_empty() && self.oauth_apps.is_empty() && self.accounts.is_empty()
+        self.forges.is_empty() && self.oauth_apps.is_empty() && self.accounts.is_empty() && self.plugins.is_empty()
     }
 }
 
@@ -486,6 +525,16 @@ pub struct PluginProposal {
     pub summary: String,
 }
 
+/// Relayed file bundle for a custom (agent-created or shared) plugin transferred over `icebow/2`.
+/// File bytes are base64-encoded via [`crate::Bytes`] and verified against `expected_hash` before install.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginBundle {
+    pub plugin: String,
+    pub expected_hash: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, crate::Bytes>,
+}
+
 /// Catalog entry for a first-party plugin bundled inside `icebowd` that can be installed in one tap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuiltInPlugin {
@@ -510,6 +559,9 @@ pub struct BuiltInPlugin {
     pub schedules: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
+    /// Optional OS family allowlist (`"macos"`, `"windows"`, `"linux"`). Empty means all platforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
 }
 
 /// Origin kind of an installed plugin, used for provenance and update checks.
@@ -573,6 +625,27 @@ pub struct PluginUpdatePreview {
     pub files: Vec<String>,
 }
 
+/// Transient or failure status of cross-computer plugin reconciliation on a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PluginSyncState {
+    Installing,
+    /// Waiting for a paired computer that holds the custom plugin bundle to come online.
+    WaitingForSource,
+    /// Plugin declares `platforms` that do not include this host's OS.
+    UnsupportedPlatform,
+    /// A different unsynced local plugin already uses this ID on this host.
+    IdConflict,
+    HashMismatch,
+    Unsupported,
+    Failed {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        message: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 /// Host-reported status and contributions of one installed plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginSummary {
@@ -587,6 +660,9 @@ pub struct PluginSummary {
     pub built_in: bool,
     #[serde(default)]
     pub source: PluginSourceInfo,
+    /// SHA-256 content hash of the installed plugin directory (empty on older hosts).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub installed_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<PluginUpdateStatus>,
     pub enabled: bool,
@@ -628,6 +704,12 @@ pub struct PluginSummary {
     pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trouble: String,
+    /// Optional OS family allowlist (`"macos"`, `"windows"`, `"linux"`). Empty means all platforms.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
+    /// Host-local enable/disable override when diverging from the synced fleet toggle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_enabled_override: Option<bool>,
     #[serde(default)]
     pub scorecard: PluginScorecard,
 }

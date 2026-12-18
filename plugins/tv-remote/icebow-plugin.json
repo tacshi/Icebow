@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "Control Icebow on macOS from a Xiaomi Bluetooth Voice Remote (RC003 / 2 Pro) or compatible Android TV HID remote with D-pad spatial navigation, walkie-talkie BLE mic, and on-screen guide.",
   "tier": "declarative",
+  "platforms": ["macos"],
   "config": [
     {
       "key": "exclusive_capture",

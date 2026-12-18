@@ -1211,6 +1211,10 @@ impl Connection {
                 | Call::ApplyPluginUpdate { .. }
                 | Call::SetPluginEnabled { .. }
                 | Call::SetPluginConfig { .. }
+                | Call::ExportPluginBundle { .. }
+                | Call::ImportPluginBundle { .. }
+                | Call::SharePlugin { .. }
+                | Call::SetPluginScheduleHost { .. }
                 | Call::QueryPluginSource { .. }
                 | Call::PluginCardAction { .. }
                 | Call::PluginCall { .. }
@@ -1772,7 +1776,7 @@ mod tests {
                 secret_env: Default::default(),
             },
             Call::RemovePlugin { plugin: "repo-memory".into() },
-            Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: false },
+            Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: false, local_only: false },
             Call::SetPluginSecret { plugin: "linear".into(), key: "LINEAR_API_KEY".into(), value: Some("x".into()) },
             Call::RexAddHost { label: None, host: "rex.tail1234.ts.net".into(), port: None },
             Call::OpenTerminal {

@@ -416,6 +416,10 @@ impl PluginStorage {
         std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))
     }
 
+    pub(super) fn raw_config_overrides(&self) -> BTreeMap<String, Value> {
+        self.config.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     pub(super) fn resolved_config(&self, schema: &[PluginConfigField]) -> BTreeMap<String, Value> {
         let overrides = self.config.lock().unwrap_or_else(|p| p.into_inner());
         let mut out = BTreeMap::new();

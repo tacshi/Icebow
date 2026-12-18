@@ -344,6 +344,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         icebow: String::new(),
         update: None,
         tier: PluginTier::Declarative,
+        platforms: Vec::new(),
         runtime: Default::default(),
         inject: Vec::new(),
         permissions: Default::default(),

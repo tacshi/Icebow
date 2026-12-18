@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     desk::Desk,
-    host::{Host, off_thread},
+    host::off_thread,
     ui::{
         Corner, Icon, Ink, NavFocusable, ProviderLogo, Size, Type, Variant, button, check_option, corner, dialog_frame,
         glyph_tile, group_of, icon, icon_text_button, ink, label, mono, note, provider_tile, row_button, rule,
@@ -514,17 +514,7 @@ enum BadgeTone {
     Muted,
 }
 
-fn primary_host(desk: Desk) -> Option<Host> {
-    desk.own()
-        .filter(|h| h.connected())
-        .or_else(|| desk.hosts().into_iter().find(|h| h.has_host() && h.connected()))
-        .or_else(|| desk.own().filter(|h| h.has_host()))
-        .or_else(|| desk.hosts().into_iter().find(|h| h.has_host()))
-}
-
-fn primary_connected_host(desk: Desk) -> Option<Host> {
-    primary_host(desk).filter(|h| h.connected())
-}
+use super::sync::{primary_connected_host, primary_host};
 
 /// Refreshes the GitHub/GitLab CLI sign-in probe for the primary connected host Connections reads from.
 pub(super) fn refresh_primary_forge_clis(desk: Desk) {
