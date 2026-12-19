@@ -239,3 +239,47 @@ fn browsing_and_attaching_host_files_reaches_the_agent_without_uploading() {
     sessions_when(&updates, done);
     assert_eq!(steps(&home, &session, 1)[0], "Attached exports and notes.txt");
 }
+
+#[test]
+fn browsing_with_a_session_serves_pictures_for_preview_before_attach() {
+    let home = home("along-host-preview");
+    let _host = host_with_agent(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    // A session to serve the previews under, as the composer picker has when it opens.
+    assert!(client.does(Call::Send(icebow_proto::Saying { text: "hi".into(), ..Default::default() })));
+    let (session, _said) = answer(&updates);
+    sessions_when(&updates, done);
+
+    let desk = home.join("desk");
+    std::fs::create_dir_all(&desk).unwrap();
+    std::fs::write(desk.join("notes.txt"), "notes\n").unwrap();
+    let chart = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
+    std::fs::write(desk.join("chart.png"), chart).unwrap();
+
+    assert!(client.does(Call::BrowseFiles {
+        path: Some(desk.to_string_lossy().into_owned()),
+        session: Some(session),
+        show_hidden: false,
+        sort: icebow_proto::BrowseSort::Name,
+    }));
+    let listing = until(&updates, |update| match update {
+        Update::BrowsedFiles(listing)
+            if listing.at.is_some()
+                && listing.entries.iter().any(|e| e.name == "chart.png" && !e.preview.is_empty()) =>
+        {
+            Some(listing.clone())
+        }
+        _ => None,
+    });
+    let chart_entry = listing.entries.iter().find(|e| e.name == "chart.png").unwrap();
+    assert!(chart_entry.preview.starts_with("linked/"), "{}", chart_entry.preview);
+    assert!(!listing.from.is_empty());
+    let notes = listing.entries.iter().find(|e| e.name == "notes.txt").unwrap();
+    assert!(notes.preview.is_empty());
+
+    // The key under the listing's door base serves the picture itself, before any attach.
+    let url = icebow_client::file_url(&listing.from, &chart_entry.preview).expect("preview URL");
+    assert_eq!(icebow_client::fetch_bytes(&url, 1024).unwrap(), chart);
+}

@@ -471,6 +471,7 @@ fn file_entry(name: String, path: &Path, projects: &[String], group: &str) -> Fi
         hidden,
         group: group.to_owned(),
         status: icebow_proto::FileStatus::Clean,
+        preview: String::new(),
     }
 }
 
@@ -493,7 +494,13 @@ pub(crate) fn browse_files(
             } else {
                 "This computer does not let Icebow look in this folder."
             };
-            return Ok(FileListing { at, up, entries: Vec::new(), unreadable: Some(unreadable.to_owned()) });
+            return Ok(FileListing {
+                at,
+                up,
+                entries: Vec::new(),
+                unreadable: Some(unreadable.to_owned()),
+                from: String::new(),
+            });
         }
         Err(why) => bail!("Icebow could not look in {}: {why}", folder.display()),
     };
@@ -530,6 +537,7 @@ pub(crate) fn browse_files(
                 hidden,
                 group: String::new(),
                 status: icebow_proto::FileStatus::Clean,
+                preview: String::new(),
             })
         })
         .collect();
@@ -546,7 +554,7 @@ pub(crate) fn browse_files(
         }
     }
     entries.truncate(MOST_LISTED);
-    Ok(FileListing { at, up, entries, unreadable: None })
+    Ok(FileListing { at, up, entries, unreadable: None, from: String::new() })
 }
 
 /// What git says changed within the folder at `path`, by the name of each entry under it. Kept
@@ -599,7 +607,7 @@ pub(crate) fn file_places(session_folders: &[PathBuf], projects: &[String]) -> F
             add(format!("{letter}:"), Path::new(&format!("{letter}:\\")), "drive");
         }
     }
-    FileListing { at: None, up: None, entries, unreadable: None }
+    FileListing { at: None, up: None, entries, unreadable: None, from: String::new() }
 }
 
 #[cfg(test)]
