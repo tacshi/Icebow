@@ -48,13 +48,6 @@ export const PROVIDERS = Object.freeze({
     tokenAuth: "form",
     extraAuthorize: [],
   },
-  codeberg: {
-    envPrefix: "CODEBERG",
-    authorizeUrl: "https://codeberg.org/login/oauth/authorize",
-    tokenUrl: "https://codeberg.org/login/oauth/access_token",
-    tokenAuth: "form",
-    extraAuthorize: [],
-  },
   linear: {
     envPrefix: "LINEAR",
     authorizeUrl: "https://linear.app/oauth/authorize",

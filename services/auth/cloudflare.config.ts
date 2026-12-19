@@ -2,7 +2,7 @@
 // Set STATE_SECRET once (32+ random bytes, e.g. `openssl rand -base64 32`):
 //   npx cf workers secrets update STATE_SECRET --worker icebow-auth --type secret_text
 // Then set <PROVIDER>_CLIENT_ID (and <PROVIDER>_CLIENT_SECRET when required) for each provider
-// you register (GOOGLE, MICROSOFT, GITLAB, BITBUCKET, CODEBERG, LINEAR, SLACK, NOTION, ATLASSIAN, FIGMA).
+// you register (GOOGLE, MICROSOFT, GITLAB, BITBUCKET, LINEAR, SLACK, NOTION, ATLASSIAN, FIGMA).
 // Optional for private self-hosted deployments: AUTH_TOKEN (matches ICEBOW_AUTH_TOKEN on icebowd).
 import { bindings, defineConfig } from "cf/config";
 

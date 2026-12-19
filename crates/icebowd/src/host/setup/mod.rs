@@ -1370,6 +1370,7 @@ impl Setup {
             github_disabled: !self.github(),
             forge_connections: self.forges.list(),
             connectors: self.connectors.list_accounts(),
+            failed_sign_ins: self.connectors.failed_sign_ins(),
             oauth_apps: self.connectors.list_apps(),
             builtin_oauth_providers: {
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {

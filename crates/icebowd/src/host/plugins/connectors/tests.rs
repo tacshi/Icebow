@@ -413,3 +413,37 @@ async fn slack_sign_in_asks_for_user_scopes_so_search_is_allowed() {
     assert!(!started.authorize_url.contains("&scope="), "no bot scopes: {}", started.authorize_url);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn a_loopback_sign_in_turned_away_is_told_and_kept_with_why() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/token", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await.unwrap();
+        let said = "HTTP/1.1 403 Forbidden\r\nContent-Length: 14\r\nConnection: close\r\n\r\nAccess denied.";
+        sock.write_all(said.as_bytes()).await.unwrap();
+        let _ = sock.shutdown().await;
+    });
+    let (home, conns) = connections_for("turned-away", &url);
+    let (tx, mut done) = tokio::sync::mpsc::unbounded_channel();
+    let told = Arc::new(move || {
+        let _ = tx.send(());
+    });
+    let started = conns.start_auth("acme", vec!["read".into()], false, Some(told)).await.unwrap();
+    let at = started.redirect_uri.strip_prefix("http://").unwrap().split_once('/').unwrap().0.to_owned();
+    let mut stream = TcpStream::connect(&at).await.unwrap();
+    let back = format!("GET /oauth/callback?state={}&code=x HTTP/1.1\r\n\r\n", url_encode(&started.state));
+    stream.write_all(back.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.contains("Could not complete sign-in."));
+    done.recv().await.unwrap();
+
+    let failed = conns.failed_sign_ins();
+    let why = failed.get(&started.state).expect("the failed sign-in is kept by its state");
+    assert!(why.contains("403 Forbidden: Access denied."), "{why}");
+    assert!(conns.list_accounts().is_empty());
+    let _ = std::fs::remove_dir_all(&home);
+}

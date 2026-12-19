@@ -36,7 +36,9 @@ use catalog::{
 };
 use connect::{add_modal, connect_forge_modal, connect_oauth_modal, custom_modal, github_modal};
 pub(super) use fleet::{MergedAccount, merged_accounts, refresh_primary_forge_clis};
-use fleet::{github_enabled, merged_apps, merged_forges, provider_ready, set_github_enabled_all, waiting_text};
+use fleet::{
+    failed_sign_in, github_enabled, merged_apps, merged_forges, provider_ready, set_github_enabled_all, waiting_text,
+};
 use manage::{manage_forge_modal, manage_oauth_modal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,6 +360,21 @@ impl ConnectorsState {
             self.callback_draft.set(String::new());
             self.callback_error.set(None);
         }
+    }
+
+    /// Puts why the pending loopback sign-in did not finish in its banner, once the computer it
+    /// came back to says so.
+    fn show_failed_sign_in(self) {
+        let Some(pending) = self.pending_auth().filter(|p| p.loopback) else { return };
+        if let Some(why) = failed_sign_in(self.desk, &pending.state) {
+            untracked(|| self.callback_error.set(Some(why)));
+        }
+    }
+
+    /// Whether the pending sign-in came back to this computer and failed. The computer has stopped
+    /// listening for it then, so it can only be started again.
+    fn loopback_sign_in_failed(self) -> bool {
+        self.pending_auth.with(|p| p.as_ref().is_some_and(|p| p.loopback)) && self.callback_error.with(|e| e.is_some())
     }
 
     fn cancel_pending_auth(self) {
@@ -960,6 +977,8 @@ pub(super) fn page(desk: Desk, _open: Open, pending_connect: Signal<Option<Strin
         untracked(|| st.clear_pending_if_connected(&pending.provider, &accounts));
     });
 
+    effect(move || st.show_failed_sign_in());
+
     let has_host = move || desk.hosts().iter().any(|h| h.has_host());
 
     let main_content = move || {
@@ -1012,11 +1031,17 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                 let url_again = started.authorize_url.clone();
                 let url_nav = url_again.clone();
                 let loopback = started.loopback;
-                let mut body = view().gap_2p5().test_id("connectors-pending-auth").child(note(if loopback {
+                let failed = st.loopback_sign_in_failed();
+                let mut body = view().gap_2p5().test_id("connectors-pending-auth").child(note(if failed {
+                    "Sign-in did not finish. Close this and connect again."
+                } else if loopback {
                     "Approve it in your browser. This page updates by itself."
                 } else {
                     "Approve it in your browser, then paste the confirmation link or code here."
                 }));
+                if loopback {
+                    body = body.child(st.callback_error_line());
+                }
                 if !loopback {
                     body = body
                         .child(
@@ -1043,8 +1068,8 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                     );
                 }
                 let cancel = move || st.cancel_pending_auth();
-                actions = actions
-                    .child(
+                if !failed {
+                    actions = actions.child(
                         icon_text_button(Variant::Default, Size::Sm, Icon::External, "Open browser again")
                             .on_press(move || {
                                 drop(open_url(url_again.clone()));
@@ -1053,16 +1078,16 @@ fn pending_banner(st: ConnectorsState) -> impl IntoElement {
                                 drop(open_url(url_nav.clone()));
                                 true
                             }),
-                    )
-                    .child(button(Variant::Ghost, Size::Sm, "Cancel").on_press(cancel).nav_focus_in_scope(
-                        2,
-                        62,
-                        false,
-                        move || {
+                    );
+                }
+                actions = actions.child(
+                    button(Variant::Ghost, Size::Sm, if failed { "Close" } else { "Cancel" })
+                        .on_press(cancel)
+                        .nav_focus_in_scope(2, 62, false, move || {
                             cancel();
                             true
-                        },
-                    ));
+                        }),
+                );
                 group_of(format!("Finish signing in to {name}"), spaced(body.child(actions))).into_element()
             })
         },

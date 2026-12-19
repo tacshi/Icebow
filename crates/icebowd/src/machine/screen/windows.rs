@@ -2,7 +2,6 @@ use std::{
     collections::HashMap,
     ffi::c_void,
     mem::{size_of, size_of_val},
-    path::Path,
     ptr::{null, null_mut},
     sync::{
         Mutex,
@@ -282,38 +281,10 @@ fn cached_prompt(monitors: &[Monitor]) -> Option<Prompt> {
     prompt
 }
 
-pub(super) fn helper_ready() -> bool {
-    windows_service::probe_now()
-}
-
-pub(super) fn request_install_helper() -> Result<()> {
-    windows_service::request_install_elevated()
-}
-
-pub(super) fn install_helper(host_exe: Option<&Path>, user_sid: Option<&str>) -> Result<String> {
-    windows_service::install(host_exe, user_sid)
-}
-
-pub(super) fn uninstall_helper() -> Result<String> {
-    windows_service::uninstall()
-}
-
-pub(super) fn helper_status() -> String {
-    windows_service::status()
-}
-
-pub(super) fn run_service() -> Result<()> {
-    windows_service::run_service()
-}
-
-pub(super) fn run_helper(pipe_name: &str) -> Result<()> {
-    windows_service::run_helper(pipe_name)
-}
-
 /// Manages attaching the Session-N `SYSTEM` worker thread to whichever desktop (`Default` or
 /// `Winlogon`) currently owns user input.
 #[derive(Default)]
-pub(super) struct DesktopAttachment {
+struct DesktopAttachment {
     owned: Option<*mut c_void>,
 }
 
@@ -335,7 +306,7 @@ impl DesktopAttachment {
         (!fallback.is_null()).then_some(fallback)
     }
 
-    pub(super) fn attach_input(&mut self) -> Result<()> {
+    fn attach_input(&mut self) -> Result<()> {
         let Some(input) = Self::open_input() else {
             bail!("OpenInputDesktop failed: {}", std::io::Error::last_os_error());
         };
@@ -1296,10 +1267,15 @@ pub(super) fn hotkey(key: &str, modifiers: KeyModifiers) -> Result<()> {
     hotkey_here(key, modifiers)
 }
 
-/// Executes a privileged screen request inside `icebowd screen-helper` (Session N, `SYSTEM` +
-/// `TokenUIAccess = 1`), dynamically switching the worker thread onto whichever desktop (`Default`
-/// or `Winlogon`) currently holds user input.
-pub(super) fn execute_elevated_request(req: HelperRequest, desktop: &mut DesktopAttachment) -> HelperResponse {
+/// What `icebowd screen-helper` (Session N, `SYSTEM` + `TokenUIAccess = 1`) does with each
+/// request the service hands it, keeping its thread on whichever desktop (`Default` or `Winlogon`)
+/// holds user input.
+pub(super) fn elevated_worker() -> impl FnMut(HelperRequest) -> HelperResponse {
+    let mut desktop = DesktopAttachment::default();
+    move |req| execute_elevated_request(req, &mut desktop)
+}
+
+fn execute_elevated_request(req: HelperRequest, desktop: &mut DesktopAttachment) -> HelperResponse {
     if let Err(why) = desktop.attach_input() {
         return HelperResponse::Error(format!("Could not attach to active Windows desktop: {why:#}"));
     }

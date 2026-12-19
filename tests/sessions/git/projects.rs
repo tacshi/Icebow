@@ -225,4 +225,3 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
     assert_eq!(app.screen().count("text:/^Say what you want$/")?, 0, "it never went back to the start page");
     Ok(())
 }
-
