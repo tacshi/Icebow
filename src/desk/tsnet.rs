@@ -28,19 +28,28 @@ pub(crate) struct ClientTsnet {
 }
 
 /// Brief cellular radio handoffs (e.g. 5G <-> 4G tower reselection) often emit a sub-second
-/// `NetworkKind::None` blip before returning to `NetworkKind::Cellular`. Only trigger a full
-/// `tsnet`/`iroh` rebind and host reconnect when the interface kind actually changed, when coming
-/// online from a cold offline start, or when offline lasted at least this long.
+/// `NetworkKind::None` blip before returning to `NetworkKind::Cellular`. Only suppress rebinding
+/// for those brief cellular blips; trigger a full `tsnet`/`iroh` rebind and host reconnect
+/// immediately whenever the interface kind changes, `expensive` flips (e.g. Home Wi-Fi <-> iPhone
+/// Personal Hotspot, where `NetworkKind` stays `Wifi`), a non-cellular interface recovers from
+/// `NetworkKind::None` (e.g. switching Wi-Fi SSIDs), coming online from a cold offline start, or
+/// sustained cellular offline lasted at least this long.
 const BRIEF_OFFLINE_THRESHOLD: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OnlineRoute {
+    kind: NetworkKind,
+    expensive: bool,
+}
 
 #[derive(Default)]
 struct NetworkRouteTracker {
-    last_online: Option<NetworkKind>,
+    last_online: Option<OnlineRoute>,
     offline_since: Option<Instant>,
 }
 
 impl NetworkRouteTracker {
-    fn on_network(&mut self, next: NetworkKind, now: Instant) -> bool {
+    fn on_network(&mut self, next: NetworkKind, expensive: bool, now: Instant) -> bool {
         match next {
             NetworkKind::Unknown => false,
             NetworkKind::None => {
@@ -49,11 +58,16 @@ impl NetworkRouteTracker {
             }
             online => {
                 let offline_dur = self.offline_since.take().map(|since| now.saturating_duration_since(since));
-                let prev = self.last_online.replace(online);
+                let cur = OnlineRoute { kind: online, expensive };
+                let prev = self.last_online.replace(cur);
                 match prev {
                     None => offline_dur.is_some(),
-                    Some(before) if before != online => true,
-                    Some(_) => offline_dur.is_some_and(|d| d >= BRIEF_OFFLINE_THRESHOLD),
+                    Some(before) if before != cur => true,
+                    Some(_) => match offline_dur {
+                        Some(d) if online == NetworkKind::Cellular => d >= BRIEF_OFFLINE_THRESHOLD,
+                        Some(_) => true,
+                        None => false,
+                    },
                 }
             }
         }
@@ -186,15 +200,16 @@ impl ClientTsnet {
             })
         };
 
-        // Observe OS network route transitions (e.g. Wi-Fi <-> 5G or sustained offline -> online)
-        // so `tsnet` and cached `iroh` endpoints rebind immediately and hosts reconnect on the
-        // fresh route, while ignoring transient cellular handoff blips.
+        // Observe OS network route transitions (e.g. Wi-Fi <-> 5G, Home Wi-Fi <-> Personal Hotspot,
+        // Wi-Fi SSID reassociation, or sustained offline -> online) so `tsnet` and cached `iroh`
+        // endpoints rebind immediately and hosts reconnect on the fresh route, while ignoring
+        // transient cellular handoff blips.
         {
             let tracker = stored(NetworkRouteTracker::default());
             let trigger = trigger_recovery.clone();
             effect(move || {
-                let kind = network().kind;
-                if tracker.with(|state| state.on_network(kind, Instant::now())) {
+                let net = network();
+                if tracker.with(|state| state.on_network(net.kind, net.expensive, Instant::now())) {
                     let st = untracked(|| status_sig.get());
                     trigger(should_nudge_tsnet(&st));
                 }
@@ -373,41 +388,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn route_recovery_triggers_on_interface_switch_and_sustained_offline_not_brief_cellular_blip() {
+    fn route_recovery_triggers_on_interface_switch_hotspot_and_wifi_reassociation_not_brief_cellular_blip() {
         let t0 = Instant::now();
 
         // Cold start online must not trigger rebind.
         let mut cold = NetworkRouteTracker::default();
-        assert!(!cold.on_network(NetworkKind::Unknown, t0));
-        assert!(!cold.on_network(NetworkKind::Wifi, t0 + Duration::from_millis(10)));
-        assert!(!cold.on_network(NetworkKind::Wifi, t0 + Duration::from_secs(1)));
+        assert!(!cold.on_network(NetworkKind::Unknown, false, t0));
+        assert!(!cold.on_network(NetworkKind::Wifi, false, t0 + Duration::from_millis(10)));
+        assert!(!cold.on_network(NetworkKind::Wifi, false, t0 + Duration::from_secs(1)));
+
+        // Home Wi-Fi -> iPhone Personal Hotspot (Wifi -> Wifi, expensive false -> true) triggers immediately.
+        assert!(cold.on_network(NetworkKind::Wifi, true, t0 + Duration::from_millis(1200)));
+        // Staying on Hotspot does not re-trigger.
+        assert!(!cold.on_network(NetworkKind::Wifi, true, t0 + Duration::from_millis(1400)));
+        // Returning from Personal Hotspot -> Home Wi-Fi (expensive true -> false) triggers immediately.
+        assert!(cold.on_network(NetworkKind::Wifi, false, t0 + Duration::from_millis(1600)));
+
+        // Brief Wi-Fi drop (< 3s) followed by Wifi (switching SSIDs / joining hotspot) triggers immediately.
+        assert!(!cold.on_network(NetworkKind::None, false, t0 + Duration::from_millis(1700)));
+        assert!(cold.on_network(NetworkKind::Wifi, false, t0 + Duration::from_millis(1900)));
 
         // Genuine interface switches trigger immediately.
-        assert!(cold.on_network(NetworkKind::Cellular, t0 + Duration::from_secs(2)));
-        assert!(!cold.on_network(NetworkKind::Unknown, t0 + Duration::from_secs(3)));
-        assert!(!cold.on_network(NetworkKind::Cellular, t0 + Duration::from_secs(4)));
+        assert!(cold.on_network(NetworkKind::Cellular, true, t0 + Duration::from_secs(2)));
+        assert!(!cold.on_network(NetworkKind::Unknown, false, t0 + Duration::from_secs(3)));
+        assert!(!cold.on_network(NetworkKind::Cellular, true, t0 + Duration::from_secs(4)));
 
         // Brief 5G <-> 4G offline blip (< 3s) returning to Cellular must NOT trigger rebind.
-        assert!(!cold.on_network(NetworkKind::None, t0 + Duration::from_secs(5)));
-        assert!(!cold.on_network(NetworkKind::Cellular, t0 + Duration::from_secs(6)));
+        assert!(!cold.on_network(NetworkKind::None, false, t0 + Duration::from_secs(5)));
+        assert!(!cold.on_network(NetworkKind::Cellular, true, t0 + Duration::from_secs(6)));
 
         // Sustained offline (>= 3s) returning to Cellular MUST trigger rebind.
-        assert!(!cold.on_network(NetworkKind::None, t0 + Duration::from_secs(10)));
-        assert!(cold.on_network(NetworkKind::Cellular, t0 + Duration::from_secs(10) + BRIEF_OFFLINE_THRESHOLD));
+        assert!(!cold.on_network(NetworkKind::None, false, t0 + Duration::from_secs(10)));
+        assert!(cold.on_network(NetworkKind::Cellular, true, t0 + Duration::from_secs(10) + BRIEF_OFFLINE_THRESHOLD));
 
         // Brief offline followed by a different interface (Cellular -> None -> Wifi) triggers immediately.
-        assert!(!cold.on_network(NetworkKind::None, t0 + Duration::from_secs(20)));
-        assert!(cold.on_network(NetworkKind::Wifi, t0 + Duration::from_secs(20) + Duration::from_millis(200)));
+        assert!(!cold.on_network(NetworkKind::None, false, t0 + Duration::from_secs(20)));
+        assert!(cold.on_network(NetworkKind::Wifi, false, t0 + Duration::from_secs(20) + Duration::from_millis(200)));
 
         // Cold start offline -> first online interface triggers recovery.
         let mut offline_first = NetworkRouteTracker::default();
-        assert!(!offline_first.on_network(NetworkKind::None, t0));
-        assert!(offline_first.on_network(NetworkKind::Cellular, t0 + Duration::from_millis(500)));
+        assert!(!offline_first.on_network(NetworkKind::None, false, t0));
+        assert!(offline_first.on_network(NetworkKind::Cellular, true, t0 + Duration::from_millis(500)));
 
         // Wired -> Wifi triggers immediately.
         let mut wired = NetworkRouteTracker::default();
-        assert!(!wired.on_network(NetworkKind::Wired, t0));
-        assert!(wired.on_network(NetworkKind::Wifi, t0 + Duration::from_secs(1)));
+        assert!(!wired.on_network(NetworkKind::Wired, false, t0));
+        assert!(wired.on_network(NetworkKind::Wifi, false, t0 + Duration::from_secs(1)));
     }
 
     #[test]

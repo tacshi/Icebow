@@ -461,6 +461,87 @@ func TestPathMonitorStateClassifiesInitialSameInterfaceAndRouteSwitches(t *testi
 	}
 }
 
+func TestPathMonitorStateDetectsHotspotAndWifiSubnetSwitchesOnSameInterface(t *testing.T) {
+	t0 := time.Now()
+	var state pathMonitorState
+	currentIP := "192.168.1.50"
+	lookup := func(name string) string {
+		if name == "en0" {
+			return currentIP
+		}
+		return ""
+	}
+
+	// Initial home Wi-Fi (en0, not expensive).
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, false, lookup, t0); chosen != "en0" || got != pathActionPoll {
+		t.Fatalf("initial home Wi-Fi: got (%q, %v), want (en0, pathActionPoll)", chosen, got)
+	}
+
+	// Same home Wi-Fi metadata update with unchanged IP and expensive=false only polls.
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, false, lookup, t0.Add(time.Second)); chosen != "en0" || got != pathActionPoll {
+		t.Fatalf("same home Wi-Fi: got (%q, %v), want (en0, pathActionPoll)", chosen, got)
+	}
+
+	// Switching Home Wi-Fi -> iPhone Personal Hotspot on en0: expensive flips false -> true
+	// before DHCP finishes, then en0 gets 172.20.10.2 in the follow-up update. Both trigger NetworkChange.
+	currentIP = ""
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, true, lookup, t0.Add(2*time.Second)); chosen != "en0" || got != pathActionNetworkChange {
+		t.Fatalf("hotspot switch (pre-DHCP): got (%q, %v), want (en0, pathActionNetworkChange)", chosen, got)
+	}
+	currentIP = "172.20.10.2"
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, true, lookup, t0.Add(2300*time.Millisecond)); chosen != "en0" || got != pathActionNetworkChange {
+		t.Fatalf("hotspot DHCP assigned: got (%q, %v), want (en0, pathActionNetworkChange)", chosen, got)
+	}
+	// Steady-state Hotspot update with same IP only polls.
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, true, lookup, t0.Add(3*time.Second)); chosen != "en0" || got != pathActionPoll {
+		t.Fatalf("steady hotspot: got (%q, %v), want (en0, pathActionPoll)", chosen, got)
+	}
+
+	// Switching Personal Hotspot -> another regular Wi-Fi (expensive true -> false) triggers NetworkChange.
+	currentIP = "10.0.5.22"
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, false, lookup, t0.Add(4*time.Second)); chosen != "en0" || got != pathActionNetworkChange {
+		t.Fatalf("hotspot -> Wi-Fi: got (%q, %v), want (en0, pathActionNetworkChange)", chosen, got)
+	}
+
+	// Switching Wi-Fi A -> Wi-Fi B (both expensive=false, no unsatisfied gap) detects subnet/IP change.
+	currentIP = "192.168.50.8"
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, false, lookup, t0.Add(5*time.Second)); chosen != "en0" || got != pathActionNetworkChange {
+		t.Fatalf("Wi-Fi A -> Wi-Fi B IP change: got (%q, %v), want (en0, pathActionNetworkChange)", chosen, got)
+	}
+
+	// Brief Wi-Fi drop (< 3s) returning to en0 triggers NetworkChange (unlike cellular 5G<->4G blip).
+	if _, got := state.updateSnapshotAt(nil, false, false, lookup, t0.Add(6*time.Second)); got != pathActionNone {
+		t.Fatalf("brief Wi-Fi offline: got %v, want pathActionNone", got)
+	}
+	if chosen, got := state.updateSnapshotAt([]string{"en0"}, true, false, lookup, t0.Add(6500*time.Millisecond)); chosen != "en0" || got != pathActionNetworkChange {
+		t.Fatalf("brief Wi-Fi offline -> en0: got (%q, %v), want (en0, pathActionNetworkChange)", chosen, got)
+	}
+
+	// Debounce key distinguishes en0 pre-DHCP vs en0 with Hotspot IP within 2s window.
+	if shouldSkipDebouncedNetworkChange(1, 1, "en0", "en0|172.20.10.2", t0, t0.Add(300*time.Millisecond), false) {
+		t.Fatal("en0 IP acquisition within debounce window must not be skipped")
+	}
+
+	// IPv6 privacy host-suffix rotation within the same /64 prefix keeps the same signature.
+	sigA := routableInterfaceAddrSignature([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("192.168.1.50"), Mask: net.CIDRMask(24, 32)},
+		&net.IPNet{IP: net.ParseIP("2408:8207:1234:5678::1111"), Mask: net.CIDRMask(64, 128)},
+	})
+	sigB := routableInterfaceAddrSignature([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("192.168.1.50"), Mask: net.CIDRMask(24, 32)},
+		&net.IPNet{IP: net.ParseIP("2408:8207:1234:5678::9999"), Mask: net.CIDRMask(64, 128)},
+	})
+	if sigA != sigB {
+		t.Fatalf("IPv6 privacy suffix rotation changed signature: %q vs %q", sigA, sigB)
+	}
+	sigHotspot := routableInterfaceAddrSignature([]net.Addr{
+		&net.IPNet{IP: net.ParseIP("172.20.10.2"), Mask: net.CIDRMask(28, 32)},
+	})
+	if sigHotspot == sigA {
+		t.Fatalf("hotspot IPv4 must differ from home Wi-Fi signature: %q", sigHotspot)
+	}
+}
+
 func TestParseAndFilterPathInterfacesExcludesNonInternetAndLinkLocalOnly(t *testing.T) {
 	parsed := parsePathInterfaces("lo0,awdl0,llw0,ipsec0,ap1,anpi0,bridge0,en0,pdp_ip0,utun4,en0")
 	wantParsed := []string{"en0", "pdp_ip0", "utun4"}

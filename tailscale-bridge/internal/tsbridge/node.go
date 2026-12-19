@@ -558,12 +558,9 @@ func (n *Node) networkChange(ctx context.Context, explicit bool) {
 		return
 	}
 
-	curIf := ""
-	if dr, err := netmon.DefaultRoute(); err == nil {
-		curIf = dr.InterfaceName
-	}
+	curRoute := currentRouteDebounceKey("")
 	now := time.Now()
-	if shouldSkipDebouncedNetworkChange(n.lastNetChangeGen, gen, n.lastNetChangeIf, curIf, n.lastNetChangeAt, now, explicit) {
+	if shouldSkipDebouncedNetworkChange(n.lastNetChangeGen, gen, n.lastNetChangeIf, curRoute, n.lastNetChangeAt, now, explicit) {
 		return
 	}
 
@@ -640,14 +637,38 @@ func (n *Node) networkChange(ctx context.Context, explicit bool) {
 			n.refreshStatus(statusCtx, gen, localIPNClient{lc: lc}, cfg, nil, "", "")
 		},
 	)
+	finalIf := ""
 	if nm != nil {
 		if st := nm.InterfaceState(); st != nil && st.DefaultRouteInterface != "" {
-			curIf = st.DefaultRouteInterface
+			finalIf = st.DefaultRouteInterface
 		}
 	}
 	n.lastNetChangeGen = gen
-	n.lastNetChangeIf = curIf
+	n.lastNetChangeIf = currentRouteDebounceKey(finalIf)
 	n.lastNetChangeAt = time.Now()
+}
+
+func currentRouteDebounceKey(ifName string) string {
+	if ifName == "" {
+		if dr, err := netmon.DefaultRoute(); err == nil {
+			ifName = dr.InterfaceName
+		}
+	}
+	if ifName == "" {
+		return ""
+	}
+	ifc, err := net.InterfaceByName(ifName)
+	if err != nil || ifc == nil || ifc.Flags&net.FlagUp == 0 {
+		return ifName
+	}
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		return ifName
+	}
+	if sig := routableInterfaceAddrSignature(addrs); sig != "" {
+		return ifName + "|" + sig
+	}
+	return ifName
 }
 
 func runNetworkChangeSequence(
