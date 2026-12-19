@@ -939,6 +939,10 @@ impl Surface for PreviewSurface {
         }
     }
 
+    fn needs_sub_header(&self) -> bool {
+        true
+    }
+
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
         let stage = desk.stage();

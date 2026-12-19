@@ -555,3 +555,157 @@ fn stage_close_target_follows_focus_split_full_and_glance_state() {
     app.wait_for("id:stage-close-target-ok").unwrap();
     outcome.lock().unwrap().clone().unwrap().unwrap();
 }
+
+struct InlineUnifiedSurface(&'static AtomicBool);
+
+impl Surface for InlineUnifiedSurface {
+    fn spec(&self) -> SurfaceSpec {
+        SurfaceSpec {
+            id: SurfaceId::files(),
+            scope: SurfaceScope::Host,
+            title: computed(|| SharedString::from("Files")),
+            close_label: computed(|| SharedString::from("Close files")),
+            icon: Icon::Folder,
+            symbol: "folder",
+            min_width: 380.0,
+            can_split_bottom: false,
+            keep_alive: false,
+            available: computed(|| true),
+            badge: computed(|| Some(SurfaceBadge::Count(2))),
+        }
+    }
+
+    fn active_tab_content(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        Some(
+            view()
+                .flex_row()
+                .items_center()
+                .test_id("stage-tab-files")
+                .child(nsh_base::button().test_id("inline-scope-folder").child(label("Folder", Type::Meta)))
+                .child(nsh_base::button().test_id("inline-scope-changes").child(label("Changes", Type::Meta)))
+                .into_element(),
+        )
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let hit = self.0;
+        Some(
+            nsh_base::button()
+                .test_id("hoisted-tool")
+                .on_press(move || hit.store(true, Ordering::SeqCst))
+                .child(label("Refresh", Type::Meta))
+                .into_element(),
+        )
+    }
+
+    fn body(&self, _ctx: SurfaceContext) -> AnyElement {
+        view().flex_1().test_id("unified-surface-body").child(label("Tree", Type::Body)).into_element()
+    }
+}
+
+struct SubBarSurface;
+
+impl Surface for SubBarSurface {
+    fn spec(&self) -> SurfaceSpec {
+        SurfaceSpec {
+            id: SurfaceId::terminal(),
+            scope: SurfaceScope::Host,
+            title: computed(|| SharedString::from("Terminal")),
+            close_label: computed(|| SharedString::from("Hide the terminal")),
+            icon: Icon::Terminal,
+            symbol: "terminal",
+            min_width: MIN_STAGE_WIDTH,
+            can_split_bottom: true,
+            keep_alive: true,
+            available: computed(|| true),
+            badge: computed(|| None),
+        }
+    }
+
+    fn needs_sub_header(&self) -> bool {
+        true
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        Some(view().test_id("terminal-sub-header").child(label("zsh", Type::Meta)).into_element())
+    }
+
+    fn body(&self, _ctx: SurfaceContext) -> AnyElement {
+        view().flex_1().test_id("subbar-surface-body").child(label("Prompt", Type::Body)).into_element()
+    }
+}
+
+#[test]
+fn multi_tab_stage_collapses_unified_surface_into_single_switcher_row() -> Result<(), String> {
+    static TOOL_HIT: AtomicBool = AtomicBool::new(false);
+    TOOL_HIT.store(false, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("icebow-stage-unified-test-{}", std::process::id()));
+
+    #[component]
+    fn UnifiedBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let dir = std::env::temp_dir().join(format!("icebow-stage-unified-test-{}", std::process::id()));
+            let prefs = Prefs::start(dir);
+            let glancing = signal(false);
+            let stage = Stage::new(prefs, glancing);
+            stage.register(SubBarSurface);
+            stage.register(InlineUnifiedSurface(&TOOL_HIT));
+            stage.open(SurfaceId::terminal());
+            stage.open(SurfaceId::files());
+            let field = LineField::default();
+
+            let beside = view().flex_1().min_w(px(0.0)).test_id("beside").child(label("Chat", Type::Body));
+            view().flex_1().flex_row().min_h(px(0.0)).child(beside).child(docked_with(
+                stage,
+                move || glancing.get(),
+                || true,
+                field,
+            ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<UnifiedBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(1440.0), Points(900.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:stage-switcher")?;
+    app.wait_for("id:unified-surface-body")?;
+
+    let switcher = app.screen().layout("id:stage-switcher")?.ok_or("switcher missing")?.bounds;
+    let body = app.screen().layout("id:unified-surface-body")?.ok_or("body missing")?.bounds;
+    let tool = app.screen().layout("id:hoisted-tool")?.ok_or("hoisted tool missing")?.bounds;
+    let scope_changes = app.screen().layout("id:inline-scope-changes")?.ok_or("inline scope missing")?.bounds;
+
+    // Unified surface eliminates Row 3: its body starts immediately beneath the 34pt switcher row.
+    assert!(
+        (body.origin.y.0 - (switcher.origin.y.0 + switcher.size.height.0)).abs() <= 1.0,
+        "unified surface body must sit flush below switcher with no Row 3: switcher={switcher:?}, body={body:?}"
+    );
+    // Surface tools hoist directly into the switcher row and stay interactive.
+    assert!(
+        tool.origin.y.0 >= switcher.origin.y.0 - 0.5
+            && tool.origin.y.0 + tool.size.height.0 <= switcher.origin.y.0 + switcher.size.height.0 + 0.5,
+        "hoisted tool must live inside switcher row: switcher={switcher:?}, tool={tool:?}"
+    );
+    assert!(
+        scope_changes.origin.y.0 >= switcher.origin.y.0 - 0.5
+            && scope_changes.origin.y.0 + scope_changes.size.height.0 <= switcher.origin.y.0 + switcher.size.height.0 + 0.5,
+        "inline scope tabs must live inside switcher row: switcher={switcher:?}, scope={scope_changes:?}"
+    );
+    app.press("id:hoisted-tool")?;
+    assert!(TOOL_HIT.load(Ordering::SeqCst), "hoisted tool action must fire");
+
+    // Switching to Terminal (needs_sub_header == true) keeps its sub-bar and unmounts Files's tools.
+    app.press("id:stage-tab-terminal")?;
+    app.wait_for("id:terminal-sub-header")?;
+    assert!(app.screen().layout("id:hoisted-tool")?.is_none(), "hoisted tool must clear when switching to sub-bar surface");
+    let sub_hdr = app.screen().layout("id:terminal-sub-header")?.ok_or("terminal sub-header missing")?.bounds;
+    let term_body = app.screen().layout("id:subbar-surface-body")?.ok_or("terminal body missing")?.bounds;
+    assert!(
+        term_body.origin.y.0 > sub_hdr.origin.y.0,
+        "sub-bar surface keeps its dedicated header above body: hdr={sub_hdr:?}, body={term_body:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}

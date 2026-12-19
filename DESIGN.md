@@ -214,6 +214,22 @@ Rex tab rows in the sidebar and mobile list mirror the Rex client's stacked app-
 | GitHub integration toggle & disclosure chevron | Shared `ui::toggle` (`INSTANT`, ease-out) and in-place chevron swap (`Icon::ChevronRight` ↔ `Icon::ChevronDown`) | Instant |
 | Pending sign-in banner & inline verification/error feedback | In-place conditional mount inside `dialog_frame` / card using semantic tokens (`Ink::LiveWash`, `Ink::AttentionWash`, `theme().destructive`) | Instant |
 
+# Unified Stage Header & Results Handed/Attached
+
+When multiple Right Stage surfaces are open, surfaces that do not carry an interactive leading bar of their own (`Files`, `Handed`, `File`, `Canvas`, `Plan`, `GitHub`, `Session`) collapse into the single `stage-switcher` row (`34pt` desktop / `44pt` touch) instead of mounting a redundant sub-header below it. Active surface tools hoist to the right side of the switcher bar separated from Stage window controls (`Split`, `Fill/Dock`, `Close`) by a `1px` vertical hairline (`theme().border` at `0.6` opacity), while surfaces with dedicated toolbars (`Terminal` shell strip, `Preview` URL bar, `Simulator` device picker) opt into a sub-bar via `Surface::needs_sub_header()`.
+
+`Handed` and `Attached` files move out of the `Files` surface into the session `Results` tray (opening a dedicated `HandedSurface` tab), leaving `Files` focused strictly on workspace code (`Folder` and `Changes`). When `Files` has only `Folder`, its active switcher tab shows `Files`; when changes exist, its active `Ink::Selection` pill expands inline into a concentric `Folder | Changes N` segmented control (`5pt` inner radius inside the `Corner::Small` outer pill with `Ink::SegmentActive` selection fill), collapsing back to `Files` with a count badge when inactive. In narrow/docked multi-tabbed mode, opening a file from `Folder` renders its local back/path/actions bar directly above the file body so Row 2 remains stable.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Stage switcher tab selection & hover | `transition_colors` (`INSTANT`, ease-out) on `Ink::Selection` pill & text | Instant |
+| Active `Files` inline scope segment (`Folder` ↔ `Changes`) | `transition_colors` (`INSTANT`, ease-out) on `Ink::SegmentActive` fill & text | Instant |
+| Hoisted surface tools & hairline divider swap on tab switch | In-place swap inside `stage-switcher` without vertical layout shift | Instant |
+| Switcher horizontal overflow fade | Native `Scroll::fading_edge_length` (`12pt` both edges) | Same static edge fade |
+
+
 
 
 

@@ -331,6 +331,7 @@ fn terminal_shows_remote_offline_state_and_local_fallback_pty_when_icebowd_fails
                 stage,
                 presentation: computed(|| crate::stage::Presentation::Docked),
                 active: computed(|| true),
+                in_switcher: computed(|| false),
                 field: LineField::default(),
             };
             view()
@@ -441,6 +442,7 @@ fn desktop_terminal_aligns_with_rex_border_gap_pane_header_and_floating_panes() 
                 stage,
                 presentation: computed(|| crate::stage::Presentation::Docked),
                 active: computed(|| true),
+                in_switcher: computed(|| false),
                 field: LineField::default(),
             };
             view()
@@ -986,6 +988,7 @@ fn desktop_dragging_terminal_tab_into_pane_shows_preview_and_merges_without_remo
                 stage,
                 presentation: computed(|| crate::stage::Presentation::Docked),
                 active: computed(|| true),
+                in_switcher: computed(|| false),
                 field: LineField::default(),
             };
             // Offset the terminal panel inside the window (simulating a docked Right Stage beside

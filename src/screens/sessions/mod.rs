@@ -198,6 +198,7 @@ impl Ways {
                         || *id == SurfaceId::github()
                         || *id == SurfaceId::plan()
                         || *id == SurfaceId::files()
+                        || *id == SurfaceId::handed()
                 })
             })
         {
@@ -593,6 +594,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     right_stage.register(github::GitHubSurface::new(desk, ways.gh));
     right_stage.register(review::PlanSurface::new(desk));
     right_stage.register(files::FilesSurface::new(desk));
+    right_stage.register(files::HandedSurface::new(desk));
     files::bind_toggle(desk, field);
     right_stage.register(preview::PreviewSurface::new(desk));
     provide_context(desk);
