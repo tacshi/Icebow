@@ -1069,6 +1069,10 @@ impl Surface for TerminalSurface {
         }
     }
 
+    fn needs_sub_header(&self) -> bool {
+        true
+    }
+
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         Some(leading_bar(self.desk, self.active_host, self.on_pick.clone(), self.tab_drag).into_element())
     }

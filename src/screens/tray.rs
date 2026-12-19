@@ -34,6 +34,8 @@ const WIDE: f32 = 330.0;
 enum Kind {
     DevServer { terminal: TerminalId, url: Option<String> },
     Artifact { path: String, name: String },
+    Handed,
+    Attached,
     Checks,
     GitHubLink(GitHubKind, u64, String),
     PrAutoWake,
@@ -47,6 +49,8 @@ impl Kind {
         match self {
             Kind::DevServer { .. } => "Dev server".into(),
             Kind::Artifact { name, .. } => SharedString::from(name.clone()),
+            Kind::Handed => "Handed".into(),
+            Kind::Attached => "Attached".into(),
             Kind::Checks => "Checks".into(),
             Kind::GitHubLink(GitHubKind::Issue, ..) => "Issue".into(),
             Kind::GitHubLink(..) => "Pull request".into(),
@@ -67,6 +71,8 @@ impl Kind {
         match self {
             Kind::DevServer { .. } => Icon::Terminal,
             Kind::Artifact { name, .. } => Icon::of_file(name),
+            Kind::Handed => Icon::File,
+            Kind::Attached => Icon::Attach,
             Kind::Checks => Icon::Branch,
             Kind::GitHubLink(GitHubKind::Issue, ..) => Icon::Issue,
             Kind::GitHubLink(..) => Icon::PullRequest,
@@ -166,12 +172,25 @@ fn pr_watch_says(watch: &PrWatchState) -> String {
     if watch.auto_wake { format!("On (PR #{})", watch.number) } else { format!("Off (PR #{})", watch.number) }
 }
 
+fn handed_says(handed: &icebow_proto::Handed) -> Option<String> {
+    if handed.files == 0 {
+        return None;
+    }
+    let noun = if handed.files == 1 { "file" } else { "files" };
+    Some(if handed.bytes > 0 {
+        format!("{} {noun} \u{b7} {}", handed.files, file_size(handed.bytes))
+    } else {
+        format!("{} {noun}", handed.files)
+    })
+}
+
 /// The session's lines, in an order that stays; one only when there is something to say. What it
-/// changed, handed over and was given are not among them: the Files surface shows those. When CI
-/// checks belong to a linked pull request, their status folds into that pull request's row instead
-/// of duplicating it.
+/// changed is not among them: the Files surface shows those. When CI checks belong to a linked
+/// pull request, their status folds into that pull request's row instead of duplicating it.
 fn rows(session: &SessionSummary) -> Vec<Row> {
     let row = |kind, says: String, live| Row { kind, says, live, merged: false };
+    let handed = session.handed.as_ref().and_then(handed_says).map(|says| row(Kind::Handed, says, false));
+    let attached = session.attached.as_ref().and_then(handed_says).map(|says| row(Kind::Attached, says, false));
     let ci_pr = session.ci.as_ref().and_then(|ci| ci.pr.as_ref());
     let pr_linked = ci_pr.is_some_and(|pr| {
         session
@@ -230,7 +249,7 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
     let pr_watch = session.pr_watch.as_ref().map(|watch| row(Kind::PrAutoWake, pr_watch_says(watch), watch.auto_wake));
     let live = session.tasks.iter().any(timeline::live);
     let background = tasks_say(&session.tasks).map(|says| row(Kind::Background, says, live));
-    let mut all: Vec<Row> = checks.into_iter().collect();
+    let mut all: Vec<Row> = [handed, attached, checks].into_iter().flatten().collect();
     all.extend(links);
     all.extend(plugin_links);
     all.extend([pr_watch, background].into_iter().flatten());
@@ -238,7 +257,7 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
 }
 
 /// Agent-produced artifacts (`source == "artifact"`) for a session's Results tray. Handed-over
-/// files (`source == "handed"`) belong to the Files surface's Handed tab and are excluded here.
+/// files (`source == "handed"`) are summarized in the Handed row rather than listed individually.
 fn artifact_rows(artifacts: &[ArtifactFile]) -> Vec<Row> {
     artifacts
         .iter()
@@ -405,6 +424,8 @@ fn open(
                 host.read_file(&session.id, path);
             }
         }
+        Kind::Handed => host.open_files(&session.id, false),
+        Kind::Attached => host.open_files(&session.id, true),
         Kind::Checks => open_checks(session.ci.as_ref()),
         Kind::GitHubLink(gh_kind, number, repo) => {
             if let Some(link) =
@@ -1143,10 +1164,10 @@ mod tests {
     fn a_session_lists_what_it_made_ran_and_was_given_in_an_order_that_stays() {
         let mut session = session();
         assert!(rows(&session).is_empty(), "nothing to list, so no button");
+        session.changes = Some(Changes { turn: 3, files: 4, projects: vec!["tide-tables".into()] });
+        assert!(rows(&session).is_empty(), "what it changed belongs to Files");
         session.attached = Some(Handed { changed_turn: None, files: 1, bytes: 10 });
         session.handed = Some(Handed { changed_turn: None, files: 2, bytes: 10 });
-        session.changes = Some(Changes { turn: 3, files: 4, projects: vec!["tide-tables".into()] });
-        assert!(rows(&session).is_empty(), "what it changed, handed over and was given belongs to Files");
         session.tasks =
             vec![task("b1", "npm run dev", TaskState::Running, 1), task("b2", "Build", TaskState::Completed, 1)];
         session.ci = Some(ci(CiState::Passed, Some(12)));
@@ -1155,6 +1176,8 @@ mod tests {
         assert_eq!(
             said,
             [
+                ("Handed".to_owned(), "2 files \u{b7} 10 bytes".to_owned(), false),
+                ("Attached".to_owned(), "1 file \u{b7} 10 bytes".to_owned(), false),
                 ("Checks".to_owned(), "PR #12 \u{b7} Passed".to_owned(), false),
                 ("Background".to_owned(), "1 running \u{b7} 1 ended".to_owned(), true),
             ]
@@ -1619,7 +1642,7 @@ mod tests {
         ];
 
         let art_rows = artifact_rows(&artifacts);
-        assert_eq!(art_rows.len(), 2, "handed files belong to the Files surface");
+        assert_eq!(art_rows.len(), 2, "handed files are summarized in the Handed row");
         assert_eq!(art_rows[0].kind.name().as_ref(), "implementation_plan.md");
         assert_eq!(art_rows[0].says, "Artifact \u{b7} 2.0 KB");
         assert!(!art_rows[0].kind.leaves());
@@ -1628,7 +1651,7 @@ mod tests {
 
         let merged = merge_session_rows(rows(&s), art_rows);
         let labels: Vec<String> = merged.iter().map(|r| r.kind.name().to_string()).collect();
-        assert_eq!(labels, vec!["implementation_plan.md", "walkthrough.md", "Background"]);
+        assert_eq!(labels, vec!["implementation_plan.md", "walkthrough.md", "Handed", "Attached", "Background"]);
     }
 
     #[test]

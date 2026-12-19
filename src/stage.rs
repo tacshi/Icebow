@@ -46,6 +46,7 @@ impl SurfaceId {
     pub(crate) const GITHUB: &'static str = "github";
     pub(crate) const PLAN: &'static str = "plan";
     pub(crate) const FILES: &'static str = "files";
+    pub(crate) const HANDED: &'static str = "handed";
     pub(crate) const PREVIEW: &'static str = "preview";
 
     pub(crate) fn terminal() -> Self {
@@ -74,6 +75,10 @@ impl SurfaceId {
 
     pub(crate) fn files() -> Self {
         Self(SharedString::from(Self::FILES))
+    }
+
+    pub(crate) fn handed() -> Self {
+        Self(SharedString::from(Self::HANDED))
     }
 
     pub(crate) fn preview() -> Self {
@@ -132,13 +137,11 @@ pub(crate) enum StageMode {
     Full,
 }
 
-/// Which part of the Files surface is showing: the session's folders, what it changed, or the
-/// files it handed over or was given.
+/// Which part of the Files surface is showing: the session's folders or what it changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilesTab {
     Folder,
     Changes,
-    Handed,
 }
 
 /// Optional status badge displayed on a surface's switcher pill.
@@ -174,6 +177,8 @@ pub(crate) struct SurfaceContext {
     pub stage: Stage,
     pub presentation: Memo<Presentation>,
     pub active: Memo<bool>,
+    /// True while this surface is in the top pane and the Stage tab switcher bar is visible.
+    pub in_switcher: Memo<bool>,
     pub field: LineField,
 }
 
@@ -190,6 +195,30 @@ pub(crate) trait Surface: 'static {
 
     /// Optional compact controls placed at the trailing side of the Stage header.
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        None
+    }
+
+    /// Whether `header_tools` currently renders at least one visible control, used to avoid
+    /// drawing a stray vertical divider beside an empty tools slot.
+    fn header_tools_visible(&self, _ctx: SurfaceContext) -> bool {
+        true
+    }
+
+    /// Whether this surface's `header_leading` carries controls beyond its own title (such as
+    /// Terminal's shell tabs, Preview's URL bar, or Simulator's device picker) and therefore still
+    /// needs a dedicated sub-bar beneath the Stage switcher when multiple surfaces are open.
+    ///
+    /// Surfaces returning `false` (the default) collapse into one unified Stage bar when
+    /// multi-tabbed: their `header_tools` hoist into the switcher bar beside the Stage controls,
+    /// and their optional `active_tab_content` renders inline inside their active switcher pill.
+    fn needs_sub_header(&self) -> bool {
+        false
+    }
+
+    /// Optional inline content replacing the active tab's icon+title inside the Stage switcher bar
+    /// when this surface is the selected top tab (for example Files's `Folder | Changes` scope
+    /// switcher). Returning `None` keeps the standard icon + title tab pill.
+    fn active_tab_content(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         None
     }
 
@@ -1405,7 +1434,7 @@ impl Stage {
         host.files().map(|files| (host, files))
     }
 
-    /// Syncs an active `host.files()` handed/attached list into the Right Stage.
+    /// Syncs an active `host.files()` handed/attached list into its Right Stage surface.
     pub(crate) fn sync_handed_files_in_stage(&self, host: Host) {
         batch(|| {
             self.dismiss_glance();
@@ -1415,11 +1444,7 @@ impl Stage {
                 prev.close_files();
             }
             self.handed_host.set(Some(host));
-            if let Some(files) = untracked(|| host.files()) {
-                self.follow_folder(host, &files.session);
-            }
-            self.files_tab.set(FilesTab::Handed);
-            self.open(SurfaceId::files());
+            self.open(SurfaceId::handed());
         });
     }
 
@@ -1429,6 +1454,14 @@ impl Stage {
             host.close_files();
             self.handed_host.set(None);
         }
+    }
+
+    /// Closes the opened handed/attached files list and its Right Stage surface.
+    pub(crate) fn close_opened_handed_files(&self) {
+        batch(|| {
+            self.clear_opened_handed_files();
+            self.close_surface(&SurfaceId::handed());
+        });
     }
 
     /// Which part of the Files surface is showing.
@@ -1452,15 +1485,6 @@ impl Stage {
                         && untracked(|| host.shown()).is_some_and(|shown| shown.session == *session);
                     if !loaded {
                         host.open_changes(session);
-                    }
-                }
-                FilesTab::Handed => {
-                    let loaded = self.handed_host.get_untracked() == Some(host)
-                        && untracked(|| host.files()).is_some_and(|files| files.session == *session);
-                    if !loaded {
-                        let given_only = untracked(|| host.session(session))
-                            .is_some_and(|summary| summary.handed.is_none() && summary.attached.is_some());
-                        host.open_files(session, given_only);
                     }
                 }
             }
@@ -1572,7 +1596,6 @@ impl Stage {
             self.leave_folder_file();
             self.folder.set(None);
             self.clear_opened_changes();
-            self.clear_opened_handed_files();
         });
     }
 }

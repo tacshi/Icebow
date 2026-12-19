@@ -1,32 +1,91 @@
 use icebow_proto::{HandedFile, Quote, SessionId};
+use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
     host::{Host, Saved, is_safe_os_open},
     keybindings::NavZone,
-    stage::{Presentation, SurfaceContext},
+    stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     timeline::{self, is_picture},
     ui::{
-        Icon, LineField, NavFocusable, Shot, Size, Variant, button, file_size, listed as named_row, note, picture,
-        pictures, small_icon_button, waiting,
+        Icon, LineField, NavFocusable, STRONG, Shot, Size, Type, Variant, button, file_size, icon_of, label,
+        listed as named_row, note, picture, pictures, small_icon_button, waiting,
     },
 };
 
 const COLUMN: f32 = 660.0;
 
-/// The files a session handed over or was given, as the Handed tab of the Right Stage's Files
-/// surface lists them.
-pub(super) struct HandedTab {
+/// The files a session handed over or was given, hosted as a Right Stage [`Surface`] opened from
+/// Results or the Command Palette.
+pub(in crate::screens) struct HandedSurface {
     desk: Desk,
 }
 
-impl HandedTab {
-    pub(super) fn new(desk: Desk) -> Self {
+impl HandedSurface {
+    pub(in crate::screens) fn new(desk: Desk) -> Self {
         Self { desk }
     }
 
-    pub(super) fn header_tools(&self) -> AnyElement {
+    fn saveable_count(&self) -> usize {
+        self.desk
+            .stage()
+            .opened_handed_files()
+            .map_or(0, |(_, open)| open.files.iter().filter(|file| file.place.is_empty()).count())
+    }
+}
+
+impl Surface for HandedSurface {
+    fn spec(&self) -> SurfaceSpec {
+        let stage = self.desk.stage();
+        SurfaceSpec {
+            id: SurfaceId::handed(),
+            scope: SurfaceScope::Host,
+            title: computed(move || {
+                let attached = stage.opened_handed_files().is_some_and(|(_, open)| open.attached);
+                SharedString::from(if attached { "Attached" } else { "Handed" })
+            }),
+            close_label: computed(move || {
+                let attached = stage.opened_handed_files().is_some_and(|(_, open)| open.attached);
+                SharedString::from(if attached { "Close attached files" } else { "Close handed files" })
+            }),
+            icon: Icon::File,
+            symbol: "doc",
+            min_width: 360.0,
+            can_split_bottom: false,
+            keep_alive: false,
+            available: computed(move || stage.opened_handed_files().is_some()),
+            badge: computed(move || {
+                let count = stage.opened_handed_files()?.1.files.len();
+                (count > 0).then_some(SurfaceBadge::Count(count))
+            }),
+        }
+    }
+
+    fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let stage = self.desk.stage();
+        let attached = move || stage.opened_handed_files().is_some_and(|(_, open)| open.attached);
+        let glyph = move || if attached() { Icon::Attach } else { Icon::File };
+        let name = move || SharedString::from(if attached() { "Attached" } else { "Handed" });
+        Some(
+            view()
+                .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
+                .items_center()
+                .gap_1p5()
+                .pl_1p5()
+                .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(glyph, 13.0)))
+                .child(label(name, Type::Meta).font_weight(STRONG).flex_shrink_0())
+                .into_element(),
+        )
+    }
+
+    fn header_tools_visible(&self, _ctx: SurfaceContext) -> bool {
+        self.saveable_count() > 1
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let stage = self.desk.stage();
         let to_save = move || {
             stage
@@ -34,30 +93,32 @@ impl HandedTab {
                 .map(|(_, open)| open.files.into_iter().filter(|file| file.place.is_empty()).collect::<Vec<_>>())
                 .unwrap_or_default()
         };
-        when(
-            move || to_save().len() > 1,
-            move || {
-                let save_all = move || {
-                    let Some((host, _)) = untracked(|| stage.opened_handed_files()) else { return };
-                    for file in untracked(to_save) {
-                        let key = icebow_client::asked_by(&file);
-                        if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
-                            host.save(&key);
+        Some(
+            when(
+                move || to_save().len() > 1,
+                move || {
+                    let save_all = move || {
+                        let Some((host, _)) = untracked(|| stage.opened_handed_files()) else { return };
+                        for file in untracked(to_save) {
+                            let key = icebow_client::asked_by(&file);
+                            if !matches!(host.saved(&key), Some(Saved::At(_) | Saved::Saving)) {
+                                host.save(&key);
+                            }
                         }
-                    }
-                };
-                crate::ui::icon_text_button(Variant::Soft, Size::Xs, Icon::Download, "Save all")
-                    .on_press(save_all)
-                    .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                        save_all();
-                        true
-                    })
-            },
+                    };
+                    crate::ui::icon_text_button(Variant::Soft, Size::Xs, Icon::Download, "Save all")
+                        .on_press(save_all)
+                        .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
+                            save_all();
+                            true
+                        })
+                },
+            )
+            .into_element(),
         )
-        .into_element()
     }
 
-    pub(super) fn body(&self, ctx: SurfaceContext) -> AnyElement {
+    fn body(&self, ctx: SurfaceContext) -> AnyElement {
         let stage = self.desk.stage();
         let is_full = move || ctx.presentation.get() == Presentation::Full;
         let current = computed(move || {

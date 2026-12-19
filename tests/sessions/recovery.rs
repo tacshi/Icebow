@@ -52,7 +52,9 @@ fn verified_completion_keeps_changed_and_delivered_files_across_a_retried_turn()
     app.wait_for(FOLDED)?;
     app.wait_for("id:files-button")?;
     app.press("id:files-button")?;
-    app.wait_for("id:files-surface >> label:Changes, 1")?;
-    app.wait_for("id:files-surface >> label:Handed, 1")?;
+    app.wait_for("id:stage >> label:Changes, 1")?;
+    app.press("id:stage >> label:Close files")?;
+    results(&mut app)?;
+    app.wait_for("id:results >> label:/^Handed, 1 file/")?;
     Ok(())
 }
