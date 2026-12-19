@@ -148,8 +148,8 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
             Computer {
                 key: host.key(),
                 name: host.computer_name(),
-                here: host.connected(),
-                says: link_note(desk, &host.link(), host.offline_settled()).into(),
+                here: host.looks_connected(),
+                says: link_note(desk, &host.shown_link(), host.offline_settled()).into(),
                 chosen,
                 browsed: desk.own() != Some(host),
                 places,

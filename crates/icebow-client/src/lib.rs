@@ -4,6 +4,7 @@ mod fetch;
 mod join;
 mod link;
 mod once;
+mod outbox;
 mod pair;
 mod sessions;
 

@@ -13,6 +13,7 @@ mod dev_servers;
 mod exit_tests;
 mod gates;
 mod recover;
+mod said_once;
 mod settle;
 mod sidecars;
 mod tidy;
@@ -228,6 +229,9 @@ pub(super) struct Sessions {
     asking: Asking,
     terminals: Arc<Terminals>,
     rewinds: Mutex<HashMap<SessionId, PendingRewind>>,
+    /// What was said with a `once` key, so a client that says it again after a drop is answered
+    /// as the first time instead of starting a second turn.
+    said_once: said_once::SaidOnce,
     worktrees: Mutex<()>,
     /// The agents sessions wait for, by name, each tried now and then until it works.
     waiting: Mutex<HashSet<String>>,
@@ -274,6 +278,7 @@ impl Sessions {
             tool,
             terminals,
             rewinds: Mutex::new(HashMap::new()),
+            said_once: said_once::SaidOnce::default(),
             worktrees: Mutex::new(()),
             waiting: Mutex::new(HashSet::new()),
             failover_tried: Mutex::new(HashMap::new()),
@@ -1469,7 +1474,30 @@ impl Sessions {
         Ok(json!({ "session": fork }))
     }
 
+    /// Takes what was said, once for each `once` key it carries.
+    pub(super) async fn take_said(self: &Arc<Self>, said: Saying, screen: Screen) -> Result<Value> {
+        let once = said.once.clone();
+        let sessions = Arc::clone(self);
+        self.said_once
+            .take(once.as_deref(), async move {
+                Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
+            })
+            .await
+    }
+
+    /// Goes back to the message `to` and goes on with `then`, once for each `once` key it carries.
     pub(super) async fn rewind(
+        self: &Arc<Self>,
+        session: &SessionId,
+        to: u64,
+        then: Option<Saying>,
+        screen: Screen,
+    ) -> Result<Value> {
+        let once = then.as_ref().and_then(|then| then.once.clone());
+        self.said_once.take(once.as_deref(), self.rewind_now(session, to, then, screen)).await
+    }
+
+    async fn rewind_now(
         self: &Arc<Self>,
         session: &SessionId,
         to: u64,

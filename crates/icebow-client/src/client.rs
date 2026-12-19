@@ -17,6 +17,7 @@ use icebow_proto::{
 
 use crate::{
     link::{By, CanvasRef, CompactionRef, Link, PluginCardRef, Printed, RoleRef, Said, SpawnedRef, Step, Update},
+    outbox::Outbox,
     pair,
     sessions::{Heard, Sessions},
 };
@@ -175,6 +176,10 @@ struct Shared {
     /// said again on each connection.
     pushed: Mutex<Option<Call>>,
     asked: Mutex<Vec<Asked>>,
+    /// What the person said that the host has not answered, kept across connections.
+    outbox: Outbox,
+    /// Whether the host of the current connection takes what is said with a `once` key at most once.
+    said_once: AtomicBool,
     closed: AtomicBool,
     doors: Doors,
     heard: AtomicU64,
@@ -327,12 +332,23 @@ impl Shared {
     /// there is no connection to ask it on.
     fn awaited(&self, call: Call, asking: Asking) -> Option<u64> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.awaited_as(id, call, asking).then_some(id)
+    }
+
+    fn awaited_as(&self, id: u64, call: Call, asking: Asking) -> bool {
         let mut pending = self.asked();
         if !self.ask_with_id(id, call) {
-            return None;
+            return false;
         }
         pending.push(Asked { id, asking });
-        Some(id)
+        true
+    }
+
+    /// Gives the host the kept message `id`, or every kept one when none, that was not given on
+    /// the current connection yet; what cannot be given waits for the next connection.
+    fn give_said(&self, id: Option<u64>) {
+        let takes_once = self.said_once.load(Ordering::Relaxed);
+        self.outbox.give(id, takes_once, |id, call| self.awaited_as(id, call, Asking::Said));
     }
 
     fn asked(&self) -> MutexGuard<'_, Vec<Asked>> {
@@ -346,13 +362,12 @@ impl Shared {
         Some(asked.swap_remove(at))
     }
 
-    /// What the person said or a Canvas asked that the host had not answered when the connection went.
+    /// What the person said or a Canvas asked that the host had not answered when the connection
+    /// went. What was said and may not be given again is given back; the rest stays in the outbox.
     fn unanswered(&self) -> (Vec<Said>, Vec<DroppedPluginCall>) {
-        let mut said = Vec::new();
         let mut plugin_calls = Vec::new();
         for asked in self.asked().drain(..) {
             match asked.asking {
-                Asking::Said => said.push(Said(asked.id)),
                 Asking::PluginCall { scope, plugin, canvas, call_id } => {
                     plugin_calls.push(DroppedPluginCall { scope, plugin, canvas, call_id });
                 }
@@ -362,7 +377,7 @@ impl Shared {
                 _ => {}
             }
         }
-        (said, plugin_calls)
+        (self.outbox.dropped(), plugin_calls)
     }
 
     fn follow(&self, terminal: &TerminalId, following: bool) {
@@ -511,6 +526,8 @@ impl Client {
             following: Mutex::new(Vec::new()),
             pushed: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
+            outbox: Outbox::default(),
+            said_once: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             doors: Doors::default(),
             heard: AtomicU64::new(0),
@@ -574,9 +591,16 @@ impl Client {
 
     /// Gives the host what the person said, as a `Call::Send` or a `Call::Rewind` that goes on
     /// with it. What becomes of it is heard as `Update::Taken` or `Update::Unsent` with what this
-    /// gives back, or it is none when there is no connection to give it on.
+    /// gives back, or it is none when this client is closed. Said while there is no connection, it
+    /// is given on the next one; said again after a drop to a host that takes it only once.
     pub fn say(&self, call: Call) -> Option<Said> {
-        self.shared.awaited(call, Asking::Said).map(Said)
+        if self.shared.closed.load(Ordering::Relaxed) {
+            return None;
+        }
+        let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
+        self.shared.outbox.keep(id, call);
+        self.shared.give_said(Some(id));
+        Some(Said(id))
     }
 
     pub fn compact(&self, session: SessionId, instructions: Option<String>, mode: CompactMode) -> bool {
@@ -728,6 +752,13 @@ impl Keeper {
         self.shared.closed.load(Ordering::Relaxed)
     }
 
+    /// Gives what was said back to the person, unsent.
+    fn give_back(&self, said: Vec<Said>) {
+        for said in said {
+            emit(&self.hear, Update::Unsent { said, why: UNANSWERED.to_owned() });
+        }
+    }
+
     fn kept(&self) -> Option<&PathBuf> {
         match &self.host {
             Host::Linked { home, .. } => Some(home),
@@ -766,9 +797,7 @@ impl Keeper {
             }
             emit(&self.hear, Update::Transport(None));
             let (unsent, dropped_calls) = self.shared.unanswered();
-            for said in unsent {
-                emit(&self.hear, Update::Unsent { said, why: UNANSWERED.to_owned() });
-            }
+            self.give_back(unsent);
             for dropped in dropped_calls {
                 emit(
                     &self.hear,
@@ -782,6 +811,7 @@ impl Keeper {
                 );
             }
             if self.closed() {
+                self.give_back(self.shared.outbox.clear());
                 return;
             }
             let again = self.shared.again.swap(false, Ordering::Relaxed);
@@ -810,6 +840,7 @@ impl Keeper {
                 }
                 let now = icebow_link::host_of(home);
                 if self.dialed.is_some() && self.dialed != now {
+                    self.give_back(self.shared.outbox.clear());
                     self.sessions = Sessions::default();
                     self.timelines.clear();
                     self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -828,6 +859,7 @@ impl Keeper {
                 match icebow_link::dial_until(home, &cancel) {
                     Ok(line) => Ok(line),
                     Err(DialError::Unpaired) => {
+                        self.give_back(self.shared.outbox.clear());
                         self.sessions = Sessions::default();
                         self.timelines.clear();
                         self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -972,6 +1004,7 @@ impl Keeper {
             Ok(Frame::Hello(theirs)) if agree(&ours, &theirs).is_some() => {
                 self.shared.compress.store(theirs.has(Feature::Deflate), Ordering::Relaxed);
                 self.shared.light_errand.store(theirs.has(Feature::LightErrand), Ordering::Relaxed);
+                self.shared.said_once.store(theirs.has(Feature::SaidOnce), Ordering::Relaxed);
                 if let Some(way) = way {
                     let hear = self.hear.clone();
                     way.watch_transport(move |transport| {
@@ -1083,6 +1116,7 @@ impl Keeper {
             self.timelines.retain(|s, _| !drop_set.contains(s));
             self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).retain(|s, _| !drop_set.contains(s));
         }
+        self.shared.give_said(None);
         self.emit_link(Link::Connected);
         loop {
             let frame = match next(&mut stream, &mut reader) {
@@ -1361,6 +1395,9 @@ impl Keeper {
 
     fn answered(&mut self, id: u64, answer: Answer) {
         let Some(asked) = self.shared.answered(id) else { return };
+        if matches!(asked.asking, Asking::Said) {
+            self.shared.outbox.answered(id);
+        }
         if let Asking::Reply(reply) = asked.asking {
             let outcome = match answer {
                 Answer::Ok(value) => Ok(value),
@@ -1949,3 +1986,7 @@ mod step_tests {
 #[cfg(all(test, unix))]
 #[path = "client_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "said_tests.rs"]
+mod said_tests;

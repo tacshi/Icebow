@@ -36,7 +36,7 @@ pub(super) fn showing(host: Host) -> Showing {
     if host.has_sessions() {
         return Showing::Sessions;
     }
-    match host.link() {
+    match host.shown_link() {
         Link::Connected => Showing::Nothing,
         Link::Connecting | Link::Unreachable => Showing::Reaching,
         Link::NoHost => Showing::NoHost,
@@ -124,7 +124,7 @@ pub(super) fn away_badge_for(desk: Desk, host: Host) -> Option<LinkBadge> {
     if !host.has_host() {
         return None;
     }
-    let badge = link_badge(desk, &host.link(), host.offline_settled())?;
+    let badge = link_badge(desk, &host.shown_link(), host.offline_settled())?;
     match on_computer(desk, host) {
         Some(computer) => {
             Some(LinkBadge { text: format!("{computer} \u{00b7} {}", badge.text).into(), loading: badge.loading })
@@ -171,7 +171,7 @@ pub(super) fn list_away_for(links: &[Link], start_failed: bool, settled: bool) -
 /// paired computer is connected (so another offline computer does not hijack the shared list title).
 pub(super) fn list_away_badge(desk: Desk) -> Option<LinkBadge> {
     let hosts: Vec<Host> = desk.hosts().into_iter().filter(Host::has_host).collect();
-    let links: Vec<Link> = hosts.iter().map(Host::link).collect();
+    let links: Vec<Link> = hosts.iter().map(Host::shown_link).collect();
     let settled = !hosts.is_empty() && hosts.iter().all(Host::offline_settled);
     list_away_for(&links, desk.start_failed().is_some(), settled)
         .map(|(text, loading)| LinkBadge { text: text.into(), loading })

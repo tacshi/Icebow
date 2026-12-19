@@ -28,8 +28,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, SessionId,
-    SessionSummary, Shell, Simulator, StepDetail,
+    Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, Seq,
+    SessionId, SessionSummary, Shell, Simulator, StepDetail,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
@@ -473,10 +473,7 @@ impl Host {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
-            Call::Send(said) => {
-                let sessions = sessions.clone();
-                Ok(tokio::task::spawn_blocking(move || sessions.send(&said, screen)).await??.answer())
-            }
+            Call::Send(said) => sessions.take_said(said, screen).await,
             Call::Consult(req) => {
                 if let Some(ref parent) = req.session {
                     self.reject_if_sidecar(parent, "consult")?;
@@ -1405,6 +1402,11 @@ impl Host {
         self.sessions.snapshot()
     }
 
+    /// The shell events after `cursor`, when they are all still remembered; see `Shared::shell_since`.
+    pub(crate) fn shell_since(&self, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
+        self.shared.shell_since(cursor)
+    }
+
     pub(crate) fn light_snapshot(&self, session: Option<&SessionId>) -> Result<Event> {
         self.sessions.light_snapshot(session)
     }
@@ -1428,7 +1430,7 @@ impl Host {
         }
     }
 
-    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<icebow_proto::Seq>) -> Result<Vec<Timed>> {
+    pub(crate) fn items_after(&self, session: &SessionId, cursor: Option<Seq>) -> Result<Vec<Timed>> {
         self.sessions.items_after(session, cursor)
     }
 

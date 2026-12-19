@@ -167,6 +167,10 @@ pub struct Saying {
     /// GitHub PRs or issues linked to a new session on creation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<GitHubLink>,
+    /// A key the client makes for this one message, kept when it says it again after a connection
+    /// drops, so a host that has `Feature::SaidOnce` takes it once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once: Option<String>,
 }
 
 /// Request payload for `sessions.consult`.
