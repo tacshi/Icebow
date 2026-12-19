@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <string.h>
 
-extern void icebowTsnetOnPathUpdate(const char *ifName, int satisfied);
+extern void icebowTsnetOnPathUpdate(const char *ifName, int satisfied, int expensive);
 
 static nw_path_monitor_t icebow_path_monitor = NULL;
 
@@ -23,6 +23,7 @@ void icebow_tsnet_start_path_monitor(void) {
 	nw_path_monitor_set_update_handler(mon, ^(nw_path_t path) {
 		nw_path_status_t st = nw_path_get_status(path);
 		int satisfied = (st == nw_path_status_satisfied || st == nw_path_status_satisfiable) ? 1 : 0;
+		int expensive = nw_path_is_expensive(path) ? 1 : 0;
 		char chosen[256];
 		chosen[0] = '\0';
 		char *out = chosen;
@@ -51,7 +52,7 @@ void icebow_tsnet_start_path_monitor(void) {
 				return true;
 			});
 		}
-		icebowTsnetOnPathUpdate(chosen, satisfied);
+		icebowTsnetOnPathUpdate(chosen, satisfied, expensive);
 	});
 	nw_path_monitor_start(mon);
 }

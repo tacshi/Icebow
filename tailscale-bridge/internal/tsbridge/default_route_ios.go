@@ -35,29 +35,34 @@ var (
 	iosPathListeners  = make(map[uint64]iosPathListener)
 )
 
-func interfaceHasUsableIP(name string) bool {
+func interfaceIPSignature(name string) string {
 	ifc, err := net.InterfaceByName(name)
 	if err != nil || ifc == nil || ifc.Flags&net.FlagUp == 0 {
-		return false
+		return ""
 	}
 	addrs, err := ifc.Addrs()
 	if err != nil {
-		return false
+		return ""
 	}
-	return hasUsableInterfaceAddr(addrs)
+	return routableInterfaceAddrSignature(addrs)
+}
+
+func interfaceHasUsableIP(name string) bool {
+	return interfaceIPSignature(name) != ""
 }
 
 //export icebowTsnetOnPathUpdate
-func icebowTsnetOnPathUpdate(cIfNames *C.char, cSatisfied C.int) {
+func icebowTsnetOnPathUpdate(cIfNames *C.char, cSatisfied C.int, cExpensive C.int) {
 	rawIfaces := ""
 	if cIfNames != nil {
 		rawIfaces = C.GoString(cIfNames)
 	}
 	ifaces := filterUsablePathInterfaces(parsePathInterfaces(rawIfaces), interfaceHasUsableIP)
 	satisfied := cSatisfied != 0
+	expensive := cExpensive != 0
 
 	iosPathMu.Lock()
-	chosen, action := iosPathState.updateAt(ifaces, satisfied, time.Now())
+	chosen, action := iosPathState.updateSnapshotAt(ifaces, satisfied, expensive, interfaceIPSignature, time.Now())
 	var callbacks []func()
 	if action != pathActionNone {
 		callbacks = make([]func(), 0, len(iosPathListeners))

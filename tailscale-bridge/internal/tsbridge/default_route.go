@@ -30,6 +30,8 @@ type pathMonitorState struct {
 	seen         bool
 	ifName       string
 	prevIfaces   []string
+	ifIPs        string
+	expensive    bool
 	satisfied    bool
 	offlineSince time.Time
 }
@@ -59,6 +61,10 @@ func isTunnelInterface(name string) bool {
 	}
 }
 
+func isCellularInterface(name string) bool {
+	return strings.HasPrefix(strings.ToLower(name), "pdp_ip")
+}
+
 func parsePathInterfaces(raw string) []string {
 	if raw == "" {
 		return nil
@@ -75,10 +81,11 @@ func parsePathInterfaces(raw string) []string {
 	return out
 }
 
-// hasUsableInterfaceAddr reports whether addrs includes at least one routable non-loopback,
-// non-link-local IPv4 or IPv6 address (excluding link-local-only fe80:: interfaces such as an
-// unassociated iOS Wi-Fi en0 while Wi-Fi is switched on).
-func hasUsableInterfaceAddr(addrs []net.Addr) bool {
+// routableInterfaceAddrSignature builds a canonical signature of routable non-loopback,
+// non-link-local addresses on an interface (IPv4 addresses verbatim; IPv6 normalized to /64
+// prefix so temporary privacy-address suffix rotations do not look like a new router).
+func routableInterfaceAddrSignature(addrs []net.Addr) string {
+	tokens := make([]string, 0, len(addrs))
 	for _, a := range addrs {
 		var stdIP net.IP
 		switch v := a.(type) {
@@ -97,9 +104,25 @@ func hasUsableInterfaceAddr(addrs []net.Addr) bool {
 		if !ip.IsValid() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 			continue
 		}
-		return true
+		if ip.Is6() {
+			tokens = append(tokens, netip.PrefixFrom(ip, 64).Masked().String())
+		} else {
+			tokens = append(tokens, ip.String())
+		}
 	}
-	return false
+	if len(tokens) == 0 {
+		return ""
+	}
+	slices.Sort(tokens)
+	tokens = slices.Compact(tokens)
+	return strings.Join(tokens, ",")
+}
+
+// hasUsableInterfaceAddr reports whether addrs includes at least one routable non-loopback,
+// non-link-local IPv4 or IPv6 address (excluding link-local-only fe80:: interfaces such as an
+// unassociated iOS Wi-Fi en0 while Wi-Fi is switched on).
+func hasUsableInterfaceAddr(addrs []net.Addr) bool {
+	return routableInterfaceAddrSignature(addrs) != ""
 }
 
 // filterUsablePathInterfaces prefers interfaces that currently have a usable routable IP,
@@ -130,8 +153,20 @@ func (s *pathMonitorState) update(ifName string, satisfied bool) pathUpdateActio
 }
 
 func (s *pathMonitorState) updateAt(ifaces []string, satisfied bool, now time.Time) (string, pathUpdateAction) {
+	return s.updateSnapshotAt(ifaces, satisfied, s.expensive, nil, now)
+}
+
+func (s *pathMonitorState) updateSnapshotAt(
+	ifaces []string,
+	satisfied bool,
+	expensive bool,
+	chosenIPs func(string) string,
+	now time.Time,
+) (string, pathUpdateAction) {
 	prevSeen := s.seen
 	prevIf := s.ifName
+	prevIPs := s.ifIPs
+	prevExpensive := s.expensive
 	prevSatisfied := s.satisfied
 	s.seen = true
 	s.satisfied = satisfied
@@ -172,22 +207,46 @@ func (s *pathMonitorState) updateAt(ifaces []string, satisfied bool, now time.Ti
 		s.prevIfaces = slices.Clone(ifaces)
 	}
 
+	curIPs := ""
+	if chosen != "" && chosenIPs != nil {
+		curIPs = chosenIPs(chosen)
+	}
+	if curIPs != "" {
+		s.ifIPs = curIPs
+	} else if chosen != prevIf {
+		s.ifIPs = ""
+	}
+	s.expensive = expensive
+
 	if !prevSeen {
 		if chosen != "" {
 			return chosen, pathActionPoll
 		}
 		return "", pathActionNone
 	}
+
+	// Non-cellular IP change (e.g. en0 moving from home Wi-Fi 192.168.1.x to iPhone Personal
+	// Hotspot 172.20.10.x or another SSID) or an expensive-flag flip (Home Wi-Fi <-> Personal
+	// Hotspot) always means a distinct upstream network that invalidates existing sockets.
+	ipChanged := chosen != "" && prevIf == chosen && !isCellularInterface(chosen) &&
+		prevIPs != "" && curIPs != "" && curIPs != prevIPs
+	expensiveChanged := prevExpensive != expensive
+
 	if !prevSatisfied {
-		// Brief cellular radio blips that return on the exact same interface only poll netmon:
-		// if interface IPs actually changed, netmon itself triggers a single major linkChange;
-		// otherwise healthy DERP/UDP sockets stay intact.
-		if prevIf != "" && chosen == prevIf && offlineDur < briefOfflineThreshold {
+		// Brief cellular radio blips that return on the exact same cellular interface only poll
+		// netmon: if interface IPs actually changed, netmon itself triggers a single major
+		// linkChange; otherwise healthy DERP/UDP sockets stay intact. Non-cellular interfaces
+		// (like Wi-Fi en0) returning from unsatisfied indicate reassociation/SSID/hotspot change.
+		if prevIf != "" && chosen == prevIf && isCellularInterface(chosen) &&
+			offlineDur < briefOfflineThreshold && !expensiveChanged {
 			return chosen, pathActionPoll
 		}
 		return chosen, pathActionNetworkChange
 	}
 	if chosen != "" && prevIf != "" && chosen != prevIf {
+		return chosen, pathActionNetworkChange
+	}
+	if expensiveChanged || ipChanged {
 		return chosen, pathActionNetworkChange
 	}
 	return chosen, pathActionPoll
