@@ -32,13 +32,170 @@ quiet() {
   return "$status"
 }
 
+# nsh 0.10.x rejects apps whose direct nsh-* dependencies are redirected by
+# [patch.crates-io] to paths outside a full longbridge/nsh checkout. Stage a
+# thin wrapper package inside build/nsh-package (which still inherits
+# $ROOT/.cargo/config.toml so all local patches apply when Cargo compiles)
+# whose only direct nsh-* dependencies come from crates.io.
+prepare_nsh_package_stage() {
+  local stage="$1"
+  python3 - "$ROOT" "$stage" <<'PY'
+import json
+import os
+import re
+import shutil
+import sys
+
+root, stage = sys.argv[1], sys.argv[2]
+os.makedirs(stage, exist_ok=True)
+
+
+def write_if_changed(path: str, content: str) -> None:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            if fh.read() == content:
+                return
+    except FileNotFoundError:
+        pass
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(content)
+
+
+def find_nsh_core_version() -> str:
+    lock_path = os.path.join(root, "Cargo.lock")
+    if os.path.isfile(lock_path):
+        with open(lock_path, "r", encoding="utf-8") as fh:
+            lock = fh.read()
+        m = re.search(
+            r'\[\[package\]\]\s+name\s*=\s*"nsh-core"\s+version\s*=\s*"([^"]+)"',
+            lock,
+        )
+        if m:
+            return m.group(1)
+    toml_path = os.path.join(root, "Cargo.toml")
+    with open(toml_path, "r", encoding="utf-8") as fh:
+        toml = fh.read()
+    m = re.search(r'^\s*nsh-core\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"', toml, re.M)
+    if m:
+        return m.group(1)
+    m = re.search(r'^\s*nsh-core\s*=\s*"([^"]+)"', toml, re.M)
+    if m:
+        return m.group(1)
+    raise SystemExit("could not determine nsh-core version from Cargo.lock or Cargo.toml")
+
+
+def patched_crates() -> set[str]:
+    cfg_path = os.path.join(root, ".cargo", "config.toml")
+    if not os.path.isfile(cfg_path):
+        return set()
+    patched = set()
+    in_patch = False
+    with open(cfg_path, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("["):
+                in_patch = line.startswith("[patch.")
+                continue
+            if in_patch and "=" in line:
+                key = line.split("=", 1)[0].strip().strip('"').strip("'")
+                if key:
+                    patched.add(key)
+    return patched
+
+
+def rebase_path(value):
+    if isinstance(value, str):
+        if not value or os.path.isabs(value):
+            return value
+        return os.path.relpath(os.path.join(root, value), stage).replace("\\", "/")
+    if isinstance(value, dict):
+        return {k: rebase_path(v) for k, v in value.items()}
+    return value
+
+
+nsh_version = find_nsh_core_version()
+patched = patched_crates()
+root_rel = os.path.relpath(root, stage).replace("\\", "/")
+
+with open(os.path.join(root, "nsh.json"), "r", encoding="utf-8") as fh:
+    manifest = json.load(fh)
+
+app_version = str(manifest.get("version", "0.1.0"))
+manifest["rust"] = "."
+for key in ("icon", "theme"):
+    if key in manifest:
+        manifest[key] = rebase_path(manifest[key])
+
+write_if_changed(
+    os.path.join(stage, "nsh.json"),
+    json.dumps(manifest, indent=2) + "\n",
+)
+
+cargo_lines = [
+    "[workspace]",
+    "",
+    "[package]",
+    'name = "icebow-package"',
+    f'version = "{app_version}"',
+    'edition = "2024"',
+    "publish = false",
+    "",
+    "[lib]",
+    'path = "lib.rs"',
+    "",
+    "[dependencies]",
+    f'icebow = {{ path = "{root_rel}" }}',
+    f'nsh-core = "{nsh_version}"',
+]
+for target_os, crate in (
+    ("linux", "nsh-platform-linux"),
+    ("macos", "nsh-platform-macos"),
+    ("windows", "nsh-platform-windows"),
+):
+    if crate not in patched:
+        cargo_lines.extend([
+            "",
+            f'[target.\'cfg(target_os = "{target_os}")\'.dependencies]',
+            f'{crate} = {{ version = "{nsh_version}", default-features = false }}',
+        ])
+
+write_if_changed(
+    os.path.join(stage, "Cargo.toml"),
+    "\n".join(cargo_lines) + "\n",
+)
+
+write_if_changed(
+    os.path.join(stage, "lib.rs"),
+    "\n".join([
+        "use nsh_core::prelude::*;",
+        "",
+        "pub use icebow::App;",
+        "",
+        '#[native_module("icebow/package")]',
+        "fn native(_registry: &mut Registry) {}",
+        "",
+    ]),
+)
+
+root_lock = os.path.join(root, "Cargo.lock")
+stage_lock = os.path.join(stage, "Cargo.lock")
+if os.path.isfile(root_lock):
+    if not os.path.isfile(stage_lock) or os.path.getmtime(root_lock) > os.path.getmtime(stage_lock):
+        shutil.copy2(root_lock, stage_lock)
+PY
+}
+
 nsh_package() {
   command -v nsh >/dev/null 2>&1 || die "The nsh command line is needed: https://nsh.dev"
   local target="$1" out="$2"
   shift 2
   rm -rf "$out"
   remove_stale_builds
-  (cd "$ROOT" && quiet nsh package --target "$target" --out "$out" "$@")
+  local stage="$OUT/nsh-package"
+  prepare_nsh_package_stage "$stage"
+  (cd "$ROOT" && quiet env CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}" nsh package --target "$target" --out "$out" "$@" "$stage")
 }
 
 remove_stale_builds() {

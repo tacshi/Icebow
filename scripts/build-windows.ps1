@@ -349,6 +349,126 @@ try {
     Invoke-Logged 'powershell.exe' @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
 }
 
+function Write-Utf8IfChanged([string]$Path, [string]$Content) {
+    if ((Test-Path -LiteralPath $Path -PathType Leaf) -and ([IO.File]::ReadAllText($Path) -eq $Content)) {
+        return
+    }
+    [IO.File]::WriteAllText($Path, $Content, (New-Object Text.UTF8Encoding($false)))
+}
+
+# nsh 0.10.x rejects apps whose direct nsh-* dependencies are redirected by
+# [patch.crates-io] to paths outside a full longbridge/nsh checkout. Stage a
+# thin wrapper package inside build\nsh-package (which still inherits
+# $Root\.cargo\config.toml so all local patches apply when Cargo compiles)
+# whose only direct nsh-* dependencies come from crates.io.
+function Initialize-NshPackageStage([string]$Stage) {
+    New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+
+    $nshVersion = $null
+    $lockPath = Join-Path $Root 'Cargo.lock'
+    if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
+        $lockMatch = Select-String -LiteralPath $lockPath -Pattern '^name = "nsh-core"$' -Context 0, 1 | Select-Object -First 1
+        if ($lockMatch -and $lockMatch.Context.PostContext.Count -gt 0 -and $lockMatch.Context.PostContext[0] -match '^version = "([^"]+)"$') {
+            $nshVersion = $Matches[1]
+        }
+    }
+    if (-not $nshVersion) {
+        $tomlText = Get-Content -Raw -LiteralPath (Join-Path $Root 'Cargo.toml')
+        if ($tomlText -match '(?m)^\s*nsh-core\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"') {
+            $nshVersion = $Matches[1]
+        } elseif ($tomlText -match '(?m)^\s*nsh-core\s*=\s*"([^"]+)"') {
+            $nshVersion = $Matches[1]
+        }
+    }
+    if (-not $nshVersion) { Stop-Build 'could not determine nsh-core version from Cargo.lock or Cargo.toml' }
+
+    $patched = @{}
+    $cfgPath = Join-Path $Root '.cargo\config.toml'
+    if (Test-Path -LiteralPath $cfgPath -PathType Leaf) {
+        $inPatch = $false
+        foreach ($raw in (Get-Content -LiteralPath $cfgPath)) {
+            $line = $raw.Trim()
+            if (-not $line -or $line.StartsWith('#')) { continue }
+            if ($line.StartsWith('[')) { $inPatch = $line.StartsWith('[patch.'); continue }
+            if ($inPatch -and $line.Contains('=')) {
+                $key = ($line -split '=', 2)[0].Trim().Trim('"').Trim("'")
+                if ($key) { $patched[$key] = $true }
+            }
+        }
+    }
+
+    function Convert-StagePath($Value) {
+        if ($Value -is [string]) {
+            if (-not $Value -or [IO.Path]::IsPathRooted($Value)) { return $Value }
+            return "../../$($Value -replace '\\', '/')"
+        }
+        if ($Value -is [PSCustomObject]) {
+            $copy = [ordered]@{}
+            foreach ($prop in $Value.PSObject.Properties) {
+                $copy[$prop.Name] = Convert-StagePath $prop.Value
+            }
+            return [PSCustomObject]$copy
+        }
+        return $Value
+    }
+
+    $manifest = Get-Content -Raw -LiteralPath (Join-Path $Root 'nsh.json') | ConvertFrom-Json
+    $appVersion = if ($manifest.version) { "$($manifest.version)" } else { '0.1.0' }
+    $manifest.rust = '.'
+    if ($manifest.PSObject.Properties['icon']) { $manifest.icon = Convert-StagePath $manifest.icon }
+    if ($manifest.PSObject.Properties['theme']) { $manifest.theme = Convert-StagePath $manifest.theme }
+    Write-Utf8IfChanged (Join-Path $Stage 'nsh.json') (($manifest | ConvertTo-Json -Depth 16) + "`n")
+
+    $cargoLines = @(
+        '[workspace]',
+        '',
+        '[package]',
+        'name = "icebow-package"',
+        "version = `"$appVersion`"",
+        'edition = "2024"',
+        'publish = false',
+        '',
+        '[lib]',
+        'path = "lib.rs"',
+        '',
+        '[dependencies]',
+        'icebow = { path = "../.." }',
+        "nsh-core = `"$nshVersion`""
+    )
+    foreach ($entry in @(
+        @('linux', 'nsh-platform-linux'),
+        @('macos', 'nsh-platform-macos'),
+        @('windows', 'nsh-platform-windows')
+    )) {
+        if (-not $patched.ContainsKey($entry[1])) {
+            $cargoLines += @(
+                '',
+                "[target.'cfg(target_os = `"$($entry[0])`")'.dependencies]",
+                "$($entry[1]) = { version = `"$nshVersion`", default-features = false }"
+            )
+        }
+    }
+    Write-Utf8IfChanged (Join-Path $Stage 'Cargo.toml') (($cargoLines -join "`n") + "`n")
+
+    $libLines = @(
+        'use nsh_core::prelude::*;',
+        '',
+        'pub use icebow::App;',
+        '',
+        '#[native_module("icebow/package")]',
+        'fn native(_registry: &mut Registry) {}'
+    )
+    Write-Utf8IfChanged (Join-Path $Stage 'lib.rs') (($libLines -join "`n") + "`n")
+
+    $stageLock = Join-Path $Stage 'Cargo.lock'
+    if (Test-Path -LiteralPath $lockPath -PathType Leaf) {
+        if (-not (Test-Path -LiteralPath $stageLock -PathType Leaf) -or
+            (Get-Item -LiteralPath $lockPath).LastWriteTimeUtc -gt (Get-Item -LiteralPath $stageLock).LastWriteTimeUtc) {
+            Copy-Item -LiteralPath $lockPath -Destination $stageLock -Force
+        }
+    }
+}
+
 Write-Host "Building $Name $Version for Windows ($Arch, $Mode)"
 if (Test-Path -LiteralPath $Package) { Remove-Item -LiteralPath $Package -Recurse -Force }
 Push-Location $Root
@@ -375,7 +495,15 @@ try {
         }
     } else {
         Remove-StaleBuilds
-        Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\presence\app_icon\midnight-windows.png'))
+        $Stage = Join-Path $Out 'nsh-package'
+        Initialize-NshPackageStage $Stage
+        $prevTargetDir = $env:CARGO_TARGET_DIR
+        $env:CARGO_TARGET_DIR = $Target
+        try {
+            Invoke-Logged 'nsh' @('package', '--target', 'windows', '--out', $Package, '--icon', (Join-Path $Root 'src\presence\app_icon\midnight-windows.png'), $Stage)
+        } finally {
+            if ($null -eq $prevTargetDir) { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue } else { $env:CARGO_TARGET_DIR = $prevTargetDir }
+        }
         Write-Host 'Building its host, icebowd'
         Invoke-Logged 'cargo' @('build', '--release', '-p', 'icebowd')
         if (-not (Test-Path -LiteralPath (Join-Path $Built "$Name.exe") -PathType Leaf)) { Stop-Build "nsh package made no $Built\$Name.exe" }
