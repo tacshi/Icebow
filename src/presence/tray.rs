@@ -158,8 +158,10 @@ fn quota_summary(agent: &AgentOffer, now_ms: f64) -> Option<TrayQuota> {
         return None;
     }
     let quota = agent.quota.as_ref()?;
-    let summary = if quota.is_spent() {
-        if let Some(binding) = quota.binding_window().filter(|w| w.resets_at_ms > 0) {
+    let model = icebow_proto::OptionKind::Model.chosen_name(&agent.options);
+    let model = (!model.is_empty()).then_some(model.as_str());
+    let summary = if quota.is_spent_for(model) {
+        if let Some(binding) = quota.binding_window_for(model).filter(|w| w.resets_at_ms > 0) {
             let left = timeline::resets_in(now_ms, binding.resets_at_ms);
             if left == "now" { "0%".to_owned() } else { format!("0% \u{00b7} {left}") }
         } else {

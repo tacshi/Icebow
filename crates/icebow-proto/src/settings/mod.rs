@@ -360,11 +360,15 @@ impl AgentQuota {
     /// The window that most constrains the agent right now: lowest remaining percentage,
     /// breaking ties by shortest window length, then earliest reset time.
     pub fn binding_window(&self) -> Option<&QuotaWindow> {
-        self.windows.iter().min_by_key(|window| {
-            let mins = if window.window_mins == 0 { u64::MAX } else { window.window_mins };
-            let resets = if window.resets_at_ms == 0 { u64::MAX } else { window.resets_at_ms };
-            (window.remaining_pct, mins, resets)
-        })
+        self.windows.iter().min_by_key(|window| binding_key(window))
+    }
+
+    /// The window that most constrains an agent running `model` right now: lowest remaining
+    /// percentage within that model's pool (preferring the Gemini pool when multi-pool and
+    /// `model` is unknown), breaking ties by shortest window length, then earliest reset time.
+    pub fn binding_window_for(&self, model: Option<&str>) -> Option<&QuotaWindow> {
+        let filter = self.pool_filter(model)?;
+        self.windows.iter().filter(|window| filter.matches(window)).min_by_key(|window| binding_key(window))
     }
 
     fn pick_summary_window(&self, mins: u64) -> Option<&QuotaWindow> {
@@ -384,16 +388,16 @@ impl AgentQuota {
     pub fn summary_window(&self) -> Option<&QuotaWindow> {
         self.pick_summary_window(FIVE_HOUR_MINS)
             .or_else(|| self.pick_summary_window(WEEKLY_MINS))
-            .or_else(|| self.binding_window())
+            .or_else(|| self.binding_window_for(None))
     }
 
     /// The one window a compact glance shows for an agent running `model`. It comes from the pool
-    /// that model draws on, or the first pool listed when no window names it: a spent window
+    /// that model draws on, or the Gemini/first pool listed when no window names it: a spent window
     /// when the pool has one, since nothing runs then, else its 5-hour window, else its weekly
     /// one, else its tightest.
     pub fn glance_window(&self, model: Option<&str>) -> Option<&QuotaWindow> {
-        let pool = model.and_then(|model| self.pool_of(model)).or_else(|| Some(&self.windows.first()?.pool))?;
-        let pooled = || self.windows.iter().filter(move |window| window.pool == pool);
+        let filter = self.pool_filter(model)?;
+        let pooled = || self.windows.iter().filter(move |window| filter.matches(window));
         let lowest_of =
             |mins: u64| pooled().filter(|window| window.window_mins == mins).min_by_key(|w| w.remaining_pct);
         pooled()
@@ -412,6 +416,21 @@ impl AgentQuota {
             .map(|(_, window)| window.pool.as_str())
     }
 
+    fn pool_filter(&self, model: Option<&str>) -> Option<PoolFilter<'_>> {
+        let first = self.windows.first()?;
+        if let Some(pool) = model.and_then(|model| self.pool_of(model)) {
+            return Some(if pool.is_empty() { PoolFilter::All } else { PoolFilter::Named(pool) });
+        }
+        if let Some(gemini) = self.windows.iter().find(|window| is_gemini_window(window)) {
+            return Some(if gemini.pool.is_empty() {
+                PoolFilter::GeminiOnly
+            } else {
+                PoolFilter::Named(gemini.pool.as_str())
+            });
+        }
+        Some(if first.pool.is_empty() { PoolFilter::All } else { PoolFilter::Named(first.pool.as_str()) })
+    }
+
     /// Whether the agent's models draw on more than one pool (Antigravity's Gemini and Claude/GPT),
     /// so that one being spent or working says nothing of another.
     pub fn has_pools(&self) -> bool {
@@ -422,6 +441,34 @@ impl AgentQuota {
     pub fn is_spent(&self) -> bool {
         self.spent || self.windows.iter().any(|window| window.remaining_pct == 0)
     }
+
+    /// Whether the pool for `model` (or default/Gemini pool when unknown) is currently exhausted.
+    pub fn is_spent_for(&self, model: Option<&str>) -> bool {
+        self.spent || self.binding_window_for(model).is_some_and(|window| window.remaining_pct == 0)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PoolFilter<'a> {
+    Named(&'a str),
+    GeminiOnly,
+    All,
+}
+
+impl PoolFilter<'_> {
+    fn matches(self, window: &QuotaWindow) -> bool {
+        match self {
+            Self::Named(pool) => window.pool.eq_ignore_ascii_case(pool),
+            Self::GeminiOnly => is_gemini_window(window),
+            Self::All => true,
+        }
+    }
+}
+
+fn binding_key(window: &QuotaWindow) -> (u8, u64, u64) {
+    let mins = if window.window_mins == 0 { u64::MAX } else { window.window_mins };
+    let resets = if window.resets_at_ms == 0 { u64::MAX } else { window.resets_at_ms };
+    (window.remaining_pct, mins, resets)
 }
 
 const FIVE_HOUR_MINS: u64 = 300;

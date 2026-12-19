@@ -336,6 +336,36 @@ fn glance_on_a_single_pool_agent_prefers_its_five_hour_window() {
 }
 
 #[test]
+fn binding_window_for_stays_in_selected_or_gemini_pool() {
+    let quota = split_pools();
+    // Gemini pool has weekly 16% and 5h 96%; Claude/GPT has weekly 4% — Gemini model reads Gemini's 16%.
+    assert_eq!(quota.binding_window_for(Some("Gemini 4 Neon")).map(|w| w.id.as_str()), Some("gemini-weekly"));
+    assert!(!quota.is_spent_for(Some("Gemini 4 Neon")));
+    // Explicit Claude model reads Claude/GPT's 4%.
+    assert_eq!(quota.binding_window_for(Some("Claude Opus 5.5")).map(|w| w.id.as_str()), Some("3p-weekly"));
+    // Unknown/omitted model prefers Gemini even when Claude/GPT is listed first and spent.
+    let claude_first = antigravity(vec![
+        window("3p-weekly", "Claude/GPT", THIRD, 0, WEEKLY_MINS),
+        window("3p-5h", "Claude/GPT", THIRD, 100, FIVE_HOUR_MINS),
+        window("gemini-weekly", "Gemini", GEMINI, 5, WEEKLY_MINS),
+        window("gemini-5h", "Gemini", GEMINI, 96, FIVE_HOUR_MINS),
+    ]);
+    assert_eq!(claude_first.binding_window_for(None).map(|w| w.id.as_str()), Some("gemini-weekly"));
+    assert_eq!(claude_first.binding_window_for(Some("Unknown Model")).map(|w| w.id.as_str()), Some("gemini-weekly"));
+    assert!(!claude_first.is_spent_for(None));
+    assert!(claude_first.is_spent_for(Some("Claude Opus 5.5")));
+    assert_eq!(glanced(&claude_first, None), Some("gemini-5h"));
+
+    // Legacy payloads without `pool` still keep Gemini windows separate from Claude/GPT windows.
+    let legacy = antigravity(vec![
+        window("3p-weekly", "", &[], 1, WEEKLY_MINS),
+        window("gemini-weekly", "", &[], 12, WEEKLY_MINS),
+        window("gemini-5h", "", &[], 90, FIVE_HOUR_MINS),
+    ]);
+    assert_eq!(legacy.binding_window_for(None).map(|w| w.id.as_str()), Some("gemini-weekly"));
+}
+
+#[test]
 fn machine_info_summary_and_wire_compat() {
     let empty = MachineInfo::default();
     assert!(empty.is_empty());

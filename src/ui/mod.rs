@@ -110,7 +110,7 @@ pub(crate) use widgets::plugins::{
 };
 pub(crate) use widgets::quota::{
     QuotaEntry, QuotaTone, UseTicketAction, quota_button_spoken, quota_details_with, quota_sheet, quota_strip,
-    quota_subtitle,
+    quota_subtitle_for,
 };
 pub(crate) use widgets::rex::{
     RexIconBadge, RexSettingsTone, RexTabFace, RexTabTone, rex_empty_pill, rex_filter_button, rex_pill_card,
