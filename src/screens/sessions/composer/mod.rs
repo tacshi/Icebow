@@ -28,8 +28,9 @@ use crate::{
         MachinePicker, NavFocusable, Offer, PhoneComposerMenu, Pick, PickedRemoteFile, Place, RemoteFilePicker,
         SessionContextPicker, SessionPlace, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop,
         Taker, Type, Variant, WherePicker, add_menu, along_row, branch_mark, button, compact, context_nudge_reason,
-        file_size, fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle, quoted, session_place_chip,
-        small_icon_button, this_device_label, todos_card, where_chip, where_chip_group, worktree_check,
+        file_size, fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle_for, quoted,
+        session_place_chip, small_icon_button, this_device_label, todos_card, where_chip, where_chip_group,
+        worktree_check,
     },
     voice,
 };
@@ -280,27 +281,23 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             match offered {
                 Offered::Provider(p) => {
                     let mut parts: Vec<String> = vec![p.agent.name.clone()];
-                    if let Some((_, ref matched_model)) = p.preset_model {
+                    let active_model = if let Some((_, ref matched_model)) = p.preset_model {
                         parts.push(matched_model.clone());
+                        matched_model.clone()
                     } else {
                         if p.only_provider {
                             parts.push("Fresh sidecar".to_owned());
                         } else if p.is_main {
                             parts.push("Main".to_owned());
                         }
-                        if let Some(model_name) = p
-                            .agent
-                            .options
-                            .iter()
-                            .find(|o| o.kind() == Some(OptionKind::Model))
-                            .map(|o| active_option_name(o, &[]))
-                            .filter(|name| !name.is_empty())
-                        {
-                            parts.push(model_name);
+                        let model_name = active_model_name(&p.agent.options, &[]);
+                        if !model_name.is_empty() {
+                            parts.push(model_name.clone());
                         }
-                    }
+                        model_name
+                    };
                     if let Some(ref quota) = p.agent.quota {
-                        let note = quota_subtitle(quota, now);
+                        let note = quota_subtitle_for(quota, &active_model, now);
                         if !note.is_empty() {
                             parts.push(note);
                         }
@@ -441,9 +438,22 @@ fn model_picks(options: &[icebow_proto::AgentOption]) -> (SharedString, Vec<Pick
     }
 }
 
+fn active_model_name(options: &[icebow_proto::AgentOption], chosen: &[icebow_proto::Chosen]) -> String {
+    options
+        .iter()
+        .find(|o| o.kind() == Some(OptionKind::Model))
+        .map(|o| active_option_name(o, chosen))
+        .unwrap_or_default()
+}
+
 fn agent_takers(desk: Desk) -> Vec<Taker> {
     let host = desk.current();
     let now = host.now_ms();
+    let preferred = host.preferred();
+    let note_for = |agent: &icebow_proto::AgentOffer, chosen: bool| -> String {
+        let model = active_model_name(&agent.options, if chosen { &preferred } else { &[] });
+        agent.quota.as_ref().map(|q| quota_subtitle_for(q, &model, now)).unwrap_or_default()
+    };
     // A session that is not working can go on with another agent, told what came before.
     if let Some(open) = host.open_session() {
         if matches!(open.state, SessionState::Running | SessionState::Waiting) {
@@ -451,7 +461,7 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
         }
         let taker = |agent: icebow_proto::AgentOffer| {
             let chosen = agent.name == open.agent;
-            let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+            let quota_note = note_for(&agent, chosen).into();
             let (model_option, models) = model_picks(&agent.options);
             Taker {
                 key: agent.id.into(),
@@ -487,7 +497,7 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
             .map(|entry| {
                 let agent = entry.offer;
                 let chosen = is_chosen(&agent);
-                let base_quota = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default();
+                let base_quota = note_for(&agent, chosen);
                 let quota_note = if entry.best_home != current_home {
                     if base_quota.is_empty() {
                         entry.best_name
@@ -512,7 +522,7 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
     }
     let taker = |agent: icebow_proto::AgentOffer| {
         let chosen = is_chosen(&agent);
-        let quota_note = agent.quota.as_ref().map(|q| quota_subtitle(q, now)).unwrap_or_default().into();
+        let quota_note = note_for(&agent, chosen).into();
         let (model_option, models) = model_picks(&agent.options);
         Taker {
             key: agent.id.into(),

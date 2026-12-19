@@ -1,7 +1,7 @@
 //! Displays for agents' remaining quota, reset countdowns, and provider-granted reset tickets:
 //! - [`quota_strip`]: expandable at-a-glance card above the sidebar footer (or top of a narrow desktop list).
 //! - [`quota_sheet`]: modal breakdown sheet for phones, opened from the bottom capsule's Quota button.
-//! - [`quota_glance`]: compact inline bar + percentage for Settings rows and the Line's Agent menu.
+//! - [`quota_glance_for`]: compact inline bar + percentage for Settings rows and the Line's Agent menu.
 //! - [`quota_details`]: full per-window breakdown with reset countdowns and tickets for Settings.
 
 use std::rc::Rc;
@@ -182,12 +182,16 @@ pub fn glance_text_for(quota: &AgentQuota, model: &str) -> String {
     Glance::of_model(quota, model).text()
 }
 
-/// Concise subtitle for mobile native menus (`72% left`, `18% left · resets in 1h 42m`, `0% left · resets in 42m`).
-pub fn quota_subtitle(quota: &AgentQuota, now_ms: f64) -> String {
+/// Concise subtitle for mobile native menus (`72% left`, `18% left · resets in 1h 42m`, `0% left · resets in 42m`),
+/// scoped to the pool of `model` (empty when not known, preferring Gemini on multi-pool agents such as Antigravity).
+pub fn quota_subtitle_for(quota: &AgentQuota, model: &str, now_ms: f64) -> String {
+    let model = (!model.is_empty()).then_some(model);
+    let binding = quota.binding_window_for(model);
+    let spent = quota.spent || binding.is_some_and(|w| w.remaining_pct == 0);
     let mut parts = Vec::new();
-    if quota.is_spent() {
+    if spent {
         parts.push("0% left".to_owned());
-    } else if let Some(binding) = quota.binding_window() {
+    } else if let Some(binding) = binding {
         parts.push(format!("{}% left", binding.remaining_pct));
     } else if let Some(credits) = &quota.credits {
         if credits.unlimited {
@@ -196,9 +200,9 @@ pub fn quota_subtitle(quota: &AgentQuota, now_ms: f64) -> String {
             parts.push(credits.balance.clone());
         }
     }
-    if let Some(binding) = quota.binding_window()
+    if let Some(binding) = binding
         && binding.resets_at_ms > 0
-        && (quota.is_spent() || binding.remaining_pct <= LOW_THRESHOLD)
+        && (spent || binding.remaining_pct <= LOW_THRESHOLD)
     {
         let when = timeline::resets_in(now_ms, binding.resets_at_ms);
         if when != "now" {
@@ -254,12 +258,8 @@ pub fn quota_meter(remaining_pct: u8, spent: bool, width: Option<f32>) -> View {
     track.child(fill)
 }
 
-/// Compact inline meter + tabular percentage (used on the Line's Agent menu rows).
-pub fn quota_glance(quota: &AgentQuota) -> View {
-    Glance::of_agent(quota).view()
-}
-
-/// [`quota_glance`] for the agent running `model` (empty when not known), in Settings' agents.
+/// Compact inline meter + tabular percentage for the agent running `model` (empty when not known),
+/// used on Settings' agents and the Line's Agent menu.
 pub fn quota_glance_for(quota: &AgentQuota, model: &str) -> View {
     Glance::of_model(quota, model).view()
 }
@@ -1169,16 +1169,61 @@ mod tests {
         let now = 1_000_000.0;
         let two_hours = 1_000_000 + 2 * 3_600_000 + 14 * 60_000;
         let healthy = sample_quota(72, two_hours, None);
-        assert_eq!(quota_subtitle(&healthy, now), "72% left");
+        assert_eq!(quota_subtitle_for(&healthy, "", now), "72% left");
 
         let low = sample_quota(18, two_hours, Some(2));
-        assert_eq!(quota_subtitle(&low, now), "18% left \u{00b7} resets in 2h 14m");
+        assert_eq!(quota_subtitle_for(&low, "", now), "18% left \u{00b7} resets in 2h 14m");
 
         let spent = sample_quota(0, two_hours, Some(1));
-        assert_eq!(quota_subtitle(&spent, now), "0% left \u{00b7} resets in 2h 14m");
+        assert_eq!(quota_subtitle_for(&spent, "", now), "0% left \u{00b7} resets in 2h 14m");
         assert_eq!(reset_phrase(now, two_hours), "Resets in 2h 14m");
         assert_eq!(reset_phrase(now, 500_000), "Resetting\u{2026}");
         assert_eq!(reset_phrase(now, 0), "");
+
+        let agy = AgentQuota {
+            windows: vec![
+                QuotaWindow {
+                    id: "gemini-5h".into(),
+                    label: "Gemini · 5-hour".into(),
+                    remaining_pct: 96,
+                    window_mins: 300,
+                    resets_at_ms: two_hours,
+                    pool: "Gemini".into(),
+                    models: vec!["Gemini Neon".into()],
+                },
+                QuotaWindow {
+                    id: "gemini-weekly".into(),
+                    label: "Gemini · Weekly".into(),
+                    remaining_pct: 5,
+                    window_mins: 10_080,
+                    resets_at_ms: two_hours,
+                    pool: "Gemini".into(),
+                    models: vec!["Gemini Neon".into()],
+                },
+                QuotaWindow {
+                    id: "3p-5h".into(),
+                    label: "Claude/GPT · 5-hour".into(),
+                    remaining_pct: 100,
+                    window_mins: 300,
+                    resets_at_ms: two_hours,
+                    pool: "Claude/GPT".into(),
+                    models: vec!["Claude Opus 5.5".into()],
+                },
+                QuotaWindow {
+                    id: "3p-weekly".into(),
+                    label: "Claude/GPT · Weekly".into(),
+                    remaining_pct: 0,
+                    window_mins: 10_080,
+                    resets_at_ms: 1_000_000 + 43 * 3_600_000,
+                    pool: "Claude/GPT".into(),
+                    models: vec!["Claude Opus 5.5".into()],
+                },
+            ],
+            ..AgentQuota::default()
+        };
+        assert_eq!(quota_subtitle_for(&agy, "Gemini Neon", now), "5% left \u{00b7} resets in 2h 14m");
+        assert_eq!(quota_subtitle_for(&agy, "", now), "5% left \u{00b7} resets in 2h 14m");
+        assert_eq!(quota_subtitle_for(&agy, "Claude Opus 5.5", now), "0% left \u{00b7} resets in 1d 19h");
     }
 
     #[test]

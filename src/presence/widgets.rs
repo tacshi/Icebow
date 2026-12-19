@@ -5,7 +5,7 @@
 #[cfg(target_os = "ios")]
 mod ios;
 
-use icebow_proto::{AgentOffer, AgentQuota, HostSettings};
+use icebow_proto::{AgentOffer, AgentQuota, HostSettings, OptionKind};
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -42,21 +42,31 @@ fn widget_agent(agent: &AgentOffer) -> Option<WidgetAgent> {
         return None;
     }
     let quota = agent.quota.as_ref()?;
-    // The limit closest to running out leads: a roomy 5-hour window must not hide a nearly spent weekly one.
-    let primary = quota.binding_window();
+    let model = OptionKind::Model.chosen_name(&agent.options);
+    let model = (!model.is_empty()).then_some(model.as_str());
+    // The limit closest to running out leads within the agent's active pool: a roomy 5-hour
+    // window must not hide a nearly spent weekly one, and another pool (e.g. Claude/GPT on
+    // Antigravity) must not mask the active Gemini pool.
+    let primary = quota.binding_window_for(model);
     let secondary = primary.and_then(|p| {
         let rest = AgentQuota {
-            windows: quota.windows.iter().filter(|w| w.id != p.id).cloned().collect(),
+            windows: quota
+                .windows
+                .iter()
+                .filter(|w| w.id != p.id && (p.pool.is_empty() || w.pool.eq_ignore_ascii_case(&p.pool)))
+                .cloned()
+                .collect(),
             ..AgentQuota::default()
         };
-        rest.binding_window().cloned()
+        rest.binding_window_for(model).cloned()
     });
     let secondary = secondary.as_ref();
     let (unlimited, balance) = match &quota.credits {
         Some(credits) => (credits.unlimited, credits.balance.clone()),
         None => (false, String::new()),
     };
-    let remaining_pct = if quota.is_spent() { Some(0) } else { primary.map(|w| w.remaining_pct) };
+    let spent = quota.is_spent_for(model);
+    let remaining_pct = if spent { Some(0) } else { primary.map(|w| w.remaining_pct) };
     if remaining_pct.is_none() && !unlimited && balance.is_empty() {
         return None;
     }
@@ -66,7 +76,7 @@ fn widget_agent(agent: &AgentOffer) -> Option<WidgetAgent> {
         short_name: short_name(&agent.name),
         remaining_pct,
         resets_at_ms: primary.map_or(0, |w| w.resets_at_ms),
-        spent: quota.is_spent(),
+        spent,
         unlimited,
         balance,
         window_label: primary.map(|w| w.label.clone()).unwrap_or_default(),
@@ -153,5 +163,60 @@ mod tests {
         assert_eq!(snap.agents[0].resets_at_ms, 99_000_000);
         assert_eq!(snap.agents[0].secondary_pct, Some(72));
         assert_eq!(snap.agents[0].secondary_label, "5-hour");
+    }
+
+    #[test]
+    fn snapshot_keeps_antigravity_on_gemini_pool_when_claude_pool_is_lower() {
+        let settings = HostSettings {
+            name: "ROCKYPC".into(),
+            agents: vec![AgentOffer {
+                id: "agy".into(),
+                name: "Antigravity".into(),
+                found: true,
+                signed_in: Some(true),
+                quota: Some(AgentQuota {
+                    windows: vec![
+                        QuotaWindow {
+                            id: "gemini-5h".into(),
+                            label: "Gemini · 5-hour".into(),
+                            remaining_pct: 96,
+                            window_mins: 300,
+                            resets_at_ms: 9_000_000,
+                            pool: "Gemini".into(),
+                            models: vec!["Gemini Neon".into()],
+                        },
+                        QuotaWindow {
+                            id: "gemini-weekly".into(),
+                            label: "Gemini · Weekly".into(),
+                            remaining_pct: 5,
+                            window_mins: 10_080,
+                            resets_at_ms: 80_000_000,
+                            pool: "Gemini".into(),
+                            models: vec!["Gemini Neon".into()],
+                        },
+                        QuotaWindow {
+                            id: "3p-weekly".into(),
+                            label: "Claude/GPT · Weekly".into(),
+                            remaining_pct: 0,
+                            window_mins: 10_080,
+                            resets_at_ms: 99_000_000,
+                            pool: "Claude/GPT".into(),
+                            models: vec!["Claude Opus 5.5".into()],
+                        },
+                    ],
+                    ..AgentQuota::default()
+                }),
+                ..AgentOffer::default()
+            }],
+            ..HostSettings::default()
+        };
+
+        let snap = snapshot_from("ROCKYPC", &settings, 1_000_000);
+        assert_eq!(snap.agents.len(), 1);
+        assert!(!snap.agents[0].spent);
+        assert_eq!(snap.agents[0].remaining_pct, Some(5));
+        assert_eq!(snap.agents[0].window_label, "Gemini · Weekly");
+        assert_eq!(snap.agents[0].secondary_pct, Some(96));
+        assert_eq!(snap.agents[0].secondary_label, "Gemini · 5-hour");
     }
 }

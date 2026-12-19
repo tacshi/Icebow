@@ -15,7 +15,7 @@ use crate::{
         settings::choices::Pick,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
-        widgets::quota::quota_glance,
+        widgets::quota::quota_glance_for,
     },
 };
 
@@ -719,7 +719,8 @@ where
                     } else {
                         let active_quota = dynamic(move || {
                             let quota = takers().into_iter().find(|t| t.chosen).and_then(|t| t.quota);
-                            untracked(move || quota.as_ref().map(quota_glance))
+                            let chosen_model = model();
+                            untracked(move || quota.as_ref().map(|q| quota_glance_for(q, &chosen_model)))
                         });
                         view()
                             .h(px(HEADER_H))
@@ -769,7 +770,8 @@ where
                 let active_quota = dynamic(move || {
                     let show = !starred.get() && query.with(|q| q.trim().is_empty());
                     let quota = show.then(|| takers().into_iter().find(|t| t.chosen).and_then(|t| t.quota)).flatten();
-                    untracked(move || quota.as_ref().map(quota_glance))
+                    let chosen_model = model();
+                    untracked(move || quota.as_ref().map(|q| quota_glance_for(q, &chosen_model)))
                 });
                 view()
                     .flex_row()
