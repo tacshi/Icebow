@@ -152,25 +152,24 @@ where
                 .text_color(|| theme().muted_foreground),
         );
 
-        view()
-            .gap_1p5()
-            .test_id("sidecar-route-pill")
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_0p5()
-                    .px_3()
-                    .min_w(px(0.0))
-                    .child(prefix)
-                    .child(when(move || has_model_menu.get(), dot))
-                    .child(model_picker)
-                    .child(dot())
-                    .child(access_picker)
-                    .child(destination),
-            )
-            .child(hairline())
-            .into_element()
+        let route = view()
+            .flex_row()
+            .items_center()
+            .gap_0p5()
+            .px_3()
+            .min_w(px(0.0))
+            .child(prefix)
+            .child(when(move || has_model_menu.get(), dot))
+            .child(model_picker)
+            .child(dot())
+            .child(access_picker)
+            .child(destination);
+        let bar = view().test_id("sidecar-route-pill");
+        if super::afloat() {
+            super::afloat_surface(bar.py_1p5().rounded_full().child(route)).into_element()
+        } else {
+            bar.gap_1p5().child(route).child(hairline()).into_element()
+        }
     }
 }
 

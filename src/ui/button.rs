@@ -1245,11 +1245,12 @@ pub fn capsule_action_size() -> f32 {
     if os() == nsh_core::platform::Os::Ios { 38.0 } else { 42.0 }
 }
 
-/// Vertical and trailing padding inside the phone capsule composer's `1pt` border so its
-/// single-row outer height matches [`capsule_height`] and stays concentric with
-/// [`capsule_action_size`].
+/// Vertical and trailing padding inside the phone capsule composer (and its `1pt` border where it
+/// is frosted rather than of glass) so its single-row outer height matches [`capsule_height`] and
+/// stays concentric with [`capsule_action_size`].
 pub fn capsule_inset() -> f32 {
-    (capsule_height() - 2.0 - capsule_action_size()) / 2.0
+    let border = if uses_native_glass() { 0.0 } else { 2.0 };
+    (capsule_height() - border - capsule_action_size()) / 2.0
 }
 
 fn capsule_action_hit_slop() -> EdgeInsets {
@@ -1383,12 +1384,12 @@ pub fn capsule_secondary_commit_icon_button(
 }
 
 /// External circular `+` trigger matching [`capsule_height`] (`52pt` on iOS / `58dp` on Android)
-/// beside the phone capsule composer, optionally showing a quiet top-right status dot when context
-/// usage crosses the warning threshold.
+/// beside the phone capsule composer, of the same glass (frosted where there is none), optionally
+/// showing a quiet top-right status dot when context usage crosses the warning threshold.
 pub fn capsule_plus_button(
     name: impl Fn() -> SharedString + Copy + 'static,
     alert_dot: impl Fn() -> Option<AdaptiveColor> + Copy + 'static,
-) -> ButtonElement {
+) -> View {
     let scale = motion::press_scale(true);
     let side = capsule_height();
     let dot = when(
@@ -1407,18 +1408,14 @@ pub fn capsule_plus_button(
                 .accessibility_elements_hidden(true)
         },
     );
-    nsh_base::button()
-        .test_id("capsule-plus")
+    let trigger = nsh_base::button()
         .relative()
-        .size(px(side))
+        .size_full()
         .hit_slop(square_hit_slop(side))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .rounded_full()
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
         .text_color(|| theme().foreground)
         .transition_all()
         .duration(motion::INSTANT)
@@ -1428,7 +1425,8 @@ pub fn capsule_plus_button(
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(name()))
         .child(icon(Icon::Plus, 18.0))
-        .child(dot)
+        .child(dot);
+    frosted_interactive(view().test_id("capsule-plus").size(px(side)).flex_shrink_0().rounded_full().child(trigger))
 }
 
 /// A tool that opens a panel and puts it away (the terminal, the simulator), drawn in the bar
@@ -1450,7 +1448,7 @@ pub fn away_glyph() -> Icon {
 
 pub const LINE_BUTTON: f32 = 28.0;
 
-fn uses_native_glass() -> bool {
+pub(super) fn uses_native_glass() -> bool {
     match os() {
         nsh_core::platform::Os::Ios => true,
         nsh_core::platform::Os::Android => os_version().0 >= 33,
