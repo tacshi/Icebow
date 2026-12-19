@@ -2,7 +2,7 @@ use std::{os::unix::net::UnixListener, sync::mpsc};
 
 use icebow_proto::try_encode_wire;
 
-use super::*;
+use super::{said_tests::test_shared, *};
 
 #[test]
 fn a_local_peer_that_stops_reading_cannot_block_send_or_close() {
@@ -228,31 +228,6 @@ fn watch_confirms_empty_sessions_drops_failed_ones_quietly_and_reuses_saved_curs
     drop(peer_write);
     drop(peer_read);
     runner.join().unwrap();
-}
-
-fn test_shared() -> Arc<Shared> {
-    Arc::new(Shared {
-        out: Mutex::new(None),
-        code: Mutex::new(None),
-        next_id: AtomicU64::new(1),
-        watched: Mutex::new(Vec::new()),
-        cursors: Mutex::new(HashMap::new()),
-        following: Mutex::new(Vec::new()),
-        pushed: Mutex::new(None),
-        asked: Mutex::new(Vec::new()),
-        closed: AtomicBool::new(false),
-        doors: Doors::default(),
-        heard: AtomicU64::new(0),
-        read_activity: Arc::new(AtomicU64::new(0)),
-        conn_gen: AtomicU64::new(1),
-        probing_gen: AtomicU64::new(0),
-        again: AtomicBool::new(false),
-        compress: AtomicBool::new(false),
-        light_errand: AtomicBool::new(false),
-        wake_lock: Mutex::new(0),
-        wake_cv: Condvar::new(),
-        dial_cancel: Mutex::new(None),
-    })
 }
 
 #[test]

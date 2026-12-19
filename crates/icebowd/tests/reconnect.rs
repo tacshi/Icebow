@@ -1,0 +1,121 @@
+//! What a device that comes back after its connection dropped is told, on raw connections.
+
+mod common;
+
+use std::{io::Read, path::Path};
+
+use common::{eventually, home};
+use icebow_link::Line;
+use icebow_proto::{Answer, Call, Event, Frame, Hello, Reader, Saying, Seq, SessionState, try_encode_wire};
+
+/// A connection to the host, frame by frame.
+struct Raw {
+    line: Line,
+    reader: Reader,
+    next_id: u64,
+}
+
+impl Raw {
+    fn open(home: &Path) -> Self {
+        let line = eventually(|| icebow_link::reach_locally(home).ok());
+        let mut raw = Self { line, reader: Reader::default(), next_id: 1 };
+        raw.write(&Frame::Hello(Hello::ours("test")));
+        assert!(matches!(raw.next(), Frame::Hello(_)));
+        raw
+    }
+
+    fn write(&mut self, frame: &Frame) {
+        let bytes = try_encode_wire(&serde_json::to_value(frame).unwrap(), false).unwrap();
+        self.line.write.write_all(&bytes).unwrap();
+    }
+
+    fn next(&mut self) -> Frame {
+        let mut chunk = [0u8; 8192];
+        loop {
+            if let Some(value) = self.reader.next_frame().unwrap()
+                && let Ok(frame) = serde_json::from_value(value)
+            {
+                return frame;
+            }
+            let read = self.line.read.read(&mut chunk).unwrap();
+            assert!(read > 0, "the host hung up");
+            self.reader.feed(&chunk[..read]);
+        }
+    }
+
+    /// Asks `call` and returns its answer, with the shell events heard before it.
+    fn ask(&mut self, call: Call) -> (Answer, Vec<Event>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.write(&Frame::Req { id, call });
+        let mut events = Vec::new();
+        loop {
+            match self.next() {
+                Frame::Res { id: answered, answer } if answered == id => return (answer, events),
+                Frame::Event(event) => events.push(event),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn answered(answer: Answer) -> serde_json::Value {
+    match answer {
+        Answer::Ok(value) => value,
+        Answer::Error(why) => panic!("the host refused: {why}"),
+    }
+}
+
+fn subscribe(raw: &mut Raw, cursor: Option<Seq>) -> (Seq, Vec<Event>) {
+    let (answer, events) = raw.ask(Call::Subscribe { cursor });
+    (Seq(answered(answer)["seq"].as_u64().unwrap()), events)
+}
+
+fn saying(text: &str, once: Option<&str>) -> Call {
+    Call::Send(Saying { text: text.into(), once: once.map(str::to_owned), ..Saying::default() })
+}
+
+#[test]
+fn a_device_that_comes_back_with_its_cursor_is_told_only_what_changed() {
+    let home = home("reconnect-since");
+    let _host = common::host(&home, 0);
+
+    let mut first = Raw::open(&home);
+    let (heard, events) = subscribe(&mut first, None);
+    assert!(matches!(events.as_slice(), [Event::Snapshot { .. }]));
+    answered(first.ask(saying("Look around", None)).0);
+    while !matches!(first.next(), Frame::Event(Event::Session { session, .. }) if session.state == SessionState::Done) {
+    }
+    drop(first);
+
+    let mut back = Raw::open(&home);
+    let (now, events) = subscribe(&mut back, Some(heard));
+    assert!(now > heard, "sending started a session, which the shell was told of");
+    let seqs: Vec<u64> = events.iter().map(|event| event.seq().0).collect();
+    assert!(!events.iter().any(|event| matches!(event, Event::Snapshot { .. })), "no snapshot: {seqs:?}");
+    assert_eq!(seqs, ((heard.0 + 1)..=now.0).collect::<Vec<_>>());
+
+    let (_, events) = subscribe(&mut back, Some(Seq(now.0 + 1000)));
+    let snapshots = events.iter().filter(|event| matches!(event, Event::Snapshot { .. })).count();
+    assert_eq!(snapshots, 1, "a cursor it never gave is sent a snapshot");
+}
+
+#[test]
+fn what_is_said_again_with_the_same_key_is_taken_once() {
+    let home = home("reconnect-once");
+    let _host = common::host(&home, 0);
+
+    let mut first = Raw::open(&home);
+    let taken = answered(first.ask(saying("Only once", Some("device-1"))).0);
+    drop(first);
+
+    let mut again = Raw::open(&home);
+    let retaken = answered(again.ask(saying("Only once", Some("device-1"))).0);
+    assert_eq!(taken["session"], retaken["session"], "said again, it is answered as the first time");
+    let other = answered(again.ask(saying("Only once", Some("device-2"))).0);
+    assert_ne!(taken["session"], other["session"], "another key is another message");
+
+    let (_, events) = subscribe(&mut again, None);
+    let [Event::Snapshot { sessions, .. }] = events.as_slice() else { panic!("a snapshot") };
+    assert_eq!(sessions.iter().filter(|session| session.title == "Only once").count(), 2);
+}

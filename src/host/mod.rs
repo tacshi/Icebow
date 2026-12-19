@@ -312,10 +312,16 @@ fn is_syncing_session_steps(session: &SessionSummary, has_steps: bool, started_h
 /// into a quiet offline state while retries continue in the background.
 const OFFLINE_SETTLE_DELAY: Duration = Duration::from_secs(10);
 
+/// How long a computer that was connected and dropped still looks connected while it reconnects,
+/// so a short drop goes unseen: what is said meanwhile waits in the client's outbox.
+const RECONNECT_QUIET: Duration = Duration::from_secs(4);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
     offline_settled: Signal<bool>,
+    /// True for [`RECONNECT_QUIET`] after a connected computer drops, while it reconnects.
+    reconnecting_quietly: Signal<bool>,
     offline_gen: Stored<u64>,
     offline_timer_enabled: bool,
     cache_enabled: bool,
@@ -521,6 +527,7 @@ impl Host {
                 role_invoked: signal(None),
                 link,
                 offline_settled: signal(false),
+                reconnecting_quietly: signal(false),
                 offline_gen: stored(0),
                 offline_timer_enabled: listen,
                 cache_enabled,
@@ -936,6 +943,12 @@ impl Host {
         if !self.offline_timer_enabled {
             return;
         }
+        let _ = self.reconnecting_quietly.try_set(true);
+        set_timeout(RECONNECT_QUIET, move || {
+            if self.offline_gen.try_with(|g| *g == epoch) == Some(true) {
+                let _ = self.reconnecting_quietly.try_set(false);
+            }
+        });
         set_timeout(OFFLINE_SETTLE_DELAY, move || {
             let still_current = self.offline_gen.try_with(|g| *g == epoch) == Some(true);
             let active = still_current
@@ -954,6 +967,18 @@ impl Host {
             *g = g.wrapping_add(1);
         });
         let _ = self.offline_settled.try_set(false);
+        let _ = self.reconnecting_quietly.try_set(false);
+    }
+
+    /// The link as the person is shown it: still connected for a moment after a drop, while it
+    /// reconnects, so a short drop goes unseen.
+    pub(crate) fn shown_link(&self) -> Link {
+        if self.reconnecting_quietly.get() { Link::Connected } else { self.link.get() }
+    }
+
+    /// Whether the person is shown this computer as connected; see [`Host::shown_link`].
+    pub(crate) fn looks_connected(&self) -> bool {
+        self.reconnecting_quietly.get() || self.connected()
     }
 
     pub(crate) fn transport(&self) -> Option<icebow_client::Transport> {
@@ -980,7 +1005,7 @@ impl Host {
     }
 
     pub(crate) fn can_send(&self) -> bool {
-        self.connected() && !self.sending.get() && !self.start_unanswered()
+        self.looks_connected() && !self.sending.get() && !self.start_unanswered()
     }
 
     /// A session was sent for and the host has not said it started yet.

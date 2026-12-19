@@ -669,26 +669,28 @@ impl Store {
         lookup_row(&self.db, session)
     }
 
-    pub(crate) fn snapshot(&self) -> Result<Event> {
+    /// The sequence number of the latest shell event, or 0 before the first.
+    fn shell_seq(&self) -> Result<Seq> {
         let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
+        Ok(at.unwrap_or(Seq(0)))
+    }
+
+    pub(crate) fn snapshot(&self) -> Result<Event> {
+        let at = self.shell_seq()?;
         let mut all = self.db.prepare(&format!("{SUMMARY} ORDER BY updated_ms DESC, id DESC"))?;
         let sessions = all.query_map([], summary)?.collect::<rusqlite::Result<_>>()?;
-        Ok(Event::Snapshot {
-            seq: at.unwrap_or(Seq(0)),
-            sessions,
-            projects: projects(&self.db, &self.branches, &self.logos)?,
-        })
+        Ok(Event::Snapshot { seq: at, sessions, projects: projects(&self.db, &self.branches, &self.logos)? })
     }
 
     /// Lightweight snapshot carrying only `session` (if specified) and the current `shell_seq`,
     /// avoiding scanning or transferring the full session history on errand connections.
     pub(crate) fn light_snapshot(&self, session: Option<&SessionId>) -> Result<Event> {
-        let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
+        let at = self.shell_seq()?;
         let sessions = match session {
             Some(id) => self.summary(id)?.into_iter().collect(),
             None => Vec::new(),
         };
-        Ok(Event::Snapshot { seq: at.unwrap_or(Seq(0)), sessions, projects: Vec::new() })
+        Ok(Event::Snapshot { seq: at, sessions, projects: Vec::new() })
     }
 
     /// Compact snapshot carrying all active/claimed sessions plus the `limit` most recent
@@ -699,7 +701,7 @@ impl Store {
         limit: usize,
         include_projects: bool,
     ) -> Result<Event> {
-        let at = self.db.query_row("SELECT value FROM meta WHERE key = 'shell_seq'", [], seq).optional()?;
+        let at = self.shell_seq()?;
         let mut stmt = self.db.prepare(&format!(
             "{SUMMARY} WHERE archived = 0 AND (state IN ('running', 'waiting') \
              OR EXISTS (SELECT 1 FROM claims WHERE session_id = sessions.id)) \
@@ -723,7 +725,7 @@ impl Store {
         }
         sessions.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| b.id.0.cmp(&a.id.0)));
         let projects = if include_projects { projects(&self.db, &self.branches, &self.logos)? } else { Vec::new() };
-        Ok(Event::Snapshot { seq: at.unwrap_or(Seq(0)), sessions, projects })
+        Ok(Event::Snapshot { seq: at, sessions, projects })
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<Project>> {

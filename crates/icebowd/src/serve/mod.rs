@@ -928,7 +928,8 @@ impl Connection {
             .with(Feature::Screen, screen::shown())
             .with(Feature::ScreenControl, screen::shown())
             .with(Feature::Jobs, true)
-            .with(Feature::LightErrand, true);
+            .with(Feature::LightErrand, true)
+            .with(Feature::SaidOnce, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1378,17 +1379,12 @@ impl Connection {
     async fn answer(&mut self, call: Call) -> Result<Value> {
         match call {
             Call::Subscribe { cursor } => {
-                let snapshot = self.host.snapshot()?;
-                let seq = snapshot.seq();
-                self.shell = Some(seq);
                 self.shell_light = None;
                 if !self.ui_registered {
                     self.ui_registered = true;
                     self.host.preview_ui_connected();
                 }
-                if cursor != Some(seq) {
-                    self.send(&Frame::Event(snapshot)).await?;
-                }
+                let seq = self.tell_shell_since(cursor).await?;
                 self.host.in_front();
                 Ok(json!({ "seq": seq }))
             }
@@ -1664,6 +1660,25 @@ impl Connection {
         let last = self.replay_into(session, cursor, &mut batch).await?;
         self.flush_batch(&mut batch, true).await?;
         Ok(last)
+    }
+
+    /// Tells a device that last heard the shell at `cursor` what changed since: only the events
+    /// after it when they are all still remembered, else a whole snapshot. Returns where it stands.
+    async fn tell_shell_since(&mut self, cursor: Option<Seq>) -> Result<Seq> {
+        if let Some(cursor) = cursor
+            && let Some((top, events)) = self.host.shell_since(cursor)?
+        {
+            self.shell = Some(top);
+            for event in events {
+                self.send(&Frame::Event(event)).await?;
+            }
+            return Ok(top);
+        }
+        let snapshot = self.host.snapshot()?;
+        let seq = snapshot.seq();
+        self.shell = Some(seq);
+        self.send(&Frame::Event(snapshot)).await?;
+        Ok(seq)
     }
 
     async fn catch_up(&mut self) -> Result<()> {

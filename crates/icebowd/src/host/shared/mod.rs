@@ -1,6 +1,7 @@
 //! What every part of the host shares: its folder, the store, its key-value settings, and the
 //! changes it tells the devices connected to it.
 
+mod recent_shell;
 mod settings;
 
 use std::{
@@ -9,9 +10,10 @@ use std::{
 };
 
 use anyhow::Result;
-use icebow_proto::{Canvas, CanvasScope, Event, PreviewCommand, RexListSnapshot, SessionId};
+use icebow_proto::{Canvas, CanvasScope, Event, PreviewCommand, RexListSnapshot, Seq, SessionId};
 use tokio::sync::broadcast;
 
+use recent_shell::RecentShell;
 pub(super) use settings::{NAME, Settings};
 
 use crate::{
@@ -46,12 +48,18 @@ pub(super) struct Shared {
     home: std::path::PathBuf,
     store: Mutex<Store>,
     changes: broadcast::Sender<Change>,
+    recent_shell: RecentShell,
 }
 
 impl Shared {
     pub(super) fn open(home: &Path) -> Result<Arc<Self>> {
         let store = Store::open(&home.join("state.sqlite"))?;
-        Ok(Arc::new(Self { home: home.to_path_buf(), store: Mutex::new(store), changes: broadcast::channel(256).0 }))
+        Ok(Arc::new(Self {
+            home: home.to_path_buf(),
+            store: Mutex::new(store),
+            changes: broadcast::channel(256).0,
+            recent_shell: RecentShell::default(),
+        }))
     }
 
     pub(super) fn home(&self) -> &Path {
@@ -63,7 +71,17 @@ impl Shared {
     }
 
     pub(super) fn tell(&self, change: Change) {
+        if let Change::Shell(event) = &change {
+            self.recent_shell.keep(event);
+        }
         let _ = self.changes.send(change);
+    }
+
+    /// The shell events after `cursor` up to the latest, with the latest's sequence number, when
+    /// none of them is missing from those told lately; none when a whole snapshot is needed.
+    pub(super) fn shell_since(&self, cursor: Seq) -> Result<Option<(Seq, Vec<Event>)>> {
+        let top = self.store().light_snapshot(None)?.seq();
+        Ok(self.recent_shell.since(cursor, top).map(|events| (top, events)))
     }
 
     pub(super) fn listen(&self) -> broadcast::Receiver<Change> {

@@ -32,6 +32,9 @@ pub enum Feature {
     Deflate,
     /// Lightweight errand calls: `host.describe`, `host.brief_settings` and `shell.subscribe_light`.
     LightErrand,
+    /// The host takes a `Saying` with a `once` key at most once, and answers a repeat of it with
+    /// what it answered the first time, so a client may say it again after a connection drops.
+    SaidOnce,
 }
 
 impl Feature {
@@ -45,6 +48,7 @@ impl Feature {
             Feature::Jobs => "jobs",
             Feature::Deflate => "deflate",
             Feature::LightErrand => "light_errand",
+            Feature::SaidOnce => "said_once",
         }
     }
 }

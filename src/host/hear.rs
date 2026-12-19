@@ -196,9 +196,6 @@ impl Host {
                 }
             }
         });
-        if self.pending_sends.with_untracked(|pending| !pending.is_empty()) {
-            self.pending_sends.set(HashMap::new());
-        }
         self.pending_artifact_open.replace(None);
         if self.github.with_untracked(|g| {
             g.list_loading
