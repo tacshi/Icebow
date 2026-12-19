@@ -27,9 +27,9 @@ use crate::{
         ContextMeter, ContextNudgeBar, ContextSnapshot, FolderBrowser, Given, Icon, Ink, Line, LineField, Listing,
         MachinePicker, NavFocusable, Offer, PhoneComposerMenu, Pick, PickedRemoteFile, Place, RemoteFilePicker,
         SessionContextPicker, SessionPlace, Shown, SidecarOptionChoice, SidecarRouteBar, Size as ButtonSize, Stop,
-        Taker, Type, Variant, WherePicker, add_menu, along_row, branch_mark, button, compact, context_nudge_reason,
-        file_size, fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle_for, quoted,
-        session_place_chip, small_icon_button, this_device_label, todos_card, where_chip, where_chip_group,
+        Taker, Type, Variant, WherePicker, add_menu, afloat, afloat_surface, along_row, branch_mark, button, compact,
+        context_nudge_reason, file_size, fingers, icon_of, ink, label, offer_list, place_mark, quota_subtitle_for,
+        quoted, session_place_chip, small_icon_button, this_device_label, todos_card, where_chip, where_chip_group,
         worktree_check,
     },
     voice,
@@ -1306,18 +1306,16 @@ pub(super) fn bar(
                         Icon::Talk
                     }
                 };
-                view()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(move || if is_live() { ink(Ink::Live).opacity(0.45) } else { theme().border })
-                    .bg(move || if is_live() { ink(Ink::LiveWash) } else { theme().card })
-                    .test_id("remote-voice-pill")
+                let pill = view().flex_row().items_center().justify_between().gap_2().px_3().py_1p5().rounded_full();
+                // Over the timeline on a phone the pill is of glass, and its glyph alone shows it live.
+                let pill = if afloat() {
+                    afloat_surface(pill)
+                } else {
+                    pill.border_1()
+                        .border_color(move || if is_live() { ink(Ink::Live).opacity(0.45) } else { theme().border })
+                        .bg(move || if is_live() { ink(Ink::LiveWash) } else { theme().card })
+                };
+                pill.test_id("remote-voice-pill")
                     .child(
                         view()
                             .flex_row()

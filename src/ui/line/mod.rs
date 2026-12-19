@@ -37,8 +37,8 @@ use self::composer::Composer;
 use super::{
     button::{
         NavFocusable, capsule_action_size, capsule_commit_icon_button, capsule_height, capsule_inset,
-        capsule_secondary_commit_icon_button, commit_icon_button, secondary_commit_icon_button, small_icon_button,
-        small_icon_button_sized,
+        capsule_secondary_commit_icon_button, commit_icon_button, frosted, secondary_commit_icon_button,
+        small_icon_button, small_icon_button_sized, uses_native_glass,
     },
     icons::{Icon, icon},
     motion,
@@ -76,6 +76,18 @@ pub struct Line<Predicts, Asks, Ready, Send> {
 }
 
 pub type PictureAt = Rc<dyn Fn(&str) -> Option<SharedString>>;
+
+/// Whether what goes over the Line floats on its own over the timeline, above the phone's
+/// capsule, rather than sitting inside the Line's card.
+pub fn afloat() -> bool {
+    !is_desktop() && !tokens::panes()
+}
+
+/// The surface of one thing floating above the phone's capsule ([`afloat`]): glass, frosted where
+/// there is none. Its shape is the caller's.
+pub fn afloat_surface(thing: View) -> View {
+    frosted(thing)
+}
 
 pub struct Stop {
     pub going: Box<dyn Fn() -> bool>,
@@ -735,16 +747,21 @@ where
         let line = view()
             .when(capsule, |v| v.flex_1().min_w(px(0.0)).p(px(capsule_pad)).rounded(px(capsule_radius)))
             .when(!capsule, |v| v.p_2p5().rounded(|| tokens::corner(Corner::Largest)))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
             .transition_all()
             .duration(motion::INSTANT)
-            .ease_out()
-            .focus_within(|s| {
-                s.border_color(|| theme().ring).outline(px(2.0)).outline_color(|| theme().ring.opacity(0.14))
-            })
-            .style_when(listening, |s| s.border_color(|| theme().destructive.opacity(0.45)));
+            .ease_out();
+        // The phone capsule floats over the timeline, so it is of glass (frosted where there is
+        // none), whose edge the system draws: no ring of our own on top of it.
+        let line = if capsule && uses_native_glass() {
+            frosted(line)
+        } else {
+            let line = if capsule { frosted(line) } else { line.border_1().bg(|| theme().card) };
+            line.border_color(|| theme().border)
+                .focus_within(|s| {
+                    s.border_color(|| theme().ring).outline(px(2.0)).outline_color(|| theme().ring.opacity(0.14))
+                })
+                .style_when(listening, |s| s.border_color(|| theme().destructive.opacity(0.45)))
+        };
         let held = signal(false);
         let line = match on_files {
             Some(on_files) => line

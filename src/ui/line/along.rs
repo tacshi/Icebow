@@ -579,15 +579,18 @@ where
                     on_key_with("enter", takes, move |_| accept());
                 }
             });
-            view().pb_1p5().border_b_1().border_color(|| theme().border).child(
-                // A tap on an offer picks it with the keyboard up: by default a tap in a scroll view
-                // only puts the keyboard away, and the row under it never hears it.
-                scroll()
-                    .max_h(px(OFFER_LIST_MAX_H))
-                    .keyboard_taps(KeyboardTaps::Always)
-                    .label(does)
-                    .child(view().gap_0p5().child(each(offers, |offer: &Offer| offer.key.clone(), row))),
-            )
+            // A tap on an offer picks it with the keyboard up: by default a tap in a scroll view
+            // only puts the keyboard away, and the row under it never hears it.
+            let list = scroll()
+                .max_h(px(OFFER_LIST_MAX_H))
+                .keyboard_taps(KeyboardTaps::Always)
+                .label(does)
+                .child(view().gap_0p5().child(each(offers, |offer: &Offer| offer.key.clone(), row)));
+            if super::afloat() {
+                super::afloat_surface(view().p_1().rounded(|| tokens::corner(Corner::Large)).child(list))
+            } else {
+                view().pb_1p5().border_b_1().border_color(|| theme().border).child(list)
+            }
         },
     )
 }

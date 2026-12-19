@@ -464,17 +464,13 @@ where
 {
     pub fn build(self) -> View {
         let Self { reason, percent, on_compact, on_dismiss } = self;
-        view()
-            .test_id("context-nudge")
-            .w_full()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_2p5()
-            .py_1p5()
-            .border_b_1()
-            .border_color(|| theme().border.opacity(0.65))
-            .child(context_ring(percent, 13.0))
+        let bar = view().test_id("context-nudge").w_full().flex_row().items_center().gap_2().px_2p5().py_1p5();
+        let bar = if super::afloat() {
+            super::afloat_surface(bar.pl_3p5().pr_1p5().rounded_full())
+        } else {
+            bar.border_b_1().border_color(|| theme().border.opacity(0.65))
+        };
+        bar.child(context_ring(percent, 13.0))
             .child(
                 label(reason, Type::Micro)
                     .flex_1()

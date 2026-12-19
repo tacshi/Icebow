@@ -1108,6 +1108,17 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
                 field.covered(covered);
             }
         });
+    } else {
+        // On a touch screen the Line is out of sight under what covers it or the Stage's sheet:
+        // take its keyboard away with it, and don't bring it back when the Line shows again.
+        let was = std::cell::Cell::new(false);
+        effect(move || {
+            let hidden = ways.covered() || ways.stage_sheet() || right_stage.is_full();
+            if was.replace(hidden) != hidden && hidden {
+                field.covered(true);
+                field.let_go();
+            }
+        });
     }
     let stage_full = move || right_stage.is_full() && !desk.glancing();
     if panes() && !is_desktop() {

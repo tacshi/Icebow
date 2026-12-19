@@ -636,8 +636,4 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
     })
     .shown_when(move || spoken_to(desk).is_some())
     .open_while(move || desk.stage().is_surface_open(&SurfaceId::files()), "folder.fill")
-    .badge(move || {
-        let count = changed_count(desk);
-        (count > 0).then(|| SharedString::from(count.to_string()))
-    })
 }
