@@ -162,6 +162,12 @@ const BUILTIN_PROVIDERS: &[&str] = &[
     "discord",
 ];
 
+/// Providers whose token endpoint turns the auth broker away, whatever it advertises. Codeberg
+/// answers `403 Access denied.` to requests from Cloudflare's network, where the broker runs, so
+/// signing in through it can never finish. These need their own app (or a bundled client id),
+/// which signs in straight from this computer.
+const NOT_THROUGH_BROKER: &[&str] = &["codeberg"];
+
 fn builtin_provider_client_id(provider: &str) -> Option<String> {
     let compile_time = match provider {
         "google" => option_env!("ICEBOW_OAUTH_GOOGLE_CLIENT_ID"),
@@ -356,6 +362,9 @@ pub(crate) struct HostConnectors {
     vault: SecretVault,
     state: Mutex<ConnectorsFile>,
     pending: Mutex<HashMap<String, PendingAuthFlow>>,
+    /// Browser sign-ins that came back to the loopback listener and did not finish, by `state`,
+    /// with why and when, so Settings can stop waiting on them and say what went wrong.
+    failed: Mutex<HashMap<String, (String, u64)>>,
     /// Held by account while its tokens are being replaced: a provider that rotates refresh tokens
     /// takes a second use of the same one for a theft, and revokes them all.
     replacing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -469,6 +478,7 @@ impl HostConnectors {
             vault,
             state: Mutex::new(state),
             pending: Mutex::default(),
+            failed: Mutex::default(),
             replacing: Mutex::default(),
             broker: Mutex::default(),
             #[cfg(test)]
@@ -522,7 +532,7 @@ impl HostConnectors {
                 .as_array()?
                 .iter()
                 .filter_map(|v| v.as_str().map(normalize_provider))
-                .filter(|id| BUILTIN_PROVIDERS.contains(&id.as_str()))
+                .filter(|id| BUILTIN_PROVIDERS.contains(&id.as_str()) && !NOT_THROUGH_BROKER.contains(&id.as_str()))
                 .collect();
             Some(list)
         }
@@ -558,6 +568,19 @@ impl HostConnectors {
             }
         }
         out
+    }
+
+    /// Browser sign-ins of the last few minutes that came back and did not finish, by their
+    /// `state`, with what went wrong in words for the person.
+    pub(crate) fn failed_sign_ins(&self) -> BTreeMap<String, String> {
+        let mut failed = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        let cutoff = now_ms().saturating_sub(AUTH_FLOW_TTL_MS);
+        failed.retain(|_, (_, at)| *at >= cutoff);
+        failed.iter().map(|(state, (why, _))| (state.clone(), why.clone())).collect()
+    }
+
+    fn note_failed(&self, state: &str, why: String) {
+        self.failed.lock().unwrap_or_else(|p| p.into_inner()).insert(state.to_owned(), (why, now_ms()));
     }
 
     pub(crate) fn list_accounts(&self) -> Vec<ConnectorAccountSummary> {
@@ -674,13 +697,15 @@ impl HostConnectors {
     /// When `mobile_callback` is `false`, binds a temporary `127.0.0.1` callback listener on this
     /// host so the desktop browser finishes automatically. When `mobile_callback` is `true`, uses
     /// `icebow://oauth/callback` so a remote phone/tablet intercepts the code and calls
-    /// [`Self::finish_auth`] over encrypted `icebow/2`.
+    /// [`Self::finish_auth`] over encrypted `icebow/2`. `on_settled` is told once the loopback
+    /// sign-in has come back, finished or not; one that did not finish is in
+    /// [`Self::failed_sign_ins`].
     pub(crate) async fn start_auth(
         self: &Arc<Self>,
         provider: &str,
         scopes: Vec<String>,
         mobile_callback: bool,
-        on_completed: Option<Arc<dyn Fn() + Send + Sync>>,
+        on_settled: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<StartedConnectorAuth> {
         let prov = normalize_provider(provider);
         let (client_id, endpoints, via_broker) = self.resolve_provider(&prov)?;
@@ -763,7 +788,7 @@ impl HostConnectors {
             let conns = Arc::clone(self);
             let expected_state = state.clone();
             tokio::spawn(async move {
-                run_loopback_callback(conns, listener, expected_state, on_completed).await;
+                run_loopback_callback(conns, listener, expected_state, on_settled).await;
             });
         }
 
@@ -1517,9 +1542,7 @@ async fn ask_broker_token(url: &str, payload: &serde_json::Value) -> Result<(req
         req = req.bearer_auth(tok);
     }
     let resp = req.send().await.context("OAuth broker token request failed")?;
-    let status = resp.status();
-    let body = resp.json().await.with_context(|| format!("invalid JSON from OAuth broker ({status})"))?;
-    Ok((status, body))
+    read_token_answer(resp, "The Icebow sign-in service").await
 }
 
 /// Posts `params` to a token endpoint, and gives its answer. Redirects are not followed, which
@@ -1567,9 +1590,24 @@ async fn ask_for_token(
         req.header("Content-Type", "application/x-www-form-urlencoded").body(encode_form(&form))
     };
     let resp = req.send().await.context("OAuth token request failed")?;
+    read_token_answer(resp, "The sign-in server").await
+}
+
+/// Reads a token endpoint's JSON answer. One that is not JSON, such as a firewall's
+/// `403 Access denied.` page, is told with its status and the start of what it said.
+async fn read_token_answer(resp: reqwest::Response, who: &str) -> Result<(reqwest::StatusCode, serde_json::Value)> {
     let status = resp.status();
-    let body = resp.json().await.with_context(|| format!("invalid JSON from OAuth token endpoint ({status})"))?;
-    Ok((status, body))
+    let text = resp.text().await.with_context(|| format!("{who} sent an unreadable answer ({status})"))?;
+    match serde_json::from_str(&text) {
+        Ok(body) => Ok((status, body)),
+        Err(_) => {
+            let said: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect();
+            if said.is_empty() {
+                bail!("{who} answered {status} with nothing in it.")
+            }
+            bail!("{who} answered {status}: {said}")
+        }
+    }
 }
 
 /// Waits for the browser to come back from signing in. It may open connections it says nothing on, or
@@ -1578,7 +1616,7 @@ async fn run_loopback_callback(
     conns: Arc<HostConnectors>,
     listener: TcpListener,
     expected_state: String,
-    on_completed: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_settled: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let until = tokio::time::sleep(Duration::from_millis(AUTH_FLOW_TTL_MS));
     tokio::pin!(until);
@@ -1591,13 +1629,12 @@ async fn run_loopback_callback(
                 answering.spawn(answer_callback(conns.clone(), stream, expected_state.clone()));
             }
             Some(answered) = answering.join_next() => match answered {
-                Ok(Callback::Connected) => {
-                    if let Some(told) = on_completed {
+                Ok(Callback::Connected | Callback::Refused) => {
+                    if let Some(told) = on_settled {
                         told();
                     }
                     return;
                 }
-                Ok(Callback::Refused) => return,
                 Ok(Callback::Other) | Err(_) => {}
             },
         }
@@ -1636,6 +1673,14 @@ async fn answer_callback(conns: Arc<HostConnectors>, mut stream: TcpStream, expe
         (Callback::Other, "404 Not Found", "Nothing here.", "You may close this tab.")
     } else if param("code").is_empty() {
         conns.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&expected_state);
+        let why = match param("error_description") {
+            "" => format!(
+                "Sign-in was not approved ({}).",
+                Some(param("error")).filter(|e| !e.is_empty()).unwrap_or("access_denied")
+            ),
+            told => format!("Sign-in was not approved: {told}"),
+        };
+        conns.note_failed(&expected_state, why);
         (Callback::Refused, "200 OK", "Icebow sign-in cancelled.", "You may close this tab.")
     } else {
         match conns.finish_auth(param("state"), param("code"), None).await {
@@ -1645,6 +1690,7 @@ async fn answer_callback(conns: Arc<HostConnectors>, mut stream: TcpStream, expe
             }
             Err(why) => {
                 crate::host_log!("a sign-in was not completed: {why:#}");
+                conns.note_failed(&expected_state, format!("{why:#}"));
                 let says = "Check Icebow settings and try again.";
                 (Callback::Refused, "500 Internal Server Error", "Could not complete sign-in.", says)
             }

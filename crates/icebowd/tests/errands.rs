@@ -1112,4 +1112,3 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
     let guarded_res = ask(Call::AwaitErrand { errand: guarded_id, wait: 5 });
     assert_eq!(guarded_res["errand"]["state"], "refused", "{guarded_res}");
 }
-

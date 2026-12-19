@@ -761,6 +761,10 @@ pub struct HostSettings {
     /// Host-owned OAuth connection accounts (Google, Linear, Slack, etc.) with write-only status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectors: Vec<crate::ConnectorAccountSummary>,
+    /// Browser sign-ins of the last few minutes that came back to this host and did not finish,
+    /// by their `state`, with what went wrong.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub failed_sign_ins: std::collections::BTreeMap<String, String>,
     /// User-supplied OAuth client app configurations on this host (client secrets never leave Keychain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub oauth_apps: Vec<crate::OAuthAppSummary>,

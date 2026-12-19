@@ -222,6 +222,14 @@ pub(super) fn builtin_ready_providers(desk: Desk) -> BTreeSet<String> {
     out
 }
 
+/// Why the browser sign-in `state` came back to a computer and did not finish, if it did.
+pub(super) fn failed_sign_in(desk: Desk, state: &str) -> Option<String> {
+    desk.hosts()
+        .iter()
+        .filter(|h| h.connected())
+        .find_map(|h| h.settings().and_then(|mut settings| settings.failed_sign_ins.remove(state)))
+}
+
 /// Whether Icebow can open a browser sign-in for `provider` right now: either a sign-in app ships
 /// with Icebow, or someone already registered one and it synced here.
 pub(super) fn provider_ready(desk: Desk, provider: &str) -> bool {
