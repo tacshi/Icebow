@@ -404,6 +404,9 @@ impl Sessions {
                 return Ok(FileListing { at: path, unreadable: Some(TOO_SLOW.to_owned()), ..FileListing::default() });
             }
         };
+        if let Some(session) = session {
+            self.results.previews(session, &mut listing);
+        }
         let Some(changed) = changed else { return Ok(listing) };
         if listing.unreadable.is_some() {
             return Ok(listing);

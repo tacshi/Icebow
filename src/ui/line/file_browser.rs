@@ -31,13 +31,44 @@ pub struct PickedRemoteFile {
     pub bytes: Option<u64>,
 }
 
-pub struct RemoteFilePicker<HostName, Connected, Listing, Browse, OnAttach> {
+pub struct RemoteFilePicker<HostName, Connected, Listing, Browse, OnAttach, OnLook> {
     pub host_name: HostName,
     pub connected: Connected,
     pub listing: Listing,
     pub on_browse: Browse,
     pub on_attach: OnAttach,
+    /// Opens pictured entries full-screen to look at, by their (`name`, `src`) pairs and the
+    /// index of the pressed one, before anything is confirmed.
+    pub on_look: OnLook,
     pub open: Signal<bool>,
+}
+
+/// `path` as a person reads it in the toolbar: the home folder it sits under shortened to `~`
+/// (so `/Users/shibang/Downloads` reads `~/Downloads` and fits beside the `Places`, `Recent` and
+/// `Hidden` pills instead of running under them), anything else as written.
+fn short_path(path: &str) -> SharedString {
+    let slashed = path.replace('\\', "/");
+    let mut rest = ["/Users/", "/home/"].iter().find_map(|root| slashed.strip_prefix(root));
+    if rest.is_none()
+        && slashed.as_bytes().get(1) == Some(&b':')
+        && let Some(after_drive) = slashed.get(2..)
+    {
+        rest = ["/Users/", "/home/"].iter().find_map(|root| after_drive.strip_prefix(root));
+    }
+    match rest.and_then(|rest| rest.split_once('/').map(|(_, tail)| tail)) {
+        Some(tail) => SharedString::from(format!("~/{tail}")),
+        None if rest.is_some() => SharedString::from("~"),
+        None => SharedString::from(path.to_owned()),
+    }
+}
+
+/// Where `entry`'s picture itself is served from, when the host registered one for the listing:
+/// its `preview` key under the listing's door base `from`. `None` for anything not pictured.
+fn preview_url(from: &str, entry: &FileEntry) -> Option<SharedString> {
+    if entry.is_dir || entry.preview.is_empty() {
+        return None;
+    }
+    icebow_client::file_url(from, &entry.preview).map(SharedString::from)
 }
 
 fn leaf_name(path: &str) -> SharedString {
@@ -182,7 +213,26 @@ fn selected_pill(item: ReadSignal<PickedRemoteFile>, on_remove: impl Fn(&str) + 
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Close, 11.0)))
 }
 
-fn entry_tile(entry: &FileEntry, at_root: bool) -> AnyElement {
+fn entry_tile(entry: &FileEntry, at_root: bool, preview: Option<SharedString>) -> AnyElement {
+    if let Some(src) = preview {
+        // The picture itself in the tile's slot, so pictured rows can be told apart and chosen
+        // by sight; while it loads (or if it cannot), the muted tile shows.
+        return view()
+            .size(px(TILE))
+            .flex_shrink_0()
+            .rounded(|| tokens::corner(Corner::Small))
+            .overflow_hidden()
+            .border_1()
+            .border_color(|| theme().border)
+            .bg(|| theme().muted)
+            .child(
+                image(nsh_core::element::ImageSrc::from(src))
+                    .size_full()
+                    .object_fit(nsh_core::ResizeMode::Cover)
+                    .fade_duration(180.0),
+            )
+            .into_element();
+    }
     if entry.is_dir && (entry.group == "session" || entry.project) {
         return project_mark(&SharedString::from(entry.name.clone()), TILE).into_element();
     }
@@ -223,16 +273,18 @@ fn check_indicator(picked: impl Fn() -> bool + Copy + 'static) -> View {
         .child(when(picked, || icon(Icon::Check, 13.0)))
 }
 
-impl<HostName, Connected, Listing, Browse, OnAttach> RemoteFilePicker<HostName, Connected, Listing, Browse, OnAttach>
+impl<HostName, Connected, Listing, Browse, OnAttach, OnLook>
+    RemoteFilePicker<HostName, Connected, Listing, Browse, OnAttach, OnLook>
 where
     HostName: Fn() -> SharedString + Copy + 'static,
     Connected: Fn() -> bool + Copy + 'static,
     Listing: Fn() -> Option<FileListing> + Copy + 'static,
     Browse: Fn(Option<String>, bool, BrowseSort) + Copy + 'static,
     OnAttach: Fn(Vec<PickedRemoteFile>) + Copy + 'static,
+    OnLook: Fn(Vec<(SharedString, SharedString)>, usize) + Copy + 'static,
 {
     pub fn build(self) -> AnyElement {
-        let Self { host_name, connected, listing, on_browse, on_attach, open } = self;
+        let Self { host_name, connected, listing, on_browse, on_attach, on_look, open } = self;
         let query = signal(String::new());
         let show_hidden = signal(false);
         let sort = signal(BrowseSort::Recent);
@@ -333,7 +385,7 @@ where
                         on_browse(at(), next, sort.get_untracked());
                     };
                     let go_places = move || navigate(None);
-                    let path_text = move || SharedString::from(at().unwrap_or_default());
+                    let path_text = move || short_path(&at().unwrap_or_default());
                     let sort_label = move || {
                         SharedString::from(match sort.get() {
                             BrowseSort::Recent => "Recent",
@@ -353,14 +405,19 @@ where
                                 .min_w(px(0.0))
                                 .items_center()
                                 .gap_1p5()
-                                .child(toggle_pill(
-                                    || false,
-                                    || Icon::Home,
-                                    || "Places".into(),
-                                    || "Back to quick places".into(),
-                                    go_places,
-                                ))
-                                .child(path_line(path_text)),
+                                .child(
+                                    toggle_pill(
+                                        || false,
+                                        || Icon::Home,
+                                        || "Places".into(),
+                                        || "Back to quick places".into(),
+                                        go_places,
+                                    )
+                                    .flex_shrink_0(),
+                                )
+                                // The path takes what room the pills leave and ellipsizes there,
+                                // never running under `Recent`/`Hidden` at a phone width.
+                                .child(path_line(path_text).flex_1().min_w(px(0.0))),
                         )
                         .child(
                             view()
@@ -413,11 +470,12 @@ where
                     }
                     Some(listed) => {
                         let root_view = listed.at.is_none();
+                        let door_from = listed.from.clone();
                         let now_ms = unix_ms().max(0.0) as u64;
                         let rows = move || {
                             let entries = filtered_entries.get();
                             let searching = !query.with(String::is_empty);
-                            let mut out: Vec<(String, Option<&'static str>, FileEntry)> =
+                            let mut out: Vec<(String, Option<&'static str>, FileEntry, String)> =
                                 Vec::with_capacity(entries.len());
                             let mut prev_group = String::new();
                             for entry in entries {
@@ -428,7 +486,7 @@ where
                                 } else {
                                     None
                                 };
-                                out.push((entry.path.clone(), header, entry));
+                                out.push((entry.path.clone(), header, entry, door_from.clone()));
                             }
                             out
                         };
@@ -446,11 +504,12 @@ where
                                 view().py_6().px_2().child(muted(msg, Type::Step))
                             },
                         );
-                        let row_view = move |item: ReadSignal<(String, Option<&'static str>, FileEntry)>, _| {
-                            let (path, header, entry) = item.get_untracked();
+                        let row_view = move |item: ReadSignal<(String, Option<&'static str>, FileEntry, String)>, _| {
+                            let (path, header, entry, from) = item.get_untracked();
                             let name: SharedString = entry.name.clone().into();
                             let sub = entry_subtitle(&entry, root_view, now_ms);
-                            let tile = entry_tile(&entry, root_view);
+                            let preview = preview_url(&from, &entry);
+                            let tile = entry_tile(&entry, root_view, preview.clone());
                             let is_dir = entry.is_dir;
                             let bytes = (!is_dir).then_some(entry.bytes);
                             let scale = motion::press_scale(false);
@@ -555,40 +614,113 @@ where
                                 let picked = move || pick_check_path.with(|p| is_picked(p));
                                 let file_pick = PickedRemoteFile { path, name: name.clone(), is_dir: false, bytes };
                                 let spoken_name = name.clone();
-                                nsh_base::button()
-                                    .w_full()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2p5()
-                                    .py_1p5()
-                                    .px_2()
-                                    .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
-                                    .rounded(|| tokens::corner(Corner::Small))
-                                    .transition_all()
-                                    .duration(motion::INSTANT)
-                                    .ease_out()
-                                    .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.1)))
-                                    .hover(|s| s.bg(|| theme().muted))
-                                    .active(move |s| s.scale(scale))
-                                    .focus_visible(focus_ring)
-                                    .accessibility_label(move || {
-                                        Some(SharedString::from(if picked() {
-                                            format!("{spoken_name}, selected")
-                                        } else {
-                                            format!("Select {spoken_name}")
-                                        }))
-                                    })
-                                    .on_press(move || toggle_pick(file_pick.clone()))
-                                    .child(tile)
-                                    .child(
-                                        view()
+                                let texts = view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .child(label(name.clone(), Type::Step).font_weight(STRONG).number_of_lines(1))
+                                    .child(muted(sub, Type::Micro).number_of_lines(1));
+                                match preview {
+                                    Some(src) => {
+                                        // The thumbnail is its own press, beside the row's select
+                                        // press (as a folder's `+ Attach` sits beside its open
+                                        // press): look at the picture full-screen before
+                                        // confirming, without choosing or unchoosing it.
+                                        let look_name = name.clone();
+                                        let look_btn = nsh_base::button()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .justify_center()
+                                            .pl_2()
+                                            .pr_2p5()
+                                            .py_1p5()
+                                            .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                            .rounded(|| tokens::corner(Corner::Small))
+                                            .transition_all()
+                                            .duration(motion::INSTANT)
+                                            .ease_out()
+                                            .hover(|s| s.bg(|| theme().muted))
+                                            .active(|s| s.bg(|| theme().muted))
+                                            .focus_visible(focus_ring)
+                                            .accessibility_label(move || {
+                                                Some(SharedString::from(format!("Look at {look_name}")))
+                                            })
+                                            .on_press(move || {
+                                                let shots: Vec<(SharedString, SharedString)> = filtered_entries
+                                                    .get_untracked()
+                                                    .iter()
+                                                    .filter_map(|entry| {
+                                                        preview_url(&from, entry)
+                                                            .map(|s| (SharedString::from(entry.name.clone()), s))
+                                                    })
+                                                    .collect();
+                                                let first = shots.iter().position(|(_, s)| *s == src).unwrap_or(0);
+                                                on_look(shots, first);
+                                            })
+                                            .child(tile);
+                                        let select_btn = nsh_base::button()
                                             .flex_1()
                                             .min_w(px(0.0))
-                                            .child(label(name, Type::Step).font_weight(STRONG).number_of_lines(1))
-                                            .child(muted(sub, Type::Micro).number_of_lines(1)),
-                                    )
-                                    .child(check_indicator(picked))
-                                    .into_element()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .py_1p5()
+                                            .pr_2()
+                                            .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                            .rounded(|| tokens::corner(Corner::Small))
+                                            .transition_all()
+                                            .duration(motion::INSTANT)
+                                            .ease_out()
+                                            .hover(|s| s.bg(|| theme().muted))
+                                            .active(|s| s.bg(|| theme().muted))
+                                            .focus_visible(focus_ring)
+                                            .accessibility_label(move || {
+                                                Some(SharedString::from(if picked() {
+                                                    format!("{spoken_name}, selected")
+                                                } else {
+                                                    format!("Select {spoken_name}")
+                                                }))
+                                            })
+                                            .on_press(move || toggle_pick(file_pick.clone()))
+                                            .child(texts)
+                                            .child(check_indicator(picked));
+                                        view()
+                                            .flex_row()
+                                            .items_center()
+                                            .rounded(|| tokens::corner(Corner::Small))
+                                            .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.1)))
+                                            .child(look_btn)
+                                            .child(select_btn)
+                                            .into_element()
+                                    }
+                                    None => nsh_base::button()
+                                        .w_full()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2p5()
+                                        .py_1p5()
+                                        .px_2()
+                                        .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                        .rounded(|| tokens::corner(Corner::Small))
+                                        .transition_all()
+                                        .duration(motion::INSTANT)
+                                        .ease_out()
+                                        .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.1)))
+                                        .hover(|s| s.bg(|| theme().muted))
+                                        .active(move |s| s.scale(scale))
+                                        .focus_visible(focus_ring)
+                                        .accessibility_label(move || {
+                                            Some(SharedString::from(if picked() {
+                                                format!("{spoken_name}, selected")
+                                            } else {
+                                                format!("Select {spoken_name}")
+                                            }))
+                                        })
+                                        .on_press(move || toggle_pick(file_pick.clone()))
+                                        .child(tile)
+                                        .child(texts)
+                                        .child(check_indicator(picked))
+                                        .into_element(),
+                                }
                             };
 
                             let section_header = header
@@ -603,7 +735,7 @@ where
                             .label(heading)
                             .child(view().gap_0p5().pb_2().child(empty).child(each(
                                 rows,
-                                |(path, _, _)| path.clone(),
+                                |(path, _, _, _)| path.clone(),
                                 row_view,
                             )))
                             .into_element()
@@ -856,8 +988,10 @@ mod tests {
                 },
             ],
             unreadable: None,
+            from: String::new(),
         }));
         let attached: Signal<Vec<PickedRemoteFile>> = signal(Vec::new());
+        let looked: Signal<SharedString> = signal(SharedString::default());
         let browse = move |path: Option<String>, show_hidden: bool, _sort: BrowseSort| {
             if path.as_deref() == Some("/Users/me/Desktop") {
                 let mut entries = vec![
@@ -867,6 +1001,7 @@ mod tests {
                         is_dir: false,
                         bytes: 642_000,
                         modified_ms: 0,
+                        preview: "linked/0123456789abcdef0123456789abcdef/shot.png".into(),
                         ..FileEntry::default()
                     },
                     FileEntry {
@@ -891,6 +1026,7 @@ mod tests {
                     up: None,
                     entries,
                     unreadable: None,
+                    from: "http://127.0.0.1:43210/get/benchkey/".into(),
                 }));
             }
         };
@@ -901,6 +1037,9 @@ mod tests {
                 listing: move || listing.get(),
                 on_browse: browse,
                 on_attach: move |items| attached.set(items),
+                on_look: move |all: Vec<(SharedString, SharedString)>, first: usize| {
+                    looked.set(all.get(first).map(|(name, _)| name.clone()).unwrap_or_default())
+                },
                 open,
             }
             .build();
@@ -908,7 +1047,8 @@ mod tests {
                 let names: Vec<String> = attached.with(|all| all.iter().map(|i| i.name.to_string()).collect());
                 format!("Picked: {}", names.join(", "))
             });
-            view().size_full().p_4().child(status).child(picker)
+            let looking = text(move || format!("Looking: {}", looked.get()));
+            view().size_full().p_4().child(status).child(looking).child(picker)
         };
         nsh_core::element::desktop::window().id("main").open(true).content(content)
     }
@@ -932,6 +1072,11 @@ mod tests {
         app.wait_for("label:Select shot.png").unwrap();
         app.wait_for("label:Attach folder logs").unwrap();
 
+        // The picture's thumbnail is its own press: looking at it full-screen before confirming
+        // neither chooses nor unchooses it.
+        app.press("label:Look at shot.png").unwrap();
+        app.wait_for("text:Looking: shot.png").unwrap();
+
         // Reveal hidden files and select `.env`, `shot.png`, and `logs` folder.
         app.press("label:Show hidden files").unwrap();
         app.wait_for("label:Select .env").unwrap();
@@ -942,5 +1087,41 @@ mod tests {
         // Confirm attaches all 3 items and closes the dialog.
         app.press("id:remote-files-attach").unwrap();
         app.wait_for("text:Picked: shot.png, .env, logs").unwrap();
+    }
+
+    #[test]
+    fn remote_file_picker_toolbar_path_stays_clear_of_the_pills_at_phone_width() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+
+        let mut config = EngineConfig::new(Root::of::<RemoteFilePickerBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = nsh_core::Size { width: px(390.0), height: px(844.0) };
+        let mut app = nsh_testing::Headless::start(config).unwrap();
+
+        app.wait_for("label:Open folder Desktop").unwrap();
+        app.press("label:Open folder Desktop").unwrap();
+        app.wait_for("label:Select shot.png").unwrap();
+
+        // The folder path ellipsizes in the room the pills leave it, at a phone width: it never
+        // runs under `Recent` (the overlap this guards).
+        let path = app.screen().layout("text:~/Desktop").unwrap().expect("toolbar path laid out").bounds;
+        let recent = app.screen().layout("label:Sort order: Recent").unwrap().expect("sort pill laid out").bounds;
+        let path_right = path.origin.x.0 + path.size.width.0;
+        assert!(
+            path_right <= recent.origin.x.0 + 0.5,
+            "path {path:?} (right {path_right}) runs under Recent {recent:?} at phone width"
+        );
+    }
+
+    #[test]
+    fn toolbar_paths_read_from_home_as_tilde_and_otherwise_as_written() {
+        assert_eq!(short_path("/Users/shibang/Downloads"), "~/Downloads");
+        assert_eq!(short_path("/Users/shibang/Code/Icebow"), "~/Code/Icebow");
+        assert_eq!(short_path("/Users/shibang"), "~");
+        assert_eq!(short_path("/home/ada/Pictures"), "~/Pictures");
+        assert_eq!(short_path(r"C:\Users\ada\Downloads"), "~/Downloads");
+        assert_eq!(short_path("/Volumes/Data/pics"), "/Volumes/Data/pics");
+        assert_eq!(short_path(""), "");
     }
 }

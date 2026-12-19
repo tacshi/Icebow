@@ -11,8 +11,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ArtifactFile, FileChangeKind, HandedFile, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, SessionId,
-    ShownFile,
+    ArtifactFile, FileChangeKind, FileListing, HandedFile, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn,
+    SessionId, ShownFile,
 };
 use serde_json::{Value, json};
 
@@ -226,6 +226,14 @@ fn clean_display_path(path: &Path) -> String {
         return plain.to_owned();
     }
     written.into_owned()
+}
+
+/// Whether `name` names a picture a device can be shown itself, as [`image_mime_for`] knows them
+/// plus HEIC, which phone image loaders decode.
+fn previewable_picture(name: &str) -> bool {
+    Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+        matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic")
+    })
 }
 
 fn image_mime_for(path: &Path) -> Option<&'static str> {
@@ -457,6 +465,26 @@ impl Results {
             entries.drain(0..excess);
         }
         format!("linked/{token}/{name}")
+    }
+
+    /// Registers every picture in `listing` behind `session`'s door and fills in each entry's
+    /// `preview` key and the listing's `from` base, so a browsing device can show the picture
+    /// itself (a thumbnail in the list, a full look on press) before choosing it. Registration is
+    /// a token, not a copy: the door serves the file itself when a device asks for it.
+    pub(super) fn previews(self: &Arc<Self>, session: &SessionId, listing: &mut FileListing) {
+        let mut any = false;
+        for entry in &mut listing.entries {
+            if !entry.is_dir && previewable_picture(&entry.name) {
+                let key = self.register_linked(session, Path::new(&entry.path), &entry.name);
+                if !key.is_empty() {
+                    entry.preview = key;
+                    any = true;
+                }
+            }
+        }
+        if any {
+            listing.from = self.files_door(session).unwrap_or_default();
+        }
     }
 
     fn linked_file(&self, session: &SessionId, token: &str, expected_name: &str) -> Option<PathBuf> {

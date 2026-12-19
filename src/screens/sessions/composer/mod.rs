@@ -1603,6 +1603,7 @@ pub(super) fn bar(
                     .collect();
                 desk.attach_remote(items);
             },
+            on_look: move |all, first| host().show_pictures(all, first, None),
             open: remote_files_open,
         }
         .build();

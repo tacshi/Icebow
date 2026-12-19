@@ -709,7 +709,9 @@ impl Host {
 
     pub(crate) fn browse_files(&self, path: Option<String>, show_hidden: bool, sort: BrowseSort) {
         self.file_listing.set(None);
-        let session = path.is_none().then(|| self.open.get_untracked()).flatten();
+        // The open session rides along at any depth, not only at the quick places, so the host
+        // can serve pictured entries' previews from that session's door.
+        let session = self.open.get_untracked();
         if !self.ask(Call::BrowseFiles { path, session, show_hidden, sort }) {
             self.say("The host did not hear that.");
         }

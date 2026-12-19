@@ -45,6 +45,11 @@ pub struct FileEntry {
     /// What git says of it since the last commit; a folder is `Changed` when anything inside it is.
     #[serde(default, skip_serializing_if = "FileStatus::is_clean")]
     pub status: FileStatus,
+    /// For a picture, an opaque key relative to the listing's `from` door base URL at which the
+    /// host serves the picture itself, so a device can show it before choosing it (a thumbnail in
+    /// the list, a full look on press); empty for anything else.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preview: String,
 }
 
 /// What git says of a listed file or folder since the last commit.
@@ -73,6 +78,10 @@ pub struct FileListing {
     pub entries: Vec<FileEntry>,
     #[serde(default)]
     pub unreadable: Option<String>,
+    /// The door base URL (`from`) that entries' `preview` keys are relative to, when the host
+    /// serves previews for this listing; empty when it serves none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
