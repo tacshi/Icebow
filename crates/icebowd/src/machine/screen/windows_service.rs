@@ -1342,12 +1342,13 @@ pub(super) fn run_service() -> Result<()> {
 // Session N SYSTEM Worker (`icebowd screen-helper <worker-pipe>`)
 // ---------------------------------------------------------------------------
 
-pub(super) fn run_helper(pipe_name: &str) -> Result<()> {
+/// Serves the service's requests on `pipe_name`, answering `Ping` itself and handing every other
+/// request to `handle`.
+pub(super) fn run_helper(pipe_name: &str, mut handle: impl FnMut(HelperRequest) -> HelperResponse) -> Result<()> {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let mut pipe = SyncPipe::connect(pipe_name, WORKER_CONNECT_TIMEOUT_MS)?;
-    let mut desktop = super::windows::DesktopAttachment::default();
     let session = current_session_id();
     loop {
         let req = match read_frame::<_, HelperRequest>(&mut pipe) {
@@ -1356,7 +1357,7 @@ pub(super) fn run_helper(pipe_name: &str) -> Result<()> {
         };
         let resp = match req {
             HelperRequest::Ping => HelperResponse::Pong { version: PROTOCOL_VERSION, session },
-            other => super::windows::execute_elevated_request(other, &mut desktop),
+            other => handle(other),
         };
         if write_frame(&mut pipe, &resp).is_err() {
             break;

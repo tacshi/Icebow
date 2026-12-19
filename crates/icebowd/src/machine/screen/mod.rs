@@ -73,37 +73,37 @@ pub(crate) fn shown() -> bool {
 /// for this host binary (used to enable UAC Secure Desktop, elevated windows, and lock screen).
 #[cfg(windows)]
 pub(crate) fn helper_ready() -> bool {
-    windows::helper_ready()
+    windows_service::probe_now()
 }
 
 #[cfg(windows)]
 pub(crate) fn request_install_helper() -> Result<()> {
-    windows::request_install_helper()
+    windows_service::request_install_elevated()
 }
 
 #[cfg(windows)]
 pub fn install_helper(host_exe: Option<&std::path::Path>, user_sid: Option<&str>) -> Result<String> {
-    windows::install_helper(host_exe, user_sid)
+    windows_service::install(host_exe, user_sid)
 }
 
 #[cfg(windows)]
 pub fn uninstall_helper() -> Result<String> {
-    windows::uninstall_helper()
+    windows_service::uninstall()
 }
 
 #[cfg(windows)]
 pub fn helper_status() -> String {
-    windows::helper_status()
+    windows_service::status()
 }
 
 #[cfg(windows)]
 pub fn run_service() -> Result<()> {
-    windows::run_service()
+    windows_service::run_service()
 }
 
 #[cfg(windows)]
 pub fn run_helper(pipe_name: &str) -> Result<()> {
-    windows::run_helper(pipe_name)
+    windows_service::run_helper(pipe_name, windows::elevated_worker())
 }
 
 #[cfg(not(windows))]
