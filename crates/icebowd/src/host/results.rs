@@ -835,10 +835,13 @@ impl Results {
             }
             let raw = std::fs::read(&file)?;
             let read = file.to_string_lossy();
-            let kept = match attached::keep_shown(self.shared.home(), session, mime, &raw, Some(&read))? {
+            let kept = match attached::shown_already(self.shared.home(), session, &raw) {
                 Some(kept) => kept,
-                None => attached::keep_shown(self.shared.home(), session, mime, &raw, None)?
-                    .context("That image could not be prepared to display.")?,
+                None => match attached::keep_shown(self.shared.home(), session, mime, &raw, Some(&read))? {
+                    Some(kept) => kept,
+                    None => attached::keep_shown(self.shared.home(), session, mime, &raw, None)?
+                        .context("That image could not be prepared to display.")?,
+                },
             };
             return Ok(ShownFile {
                 name: name.clone(),

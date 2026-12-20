@@ -263,7 +263,7 @@ fn picture_at(address: &str, folder: Option<&Path>) -> Option<PathBuf> {
 
 /// The picture kept beside the session already that holds `bytes`, so that showing it again keeps
 /// no second copy.
-fn shown_already(home: &Path, session: &SessionId, bytes: &[u8]) -> Option<HandedFile> {
+pub(crate) fn shown_already(home: &Path, session: &SessionId, bytes: &[u8]) -> Option<HandedFile> {
     let all = std::fs::read_dir(shown_folder(home, session)?).ok()?;
     let same = |entry: &std::fs::DirEntry| {
         let about = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;

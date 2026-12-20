@@ -15,6 +15,7 @@ use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 use super::super::drawing::WIDE;
 use crate::ui::{
     button::{NavFocusable, focus_ring},
+    status::muted_ring,
     text::{Type, label},
     tokens::{self, Corner},
 };
@@ -184,33 +185,60 @@ fn run(all: Vec<(SharedString, SharedString)>, look: Look) -> View {
     view().flex_row().flex_wrap().items_start().gap_2().children(pictures)
 }
 
+fn is_unresolved_kept_picture(address: &str) -> bool {
+    address.starts_with("icebow:")
+}
+
 /// Picture `name` at `address`, pressed to `look` at it: as wide as its shape is at [`TALL`], but
 /// never wider than its pixels, a point to each, nor than the column; its height follows its
 /// width. Until it loads it has a screen's shape; one that cannot load is its name.
 fn picture(name: SharedString, address: SharedString, look: impl Fn() + 'static) -> ButtonElement {
+    let unresolved = is_unresolved_kept_picture(&address);
     let natural = signal(None::<(f32, f32)>);
+    let loaded_ok = signal(false);
     let failed = signal(false);
     let ratio = move || natural.get().map_or(WIDE, |(wide, high)| wide / high);
     let wide = move || natural.get().map_or(TALL * WIDE, |(wide, high)| wide.min(TALL * wide / high));
     let seen = move || {
-        let loaded = move |size: &Size<DevicePixels>| {
-            let (wide, high) = (size.width.0 as f32, size.height.0 as f32);
-            if wide > 0.0 && high > 0.0 {
-                natural.set(Some((wide, high)));
-            }
+        let frame = if unresolved {
+            view().w_full().aspect_ratio(WIDE).into_element()
+        } else {
+            let loaded = move |size: &Size<DevicePixels>| {
+                loaded_ok.set(true);
+                let (wide, high) = (size.width.0 as f32, size.height.0 as f32);
+                if wide > 0.0 && high > 0.0 {
+                    natural.set(Some((wide, high)));
+                }
+            };
+            image(ImageSrc::from(address.clone()))
+                .test_id("markdown-picture-image")
+                .w_full()
+                .aspect_ratio(ratio)
+                .object_fit(ResizeMode::Contain)
+                .fade_duration(if reduce_motion() { 0.0 } else { 180.0 })
+                .on_load(loaded)
+                .on_error(move |_: &str| failed.set(true))
+                .into_element()
         };
-        image(ImageSrc::from(address.clone()))
-            .w_full()
-            .aspect_ratio(ratio)
-            .object_fit(ResizeMode::Contain)
-            .fade_duration(180.0)
-            .on_load(loaded)
-            .on_error(move |_: &str| failed.set(true))
+        let loading = when(
+            move || unresolved || (!loaded_ok.get() && !failed.get()),
+            || {
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .items_center()
+                    .justify_center()
+                    .pointer_events(PointerEvents::None)
+                    .child(muted_ring(16.0))
+            },
+        );
+        view().w_full().relative().child(frame).child(loading)
     };
     let spoken = SharedString::from(format!("Look at {name}"));
     let unseen = move || label(name.clone(), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
     let look = Rc::new(look);
     let look_nav = Rc::clone(&look);
+    let interactive = move || !unresolved && !failed.get();
     nsh_base::button()
         .style_with(move |s| if failed.get() { s.px_2().py_1() } else { s.w(px(wide())).max_w(relative(1.0)) })
         .rounded(|| tokens::corner(Corner::Medium))
@@ -219,19 +247,13 @@ fn picture(name: SharedString, address: SharedString, look: impl Fn() + 'static)
         .border_color(|| theme().border)
         .bg(|| theme().muted)
         .focus_visible(focus_ring)
-        .disabled(move || failed.get())
+        .disabled(move || !interactive())
         .accessibility_label(move || Some(spoken.clone()))
         .on_press(move || look())
-        .nav_focus_in_scope_when(
-            10,
-            35,
-            false,
-            move || !failed.get(),
-            move || {
-                look_nav();
-                true
-            },
-        )
+        .nav_focus_in_scope_when(10, 35, false, interactive, move || {
+            look_nav();
+            true
+        })
         .child(when(move || !failed.get(), seen))
         .child(when(move || failed.get(), unseen))
 }
@@ -307,5 +329,52 @@ mod tests {
         assert_eq!(names, [named("The chart", "chart.png"), named(UNNAMED, "list.png"), named("The page", "page.png")]);
         assert!(!may_show("Nothing to see here."));
         assert!(may_show("An <IMG src=\"a.png\"> tag"));
+    }
+
+    #[test]
+    fn unresolved_kept_picture_waits_without_loading_icebow_scheme() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn UnresolvedBench() -> impl IntoElement {
+            view().w_full().h_full().child(picture(
+                "widgets-dark.png".into(),
+                "icebow:shown/widgets-dark.png".into(),
+                || {},
+            ))
+        }
+
+        #[component]
+        fn ResolvedBench() -> impl IntoElement {
+            view().w_full().h_full().child(picture(
+                "widgets-dark.png".into(),
+                "http://127.0.0.1:41234/get/abc/shown%2Fwidgets-dark.png".into(),
+                || {},
+            ))
+        }
+
+        let mut unresolved_cfg = EngineConfig::new(Root::of::<UnresolvedBench>());
+        unresolved_cfg.environment.os = Os::Ios;
+        unresolved_cfg.environment.reduce_motion = true;
+        unresolved_cfg.viewport = Size::new(Points(393.0), Points(852.0));
+        let mut unresolved_app = Headless::start(unresolved_cfg).map_err(|e| e.to_string())?;
+        unresolved_app.wait_for("label:Look at widgets-dark.png")?;
+        assert!(
+            unresolved_app.screen().layout("id:markdown-picture-image")?.is_none(),
+            "unresolved icebow: URI must not mount an Image element"
+        );
+
+        let mut resolved_cfg = EngineConfig::new(Root::of::<ResolvedBench>());
+        resolved_cfg.environment.os = Os::Ios;
+        resolved_cfg.environment.reduce_motion = true;
+        resolved_cfg.viewport = Size::new(Points(393.0), Points(852.0));
+        let mut resolved_app = Headless::start(resolved_cfg).map_err(|e| e.to_string())?;
+        resolved_app.wait_for("id:markdown-picture-image")?;
+        let bounds =
+            resolved_app.screen().layout("id:markdown-picture-image")?.ok_or("markdown-picture-image missing")?.bounds;
+        assert!(bounds.size.width.0 > 0.0 && bounds.size.height.0 > 0.0, "expected non-zero image bounds: {bounds:?}");
+        Ok(())
     }
 }

@@ -2,14 +2,15 @@
 //! session's folders) hosted as a Right Stage [`Surface`], docking beside the conversation on
 //! desktop, expanding to full window on demand, and presenting as a sheet on phones.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, rc::Rc, time::Duration};
 
 use icebow_proto::{HandedFile, Quote, ShownFile};
 use nsh_base::{
     Editor, EditorApi, EditorDecoration, EditorPosition, EditorRange, EditorScrollBeyond, EditorStyles, editor, theme,
 };
 use nsh_core::{
-    element::{Style, StyleRefinement},
+    ResizeMode,
+    element::{ImageSrc, Style, StyleRefinement},
     prelude::*,
 };
 
@@ -31,11 +32,75 @@ const BINARY_CARD: f32 = 440.0;
 const CODE_FONT_SIZE: f32 = 13.0;
 const CODE_LINE_HEIGHT: f32 = 20.0;
 const COPIED: Duration = Duration::from_millis(1500);
+/// Largest image auto-loaded into the inline viewer without an explicit user tap.
+const MAX_AUTO_IMAGE_PREVIEW: u64 = 16 * 1024 * 1024;
 /// Largest PDF auto-loaded into the inline viewer without an explicit user tap.
 const MAX_AUTO_PDF_PREVIEW: u64 = 25 * 1024 * 1024;
 
 const fn supports_inline_pdf_preview() -> bool {
     cfg!(any(target_os = "macos", target_os = "ios", target_os = "windows"))
+}
+
+fn is_image_name(name: &str) -> bool {
+    let Some(ext) = Path::new(name).extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    ext.eq_ignore_ascii_case("png")
+        || ext.eq_ignore_ascii_case("jpg")
+        || ext.eq_ignore_ascii_case("jpeg")
+        || ext.eq_ignore_ascii_case("gif")
+        || ext.eq_ignore_ascii_case("webp")
+        || (cfg!(any(target_os = "macos", target_os = "ios")) && ext.eq_ignore_ascii_case("heic"))
+}
+
+fn is_non_text_file(loaded: &ShownFile) -> bool {
+    loaded.binary || is_image_name(&loaded.name)
+}
+
+fn legacy_kept_image_url(loaded: &ShownFile, from: &str) -> Option<String> {
+    if !loaded.markdown || loaded.text.is_empty() {
+        return None;
+    }
+    let mut found = None;
+    let _ = icebow_proto::change_pictures(&loaded.text, |address| {
+        if found.is_none()
+            && let Some(kept) = HandedFile::from_words(address)
+        {
+            found = Some(icebow_client::address(from, &kept));
+        }
+        None
+    });
+    found
+}
+
+fn image_preview_url_with(open: &OpenedFile, attached_from: impl FnOnce() -> Option<String>) -> Option<String> {
+    let loaded = open.loaded.as_ref()?;
+    if !is_image_name(&loaded.name) {
+        return None;
+    }
+    if let Some(from) = open.from.as_deref()
+        && !loaded.download.is_empty()
+        && let Some(url) = icebow_client::file_url(from, &loaded.download)
+    {
+        return Some(url);
+    }
+    let attached = if open.from.is_some() { None } else { attached_from() };
+    let from = open.from.as_deref().or(attached.as_deref())?;
+    legacy_kept_image_url(loaded, from)
+}
+
+fn image_preview_url(host: &Host, open: &OpenedFile) -> Option<String> {
+    image_preview_url_with(open, || host.attached_from(&open.session))
+}
+
+fn url_with_retry(url: String, retry_gen: u32) -> String {
+    if retry_gen == 0 {
+        url
+    } else if url.contains('?') {
+        format!("{url}&retry={retry_gen}")
+    } else {
+        format!("{url}?retry={retry_gen}")
+    }
 }
 
 fn is_pdf_name(name: &str) -> bool {
@@ -252,6 +317,86 @@ fn remote_open_label(prefs: Prefs, host: Host) -> SharedString {
         (RemoteEditor::LocalCopy, _) | (_, false) => "Open local copy".into(),
         (_, true) => format!("Open in {} (SSH)", prefs.remote_editor_name()).into(),
     }
+}
+
+fn image_preview_stage(
+    current_url: impl Fn() -> String + Copy + 'static,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    on_zoom: impl Fn() + Copy + 'static,
+    on_failed: impl Fn(SharedString) + Copy + 'static,
+) -> impl IntoElement {
+    let loading = signal(true);
+    let last_url = stored(String::new());
+    effect(move || {
+        let next = current_url();
+        if last_url.replace(next.clone()) != next && !next.is_empty() {
+            loading.set(true);
+        }
+    });
+    let picture = image(move || ImageSrc::from(current_url()))
+        .test_id("image-preview-picture")
+        .flex_1()
+        .w_full()
+        .h_full()
+        .object_fit(ResizeMode::Contain)
+        .fade_duration(if reduce_motion() { 0.0 } else { 180.0 })
+        .on_load(move |_: &nsh_core::Size<DevicePixels>| {
+            loading.set(false);
+        })
+        .on_error(move |_: &str| {
+            if untracked(current_url).is_empty() {
+                return;
+            }
+            loading.set(false);
+            on_failed(SharedString::from("Could not preview this image here. Try again or download it instead."));
+        });
+    let canvas = nsh_base::button()
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .p_4()
+        .items_center()
+        .justify_center()
+        .disabled(move || loading.get())
+        .accessibility_label(move || Some(SharedString::from(format!("Zoom {}", name()))))
+        .on_press(on_zoom)
+        .nav_focus_ring_scoped_when(
+            NavZone::Stage,
+            1,
+            10,
+            true,
+            move || !loading.get(),
+            move || {
+                on_zoom();
+                true
+            },
+        )
+        .child(picture);
+    let spinner = when(move || loading.get(), || waiting("Loading image\u{2026}"));
+    view().flex_1().min_h(px(0.0)).w_full().relative().test_id("image-preview").child(canvas).child(spinner)
+}
+
+fn image_preview_view(
+    open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static,
+    retry_gen: Signal<u32>,
+    on_failed: impl Fn(SharedString) + Copy + 'static,
+) -> impl IntoElement {
+    let current_url = move || {
+        let retry = retry_gen.get();
+        open()
+            .and_then(|(host, open)| image_preview_url(&host, &open))
+            .map(|url| url_with_retry(url, retry))
+            .unwrap_or_default()
+    };
+    let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("Image"));
+    let on_zoom = move || {
+        if let Some((host, open)) = untracked(open)
+            && let Some(url) = image_preview_url(&host, &open)
+        {
+            host.show_pictures(vec![(open.name, SharedString::from(url))], 0, None);
+        }
+    };
+    image_preview_stage(current_url, name, on_zoom, on_failed)
 }
 
 fn pdf_preview_view(
@@ -589,6 +734,93 @@ fn binary_file_view(
         .child(view().w_full().min_h(relative(1.0)).items_center().justify_center().test_id("file-view").child(card))
 }
 
+fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static) -> impl IntoElement {
+    let allow_large = signal(false);
+    let preview_error = signal(None::<SharedString>);
+    let retry_gen = signal(0_u32);
+    let last_key = stored(String::new());
+    effect(move || {
+        let next_key = file_key(&open());
+        if last_key.replace(next_key.clone()) != next_key {
+            allow_large.set(false);
+            preview_error.set(None);
+            retry_gen.set(0);
+        }
+    });
+    let should_show_image = move || {
+        if preview_error.with(Option::is_some) {
+            return false;
+        }
+        let Some((host, open)) = open() else { return false };
+        if image_preview_url(&host, &open).is_none() {
+            return false;
+        }
+        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
+        bytes <= MAX_AUTO_IMAGE_PREVIEW || allow_large.get()
+    };
+    let should_show_pdf = move || {
+        if !supports_inline_pdf_preview() || preview_error.with(Option::is_some) {
+            return false;
+        }
+        let Some((_, open)) = open() else { return false };
+        if pdf_preview_url(&open).is_none() {
+            return false;
+        }
+        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
+        bytes <= MAX_AUTO_PDF_PREVIEW || allow_large.get()
+    };
+    let preview_opt_in = move || -> Option<(&'static str, Icon)> {
+        let (host, open) = open()?;
+        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
+        let max_auto = if image_preview_url(&host, &open).is_some() {
+            MAX_AUTO_IMAGE_PREVIEW
+        } else if supports_inline_pdf_preview() && pdf_preview_url(&open).is_some() {
+            MAX_AUTO_PDF_PREVIEW
+        } else {
+            return None;
+        };
+        if preview_error.with(Option::is_some) {
+            return Some(("Try preview again", Icon::Refresh));
+        }
+        (bytes > max_auto).then_some(("Preview", Icon::Eye))
+    };
+    let preview_note = move || -> Option<SharedString> {
+        if let Some(err) = preview_error.get() {
+            return Some(err);
+        }
+        let (host, open) = open()?;
+        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
+        if image_preview_url(&host, &open).is_some() {
+            return (bytes > MAX_AUTO_IMAGE_PREVIEW)
+                .then(|| "Large images are not loaded automatically. Preview here or download.".into());
+        }
+        if supports_inline_pdf_preview() && pdf_preview_url(&open).is_some() {
+            return (bytes > MAX_AUTO_PDF_PREVIEW)
+                .then(|| "Large PDFs are not loaded automatically. Preview here or download.".into());
+        }
+        None
+    };
+    when(should_show_image, move || {
+        image_preview_view(open, retry_gen, move |err| {
+            preview_error.set(Some(err));
+        })
+    })
+    .otherwise(move || {
+        when(should_show_pdf, move || {
+            pdf_preview_view(open, move |err| {
+                preview_error.set(Some(err));
+            })
+        })
+        .otherwise(move || {
+            binary_file_view(open, preview_opt_in, preview_note, move || {
+                preview_error.set(None);
+                allow_large.set(true);
+                retry_gen.update(|n| *n = n.saturating_add(1));
+            })
+        })
+    })
+}
+
 impl Surface for FileSurface {
     fn spec(&self) -> SurfaceSpec {
         let stage = self.desk.stage();
@@ -617,7 +849,7 @@ impl Surface for FileSurface {
             let Some((host, open)) = open() else { return SharedString::default() };
             let Some(loaded) = open.loaded else { return "Opening\u{2026}".into() };
             let place = host.written(&loaded.path);
-            let size = loaded.binary.then_some(loaded.bytes).filter(|&bytes| bytes > 0);
+            let size = is_non_text_file(&loaded).then_some(loaded.bytes).filter(|&bytes| bytes > 0);
             header_subtitle(&open.name, &place, loaded.lines, size)
         };
         Some(
@@ -667,7 +899,7 @@ impl Surface for FileSurface {
         let run = when(
             move || {
                 open().and_then(|(_, open)| open.loaded).is_some_and(|file| {
-                    !file.binary && !file.markdown && !file.cut && is_shell_language(Some(&file.language))
+                    !is_non_text_file(&file) && !file.markdown && !file.cut && is_shell_language(Some(&file.language))
                 })
             },
             move || {
@@ -690,21 +922,37 @@ impl Surface for FileSurface {
                 )
             },
         );
+        let flash_copied = move || {
+            let _ = copied.try_set(true);
+            spawn(async move {
+                timer(COPIED).await;
+                let _ = copied.try_set(false);
+            });
+        };
         let copy_btn = when(
             move || {
-                open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| !loaded.binary && !loaded.text.is_empty())
+                open().is_some_and(|(host, open)| {
+                    open.loaded.as_ref().is_some_and(|loaded| {
+                        if is_image_name(&loaded.name) {
+                            !cfg!(target_os = "android") && image_preview_url(&host, &open).is_some()
+                        } else {
+                            !loaded.binary && !loaded.text.is_empty()
+                        }
+                    })
+                })
             },
             move || {
                 let do_copy = move || {
-                    let Some(text) = untracked(open).and_then(|(_, open)| open.loaded.map(|loaded| loaded.text)) else {
+                    let Some((host, open)) = untracked(open) else { return };
+                    let Some(loaded) = open.loaded.as_ref() else { return };
+                    if is_image_name(&loaded.name) {
+                        if let Some(url) = image_preview_url(&host, &open) {
+                            host.copy_picture(url.into(), Rc::new(flash_copied));
+                        }
                         return;
-                    };
-                    drop(set_clipboard_text(text));
-                    copied.set(true);
-                    spawn(async move {
-                        timer(COPIED).await;
-                        let _ = copied.try_set(false);
-                    });
+                    }
+                    drop(set_clipboard_text(loaded.text.clone()));
+                    flash_copied();
                 };
                 small_icon_button_of(
                     move || if copied.get() { Icon::Check } else { Icon::Copy },
@@ -767,7 +1015,7 @@ impl Surface for FileSurface {
             move || {
                 is_desktop()
                     && open().is_some_and(|(host, open)| {
-                        open.loaded.is_some_and(|loaded| loaded.binary)
+                        open.loaded.is_some_and(|loaded| is_non_text_file(&loaded))
                             && (!host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))))
                     })
             },
@@ -793,7 +1041,7 @@ impl Surface for FileSurface {
             move || {
                 open().is_some_and(|(host, open)| {
                     open.loaded.is_some_and(|loaded| {
-                        if loaded.binary {
+                        if is_non_text_file(&loaded) {
                             is_desktop()
                                 && is_safe_os_open(Path::new(&loaded.path))
                                 && (!host.elsewhere() || (open.from.is_some() && !loaded.download.is_empty()))
@@ -807,13 +1055,13 @@ impl Surface for FileSurface {
                 let open_disabled = move || {
                     open().is_some_and(|(host, open)| {
                         host.elsewhere()
-                            && open.loaded.is_some_and(|loaded| loaded.binary)
+                            && open.loaded.is_some_and(|loaded| is_non_text_file(&loaded))
                             && matches!(saved_state(), Some(Saved::Saving))
                     })
                 };
                 let do_open = move || {
                     if let Some((host, open)) = untracked(open) {
-                        if open.loaded.as_ref().is_some_and(|loaded| loaded.binary) {
+                        if open.loaded.as_ref().is_some_and(is_non_text_file) {
                             host.open_opened_file();
                             return;
                         }
@@ -839,7 +1087,7 @@ impl Surface for FileSurface {
                     let Some((host, open)) = open() else {
                         return "Open in editor".into();
                     };
-                    if open.loaded.is_some_and(|loaded| loaded.binary) {
+                    if open.loaded.is_some_and(|loaded| is_non_text_file(&loaded)) {
                         if !host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))) {
                             "Open".into()
                         } else {
@@ -887,7 +1135,8 @@ impl Surface for FileSurface {
         let content = when(
             move || open().is_some_and(|(_, open)| open.loaded.is_some()),
             move || {
-                let is_binary = move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.binary);
+                let is_non_text =
+                    move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| is_non_text_file(&loaded));
                 let is_markdown =
                     move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.markdown);
                 let cut = move || {
@@ -896,71 +1145,12 @@ impl Surface for FileSurface {
                         || note("Only the start of this file shows here: the rest is too long to show at once."),
                     )
                 };
-                when(is_binary, move || {
-                    let allow_large_pdf = signal(false);
-                    let pdf_error = signal(None::<SharedString>);
-                    let last_binary_key = stored(String::new());
-                    effect(move || {
-                        let next_key = file_key(&open());
-                        if last_binary_key.replace(next_key.clone()) != next_key {
-                            allow_large_pdf.set(false);
-                            pdf_error.set(None);
-                        }
-                    });
-                    let should_show_pdf = move || {
-                        if !supports_inline_pdf_preview() || pdf_error.with(Option::is_some) {
-                            return false;
-                        }
-                        let Some((_, open)) = open() else { return false };
-                        if pdf_preview_url(&open).is_none() {
-                            return false;
-                        }
-                        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
-                        bytes <= MAX_AUTO_PDF_PREVIEW || allow_large_pdf.get()
-                    };
-                    let pdf_opt_in = move || -> Option<(&'static str, Icon)> {
-                        if !supports_inline_pdf_preview() {
-                            return None;
-                        }
-                        let (_, open) = open()?;
-                        pdf_preview_url(&open)?;
-                        if pdf_error.with(Option::is_some) {
-                            return Some(("Try preview again", Icon::Refresh));
-                        }
-                        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
-                        (bytes > MAX_AUTO_PDF_PREVIEW).then_some(("Preview", Icon::Eye))
-                    };
-                    let pdf_note = move || -> Option<SharedString> {
-                        if let Some(err) = pdf_error.get() {
-                            return Some(err);
-                        }
-                        if !supports_inline_pdf_preview() {
-                            return None;
-                        }
-                        let (_, open) = open()?;
-                        pdf_preview_url(&open)?;
-                        let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
-                        (bytes > MAX_AUTO_PDF_PREVIEW)
-                            .then(|| "Large PDFs are not loaded automatically. Preview here or download.".into())
-                    };
-                    when(should_show_pdf, move || {
-                        pdf_preview_view(open, move |err| {
-                            pdf_error.set(Some(err));
-                        })
-                    })
-                    .otherwise(move || {
-                        binary_file_view(open, pdf_opt_in, pdf_note, move || {
-                            pdf_error.set(None);
-                            allow_large_pdf.set(true);
-                        })
-                    })
-                })
-                .otherwise(move || {
+                when(is_non_text, move || non_text_file_view(open)).otherwise(move || {
                     when(is_markdown, move || {
                         let words = move || -> SharedString {
                             let Some((host, open)) = open() else { return SharedString::default() };
                             let Some(loaded) = open.loaded else { return SharedString::default() };
-                            let from = host.attached_from(&open.session);
+                            let from = open.from.or_else(|| host.attached_from(&open.session));
                             resolved_markdown(&loaded, from.as_deref()).into()
                         };
                         let prose = reading_document(
@@ -1261,5 +1451,98 @@ mod tests {
             false
         ));
         assert!(!is_ignorable_pdf_error("Could not connect to the server.", false));
+    }
+
+    #[test]
+    fn image_preview_url_prefers_files_door_and_falls_back_to_legacy_shown_markdown() {
+        assert!(is_image_name("widgets-dark.png"));
+        assert!(is_image_name("PHOTO.JPEG"));
+        assert!(is_image_name("clip.webp"));
+        assert_eq!(is_image_name("photo.HEIC"), cfg!(any(target_os = "macos", target_os = "ios")));
+        assert!(!is_image_name("walkthrough.md"));
+        assert!(!is_image_name("diagram.svg"));
+        assert!(!is_image_name("png"));
+
+        let opened = OpenedFile {
+            session: icebow_proto::SessionId("w-yx00ym".into()),
+            path: "/Users/ada/.gemini/antigravity-cli/brain/id/widgets-dark.png".into(),
+            name: "widgets-dark.png".into(),
+            from: Some("http://127.0.0.1:41234/get/0123456789abcdef/".into()),
+            loaded: Some(ShownFile {
+                name: "widgets-dark.png".into(),
+                path: "/Users/ada/.gemini/antigravity-cli/brain/id/widgets-dark.png".into(),
+                text: "![widgets-dark.png](icebow:shown/widgets-dark.png)".into(),
+                markdown: true,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open: true,
+                bytes: 245_000,
+                binary: false,
+                download: "linked/0123456789abcdef0123456789abcdef/widgets-dark.png".into(),
+            }),
+        };
+        let url =
+            image_preview_url_with(&opened, || panic!("attached_from should not be queried when open.from works"))
+                .expect("image with files_door download should produce preview url");
+        assert_eq!(
+            url,
+            "http://127.0.0.1:41234/get/0123456789abcdef/linked/0123456789abcdef0123456789abcdef/widgets-dark.png"
+        );
+        assert_eq!(url_with_retry(url.clone(), 0), url);
+        assert_eq!(url_with_retry(url.clone(), 2), format!("{url}?retry=2"));
+
+        // Large binary images also resolve through the files door.
+        let mut large_binary = opened.clone();
+        large_binary.loaded.as_mut().unwrap().binary = true;
+        large_binary.loaded.as_mut().unwrap().markdown = false;
+        large_binary.loaded.as_mut().unwrap().text.clear();
+        assert_eq!(image_preview_url_with(&large_binary, || None).as_deref(), Some(url.as_str()));
+
+        // Legacy daemon without `download` falls back to the kept markdown URL.
+        let mut legacy = opened.clone();
+        legacy.from = None;
+        legacy.loaded.as_mut().unwrap().download.clear();
+        let legacy_url = image_preview_url_with(&legacy, || Some("http://127.0.0.1:41234/get/legacy/".into()))
+            .expect("legacy kept markdown image should resolve via attached_from");
+        assert_eq!(legacy_url, "http://127.0.0.1:41234/get/legacy/shown%2Fwidgets-dark.png");
+
+        // Markdown documents with embedded pictures are not hijacked by the standalone image viewer.
+        let mut markdown_doc = opened;
+        markdown_doc.name = "walkthrough.md".into();
+        markdown_doc.loaded.as_mut().unwrap().name = "walkthrough.md".into();
+        assert!(image_preview_url_with(&markdown_doc, || None).is_none());
+    }
+
+    #[test]
+    fn image_preview_stage_fills_pane_and_shows_loading_indicator() -> Result<(), String> {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn PreviewBench() -> impl IntoElement {
+            let url = "http://127.0.0.1:41234/get/0123456789abcdef/linked/token/widgets-dark.png";
+            view().w_full().h_full().child(image_preview_stage(
+                move || url.to_owned(),
+                || SharedString::from("widgets-dark.png"),
+                || {},
+                |_| {},
+            ))
+        }
+
+        let mut cfg = EngineConfig::new(Root::of::<PreviewBench>());
+        cfg.environment.os = Os::Ios;
+        cfg.environment.reduce_motion = true;
+        cfg.viewport = nsh_core::Size::new(Points(393.0), Points(852.0));
+        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+        app.wait_for("id:image-preview")?;
+        app.wait_for("text:Loading image\u{2026}")?;
+        let picture = app.screen().layout("id:image-preview-picture")?.ok_or("image-preview-picture missing")?.bounds;
+        assert!(
+            picture.size.width.0 > 300.0 && picture.size.height.0 > 700.0,
+            "expected full-pane image preview bounds, got {picture:?}"
+        );
+        Ok(())
     }
 }
