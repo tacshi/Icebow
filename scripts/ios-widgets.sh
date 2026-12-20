@@ -35,11 +35,24 @@ mkdir -p "$appex"
 sdk_build="$(xcrun --sdk "$sdk" --show-sdk-build-version 2>/dev/null || echo unknown)"
 cache="$OUT/ios-cache/$sdk-$sdk_build-$arch"
 bin="$cache/$name"
+widget_sources=(
+  "$widgets/IcebowQuotaWidget.swift"
+  "$widgets/PolarMark.swift"
+  "$widgets/ProviderMarks.swift"
+)
 needs_build=false
-if [[ ! -f "$bin" || "$widgets/IcebowQuotaWidget.swift" -nt "$bin" ]]; then
+if [[ ! -f "$bin" ]]; then
   needs_build=true
-elif [[ "$identity" == - && "$widgets/$name.entitlements" -nt "$bin" ]]; then
-  needs_build=true
+else
+  for src in "${widget_sources[@]}"; do
+    if [[ "$src" -nt "$bin" ]]; then
+      needs_build=true
+      break
+    fi
+  done
+  if [[ "$identity" == - && "$widgets/$name.entitlements" -nt "$bin" ]]; then
+    needs_build=true
+  fi
 fi
 if [[ "$needs_build" == true ]]; then
   mkdir -p "$cache"
@@ -47,7 +60,7 @@ if [[ "$needs_build" == true ]]; then
   rm -f "$tmp"
   xcrun --sdk "$sdk" swiftc -O -target "$target" -application-extension -parse-as-library -module-name "$name" \
     -framework WidgetKit -framework SwiftUI -Xlinker -e -Xlinker _NSExtensionMain \
-    ${linked[@]+"${linked[@]}"} -o "$tmp" "$widgets/IcebowQuotaWidget.swift"
+    ${linked[@]+"${linked[@]}"} -o "$tmp" "${widget_sources[@]}"
   mv "$tmp" "$bin"
 fi
 cp "$bin" "$appex/$name"

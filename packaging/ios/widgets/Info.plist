@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Icebow Quota</string>
+	<string>Icebow</string>
 	<key>CFBundleExecutable</key>
 	<string>IcebowWidgets</string>
 	<key>CFBundleIdentifier</key>

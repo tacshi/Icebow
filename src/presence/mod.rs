@@ -64,7 +64,15 @@ fn watch_widgets(desk: crate::desk::Desk) {
         let host = desk.current();
         let Some(settings) = host.settings() else { return };
         let host_name = host.host_name().unwrap_or_default();
-        let snapshot = widgets::snapshot_from(&host_name, &settings, unix_ms().max(0.0) as u64);
+        let connected = host.connected();
+        let app_icon = desk.prefs().icon();
+        let sessions = host.sessions();
+        let snapshot = widgets::snapshot_from_context(
+            &host_name,
+            &settings,
+            widgets::WidgetContext { connected, app_icon: app_icon.key(), sessions: &sessions },
+            unix_ms().max(0.0) as u64,
+        );
         widgets::sync(&snapshot);
     });
 }
