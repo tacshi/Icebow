@@ -128,9 +128,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                 let p = &m.canonical;
                 let tier = match p.tier {
                     PluginTier::Declarative => "No code",
-                    PluginTier::Subprocess if p.sandboxed => "Sandboxed",
                     PluginTier::Subprocess => "Runs a program",
-                    PluginTier::Mcp if p.sandboxed => "MCP server \u{00b7} Sandboxed",
                     PluginTier::Mcp => "MCP server",
                     PluginTier::Unknown => "Plugin",
                 };

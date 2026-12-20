@@ -488,7 +488,7 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                         }
                     } else {
                         SharedString::new_static(
-                            "Runs sandboxed and syncs to your other computers. Secrets stay in each computer's \
+                            "Runs locally and syncs to your other computers. Secrets stay in each computer's \
                              Keychain.",
                         )
                     }

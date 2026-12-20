@@ -71,7 +71,6 @@ pub(super) fn plugin_details(
             plugin_scorecard_strip(
                 move || item.with(|m| m.canonical.enabled),
                 move || item.with(|m| m.canonical.running),
-                move || item.with(|m| m.canonical.sandboxed),
                 move || item.with(|m| m.canonical.scorecard.clone()),
             )
         },
