@@ -309,6 +309,7 @@ fn linked_watchdog_hangs_up_when_subscribe_snapshot_stalls() {
             keepalive_idle: Duration::from_secs(5),
             keepalive_response: Duration::from_millis(120),
             poll_interval: Duration::from_millis(20),
+            ..WatchdogConfig::default()
         },
         subscribe_synced: None,
         last_link: None,
@@ -365,6 +366,7 @@ fn linked_watchdog_probes_idle_connection_and_hangs_up_when_half_open() {
             keepalive_idle: Duration::from_millis(80),
             keepalive_response: Duration::from_millis(120),
             poll_interval: Duration::from_millis(20),
+            ..WatchdogConfig::default()
         },
         subscribe_synced: None,
         last_link: None,
@@ -524,6 +526,7 @@ fn linked_watchdog_retries_keepalive_probe_and_survives_derp_failover() {
             keepalive_idle: Duration::from_millis(80),
             keepalive_response: Duration::from_millis(320),
             poll_interval: Duration::from_millis(20),
+            ..WatchdogConfig::default()
         },
         subscribe_synced: None,
         last_link: None,
@@ -593,6 +596,7 @@ fn hung_local_socket_handshake_timeout_emits_no_host() {
             keepalive_idle: Duration::from_secs(5),
             keepalive_response: Duration::from_millis(120),
             poll_interval: Duration::from_millis(20),
+            ..WatchdogConfig::default()
         },
         subscribe_synced: None,
         last_link: None,
@@ -634,6 +638,7 @@ fn local_watchdog_probes_idle_connection_and_hangs_up_when_hung() {
             keepalive_idle: Duration::from_millis(80),
             keepalive_response: Duration::from_millis(120),
             poll_interval: Duration::from_millis(20),
+            ..WatchdogConfig::default()
         },
         subscribe_synced: None,
         last_link: None,
@@ -716,4 +721,272 @@ fn repeat_disconnect_with_same_error_is_emitted_after_reconnect() {
     shared.wake_keeper(true);
     server.join().unwrap();
     runner.join().unwrap();
+}
+
+#[test]
+fn look_again_on_synced_full_subscription_resyncs_shell_and_active_session_cursor() {
+    let (mut peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, mut peer_write) = std::io::pipe().unwrap();
+
+    let host = Host::Linked { home: PathBuf::from("/tmp/icebow-resync-test"), code: None, name: "test".into() };
+    let shared = test_shared();
+    let client = Client { host: host.clone(), shared: Arc::clone(&shared) };
+    let (tx_updates, rx_updates) = mpsc::channel();
+
+    let mut keeper = Keeper {
+        host,
+        subscribe: SubscribeMode::Full,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(move |event| {
+            let _ = tx_updates.send(event);
+        }))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig { keepalive_idle: Duration::from_secs(60), ..WatchdogConfig::default() },
+        subscribe_synced: None,
+        last_link: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line =
+            Line { read: Box::new(client_read), write: Box::new(client_write), hang_up: Box::new(|| {}), way: None };
+        let _ = keeper.run_line(line);
+    });
+
+    let send_frame = |peer_write: &mut std::io::PipeWriter, frame: Frame| {
+        let val = serde_json::to_value(frame).unwrap();
+        peer_write.write_all(&try_encode_wire(&val, false).unwrap()).unwrap();
+    };
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    send_frame(&mut peer_write, Frame::Hello(Hello::ours("test")));
+
+    // Complete initial full Subscribe (at Seq(4)), Devices, and Terminals.
+    let Frame::Req { id: sub_id, call: Call::Subscribe { cursor: None } } = next(&mut peer_read, &mut reader).unwrap()
+    else {
+        panic!("expected initial Call::Subscribe");
+    };
+    let _ = next(&mut peer_read, &mut reader).unwrap(); // Devices
+    let _ = next(&mut peer_read, &mut reader).unwrap(); // Terminals
+    send_frame(
+        &mut peer_write,
+        Frame::Event(Event::Snapshot { seq: Seq(4), sessions: Vec::new(), projects: Vec::new() }),
+    );
+    send_frame(&mut peer_write, Frame::Res { id: sub_id, answer: Answer::Ok(serde_json::json!({ "seq": 4 })) });
+    // Wait until the initial Snapshot is processed so `Heard::Everything` doesn't prune the
+    // newly watched session below (empty snapshot has no known sessions).
+    loop {
+        if matches!(rx_updates.recv_timeout(Duration::from_secs(3)).unwrap(), Update::Sessions(_)) {
+            break;
+        }
+    }
+
+    // Watch session "w-q8hxkh" and advance its cursor to Seq(12).
+    assert!(client.ask(Call::Watch { session: SessionId("w-q8hxkh".into()), cursor: None }));
+    let Frame::Req { id: watch_id, call: Call::Watch { session, cursor: None } } =
+        next(&mut peer_read, &mut reader).unwrap()
+    else {
+        panic!("expected initial Call::Watch");
+    };
+    assert_eq!(session.0, "w-q8hxkh");
+    send_frame(
+        &mut peer_write,
+        Frame::Item {
+            session: SessionId("w-q8hxkh".into()),
+            seq: Seq(12),
+            at: 100,
+            item: Item::Note { text: "running".into() },
+        },
+    );
+    send_frame(&mut peer_write, Frame::Res { id: watch_id, answer: Answer::Ok(serde_json::json!({ "seq": 12 })) });
+
+    // Drain initial updates until we observe Steps for "w-q8hxkh".
+    loop {
+        if matches!(
+            rx_updates.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Update::Steps { session, steps } if session.0 == "w-q8hxkh" && steps.len() == 1
+        ) {
+            break;
+        }
+    }
+
+    // Trigger foreground wake resync on the live connection.
+    let wake_shared = Arc::clone(&shared);
+    let wake = std::thread::spawn(move || wake_shared.look_again_within(Duration::from_secs(2)));
+
+    let Frame::Req { id: resync_sub_id, call: Call::Subscribe { cursor: sub_cursor } } =
+        next(&mut peer_read, &mut reader).unwrap()
+    else {
+        panic!("expected foreground resync Call::Subscribe");
+    };
+    assert_eq!(sub_cursor, Some(Seq(4)), "resync Subscribe must carry the latest shell cursor");
+
+    let Frame::Req { id: resync_watch_id, call: Call::Watch { session: watch_session, cursor: watch_cursor } } =
+        next(&mut peer_read, &mut reader).unwrap()
+    else {
+        panic!("expected foreground resync Call::Watch for active session");
+    };
+    assert_eq!(watch_session.0, "w-q8hxkh");
+    assert_eq!(watch_cursor, Some(Seq(12)), "resync Watch must carry the latest timeline cursor");
+
+    // Host delivers missed completion item + clears Busy without dropping the connection.
+    send_frame(&mut peer_write, Frame::Res { id: resync_sub_id, answer: Answer::Ok(serde_json::json!({ "seq": 4 })) });
+    send_frame(
+        &mut peer_write,
+        Frame::Item {
+            session: SessionId("w-q8hxkh".into()),
+            seq: Seq(13),
+            at: 200,
+            item: Item::Message { text: "All done.".into(), turn: 1 },
+        },
+    );
+    send_frame(&mut peer_write, Frame::Busy { session: SessionId("w-q8hxkh".into()), text: None });
+    send_frame(
+        &mut peer_write,
+        Frame::Res { id: resync_watch_id, answer: Answer::Ok(serde_json::json!({ "seq": 13 })) },
+    );
+
+    wake.join().unwrap();
+
+    let mut saw_done_steps = false;
+    let mut saw_busy_clear = false;
+    for _ in 0..8 {
+        match rx_updates.recv_timeout(Duration::from_secs(3)).unwrap() {
+            Update::Steps { session, steps } if session.0 == "w-q8hxkh" && steps.len() == 2 => {
+                saw_done_steps = true;
+            }
+            Update::Busy { session, text: None } if session.0 == "w-q8hxkh" => {
+                saw_busy_clear = true;
+            }
+            _ => {}
+        }
+        if saw_done_steps && saw_busy_clear {
+            break;
+        }
+    }
+    assert!(saw_done_steps && saw_busy_clear, "foreground resync must deliver missed steps and clear Busy");
+
+    client.close();
+    drop(peer_write);
+    drop(peer_read);
+    runner.join().unwrap();
+}
+
+#[test]
+fn watchdog_detects_wall_clock_sleep_jump_and_resyncs_immediately() {
+    static WALL_OFFSET_MS: AtomicU64 = AtomicU64::new(0);
+    WALL_OFFSET_MS.store(0, Ordering::Release);
+    fn fake_wall_ms() -> u64 {
+        wall_now_ms().saturating_add(WALL_OFFSET_MS.load(Ordering::Acquire))
+    }
+
+    let (mut peer_read, client_write) = std::io::pipe().unwrap();
+    let (client_read, peer_write) = std::io::pipe().unwrap();
+    let peer_write = Arc::new(Mutex::new(Some(peer_write)));
+    let hangup_writer = Arc::clone(&peer_write);
+    let hung_up = Arc::new(AtomicBool::new(false));
+    let hung_up_flag = Arc::clone(&hung_up);
+
+    let shared = test_shared();
+    let client = Client {
+        host: Host::Linked { home: PathBuf::from("/tmp/icebow-sleep-jump-test"), code: None, name: "test".into() },
+        shared: Arc::clone(&shared),
+    };
+    let (tx_updates, rx_updates) = mpsc::channel();
+    let mut keeper = Keeper {
+        host: Host::Linked { home: PathBuf::from("/tmp/icebow-sleep-jump-test"), code: None, name: "test".into() },
+        subscribe: SubscribeMode::Full,
+        shared: Arc::clone(&shared),
+        hear: Arc::new(Mutex::new(Box::new(move |update| {
+            let _ = tx_updates.send(update);
+        }))),
+        sessions: Sessions::default(),
+        timelines: HashMap::new(),
+        dialed: None,
+        watchdog: WatchdogConfig {
+            hello_timeout: Duration::from_secs(2),
+            subscribe_idle_timeout: Duration::from_secs(2),
+            // Large monotonic idle so only the wall-clock sleep jump can trigger the watchdog.
+            keepalive_idle: Duration::from_secs(60),
+            keepalive_response: Duration::from_millis(160),
+            poll_interval: Duration::from_millis(20),
+            wall_now_ms: fake_wall_ms,
+        },
+        subscribe_synced: None,
+        last_link: None,
+    };
+
+    let runner = std::thread::spawn(move || {
+        let line = Line {
+            read: Box::new(client_read),
+            write: Box::new(client_write),
+            hang_up: Box::new(move || {
+                hung_up_flag.store(true, Ordering::Release);
+                hangup_writer.lock().unwrap().take();
+            }),
+            way: None,
+        };
+        keeper.run_line(line)
+    });
+
+    let send_frame = |frame: Frame| {
+        let bytes = try_encode_wire(&serde_json::to_value(frame).unwrap(), false).unwrap();
+        peer_write.lock().unwrap().as_mut().unwrap().write_all(&bytes).unwrap();
+    };
+
+    let mut reader = Reader::default();
+    assert!(matches!(next(&mut peer_read, &mut reader), Ok(Frame::Hello(_))));
+    send_frame(Frame::Hello(Hello::ours("test")));
+
+    let Frame::Req { id: sub_id, call: Call::Subscribe { .. } } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected initial Call::Subscribe");
+    };
+    let _ = next(&mut peer_read, &mut reader).unwrap(); // Devices
+    let _ = next(&mut peer_read, &mut reader).unwrap(); // Terminals
+    send_frame(Frame::Event(Event::Snapshot { seq: Seq(3), sessions: Vec::new(), projects: Vec::new() }));
+    send_frame(Frame::Res { id: sub_id, answer: Answer::Ok(serde_json::json!({ "seq": 3 })) });
+    // Wait until the initial Snapshot is processed before watching so it isn't pruned as unknown.
+    loop {
+        if matches!(rx_updates.recv_timeout(Duration::from_secs(3)).unwrap(), Update::Sessions(_)) {
+            break;
+        }
+    }
+
+    assert!(client.ask(Call::Watch { session: SessionId("w-sleep".into()), cursor: None }));
+    let Frame::Req { id: watch_id, call: Call::Watch { .. } } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected Call::Watch");
+    };
+    send_frame(Frame::Res { id: watch_id, answer: Answer::Ok(serde_json::json!({ "seq": 0 })) });
+
+    // Wait for Watch Answer::Ok (Update::Steps) so all pre-sleep frames are drained.
+    loop {
+        if matches!(
+            rx_updates.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Update::Steps { session, .. } if session.0 == "w-sleep"
+        ) {
+            break;
+        }
+    }
+
+    // Simulate 1 hour of iOS OS sleep where wall clock jumps forward while Instant stays paused.
+    let started = Instant::now();
+    WALL_OFFSET_MS.store(3_600_000, Ordering::Release);
+
+    let Frame::Req { call: Call::Subscribe { cursor }, .. } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected immediate sleep-wake resync Call::Subscribe");
+    };
+    assert_eq!(cursor, Some(Seq(3)));
+
+    let Frame::Req { call: Call::Watch { session, .. }, .. } = next(&mut peer_read, &mut reader).unwrap() else {
+        panic!("expected immediate sleep-wake resync Call::Watch");
+    };
+    assert_eq!(session.0, "w-sleep");
+
+    // Host stays silent (dead post-sleep socket); watchdog must hang up promptly instead of waiting 60s.
+    let _ = runner.join().unwrap();
+    assert!(hung_up.load(Ordering::Acquire), "dead post-sleep socket must hang up promptly");
+    assert!(shared.again.load(Ordering::Relaxed));
+    assert!(started.elapsed() < Duration::from_secs(2));
 }

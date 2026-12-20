@@ -30,6 +30,9 @@ pub(super) fn sort_projects_by_recent<T>(
 impl Host {
     pub(crate) fn reconnect(&self) {
         if !self.ended.get_untracked() {
+            if let Some(open) = self.open.get_untracked() {
+                self.follow(&open);
+            }
             self.client.with(|client| client.awake());
         }
     }

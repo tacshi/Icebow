@@ -265,6 +265,9 @@ impl Host {
             self.rex_refresh_list(None);
         }
         if let Some(session) = self.open.get_untracked() {
+            // Re-promote the currently open session so it is always re-watched even if evicted from
+            // `watched` or previously dropped by a transient watch error.
+            self.follow(&session);
             if self.sent_along.with_untracked(|all| all.contains_key(&session)) {
                 self.ask(Call::Attached { session: session.clone() });
             }

@@ -49,15 +49,22 @@ fn compaction_label(
 }
 
 const RETRY: Duration = Duration::from_millis(1000);
-const ANSWERS: Duration = Duration::from_secs(14);
+const ANSWERS: Duration = Duration::from_secs(6);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 const LOCAL_HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const LOCAL_SUBSCRIBE_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
 const KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
-const KEEPALIVE_RESPONSE: Duration = Duration::from_secs(16);
+const KEEPALIVE_RESPONSE: Duration = Duration::from_secs(10);
+const SLEEP_JUMP_THRESHOLD: Duration = Duration::from_secs(5);
 const WATCHDOG_POLL: Duration = Duration::from_millis(100);
 const MAX_WATCHED: usize = 96;
+
+fn wall_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)
+}
 
 #[derive(Clone, Copy)]
 struct WatchdogConfig {
@@ -66,6 +73,7 @@ struct WatchdogConfig {
     keepalive_idle: Duration,
     keepalive_response: Duration,
     poll_interval: Duration,
+    wall_now_ms: fn() -> u64,
 }
 
 impl Default for WatchdogConfig {
@@ -76,6 +84,7 @@ impl Default for WatchdogConfig {
             keepalive_idle: KEEPALIVE_IDLE,
             keepalive_response: KEEPALIVE_RESPONSE,
             poll_interval: WATCHDOG_POLL,
+            wall_now_ms,
         }
     }
 }
@@ -97,6 +106,8 @@ struct TrackingRead {
     inner: Box<dyn Read + Send>,
     epoch: Instant,
     last_read_ms: Arc<AtomicU64>,
+    last_read_wall_ms: Arc<AtomicU64>,
+    wall_now_ms: fn() -> u64,
     read_activity: Arc<AtomicU64>,
 }
 
@@ -106,6 +117,7 @@ impl Read for TrackingRead {
         if n > 0 {
             let ms = self.epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
             self.last_read_ms.store(ms.max(1), Ordering::Release);
+            self.last_read_wall_ms.store((self.wall_now_ms)(), Ordering::Release);
             self.read_activity.fetch_add(1, Ordering::Release);
         }
         Ok(n)
@@ -171,6 +183,11 @@ struct Shared {
     /// Highest delivered timeline item sequence per session (kept in lockstep with `Keeper::timelines`),
     /// so re-watching an evicted session resumes from its cursor instead of replaying from zero.
     cursors: Mutex<HashMap<SessionId, Seq>>,
+    /// Highest delivered shell event sequence (kept in lockstep with `Keeper::sessions`), used for
+    /// lightweight foreground resyncs on live connections.
+    shell_cursor: Mutex<Option<Seq>>,
+    subscribe_full: AtomicBool,
+    subscribe_synced: AtomicBool,
     following: Mutex<Vec<TerminalId>>,
     /// The push token this device gave (`Call::Push`), or that it took back (`Call::Unpush`),
     /// said again on each connection.
@@ -458,6 +475,28 @@ impl Shared {
         self.wake_cv.notify_all();
     }
 
+    /// Probes whether the current connection is alive. When `resync` is set on a synced full-UI
+    /// subscription, sends an idempotent `Call::Subscribe { cursor }` plus a `Call::Watch` for the
+    /// most-recently-focused session so any shell or timeline updates missed while suspended catch
+    /// up immediately even if the underlying socket survived.
+    fn probe_connection(&self, resync: bool) -> bool {
+        if resync && self.subscribe_full.load(Ordering::Acquire) && self.subscribe_synced.load(Ordering::Acquire) {
+            let cursor = *self.shell_cursor.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.awaited(Call::Subscribe { cursor }, Asking::Subscribe).is_none() {
+                return false;
+            }
+            let active = self.watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).last().cloned();
+            if let Some(session) = active {
+                let cursor =
+                    self.cursors.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&session).copied();
+                let _ =
+                    self.awaited_best_effort(Call::Watch { session: session.clone(), cursor }, Asking::Watch(session));
+            }
+            return true;
+        }
+        self.ask(Call::Devices {})
+    }
+
     fn look_again(&self) {
         self.look_again_within(ANSWERS);
     }
@@ -481,7 +520,7 @@ impl Shared {
         let _clear_probe = ClearProbeGen(&self.probing_gen, conn_gen);
         let heard = self.heard.load(Ordering::Relaxed);
         let read_activity = self.read_activity.load(Ordering::Acquire);
-        let sent_probe = if has_send { self.ask(Call::Devices {}) } else { false };
+        let sent_probe = if has_send { self.probe_connection(true) } else { false };
         if has_send && !sent_probe {
             if self.conn_gen.load(Ordering::Acquire) == conn_gen {
                 self.wake_keeper(true);
@@ -502,7 +541,7 @@ impl Shared {
             }
             if !retried && asked.elapsed() >= retry_at {
                 retried = true;
-                let _ = self.ask(Call::Devices {});
+                let _ = self.probe_connection(false);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -531,6 +570,9 @@ impl Client {
             next_id: AtomicU64::new(1),
             watched: Mutex::new(Vec::new()),
             cursors: Mutex::new(HashMap::new()),
+            shell_cursor: Mutex::new(None),
+            subscribe_full: AtomicBool::new(matches!(subscribe, SubscribeMode::Full)),
+            subscribe_synced: AtomicBool::new(false),
             following: Mutex::new(Vec::new()),
             pushed: Mutex::new(None),
             asked: Mutex::new(Vec::new()),
@@ -855,6 +897,7 @@ impl Keeper {
                 if self.dialed.is_some() && self.dialed != now {
                     self.give_back(self.shared.outbox.clear());
                     self.sessions = Sessions::default();
+                    *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     self.timelines.clear();
                     self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
                     self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -874,6 +917,7 @@ impl Keeper {
                     Err(DialError::Unpaired) => {
                         self.give_back(self.shared.outbox.clear());
                         self.sessions = Sessions::default();
+                        *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = None;
                         self.timelines.clear();
                         self.shared.cursors.lock().unwrap_or_else(|p| p.into_inner()).clear();
                         self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -898,10 +942,13 @@ impl Keeper {
         let Line { read: raw_stream, write, hang_up, way } = line;
         let epoch = Instant::now();
         let last_read_ms = Arc::new(AtomicU64::new(0));
+        let last_read_wall_ms = Arc::new(AtomicU64::new(0));
         let mut stream = TrackingRead {
             inner: raw_stream,
             epoch,
             last_read_ms: Arc::clone(&last_read_ms),
+            last_read_wall_ms: Arc::clone(&last_read_wall_ms),
+            wall_now_ms: self.watchdog.wall_now_ms,
             read_activity: Arc::clone(&self.shared.read_activity),
         };
         let hang_up: Arc<dyn Fn() + Send + Sync> = hang_up.into();
@@ -912,6 +959,8 @@ impl Keeper {
         let _mark_conn_done = SetOnDrop(Arc::clone(&conn_done));
         let subscribe_synced = Arc::new(AtomicBool::new(matches!(self.subscribe, SubscribeMode::None)));
         self.subscribe_synced = Some(Arc::clone(&subscribe_synced));
+        self.shared.subscribe_full.store(matches!(self.subscribe, SubscribeMode::Full), Ordering::Release);
+        self.shared.subscribe_synced.store(false, Ordering::Release);
         let conn_gen = {
             let mut out = self.shared.out.lock().unwrap_or_else(|p| p.into_inner());
             if self.closed() {
@@ -940,8 +989,12 @@ impl Keeper {
             let stalled = Arc::clone(&subscribe_stalled);
             let finished = Arc::clone(&conn_done);
             let last_read = Arc::clone(&last_read_ms);
+            let last_read_wall = Arc::clone(&last_read_wall_ms);
             let timeout_hangup = hang_up.clone();
             let cfg = self.watchdog;
+            let mut baseline_wall_ms = (cfg.wall_now_ms)();
+            let mut last_tick_mono = Instant::now();
+            let mut last_tick_wall_ms = baseline_wall_ms;
             std::thread::spawn(move || {
                 let deadline = Instant::now() + cfg.hello_timeout;
                 while Instant::now() < deadline {
@@ -964,7 +1017,22 @@ impl Keeper {
                     }
                     let now_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
                     let last_ms = last_read.load(Ordering::Acquire).max(baseline_ms);
-                    let idle = Duration::from_millis(now_ms.saturating_sub(last_ms));
+                    let mono_idle = Duration::from_millis(now_ms.saturating_sub(last_ms));
+
+                    // `Instant` pauses during iOS/macOS OS sleep (`CLOCK_UPTIME_RAW`), so compare
+                    // both wall-clock idle and per-tick wall-vs-monotonic drift to detect sleep
+                    // even if a stale buffered byte arrived on wake.
+                    let now_wall_ms = (cfg.wall_now_ms)();
+                    let tick_mono = last_tick_mono.elapsed();
+                    let tick_wall = Duration::from_millis(now_wall_ms.saturating_sub(last_tick_wall_ms));
+                    last_tick_mono = Instant::now();
+                    last_tick_wall_ms = now_wall_ms;
+                    let sleep_jump = tick_wall.saturating_sub(tick_mono) >= SLEEP_JUMP_THRESHOLD;
+
+                    let last_wall = last_read_wall.load(Ordering::Acquire).max(baseline_wall_ms);
+                    let wall_idle = Duration::from_millis(now_wall_ms.saturating_sub(last_wall));
+
+                    let idle = mono_idle.max(wall_idle);
 
                     if !synced.load(Ordering::Acquire) {
                         if idle >= cfg.subscribe_idle_timeout {
@@ -975,9 +1043,12 @@ impl Keeper {
                         continue;
                     }
 
-                    if idle >= cfg.keepalive_idle {
-                        let before_ms = last_read.load(Ordering::Acquire);
-                        if !shared.ask(Call::Devices {}) {
+                    if sleep_jump || idle >= cfg.keepalive_idle {
+                        let woke_from_sleep = sleep_jump
+                            || (wall_idle >= cfg.keepalive_idle
+                                && wall_idle.saturating_sub(mono_idle) >= SLEEP_JUMP_THRESHOLD);
+                        let before_activity = shared.read_activity.load(Ordering::Acquire);
+                        if !shared.probe_connection(woke_from_sleep) {
                             return;
                         }
                         let probe_started = Instant::now();
@@ -989,13 +1060,13 @@ impl Keeper {
                             if finished.load(Ordering::Acquire) {
                                 return;
                             }
-                            if last_read.load(Ordering::Acquire) != before_ms {
+                            if shared.read_activity.load(Ordering::Acquire) != before_activity {
                                 answered = true;
                                 break;
                             }
                             if !retried && probe_started.elapsed() >= retry_at {
                                 retried = true;
-                                if !shared.ask(Call::Devices {}) {
+                                if !shared.probe_connection(false) {
                                     return;
                                 }
                             }
@@ -1006,6 +1077,9 @@ impl Keeper {
                             return;
                         }
                         baseline_ms = epoch.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        baseline_wall_ms = (cfg.wall_now_ms)();
+                        last_tick_mono = Instant::now();
+                        last_tick_wall_ms = baseline_wall_ms;
                     }
                 }
             });
@@ -1148,7 +1222,9 @@ impl Keeper {
                         Event::Gone { id, .. } => Some(id.clone()),
                         _ => None,
                     };
-                    match self.sessions.hear(event) {
+                    let heard = self.sessions.hear(event);
+                    *self.shared.shell_cursor.lock().unwrap_or_else(|p| p.into_inner()) = self.sessions.cursor();
+                    match heard {
                         Heard::Sessions => {
                             if let Some(gone) = gone_id {
                                 self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| *s != gone);
@@ -1163,6 +1239,7 @@ impl Keeper {
                             if let Some(synced) = &self.subscribe_synced {
                                 synced.store(true, Ordering::Release);
                             }
+                            self.shared.subscribe_synced.store(true, Ordering::Release);
                             let known: std::collections::HashSet<&SessionId> =
                                 self.sessions.list().iter().map(|s| &s.id).collect();
                             self.shared.watched.lock().unwrap_or_else(|p| p.into_inner()).retain(|s| known.contains(s));
@@ -1425,6 +1502,7 @@ impl Keeper {
                     if let Some(synced) = &self.subscribe_synced {
                         synced.store(true, Ordering::Release);
                     }
+                    self.shared.subscribe_synced.store(true, Ordering::Release);
                     return;
                 }
                 if let Asking::Watch(session) = asked.asking {

@@ -27,6 +27,7 @@ use crate::{
 const MAGIC_DNS_RESOLVE_WAIT: Duration = Duration::from_millis(1500);
 const IPV6_RTT_ADVANTAGE: Duration = Duration::from_millis(3);
 const RTT_SWITCHING_MIN: Duration = Duration::from_millis(5);
+const ENDPOINT_NUDGE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -458,9 +459,19 @@ pub(crate) async fn cached_client_endpoint(key: SecretKey, relays: &Relays) -> R
     Ok(fresh)
 }
 
+async fn close_endpoint_bounded(dead: Endpoint) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        dead.close().await;
+        let _ = tx.send(());
+    });
+    let _ = tokio::time::timeout(ENDPOINT_NUDGE_TIMEOUT, rx).await;
+}
+
 /// Nudges all cached client [`Endpoint`]s after an OS network route transition (e.g., Wi-Fi <-> 5G),
 /// closing any public/custom-relay endpoint whose relay connection dropped so subsequent dials bind
-/// cleanly on the new route.
+/// cleanly on the new route. Each operation is bounded so a wedged post-suspension socket can never
+/// stall mobile foreground recovery.
 pub(crate) async fn nudge_client_endpoints() {
     let entries: Vec<(([u8; 32], String), Endpoint)> = {
         let pool = client_endpoint_pool().lock().unwrap_or_else(|e| e.into_inner());
@@ -479,17 +490,16 @@ pub(crate) async fn nudge_client_endpoints() {
                 pool.remove(&cache_key)
             };
             if let Some(dead) = removed {
-                dead.close().await;
+                close_endpoint_bounded(dead).await;
             }
         } else {
-            ep.network_change().await;
+            let _ = tokio::time::timeout(ENDPOINT_NUDGE_TIMEOUT, ep.network_change()).await;
         }
     }
 }
 
 /// Nudges a cached client [`Endpoint`] after a failed dial; if its configured relay is disconnected,
-/// evicts and awaits `close()` synchronously so the next retry binds cleanly without overlapping two
-/// same-key relay registrations.
+/// evicts and closes it (bounded so a stuck socket cannot hang dial retries) before the next attempt.
 pub(crate) async fn recover_client_endpoint(key: &SecretKey, relays: &Relays, ep: &Endpoint) {
     if matches!(relays, Relays::Public | Relays::Own(_)) && !has_connected_relay(ep) {
         let cache_key = (key.to_bytes(), relays.name().to_owned());
@@ -498,10 +508,10 @@ pub(crate) async fn recover_client_endpoint(key: &SecretKey, relays: &Relays, ep
             if pool.get(&cache_key).is_some_and(|cached| !cached.is_closed()) { pool.remove(&cache_key) } else { None }
         };
         if let Some(dead) = removed {
-            dead.close().await;
+            close_endpoint_bounded(dead).await;
         }
     } else {
-        ep.network_change().await;
+        let _ = tokio::time::timeout(ENDPOINT_NUDGE_TIMEOUT, ep.network_change()).await;
     }
 }
 
