@@ -1338,15 +1338,13 @@ fn docked_with(
         )
     };
 
-    let above = room_above();
+    // On tablets (`panes() && !is_desktop()`), the docked Right Stage sits beside the left/center
+    // navigation stacks inside `Top::System` (which has no top safe-area padding on `body`) and
+    // has no system navigation bar above it — only the status bar (`safe_area().top`). Reading
+    // `room_above()` here would add the sibling navigation bar's height once it reports layout,
+    // shifting the docked Stage header down out of alignment with the sidebar and center bars.
     let tablet_top = move || {
-        if is_desktop() {
-            px(0.0)
-        } else if full() {
-            px(safe_area().top.0)
-        } else {
-            px(above().max(safe_area().top.0))
-        }
+        if is_desktop() { px(0.0) } else { px(safe_area().top.0) }
     };
 
     let drag_x = animated_value(0.0);

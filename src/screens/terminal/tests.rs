@@ -1336,3 +1336,126 @@ fn terminal_cursor_blinks_when_focused_and_respects_modes_focus_prefs_and_reduce
 
     Ok(())
 }
+
+#[test]
+fn remote_terminal_failure_leaves_starting_state_and_untagged_open_binds_waiting_pane()
+-> Result<(), Box<dyn std::error::Error>> {
+    use icebow_client::{Link, Update};
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RemoteStartBench() -> impl IntoElement {
+        emulators();
+        let root = std::env::temp_dir().join(format!("icebow-term-remote-start-{}", std::process::id()));
+        let mac_home = root.join("mac");
+        let pc_home = root.join("pc");
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::create_dir_all(&mac_home);
+        let _ = std::fs::create_dir_all(&pc_home);
+
+        let desk = Desk::test_with_homes(&[mac_home, pc_home]);
+        let hosts = untracked(|| desk.hosts());
+        let (mac, pc) = (hosts[0], hosts[1]);
+        pc.hear_for_test(Update::Host("ROCKYPC".into()));
+        pc.hear_for_test(Update::Link(Link::Connected));
+        pc.hear_for_test(Update::Terminals(Vec::new()));
+
+        let active_host = signal(pc);
+        let active_memo = computed(move || active_host.get());
+        let stage = Stage::new(crate::prefs::Prefs::start(root.clone()), signal(false));
+        stage.register(TerminalSurface::new(desk, active_memo, move |h| active_host.set(h), |_| {}, |_| {}));
+        stage.open(SurfaceId::terminal());
+
+        let dir_to_clean = root.clone();
+        cleanup(move || {
+            mac.end();
+            pc.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        let controls = view()
+            .flex_row()
+            .gap_1()
+            .child(
+                nsh_base::button()
+                    .test_id("btn-fail-open")
+                    .on_press(move || {
+                        let tag = pc.shells().focused_pane().map(|pane| pane.tag());
+                        pc.hear_for_test(Update::TerminalFailed {
+                            tag,
+                            why: "ConPTY could not launch pwsh.exe.".into(),
+                        });
+                    })
+                    .child(text("fail-open")),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("btn-open-untagged")
+                    .on_press(move || {
+                        pc.hear_for_test(Update::TerminalOpened {
+                            shell: Shell {
+                                id: TerminalId("t-win-1".into()),
+                                title: "pwsh".into(),
+                                folder: r"C:\Users\shibang\Icebow".into(),
+                                session: None,
+                                ended: None,
+                                cols: 55,
+                                rows: 49,
+                                agent: false,
+                                command: None,
+                                dev_server: None,
+                                program_status: None,
+                            },
+                            tag: None,
+                        });
+                    })
+                    .child(text("open-untagged")),
+            );
+
+        let surface = TerminalSurface::new(desk, active_memo, move |h| active_host.set(h), |_| {}, |_| {});
+        let ctx = SurfaceContext {
+            stage,
+            presentation: computed(|| crate::stage::Presentation::Docked),
+            active: computed(|| true),
+            in_switcher: computed(|| false),
+            field: LineField::default(),
+        };
+        view()
+            .w(px(460.0))
+            .h(px(640.0))
+            .child(controls)
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .h(px(34.0))
+                    .child(surface.header_leading(ctx))
+                    .child(surface.header_tools(ctx)),
+            )
+            .child(view().flex_1().min_h(px(0.0)).child(surface.body(ctx)))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RemoteStartBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.viewport = Size::new(Points(460.0), Points(640.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // Connected remote host starts in the Starting… state.
+    app.wait_for("text:/Starting/")?;
+
+    // Host OpenTerminal error transitions out of Starting… into the retryable error view.
+    app.press("id:btn-fail-open")?;
+    app.wait_for("id:terminal-error-state")?;
+    app.wait_for("text:Shell could not start")?;
+    app.wait_for("text:ConPTY could not launch pwsh.exe.")?;
+    app.wait_for("id:terminal-retry")?;
+    app.wait_for("text:Unavailable")?;
+
+    // A subsequent TerminalOpened (even without a tag) binds the waiting pane and clears the error.
+    app.press("id:btn-open-untagged")?;
+    app.wait_for("text:Icebow")?;
+    assert_eq!(app.screen().count("id:terminal-error-state")?, 0);
+    Ok(())
+}

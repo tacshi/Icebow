@@ -205,3 +205,24 @@ fn what_the_agent_runs_shows_in_a_terminal_of_its_session_that_takes_no_typing_a
     device.ask(Call::Settle { session });
     listed(&heard, |shells| shells.iter().all(|shell| !shell.agent));
 }
+
+#[test]
+fn failed_open_terminal_reports_terminal_failed_for_the_requested_pane() {
+    let home = home("terminals-open-failed");
+    let _host = host(&home, 10);
+    let (device, heard) = device(&home);
+    connected(&heard);
+    let size = Cells { cols: 100, rows: 30 };
+    assert!(device.ask(Call::OpenTerminal {
+        session: Some(icebow_proto::SessionId("missing-session".into())),
+        projects: Vec::new(),
+        size,
+        tag: Some("pane-9".into()),
+    }));
+    let (tag, why) = common::until(&heard, |update| match update {
+        Update::TerminalFailed { tag, why } => Some((tag.clone(), why.clone())),
+        _ => None,
+    });
+    assert_eq!(tag.as_deref(), Some("pane-9"));
+    assert!(!why.trim().is_empty(), "failure reason should not be empty");
+}

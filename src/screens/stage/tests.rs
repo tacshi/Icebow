@@ -277,6 +277,71 @@ fn tablet_fullscreen_stage_clears_top_safe_area_status_bar() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn tablet_docked_stage_ignores_sibling_nav_bar_overhead() -> Result<(), String> {
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    ACTIVE.store(false, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("icebow-stage-ipad-overhead-test-{}", std::process::id()));
+
+    #[component]
+    fn TabletOverheadBench() -> impl IntoElement {
+        crate::ui::leave_room_underneath();
+        let dir = std::env::temp_dir().join(format!("icebow-stage-ipad-overhead-test-{}", std::process::id()));
+        let prefs = Prefs::start(dir);
+        let glancing = signal(false);
+        let stage = Stage::new(prefs, glancing);
+        stage.register(TestSurface(&ACTIVE));
+        stage.open(SurfaceId::terminal());
+        let field = LineField::default();
+
+        // Sibling navigation stack reports a 44pt+ system bar below the 24pt status bar via
+        // `Overhead`. The docked Right Stage has no system bar above it and must stay aligned
+        // directly below `safe_area().top` instead of shifting down by `room_above()`.
+        let page = crate::ui::stacked(
+            "home",
+            Some(crate::ui::PageBar::new(|| SharedString::from("Home"))),
+            || {},
+            view().flex_1().test_id("beside-page").child(label("Conversation", Type::Body)),
+        );
+        let beside = view().flex_1().min_w(px(0.0)).pt_safe_area().child(crate::ui::stack(page, None::<NavPage>));
+        let overhead_label = {
+            let above = crate::ui::room_above();
+            label(move || format!("ABOVE:{:.0}", above()), Type::Body)
+        };
+
+        view()
+            .flex_1()
+            .flex_row()
+            .min_h(px(0.0))
+            .child(beside)
+            .child(view().w(px(0.0)).h(px(0.0)).child(overhead_label))
+            .child(docked_with(stage, move || glancing.get(), || true, field))
+    }
+
+    let mut config = EngineConfig::new(Root::of::<TabletOverheadBench>());
+    config.environment.os = Os::Ios;
+    config.environment.safe_area = EdgeInsets { top: px(24.0), right: px(0.0), bottom: px(20.0), left: px(0.0) };
+    config.viewport = Size::new(Points(1180.0), Points(820.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:test-surface-body")?;
+    app.wait_for("id:beside-page")?;
+
+    let beside_page = app.screen().layout("id:beside-page")?.ok_or("beside-page missing")?.bounds;
+    assert!(
+        beside_page.origin.y.0 > 24.0 + 30.0,
+        "sibling nav page should sit below status bar + system nav bar so Overhead is active: {beside_page:?}"
+    );
+    let docked_body = app.screen().layout("id:test-surface-body")?.ok_or("docked body missing")?.bounds;
+    let expected_body_y = 24.0 + 44.0;
+    assert!(
+        (docked_body.origin.y.0 - expected_body_y).abs() <= 2.0,
+        "docked tablet stage must align directly below safe_area.top (expected ~{expected_body_y}), not shift down by sibling nav bar overhead: {docked_body:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
 struct SecondTestSurface;
 
 impl Surface for SecondTestSurface {

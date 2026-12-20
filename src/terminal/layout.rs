@@ -616,10 +616,16 @@ impl Tabs {
         }
         for tab in &mut self.tabs {
             if let Some(Node::Pane { shell: kept, .. }) = tab.root.find(pane) {
+                if kept.is_some() {
+                    return false;
+                }
                 *kept = Some(shell);
                 return true;
             }
             if let Some(fp) = tab.floating.iter_mut().find(|f| f.id == pane) {
+                if fp.shell.is_some() {
+                    return false;
+                }
                 fp.shell = Some(shell);
                 return true;
             }
@@ -1393,5 +1399,23 @@ mod tests {
             tabs.slots().iter().any(|s| s.pane == p4 && s.floating.is_some() && s.tab == tabs.shown()),
             "existing floating pane remains attached to target tab"
         );
+    }
+
+    #[test]
+    fn opened_does_not_overwrite_an_already_bound_tiled_or_floating_pane() {
+        let mut tabs = Tabs::default();
+        let p1 = tabs.new_tab();
+        let p2 = tabs.split(Across::Right).unwrap();
+        assert!(tabs.float_pane(p2));
+
+        assert!(tabs.opened(p1, TerminalId("t1".into())));
+        assert!(!tabs.opened(p1, TerminalId("t1-dup".into())), "duplicate open must not overwrite tiled pane");
+
+        assert!(tabs.opened(p2, TerminalId("t2".into())));
+        assert!(!tabs.opened(p2, TerminalId("t2-dup".into())), "duplicate open must not overwrite floating pane");
+
+        let slots = tabs.slots();
+        assert_eq!(slots.iter().find(|s| s.pane == p1).and_then(|s| s.shell.clone()), Some(TerminalId("t1".into())));
+        assert_eq!(slots.iter().find(|s| s.pane == p2).and_then(|s| s.shell.clone()), Some(TerminalId("t2".into())));
     }
 }

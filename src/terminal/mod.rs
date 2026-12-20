@@ -202,6 +202,8 @@ enum Opening {
 struct Waiting {
     opening: Opening,
     asked_at: Option<Cells>,
+    asked_conn_gen: Option<u64>,
+    attempt: u64,
     local_spawning: bool,
     force_local: bool,
 }
@@ -212,6 +214,13 @@ const SIZE: Cells = Cells { cols: 100, rows: 30 };
 /// Brief grace period before falling back to an in-process local shell while `icebowd` is still
 /// starting or performing its initial handshake on launch.
 const LOCAL_FALLBACK_GRACE: Duration = Duration::from_millis(1500);
+
+/// Fallback delay if a visible waiting pane never receives a terminal resize event.
+const MEASURE_FALLBACK_DELAY: Duration = Duration::from_millis(1500);
+
+/// How long a remote `OpenTerminal` / `Run` / `SignIn` call may stay unanswered while connected
+/// before probing the link and surfacing a retryable timeout state instead of spinning forever.
+const REMOTE_START_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Shells {
     pub(crate) fn new(client: Stored<Client>, link: Signal<Link>, local_host: bool) -> Self {
@@ -342,7 +351,8 @@ impl Shells {
                     }
                 });
                 self.listed.set(self.combined_listed());
-                if let Some(pane) = tag.as_deref().and_then(PaneId::of_tag) {
+                let target_pane = tag.as_deref().and_then(PaneId::of_tag).or_else(|| self.first_waiting_pane());
+                if let Some(pane) = target_pane {
                     self.pending.with(|pending| pending.remove(&pane));
                     self.clear_pending_error(pane);
                     if !self.change(|tabs| tabs.opened(pane, shell.id.clone())) {
@@ -351,6 +361,27 @@ impl Shells {
                     }
                 }
                 self.adopt(&self.combined_listed());
+            }
+            Update::TerminalFailed { tag, why } => {
+                let target_pane = tag.as_deref().and_then(PaneId::of_tag).or_else(|| self.first_waiting_pane());
+                if let Some(pane) = target_pane {
+                    let still_pending = self.pending.with(|pending| {
+                        let Some(waiting) = pending.get_mut(&pane) else { return false };
+                        waiting.asked_conn_gen = None;
+                        waiting.attempt = waiting.attempt.wrapping_add(1);
+                        true
+                    });
+                    if still_pending {
+                        let detail = if why.trim().is_empty() {
+                            SharedString::from("The host could not start a shell.")
+                        } else {
+                            SharedString::from(why)
+                        };
+                        self.pending_errors.update(|errors| {
+                            errors.insert(pane, detail);
+                        });
+                    }
+                }
             }
             Update::Output { terminal, data, fresh } => {
                 self.feeds.with(|feeds| feeds.entry(terminal).or_default().take(&data, fresh));
@@ -395,6 +426,12 @@ impl Shells {
         if was != visible {
             self.visible.set(visible);
             if visible {
+                let unmeasured: Vec<PaneId> = self.pending.with(|pending| {
+                    pending.iter().filter_map(|(pane, waiting)| waiting.asked_at.is_none().then_some(*pane)).collect()
+                });
+                for pane in unmeasured {
+                    self.schedule_measure_fallback(pane);
+                }
                 self.refocus();
             }
         }
@@ -575,10 +612,81 @@ impl Shells {
         }
     }
 
+    fn first_waiting_pane(&self) -> Option<PaneId> {
+        self.tabs
+            .with_untracked(|tabs| tabs.slots().into_iter().find(|slot| slot.shell.is_none()).map(|slot| slot.pane))
+    }
+
     fn wait(&self, pane: PaneId, opening: Opening, force_local: bool) {
         self.clear_pending_error(pane);
         self.pending.with(|pending| {
-            pending.insert(pane, Waiting { opening, asked_at: None, local_spawning: false, force_local })
+            pending.insert(
+                pane,
+                Waiting {
+                    opening,
+                    asked_at: None,
+                    asked_conn_gen: None,
+                    attempt: 0,
+                    local_spawning: false,
+                    force_local,
+                },
+            )
+        });
+        if self.visible.get_untracked() {
+            self.schedule_measure_fallback(pane);
+        }
+    }
+
+    fn schedule_measure_fallback(&self, pane: PaneId) {
+        let shells = *self;
+        self.owner.run(|| {
+            drop(spawn(async move {
+                timer(MEASURE_FALLBACK_DELAY).await;
+                if shells.ended.get_untracked() || !shells.visible.get_untracked() {
+                    return;
+                }
+                let shown = shells
+                    .tabs
+                    .with_untracked(|tabs| tabs.slots().into_iter().any(|slot| slot.pane == pane && slot.shown));
+                if !shown {
+                    return;
+                }
+                let needs_measure = shells.pending.with(|pending| {
+                    pending.get(&pane).is_some_and(|waiting| waiting.asked_at.is_none() && !waiting.local_spawning)
+                });
+                if needs_measure {
+                    shells.measured(pane, SIZE);
+                }
+            }));
+        });
+    }
+
+    fn schedule_open_timeout(&self, pane: PaneId, attempt: u64) {
+        let shells = *self;
+        self.owner.run(|| {
+            drop(spawn(async move {
+                timer(REMOTE_START_TIMEOUT).await;
+                if shells.ended.get_untracked() || shells.link.get_untracked() != Link::Connected {
+                    return;
+                }
+                let still_waiting = shells.pending.with(|pending| {
+                    let Some(waiting) = pending.get_mut(&pane) else { return false };
+                    if waiting.local_spawning || waiting.force_local || waiting.attempt != attempt {
+                        return false;
+                    }
+                    waiting.asked_conn_gen = None;
+                    true
+                });
+                if still_waiting {
+                    shells.client.with(|client| client.awake());
+                    shells.pending_errors.update(|errors| {
+                        errors.insert(
+                            pane,
+                            SharedString::from("Starting a shell timed out. Check the connection and try again."),
+                        );
+                    });
+                }
+            }));
         });
     }
 
@@ -597,10 +705,11 @@ impl Shells {
     pub(crate) fn retry_pane(&self, pane: PaneId) {
         self.clear_pending_error(pane);
         let ready = self.pending.with(|pending| {
-            let waiting = pending.get(&pane)?;
+            let waiting = pending.get_mut(&pane)?;
             if waiting.local_spawning {
                 return None;
             }
+            waiting.asked_conn_gen = None;
             Some((waiting.opening.clone(), waiting.asked_at.unwrap_or(SIZE), waiting.force_local))
         });
         if let Some((opening, size, force_local)) = ready {
@@ -648,7 +757,20 @@ impl Shells {
             Opening::Run { session, command } => (Call::Run { session, command, size, tag }, true, None),
             Opening::SignIn { agent, way } => (Call::SignIn { agent, way, size, tag }, true, None),
         };
-        if self.client.with(|client| client.ask(call)) {
+        let (sent, conn_gen) = self.client.with(|client| {
+            let conn_gen = client.connection_generation();
+            (client.ask(call), conn_gen)
+        });
+        if sent {
+            let attempt = self.pending.with(|pending| {
+                let waiting = pending.get_mut(&pane)?;
+                waiting.asked_conn_gen = Some(conn_gen);
+                waiting.attempt = waiting.attempt.wrapping_add(1);
+                Some(waiting.attempt)
+            });
+            if let Some(attempt) = attempt {
+                self.schedule_open_timeout(pane, attempt);
+            }
             return;
         }
         if runs {
@@ -785,11 +907,12 @@ impl Shells {
     }
 
     pub(crate) fn connected(&self) {
+        let current_gen = self.client.with(|client| client.connection_generation());
         let asked: Vec<(PaneId, Opening, Cells)> = self.pending.with(|pending| {
             pending
                 .iter()
                 .filter_map(|(pane, waiting)| {
-                    if waiting.local_spawning || waiting.force_local {
+                    if waiting.local_spawning || waiting.force_local || waiting.asked_conn_gen == Some(current_gen) {
                         return None;
                     }
                     Some((*pane, waiting.opening.clone(), waiting.asked_at?))
@@ -797,6 +920,7 @@ impl Shells {
                 .collect()
         });
         for (pane, opening, size) in asked {
+            self.clear_pending_error(pane);
             match opening {
                 Opening::Shell(_) => self.ask_to_open(pane, opening, size),
                 Opening::Run { .. } | Opening::SignIn { .. } => self.close_pane(pane),
