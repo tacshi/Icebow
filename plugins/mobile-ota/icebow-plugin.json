@@ -1,0 +1,248 @@
+{
+  "id": "mobile-ota",
+  "name": "Mobile OTA Installer",
+  "version": "0.1.0",
+  "description": "One-click iOS .ipa and Android .apk builds (zero-LLM via host job runner) and short-lived OTA install links with QR codes and one-tap cards.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "skills": "skills",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": true
+  },
+  "inject": ["canvas", "dock", "tools", "storage", "sessions.wake", "jobs"],
+  "permissions": {
+    "network": ["*"],
+    "filesystem": "worktree_read"
+  },
+  "hooks": ["session.settled"],
+  "dock": [
+    {
+      "id": "ota",
+      "label": "Mobile OTA",
+      "icon": "bolt",
+      "canvas": "installer"
+    }
+  ],
+  "config": [
+    {
+      "key": "ios_build_command",
+      "label": "Fallback iOS Debug Build Command (optional)",
+      "description": "Optional fallback shell command when a project has no custom iOS debug build script configured in the Mobile OTA Installer panel.",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "ios_release_build_command",
+      "label": "Fallback iOS Release Build Command (optional)",
+      "description": "Optional fallback shell command when iOS Release mode is selected and a project has no custom iOS release build script.",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "ipa_rel_path",
+      "label": "Fallback IPA Relative Path (optional)",
+      "description": "Optional fallback .ipa path relative to the project folder (leave blank to auto-detect common build output folders).",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "android_build_command",
+      "label": "Fallback Android Debug Build Command (optional)",
+      "description": "Optional fallback shell command when a project has no custom Android debug build script configured in the Mobile OTA Installer panel.",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "android_release_build_command",
+      "label": "Fallback Android Release Build Command (optional)",
+      "description": "Optional fallback shell command when Android Release mode is selected and a project has no custom Android release build script.",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "apk_rel_path",
+      "label": "Fallback APK Relative Path (optional)",
+      "description": "Optional fallback .apk path relative to the project folder (leave blank to auto-detect common build output folders).",
+      "kind": "string",
+      "default_value": ""
+    },
+    {
+      "key": "default_ttl",
+      "label": "Default Link TTL",
+      "description": "Default expiration window for new OTA install links.",
+      "kind": "select",
+      "default_value": "30",
+      "options": [
+        { "value": "15", "name": "15 minutes" },
+        { "value": "30", "name": "30 minutes" },
+        { "value": "60", "name": "60 minutes (1 hour)" }
+      ]
+    }
+  ],
+  "canvases": [
+    {
+      "id": "installer",
+      "title": "Mobile OTA Installer",
+      "file": "ui/panel.html",
+      "focus": "passive",
+      "state": {
+        "hostPlatform": "darwin",
+        "providers": {
+          "tailscale": false,
+          "cloudflared": false,
+          "lan": false
+        },
+        "projects": [],
+        "selectedProject": "",
+        "selectedPlatform": "ios",
+        "activeBuild": null,
+        "shares": [],
+        "recent": [],
+        "config": {
+          "ios_build_command": "",
+          "ios_release_build_command": "",
+          "ipa_rel_path": "",
+          "android_build_command": "",
+          "android_release_build_command": "",
+          "apk_rel_path": "",
+          "default_ttl": "30"
+        },
+        "projectConfigs": {}
+      }
+    }
+  ],
+  "tools": [
+    {
+      "name": "build_and_serve",
+      "description": "Checks if a project's iOS .ipa or Android .apk is missing or stale vs git HEAD/working tree; if needed, runs the configured host build command without an LLM and automatically serves the resulting package over OTA. If the existing package is already up to date (and force_rebuild is false), serves it immediately.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": ["ios", "android"],
+            "description": "Target mobile platform (`ios` or `android`). Optional if inferred from `file`/`ipa`/`apk` or host default."
+          },
+          "project": {
+            "type": "string",
+            "description": "Absolute path to a workspace project folder (optional; defaults to the current or first detected project)."
+          },
+          "file": {
+            "type": "string",
+            "description": "Optional override path to an .ipa or .apk file inside the project folder."
+          },
+          "ipa": {
+            "type": "string",
+            "description": "Optional iOS .ipa override path (alias for `file` with platform=ios)."
+          },
+          "apk": {
+            "type": "string",
+            "description": "Optional Android .apk override path (alias for `file` with platform=android)."
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["debug", "release"],
+            "description": "Build configuration (default: debug)."
+          },
+          "force_rebuild": {
+            "type": "boolean",
+            "description": "Force a fresh build even if the existing package matches git HEAD and working tree (default: false)."
+          },
+          "provider": {
+            "type": "string",
+            "enum": ["auto", "tailscale-serve", "tailscale-funnel", "cloudflared", "lan", "loopback"],
+            "description": "Transport provider (default: auto — uses tailscale-serve, else cloudflared, else local Wi-Fi lan for Android)."
+          },
+          "ttl_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "description": "Auto-expire the install link after this many minutes (default: plugin default_ttl)."
+          },
+          "max_downloads": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Auto-expire after this many package downloads (default: 3)."
+          },
+          "post_card": {
+            "type": "boolean",
+            "description": "Post a one-tap install card and tray link into the current session (default: true)."
+          }
+        }
+      }
+    },
+    {
+      "name": "serve",
+      "description": "Serves an existing iOS .ipa or Android .apk file from the workspace over a short-lived OTA link (Tailscale Serve, Tailscale Funnel, Cloudflare Quick Tunnel, or local Wi-Fi LAN HTTP for Android) with a mobile install page, QR code, and session card.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "Absolute path to a signed .ipa or .apk file inside the workspace (e.g., build/nsh/ios/Icebow.ipa or build/nsh/android/Icebow.apk)."
+          },
+          "ipa": {
+            "type": "string",
+            "description": "Alias for `file` when serving an iOS .ipa."
+          },
+          "apk": {
+            "type": "string",
+            "description": "Alias for `file` when serving an Android .apk."
+          },
+          "provider": {
+            "type": "string",
+            "enum": ["auto", "tailscale-serve", "tailscale-funnel", "cloudflared", "lan", "loopback"],
+            "description": "Transport provider (default: auto — uses tailscale-serve when Tailscale is running, else cloudflared, else lan for Android)."
+          },
+          "ttl_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "description": "Auto-expire the install link after this many minutes (default: 30)."
+          },
+          "max_downloads": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Auto-expire after this many package downloads (default: 3)."
+          },
+          "post_card": {
+            "type": "boolean",
+            "description": "Post a one-tap install card and tray link into the current session (default: true)."
+          }
+        }
+      }
+    },
+    {
+      "name": "list",
+      "description": "Lists active Mobile OTA (.ipa and .apk) shares, build job progress, detected projects, download counts, expiration times, and available transport providers.",
+      "read_only": true,
+      "auto_allow": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "stop",
+      "description": "Stops an active Mobile OTA share by id, or stops all active shares when id is omitted.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Share id to stop; omit to stop all active shares."
+          }
+        }
+      }
+    }
+  ]
+}

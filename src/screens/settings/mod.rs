@@ -136,7 +136,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "Plugins",
             Icon::Plugin,
             workspace,
-            "plugins extensions built-in builtin stage canvas spells @linear @notion @sentry keychain secrets linear notion figma slack discord atlassian jira confluence preview-tunnel ios-ota tv-remote xiaomi remote",
+            "plugins extensions built-in builtin stage canvas spells @linear @notion @sentry keychain secrets linear notion figma slack discord atlassian jira confluence preview-tunnel mobile-ota ios-ota android-ota ipa apk ota tv-remote xiaomi remote",
         ));
     }
     parts.push(part(

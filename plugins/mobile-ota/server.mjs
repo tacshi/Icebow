@@ -1,29 +1,46 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
-import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
-import https from 'node:https';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import zlib from 'node:zlib';
 
 import {
   buildInstallPage,
   buildManifestPlist,
-  computeFreshness,
-  findIpaInProject,
   formatBytes,
+  inspectApk,
+  inspectIpa,
+  inspectPackage,
+} from './inspect.mjs';
+import {
+  PLATFORMS,
+  computeFreshness,
+  findPackageInProject,
   inspectProjectGit,
+  normalizePlatform,
+  platformFromFile,
+  receiptKey,
   refreshProjectSummariesConfig,
-  resolveProjectSettings,
+  resolveProjectPlatformSettings,
   resolveTargetProject,
   scanProjects,
   suggestPaths,
 } from './projects.mjs';
+import {
+  SHARE_HEADER,
+  attachTunnelProcess,
+  checkTryCloudflareAuthoritativeDns,
+  detectLanAddress,
+  detectProviders,
+  getCachedProviders,
+  pickUnusedTailscalePort,
+  probeHttpHead,
+  probeShareReady,
+  providerNote,
+} from './tunnels.mjs';
 
-const TAILSCALE_HTTPS_PORTS = [8443, 10000, 443];
 const DEFAULT_TTL_MINUTES = 30;
 const MIN_TTL_MINUTES = 1;
 const MAX_TTL_MINUTES = 60;
@@ -33,41 +50,49 @@ const MAX_MAX_DOWNLOADS = 20;
 const DOWNLOAD_GRACE_MS = 5000;
 const SERVE_SYNC_BUDGET_MS = 10000;
 const MAX_VERIFY_MS = 12 * 60 * 1000;
-const VERIFY_PROBE_TIMEOUT_MS = 4000;
 const VERIFY_FAST_INTERVAL_MS = 1500;
 const VERIFY_SLOW_INTERVAL_MS = 5000;
 const VERIFY_FAST_PHASE_MS = 30000;
-const AUTH_NS_CACHE_TTL_MS = 10 * 60 * 1000;
 const BUILD_POLL_WAIT_SECS = 2;
-const MAX_RECENT_IPAS = 6;
+const MAX_RECENT_PACKAGES = 8;
 const MAX_REMEMBERED_SHARES = 24;
 const PROJECT_SCAN_CACHE_MS = 3000;
-const PROVIDER_CACHE_MS = 15000;
-const SHARE_HEADER = 'x-icebow-ota';
+
+const CONFIG_KEYS = [
+  'ios_build_command',
+  'ios_release_build_command',
+  'ipa_rel_path',
+  'android_build_command',
+  'android_release_build_command',
+  'apk_rel_path',
+];
 
 const DEFAULT_CONFIG = {
-  build_command: '',
-  release_build_command: '',
+  ios_build_command: '',
+  ios_release_build_command: '',
   ipa_rel_path: '',
+  android_build_command: '',
+  android_release_build_command: '',
+  apk_rel_path: '',
   default_ttl: '30',
 };
 
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
-const shares = new Map(); // id -> share entry
-const rememberedShares = new Map(); // share id -> { ipa, provider, appName, versionLabel, maxDownloads }
-const authNsCache = new Map(); // zone -> { ips: string[], expiresAt: number }
+const shares = new Map();
+const rememberedShares = new Map();
 
 let cachedConfig = { ...DEFAULT_CONFIG };
 let cachedProjectConfigs = {};
 let storageLoaded = false;
-let buildReceipts = {}; // projectPath -> receipt
-let recentIpas = []; // [{ ipa, project, appName, bundleId, shortVersion, buildNumber, sizeBytes, lastServedAt, lastProvider, lastTtl }]
+let buildReceipts = {};
+let recentPackages = [];
 let lastSelectedProject = '';
+let lastSelectedPlatform = process.platform === 'darwin' ? 'ios' : 'android';
 let lastKnownContext = { projects: [], folders: [] };
 let cachedProjectSummaries = [];
 let cachedProjectScanAt = 0;
-let activeBuild = null; // { jobId, projectDir, projectName, mode, command, status, startedAt, finishedAt, exitCode, error, tail, ipaPath, shareId, serveOptions }
+let activeBuild = null;
 
 let hostCallImpl = (method, params) =>
   new Promise((resolve, reject) => {
@@ -84,49 +109,7 @@ function setHostCall(fn) {
   hostCallImpl = fn;
 }
 
-function hasBinary(bin) {
-  const probe = process.platform === 'win32' ? 'where' : 'which';
-  const res = spawnSync(probe, [bin], { stdio: 'ignore', timeout: 1500 });
-  return res.status === 0;
-}
-
-function probeTailscale() {
-  if (!hasBinary('tailscale')) return { ready: false, dnsName: '' };
-  try {
-    const res = spawnSync('tailscale', ['status', '--json'], {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 2000,
-      encoding: 'utf8',
-    });
-    if (res.status !== 0 || !res.stdout) return { ready: false, dnsName: '' };
-    const parsed = JSON.parse(res.stdout);
-    const ready = Boolean(parsed && parsed.BackendState === 'Running');
-    const rawDns = String(parsed?.Self?.DNSName || '').replace(/\.$/, '');
-    return { ready, dnsName: rawDns };
-  } catch {
-    return { ready: false, dnsName: '' };
-  }
-}
-
-let cachedProviders = { tailscale: false, tailscaleDnsName: '', cloudflared: false };
-let cachedProvidersAt = 0;
-
-function detectProviders({ force = false } = {}) {
-  const now = Date.now();
-  if (!force && cachedProvidersAt > 0 && now - cachedProvidersAt < PROVIDER_CACHE_MS) {
-    return cachedProviders;
-  }
-  const ts = probeTailscale();
-  cachedProviders = {
-    tailscale: ts.ready,
-    tailscaleDnsName: ts.dnsName,
-    cloudflared: hasBinary('cloudflared'),
-  };
-  cachedProvidersAt = now;
-  return cachedProviders;
-}
-
-function allowedIpaRoots() {
+function allowedPackageRoots() {
   const roots = [];
   try {
     const parsed = JSON.parse(process.env.ICEBOW_WORKSPACE_ROOTS || '[]');
@@ -152,163 +135,31 @@ function allowedIpaRoots() {
     .filter(Boolean);
 }
 
-function resolveWorkspaceIpaPath(rawPath) {
+function resolveWorkspacePackagePath(rawPath) {
   const input = String(rawPath || '').trim();
   if (!input) {
-    throw new Error('IPA path `ipa` is required.');
+    throw new Error('Package path (`file`, `ipa`, or `apk`) is required.');
   }
   let resolved;
   try {
     resolved = fs.realpathSync(input);
   } catch {
-    throw new Error(`IPA file does not exist: ${input}`);
+    throw new Error(`Package file does not exist: ${input}`);
   }
   const stat = fs.statSync(resolved);
   if (!stat.isFile()) {
-    throw new Error(`IPA path is not a regular file: ${resolved}`);
+    throw new Error(`Package path is not a regular file: ${resolved}`);
   }
-  if (!resolved.toLowerCase().endsWith('.ipa')) {
-    throw new Error(`File must have a .ipa extension: ${resolved}`);
+  const platform = platformFromFile(resolved);
+  if (!platform) {
+    throw new Error(`File must have a .ipa or .apk extension: ${resolved}`);
   }
-  const roots = allowedIpaRoots();
+  const roots = allowedPackageRoots();
   const allowed = roots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
   if (!allowed) {
     throw new Error(`Access denied: ${resolved} is outside the permitted workspace folders.`);
   }
-  return { resolved, sizeBytes: stat.size };
-}
-
-function extractZipEntry(filePath, matcher) {
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const stat = fs.fstatSync(fd);
-    const fileSize = stat.size;
-    if (fileSize < 22) {
-      throw new Error('File is too small to be a valid .ipa archive.');
-    }
-    const tailLen = Math.min(fileSize, 65557);
-    const tail = Buffer.alloc(tailLen);
-    fs.readSync(fd, tail, 0, tailLen, fileSize - tailLen);
-
-    let eocdPos = -1;
-    for (let i = tailLen - 22; i >= 0; i -= 1) {
-      if (tail.readUInt32LE(i) === 0x06054b50) {
-        eocdPos = i;
-        break;
-      }
-    }
-    if (eocdPos < 0) {
-      throw new Error('Not a valid ZIP/.ipa archive (missing end-of-central-directory).');
-    }
-
-    const cdSize = tail.readUInt32LE(eocdPos + 12);
-    const cdOffset = tail.readUInt32LE(eocdPos + 16);
-    if (cdOffset + cdSize > fileSize) {
-      throw new Error('Corrupt ZIP/.ipa central directory.');
-    }
-
-    const cd = Buffer.alloc(cdSize);
-    fs.readSync(fd, cd, 0, cdSize, cdOffset);
-
-    let offset = 0;
-    while (offset + 46 <= cd.length) {
-      if (cd.readUInt32LE(offset) !== 0x02014b50) break;
-      const method = cd.readUInt16LE(offset + 10);
-      const compSize = cd.readUInt32LE(offset + 20);
-      const nameLen = cd.readUInt16LE(offset + 28);
-      const extraLen = cd.readUInt16LE(offset + 30);
-      const commentLen = cd.readUInt16LE(offset + 32);
-      const localHeaderOffset = cd.readUInt32LE(offset + 42);
-      const name = cd.toString('utf8', offset + 46, offset + 46 + nameLen);
-      offset += 46 + nameLen + extraLen + commentLen;
-
-      if (!matcher(name)) continue;
-
-      const localHeader = Buffer.alloc(30);
-      fs.readSync(fd, localHeader, 0, 30, localHeaderOffset);
-      if (localHeader.readUInt32LE(0) !== 0x04034b50) {
-        throw new Error(`Corrupt local ZIP header for ${name}.`);
-      }
-      const localNameLen = localHeader.readUInt16LE(26);
-      const localExtraLen = localHeader.readUInt16LE(28);
-      const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-      if (dataStart + compSize > fileSize) {
-        throw new Error(`Truncated ZIP entry for ${name}.`);
-      }
-      const raw = Buffer.alloc(compSize);
-      fs.readSync(fd, raw, 0, compSize, dataStart);
-      if (method === 0) return { name, buffer: raw };
-      if (method === 8) return { name, buffer: zlib.inflateRawSync(raw) };
-      throw new Error(`Unsupported ZIP compression method (${method}) for ${name}.`);
-    }
-    return null;
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function unescapeXml(raw) {
-  return String(raw || '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
-}
-
-function parseXmlPlistStrings(xmlText) {
-  const result = {};
-  const pairRe = /<key>\s*([^<]+?)\s*<\/key>\s*<string>([\s\S]*?)<\/string>/g;
-  let match;
-  while ((match = pairRe.exec(xmlText)) !== null) {
-    const key = unescapeXml(match[1].trim());
-    if (!(key in result)) {
-      result[key] = unescapeXml(match[2].trim());
-    }
-  }
-  return result;
-}
-
-function parseInfoPlistBuffer(buf) {
-  const isBinary = buf.length >= 6 && buf.subarray(0, 6).toString('ascii') === 'bplist';
-  if (isBinary) {
-    const res = spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], {
-      input: buf,
-      encoding: 'utf8',
-      timeout: 3000,
-    });
-    if (res.status !== 0 || !res.stdout) {
-      throw new Error('Could not decode binary Info.plist (plutil failed or is unavailable).');
-    }
-    return JSON.parse(res.stdout);
-  }
-  const xmlText = buf.toString('utf8');
-  return parseXmlPlistStrings(xmlText);
-}
-
-function inspectIpa(ipaPath, sizeBytes) {
-  const entry = extractZipEntry(ipaPath, (name) => /^Payload\/[^/]+\.app\/Info\.plist$/i.test(name));
-  if (!entry) {
-    throw new Error('IPA archive is missing Payload/<App>.app/Info.plist.');
-  }
-  const plist = parseInfoPlistBuffer(entry.buffer);
-  const bundleId = String(plist.CFBundleIdentifier || '').trim();
-  if (!bundleId) {
-    throw new Error('IPA Info.plist is missing CFBundleIdentifier.');
-  }
-  const fallbackName = path.basename(path.dirname(entry.name), '.app');
-  const appName = String(plist.CFBundleDisplayName || plist.CFBundleName || fallbackName || 'iOS App').trim();
-  const shortVersion = String(plist.CFBundleShortVersionString || '').trim();
-  const buildNumber = String(plist.CFBundleVersion || '').trim();
-  const bundleVersion = shortVersion || buildNumber || '1.0';
-  return {
-    appName,
-    bundleId,
-    shortVersion: shortVersion || bundleVersion,
-    buildNumber: buildNumber || bundleVersion,
-    bundleVersion,
-    sizeBytes,
-  };
+  return { resolved, sizeBytes: stat.size, platform };
 }
 
 function constantTimeTokenMatch(actual, expected) {
@@ -353,23 +204,35 @@ function serializeShare(entry) {
   const ready = entry.status === 'live' && Boolean(entry.baseUrl);
   const baseUrl = ready ? entry.baseUrl : '';
   const installUrl = baseUrl ? `${baseUrl}/t/${entry.token}/install.html` : '';
-  const manifestUrl = baseUrl ? `${baseUrl}/t/${entry.token}/manifest.plist` : '';
+  const isIos = entry.platform === 'ios';
+  const manifestUrl = isIos && baseUrl ? `${baseUrl}/t/${entry.token}/manifest.plist` : '';
   const itmsUrl = manifestUrl
     ? `itms-services://?action=download-manifest&url=${encodeURIComponent(manifestUrl)}`
     : '';
+  const apkUrl = !isIos && baseUrl ? `${baseUrl}/t/${entry.token}/app.apk` : '';
   return {
     id: entry.id,
-    ipa: entry.ipaPath,
+    platform: entry.platform,
+    file: entry.filePath,
+    ipa: isIos ? entry.filePath : undefined,
+    apk: !isIos ? entry.filePath : undefined,
     appName: entry.meta.appName,
+    identifier: entry.meta.identifier,
     bundleId: entry.meta.bundleId,
+    packageName: !isIos ? entry.meta.packageName : undefined,
+    versionName: entry.meta.versionName,
+    versionCode: entry.meta.versionCode,
     shortVersion: entry.meta.shortVersion,
     buildNumber: entry.meta.buildNumber,
+    abis: entry.meta.abis || [],
+    signed: entry.meta.signed !== false,
     sizeBytes: entry.meta.sizeBytes,
     provider: entry.provider,
     status: entry.status,
     installUrl,
     manifestUrl,
     itmsUrl,
+    apkUrl,
     downloads: entry.downloads,
     maxDownloads: entry.maxDownloads,
     createdAt: entry.createdAt,
@@ -381,16 +244,12 @@ function serializeShare(entry) {
 
 function normalizeConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const str = (key, fallback) => {
+  const out = { ...DEFAULT_CONFIG };
+  for (const key of [...CONFIG_KEYS, 'default_ttl']) {
     const val = typeof src[key] === 'string' ? src[key].trim() : '';
-    return val || fallback;
-  };
-  return {
-    build_command: str('build_command', DEFAULT_CONFIG.build_command),
-    release_build_command: str('release_build_command', DEFAULT_CONFIG.release_build_command),
-    ipa_rel_path: str('ipa_rel_path', DEFAULT_CONFIG.ipa_rel_path),
-    default_ttl: str('default_ttl', DEFAULT_CONFIG.default_ttl),
-  };
+    if (val) out[key] = val;
+  }
+  return out;
 }
 
 function normalizeProjectConfigs(raw) {
@@ -399,14 +258,12 @@ function normalizeProjectConfigs(raw) {
   for (const [projectPath, entry] of Object.entries(raw)) {
     if (!projectPath || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const cleaned = {};
-    for (const key of ['build_command', 'release_build_command', 'ipa_rel_path']) {
+    for (const key of CONFIG_KEYS) {
       if (typeof entry[key] === 'string' && entry[key].trim()) {
         cleaned[key] = entry[key].trim();
       }
     }
-    if (Object.keys(cleaned).length > 0) {
-      out[projectPath] = cleaned;
-    }
+    if (Object.keys(cleaned).length > 0) out[projectPath] = cleaned;
   }
   return out;
 }
@@ -418,7 +275,7 @@ function setCachedConfig(raw) {
       config: cachedConfig,
       projectConfigs: cachedProjectConfigs,
       buildReceipts,
-      inspectIpa,
+      inspectPackage,
     });
   } else {
     cachedProjectScanAt = 0;
@@ -432,7 +289,7 @@ function setCachedProjectConfigs(raw) {
       config: cachedConfig,
       projectConfigs: cachedProjectConfigs,
       buildReceipts,
-      inspectIpa,
+      inspectPackage,
     });
   } else {
     cachedProjectScanAt = 0;
@@ -455,13 +312,13 @@ async function ensureStorageLoaded() {
       buildReceipts = rawReceipts;
     }
   } catch {
-    // Ignore storage read failures (e.g. unit tests).
+    // Ignore storage read failures.
   }
   try {
-    const recentRes = await hostCall('storage.get', { key: 'recent_ipas' });
+    const recentRes = await hostCall('storage.get', { key: 'recent_packages' });
     const rawRecent = recentRes?.value ?? recentRes;
     if (Array.isArray(rawRecent)) {
-      recentIpas = rawRecent.slice(0, MAX_RECENT_IPAS);
+      recentPackages = rawRecent.slice(0, MAX_RECENT_PACKAGES);
     }
   } catch {
     // Ignore storage read failures.
@@ -469,9 +326,14 @@ async function ensureStorageLoaded() {
   try {
     const selRes = await hostCall('storage.get', { key: 'last_project' });
     const rawSel = selRes?.value ?? selRes;
-    if (typeof rawSel === 'string' && rawSel.trim()) {
-      lastSelectedProject = rawSel.trim();
-    }
+    if (typeof rawSel === 'string' && rawSel.trim()) lastSelectedProject = rawSel.trim();
+  } catch {
+    // Ignore storage read failures.
+  }
+  try {
+    const platRes = await hostCall('storage.get', { key: 'last_platform' });
+    const rawPlat = platRes?.value ?? platRes;
+    if (rawPlat === 'ios' || rawPlat === 'android') lastSelectedPlatform = rawPlat;
   } catch {
     // Ignore storage read failures.
   }
@@ -499,6 +361,18 @@ async function saveSelectedProject(rawProject) {
   return lastSelectedProject;
 }
 
+async function saveSelectedPlatform(rawPlatform) {
+  const next = normalizePlatform(rawPlatform, lastSelectedPlatform);
+  if (next === lastSelectedPlatform) return lastSelectedPlatform;
+  lastSelectedPlatform = next;
+  try {
+    await hostCall('storage.set', { key: 'last_platform', value: lastSelectedPlatform });
+  } catch {
+    // Best-effort persistence.
+  }
+  return lastSelectedPlatform;
+}
+
 async function saveBuildReceipts() {
   try {
     await hostCall('storage.set', { key: 'build_receipts', value: buildReceipts });
@@ -507,21 +381,22 @@ async function saveBuildReceipts() {
   }
 }
 
-async function recordRecentIpa(entry) {
+async function recordRecentPackage(entry) {
   const item = {
-    ipa: entry.ipaPath,
+    platform: entry.platform,
+    file: entry.filePath,
     appName: entry.meta.appName,
-    bundleId: entry.meta.bundleId,
-    shortVersion: entry.meta.shortVersion,
-    buildNumber: entry.meta.buildNumber,
+    identifier: entry.meta.identifier,
+    versionName: entry.meta.versionName,
+    versionCode: entry.meta.versionCode,
     sizeBytes: entry.meta.sizeBytes,
     lastServedAt: Date.now(),
     lastProvider: entry.provider,
     lastTtl: entry.ttlMinutes,
   };
-  recentIpas = [item, ...recentIpas.filter((x) => x && x.ipa !== item.ipa)].slice(0, MAX_RECENT_IPAS);
+  recentPackages = [item, ...recentPackages.filter((x) => x && x.file !== item.file)].slice(0, MAX_RECENT_PACKAGES);
   try {
-    await hostCall('storage.set', { key: 'recent_ipas', value: recentIpas });
+    await hostCall('storage.set', { key: 'recent_packages', value: recentPackages });
   } catch {
     // Best-effort persistence.
   }
@@ -529,11 +404,12 @@ async function recordRecentIpa(entry) {
 
 function rememberShareForReserve(entry) {
   const versionLabel =
-    entry.meta.buildNumber && entry.meta.buildNumber !== entry.meta.shortVersion
-      ? `${entry.meta.shortVersion} (${entry.meta.buildNumber})`
-      : entry.meta.shortVersion;
+    entry.meta.versionCode && entry.meta.versionCode !== entry.meta.versionName
+      ? `${entry.meta.versionName} (${entry.meta.versionCode})`
+      : entry.meta.versionName;
   rememberedShares.set(entry.id, {
-    ipa: entry.ipaPath,
+    platform: entry.platform,
+    file: entry.filePath,
     provider: entry.provider,
     appName: entry.meta.appName,
     versionLabel,
@@ -558,7 +434,7 @@ async function syncDockBadge() {
       await hostCall('dock.set_badge', { id: 'ota', clear: true });
     }
   } catch {
-    // Dock badge is best-effort (host may not support dock in minimal test harnesses).
+    // Dock badge is best-effort.
   }
 }
 
@@ -570,12 +446,12 @@ function discoverProjects(ctxProjects = [], ctxFolders = [], { force = false } =
   cachedProjectSummaries = scanProjects({
     ctxProjects,
     ctxFolders,
-    allowedRoots: allowedIpaRoots(),
+    allowedRoots: allowedPackageRoots(),
     pluginDataDir: process.env.ICEBOW_PLUGIN_DATA_DIR || '',
     config: cachedConfig,
     projectConfigs: cachedProjectConfigs,
     buildReceipts,
-    inspectIpa,
+    inspectPackage,
   });
   cachedProjectScanAt = now;
   return cachedProjectSummaries;
@@ -585,6 +461,7 @@ function serializeBuild(build) {
   if (!build) return null;
   return {
     jobId: build.jobId,
+    platform: build.platform,
     projectDir: build.projectDir,
     projectName: build.projectName,
     mode: build.mode,
@@ -595,27 +472,31 @@ function serializeBuild(build) {
     exitCode: build.exitCode,
     error: build.error,
     tail: build.tail,
-    ipaPath: build.ipaPath,
+    filePath: build.filePath,
     shareId: build.shareId || null,
   };
 }
 
 function serializeState() {
-  const existingRecent = recentIpas.filter((item) => {
-    if (!item || !item.ipa) return false;
+  const existingRecent = recentPackages.filter((item) => {
+    if (!item || !item.file) return false;
     try {
-      return fs.statSync(item.ipa).isFile();
+      return fs.statSync(item.file).isFile();
     } catch {
       return false;
     }
   });
+  const prov = getCachedProviders();
   return {
+    hostPlatform: process.platform,
     providers: {
-      tailscale: cachedProviders.tailscale,
-      cloudflared: cachedProviders.cloudflared,
+      tailscale: prov.tailscale,
+      cloudflared: prov.cloudflared,
+      lan: prov.lan,
     },
     projects: cachedProjectSummaries,
     selectedProject: lastSelectedProject,
+    selectedPlatform: lastSelectedPlatform,
     activeBuild: serializeBuild(activeBuild),
     shares: Array.from(shares.values()).map(serializeShare),
     recent: existingRecent,
@@ -630,20 +511,6 @@ async function pushCanvasState() {
   } catch {
     // Host canvas may be closed; next open seeds fresh state.
   }
-}
-
-function pickUnusedTailscalePort() {
-  const used = new Set();
-  for (const entry of shares.values()) {
-    if (entry.tailscaleHttpsPort) used.add(entry.tailscaleHttpsPort);
-  }
-  const available = TAILSCALE_HTTPS_PORTS.find((p) => !used.has(p));
-  if (!available) {
-    throw new Error(
-      `All Tailscale HTTPS ports (${TAILSCALE_HTTPS_PORTS.join(', ')}) are already in use by active shares. Stop one first.`,
-    );
-  }
-  return available;
 }
 
 function stopShare(id, reason = 'stopped') {
@@ -661,9 +528,7 @@ function stopShare(id, reason = 'stopped') {
   if (entry.graceTimer) clearTimeout(entry.graceTimer);
   if (entry.rlOut) entry.rlOut.close();
   if (entry.rlErr) entry.rlErr.close();
-  if (entry.child && !entry.child.killed) {
-    entry.child.kill('SIGTERM');
-  }
+  if (entry.child && !entry.child.killed) entry.child.kill('SIGTERM');
   if (entry.tailscaleHttpsPort && (entry.provider === 'tailscale-serve' || entry.provider === 'tailscale-funnel')) {
     const subcmd = entry.provider === 'tailscale-funnel' ? 'funnel' : 'serve';
     try {
@@ -696,7 +561,7 @@ function stopAllShares(filterFn = () => true) {
   return stopped;
 }
 
-function startLocalHttpServer(entry) {
+function startLocalHttpServer(entry, bindHost = '127.0.0.1') {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const commonHeaders = {
@@ -720,11 +585,13 @@ function startLocalHttpServer(entry) {
 
       const resource = parts.slice(2).join('/') || 'install.html';
       const effectiveBase = entry.baseUrl || `http://127.0.0.1:${entry.localPort}`;
+      const isIos = entry.platform === 'ios';
       const manifestUrl = `${effectiveBase}/t/${entry.token}/manifest.plist`;
       const ipaUrl = `${effectiveBase}/t/${entry.token}/app.ipa`;
+      const apkUrl = `${effectiveBase}/t/${entry.token}/app.apk`;
 
       if (resource === 'install.html') {
-        const html = buildInstallPage(entry.meta, manifestUrl, entry);
+        const html = buildInstallPage(entry.meta, { manifestUrl, apkUrl }, entry);
         const body = Buffer.from(html, 'utf8');
         res.writeHead(200, {
           ...commonHeaders,
@@ -737,7 +604,7 @@ function startLocalHttpServer(entry) {
         return;
       }
 
-      if (resource === 'manifest.plist') {
+      if (isIos && resource === 'manifest.plist') {
         const xml = buildManifestPlist(entry.meta, ipaUrl);
         const body = Buffer.from(xml, 'utf8');
         res.writeHead(200, {
@@ -750,22 +617,20 @@ function startLocalHttpServer(entry) {
         return;
       }
 
-      if (resource === 'app.ipa') {
+      const expectedPkgResource = isIos ? 'app.ipa' : 'app.apk';
+      if (resource === expectedPkgResource) {
         let stat;
         try {
-          stat = fs.statSync(entry.ipaPath);
+          stat = fs.statSync(entry.filePath);
         } catch {
           res.writeHead(404, { ...commonHeaders, 'Content-Type': 'text/plain; charset=utf-8' });
-          res.end('IPA no longer available\n');
+          res.end('Package no longer available\n');
           return;
         }
         const total = stat.size;
         const range = parseSingleByteRange(req.headers.range, total);
         if (range && range.invalid) {
-          res.writeHead(416, {
-            ...commonHeaders,
-            'Content-Range': `bytes */${total}`,
-          });
+          res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${total}` });
           res.end();
           return;
         }
@@ -774,16 +639,15 @@ function startLocalHttpServer(entry) {
         const end = range ? range.end : total - 1;
         const chunkLength = end - start + 1;
         const statusCode = range ? 206 : 200;
+        const ext = isIos ? '.ipa' : '.apk';
         const headers = {
           ...commonHeaders,
-          'Content-Type': 'application/octet-stream',
+          'Content-Type': isIos ? 'application/octet-stream' : 'application/vnd.android.package-archive',
           'Accept-Ranges': 'bytes',
           'Content-Length': chunkLength,
-          'Content-Disposition': `attachment; filename="${entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_')}.ipa"`,
+          'Content-Disposition': `attachment; filename="${entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_')}${ext}"`,
         };
-        if (range) {
-          headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
-        }
+        if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
 
         res.writeHead(statusCode, headers);
         if (req.method === 'HEAD') {
@@ -791,22 +655,22 @@ function startLocalHttpServer(entry) {
           return;
         }
 
-        const stream = fs.createReadStream(entry.ipaPath, { start, end });
+        const stream = fs.createReadStream(entry.filePath, { start, end });
         stream.on('error', () => {
           if (!res.headersSent) res.writeHead(500);
           res.end();
         });
         stream.on('end', () => {
-          // Count initial-offset GETs so multi-chunk Range downloads count once.
           if (start === 0 && shares.get(entry.id) === entry) {
             entry.downloads += 1;
-            appendLog(entry, `Served .ipa (${entry.downloads}/${entry.maxDownloads})`);
+            appendLog(entry, `Served ${ext} (${entry.downloads}/${entry.maxDownloads})`);
             pushCanvasState();
             if (entry.downloads >= entry.maxDownloads && !entry.graceTimer) {
               appendLog(entry, 'Download limit reached; closing link shortly.');
               entry.graceTimer = setTimeout(async () => {
                 if (stopShare(entry.id, 'completed')) {
                   await pushCanvasState();
+                  await syncDockBadge();
                 }
               }, DOWNLOAD_GRACE_MS);
             }
@@ -821,156 +685,13 @@ function startLocalHttpServer(entry) {
     });
 
     server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(0, bindHost, () => {
       const addr = server.address();
       entry.server = server;
       entry.localPort = typeof addr === 'object' && addr ? addr.port : 0;
       resolve(entry.localPort);
     });
   });
-}
-
-async function resolveAuthoritativeServers(zone) {
-  const now = Date.now();
-  const cached = authNsCache.get(zone);
-  if (cached && cached.expiresAt > now) {
-    return cached.ips;
-  }
-  try {
-    const nsHosts = await dns.resolveNs(zone);
-    const resolved = await Promise.all(
-      nsHosts.map(async (host) => {
-        try {
-          return await dns.resolve4(host);
-        } catch {
-          try {
-            return await dns.resolve6(host);
-          } catch {
-            return [];
-          }
-        }
-      }),
-    );
-    const ips = Array.from(new Set(resolved.flat().filter(Boolean)));
-    if (ips.length > 0) {
-      authNsCache.set(zone, { ips, expiresAt: now + AUTH_NS_CACHE_TTL_MS });
-      return ips;
-    }
-  } catch {
-    // Fall back to direct HTTPS probe if authoritative NS resolution is unavailable.
-  }
-  return null;
-}
-
-async function checkTryCloudflareAuthoritativeDns(hostname) {
-  const nsIps = await resolveAuthoritativeServers('trycloudflare.com');
-  if (!nsIps || nsIps.length === 0) {
-    return { status: 'skip' };
-  }
-  const resolver = new dns.Resolver({ timeout: 3000, tries: 1 });
-  resolver.setServers(nsIps);
-  try {
-    const addrs = await resolver.resolve4(hostname);
-    if (Array.isArray(addrs) && addrs.length > 0) {
-      return { status: 'resolved', addresses: addrs };
-    }
-    return { status: 'not_found', reason: 'authoritative DNS returned no A records' };
-  } catch (err) {
-    if (err?.code === 'ENODATA') {
-      try {
-        const v6 = await resolver.resolve6(hostname);
-        if (Array.isArray(v6) && v6.length > 0) {
-          return { status: 'resolved', addresses: v6 };
-        }
-      } catch {
-        // Treat as not yet published.
-      }
-      return { status: 'not_found', reason: 'authoritative DNS returned ENODATA' };
-    }
-    if (err?.code === 'ENOTFOUND') {
-      return { status: 'not_found', reason: 'authoritative DNS returned NXDOMAIN' };
-    }
-    // Transport errors (e.g., UDP/53 blocked by firewall) fall through to HTTPS probe.
-    return { status: 'skip', reason: err?.code || err?.message || 'authoritative DNS unavailable' };
-  }
-}
-
-function probeHttpHead(targetUrl, expectedShareId, timeoutMs = VERIFY_PROBE_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    let parsed;
-    try {
-      parsed = new URL(targetUrl);
-    } catch (err) {
-      resolve({ ready: false, reason: `invalid URL: ${err.message}` });
-      return;
-    }
-
-    const client = parsed.protocol === 'https:' ? https : http;
-    let done = false;
-    const finish = (result) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-
-    const req = client.request(
-      parsed,
-      {
-        method: 'HEAD',
-        headers: {
-          'User-Agent': 'icebow-ios-ota-probe/1',
-          'Cache-Control': 'no-cache',
-        },
-      },
-      (res) => {
-        res.resume();
-        const headerId = String(res.headers[SHARE_HEADER] || '');
-        if (res.statusCode === 200 && headerId === expectedShareId) {
-          finish({ ready: true });
-        } else if (res.statusCode === 200) {
-          finish({ ready: false, reason: `HTTP 200 without matching ${SHARE_HEADER} header` });
-        } else {
-          finish({ ready: false, reason: `HTTP ${res.statusCode}` });
-        }
-      },
-    );
-
-    const timer = setTimeout(() => {
-      req.destroy(new Error('probe timed out'));
-      finish({ ready: false, reason: `probe timed out after ${timeoutMs}ms` });
-    }, timeoutMs);
-
-    req.on('error', (err) => {
-      finish({ ready: false, reason: err?.code || err?.message || 'request error' });
-    });
-
-    req.end();
-  });
-}
-
-async function probeShareReady(entry) {
-  if (!entry.baseUrl) {
-    return { ready: false, reason: 'tunnel URL not yet allocated' };
-  }
-  const installUrl = `${entry.baseUrl}/t/${entry.token}/install.html`;
-  let hostname = '';
-  try {
-    hostname = new URL(entry.baseUrl).hostname.toLowerCase();
-  } catch {
-    return { ready: false, reason: 'invalid baseUrl' };
-  }
-
-  // Query trycloudflare.com's authoritative nameservers first so we avoid poisoning
-  // system/recursive DNS caches with negative NXDOMAIN entries while propagating.
-  if (hostname.endsWith('.trycloudflare.com')) {
-    const dnsCheck = await checkTryCloudflareAuthoritativeDns(hostname);
-    if (dnsCheck.status === 'not_found') {
-      return { ready: false, reason: dnsCheck.reason };
-    }
-  }
-
-  return probeHttpHead(installUrl, entry.id);
 }
 
 function armExpiryTimer(entry, ttlMs) {
@@ -981,6 +702,7 @@ function armExpiryTimer(entry, ttlMs) {
     const expiredPostCard = entry.postCard;
     const expiredId = entry.id;
     const appName = entry.meta.appName;
+    const platLabel = PLATFORMS[entry.platform].label;
     if (stopShare(expiredId, 'expired')) {
       await pushCanvasState();
       await syncDockBadge();
@@ -988,8 +710,8 @@ function armExpiryTimer(entry, ttlMs) {
         try {
           await hostCall('sessions.post_card', {
             session: expiredSession,
-            card_id: `ios-ota-${expiredId}`,
-            title: `iOS OTA Link Expired (${appName})`,
+            card_id: `mobile-ota-${expiredId}`,
+            title: `${platLabel} OTA Link Expired (${appName})`,
             subtitle: expiredId,
             body: 'The temporary install link expired. Tap **Re-serve (60m)** to generate a fresh link immediately without rebuilding.',
             tone: 'neutral',
@@ -1025,18 +747,75 @@ function waitCancelable(entry, ms) {
 
 async function postVerificationFailureCard(entry, reason) {
   if (!entry.postCard || !entry.session) return;
+  const platLabel = PLATFORMS[entry.platform].label;
   try {
     await hostCall('sessions.post_card', {
       session: entry.session,
-      card_id: `ios-ota-${entry.id}`,
-      title: `iOS OTA Link Unavailable (${entry.meta.appName})`,
+      card_id: `mobile-ota-${entry.id}`,
+      title: `${platLabel} OTA Link Unavailable (${entry.meta.appName})`,
       subtitle: `${entry.provider} · ${entry.id}`,
       body: `The temporary install link could not be verified as reachable and was stopped.\n\n- **Reason:** ${reason}`,
       tone: 'warning',
       actions: [{ id: 'open_installer', label: 'Open Installer', primary: false, open_canvas: 'installer' }],
     });
   } catch {
-    // Non-fatal if session card posting fails.
+    // Non-fatal.
+  }
+}
+
+async function postSessionArtifacts(entry) {
+  if (!entry.session || !entry.baseUrl) return;
+  const serialized = serializeShare(entry);
+  const isAndroid = entry.platform === 'android';
+  const platLabel = PLATFORMS[entry.platform].label;
+  const versionLabel =
+    entry.meta.versionCode && entry.meta.versionCode !== entry.meta.versionName
+      ? `${entry.meta.versionName} (${entry.meta.versionCode})`
+      : entry.meta.versionName;
+  const minsLeft = Math.max(1, Math.round((entry.expiresAt - Date.now()) / 60000));
+  const linkLine = isAndroid
+    ? `[Open Android Install Page](${serialized.installUrl}) · [Direct APK Download](${serialized.apkUrl})`
+    : `[Open Install Page in Safari](${serialized.installUrl})`;
+  const abiSuffix =
+    isAndroid && Array.isArray(entry.meta.abis) && entry.meta.abis.length > 0
+      ? ` · **ABIs:** ${entry.meta.abis.join(', ')}`
+      : '';
+  const body = [
+    linkLine,
+    '',
+    `- **${isAndroid ? 'Package' : 'Bundle ID'}:** \`${entry.meta.identifier}\`${abiSuffix}`,
+    `- **Size:** ${formatBytes(entry.meta.sizeBytes)} · **Expires:** ~${minsLeft}m (max ${entry.maxDownloads} downloads)`,
+    `- **Transport:** ${providerNote(entry.provider, entry.platform)}`,
+  ].join('\n');
+
+  try {
+    await hostCall('sessions.post_card', {
+      session: entry.session,
+      card_id: `mobile-ota-${entry.id}`,
+      title: `Install ${entry.meta.appName} ${versionLabel} (${platLabel})`,
+      subtitle: `${entry.provider} · ${formatBytes(entry.meta.sizeBytes)}`,
+      body,
+      tone: 'info',
+      actions: [
+        { id: 'open_installer', label: 'Open Installer & QR', primary: true, open_canvas: 'installer' },
+        { id: `stop:${entry.id}`, label: 'Stop Link', primary: false },
+      ],
+    });
+  } catch {
+    // Non-fatal.
+  }
+
+  try {
+    await hostCall('sessions.link_item', {
+      session: entry.session,
+      id: `${entry.platform}-${entry.id}`,
+      kind_label: `${platLabel} OTA`,
+      title: `Install ${entry.meta.appName} ${versionLabel}`,
+      url: serialized.installUrl,
+      canvas: 'installer',
+    });
+  } catch {
+    // Non-fatal.
   }
 }
 
@@ -1046,7 +825,7 @@ async function activateShare(entry) {
   armExpiryTimer(entry, entry.ttlMinutes * 60 * 1000);
   appendLog(entry, `Verified link ready: ${entry.baseUrl}/t/${entry.token}/install.html`);
   rememberShareForReserve(entry);
-  await recordRecentIpa(entry);
+  await recordRecentPackage(entry);
   await pushCanvasState();
   await syncDockBadge();
   if (entry.postCard && entry.session) {
@@ -1075,12 +854,8 @@ function startVerification(entry, options = {}) {
 
     while (shares.get(entry.id) === entry && !entry.verifyAborted) {
       const result = await probe(entry);
-      if (shares.get(entry.id) !== entry || entry.verifyAborted) {
-        return false;
-      }
-      if (result?.ready) {
-        return activateShare(entry);
-      }
+      if (shares.get(entry.id) !== entry || entry.verifyAborted) return false;
+      if (result?.ready) return activateShare(entry);
 
       const reason = result?.reason || 'link not yet reachable';
       if (reason !== lastLoggedReason) {
@@ -1119,140 +894,10 @@ function startVerification(entry, options = {}) {
   return entry.verifyPromise;
 }
 
-function attachTunnelProcess(entry, { command, args, urlRegex, timeoutMs, fallbackUrl, onExitLabel }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    entry.child = child;
-    let settled = false;
-
-    const timer = setTimeout(async () => {
-      if (!settled) {
-        settled = true;
-        if (!entry.baseUrl && fallbackUrl) {
-          entry.baseUrl = fallbackUrl;
-          entry.status = 'verifying';
-        }
-        await pushCanvasState();
-        resolve(entry);
-      }
-    }, timeoutMs);
-
-    const onLine = async (line) => {
-      appendLog(entry, line);
-      const match = String(line).match(urlRegex);
-      if (match && !entry.baseUrl) {
-        entry.baseUrl = match[0].replace(/\/+$/, '');
-        entry.status = 'verifying';
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          await pushCanvasState();
-          resolve(entry);
-        } else {
-          startVerification(entry);
-        }
-      }
-    };
-
-    entry.rlOut = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    entry.rlErr = createInterface({ input: child.stderr, crlfDelay: Infinity });
-    entry.rlOut.on('line', onLine);
-    entry.rlErr.on('line', onLine);
-
-    child.on('error', (err) => {
-      clearTimeout(timer);
-      stopShare(entry.id, 'failed');
-      if (!settled) {
-        settled = true;
-        reject(new Error(`Failed to launch ${onExitLabel}: ${err.message}`));
-      }
-    });
-
-    child.on('exit', async (code) => {
-      const recent = entry.logs.slice(-3).join(' | ');
-      const wasPending = entry.status === 'starting' || entry.status === 'verifying';
-      if (shares.get(entry.id) === entry) {
-        appendLog(entry, `${onExitLabel} exited (${code ?? 'signal'})`);
-        stopShare(entry.id, 'failed');
-        await pushCanvasState();
-        if (settled && wasPending) {
-          await postVerificationFailureCard(
-            entry,
-            `${onExitLabel} exited (${code ?? 'signal'}) before the link became reachable${recent ? `: ${recent}` : ''}.`,
-          );
-        }
-      }
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(new Error(`${onExitLabel} exited early (code ${code ?? 'unknown'})${recent ? `: ${recent}` : ''}`));
-      }
-    });
-  });
-}
-
-function providerNote(provider) {
-  if (provider === 'tailscale-serve') {
-    return 'Private to your tailnet (requires the system Tailscale VPN app on iPhone/iPad; use `tailscale-funnel` or `cloudflared` for cellular without system Tailscale).';
-  }
-  if (provider === 'tailscale-funnel') {
-    return 'Public Tailscale Funnel HTTPS with a single-use random token URL (works over cellular without system Tailscale).';
-  }
-  if (provider === 'cloudflared') {
-    return 'Public Cloudflare Quick Tunnel HTTPS with a single-use random token URL (works over cellular without VPN).';
-  }
-  return 'Local loopback only (for testing on this Mac).';
-}
-
-async function postSessionArtifacts(entry) {
-  if (!entry.session || !entry.baseUrl) return;
-  const serialized = serializeShare(entry);
-  const versionLabel =
-    entry.meta.buildNumber && entry.meta.buildNumber !== entry.meta.shortVersion
-      ? `${entry.meta.shortVersion} (${entry.meta.buildNumber})`
-      : entry.meta.shortVersion;
-  const minsLeft = Math.max(1, Math.round((entry.expiresAt - Date.now()) / 60000));
-  const body = [
-    `[Open Install Page in Safari](${serialized.installUrl})`,
-    '',
-    `- **Bundle ID:** \`${entry.meta.bundleId}\``,
-    `- **Size:** ${formatBytes(entry.meta.sizeBytes)} · **Expires:** ~${minsLeft}m (max ${entry.maxDownloads} downloads)`,
-    `- **Transport:** ${providerNote(entry.provider)}`,
-  ].join('\n');
-
-  try {
-    await hostCall('sessions.post_card', {
-      session: entry.session,
-      card_id: `ios-ota-${entry.id}`,
-      title: `Install ${entry.meta.appName} ${versionLabel}`,
-      subtitle: `${entry.provider} · ${formatBytes(entry.meta.sizeBytes)}`,
-      body,
-      tone: 'info',
-      actions: [
-        { id: 'open_installer', label: 'Open Installer & QR', primary: true, open_canvas: 'installer' },
-        { id: `stop:${entry.id}`, label: 'Stop Link', primary: false },
-      ],
-    });
-  } catch {
-    // Non-fatal if session card posting fails.
-  }
-
-  try {
-    await hostCall('sessions.link_item', {
-      session: entry.session,
-      id: `ipa-${entry.id}`,
-      kind_label: 'iOS OTA',
-      title: `Install ${entry.meta.appName} ${versionLabel}`,
-      url: serialized.installUrl,
-      canvas: 'installer',
-    });
-  } catch {
-    // Non-fatal if tray linking fails.
-  }
-}
-
-async function serveIpa({
-  ipa,
+async function servePackage({
+  file = '',
+  ipa = '',
+  apk = '',
   provider = 'auto',
   ttl_minutes = defaultTtlMinutes(),
   max_downloads = DEFAULT_MAX_DOWNLOADS,
@@ -1260,9 +905,11 @@ async function serveIpa({
   session = null,
 }) {
   await ensureStorageLoaded();
-  cachedProviders = detectProviders();
-  const { resolved, sizeBytes } = resolveWorkspaceIpaPath(ipa);
-  const meta = inspectIpa(resolved, sizeBytes);
+  const providers = detectProviders();
+  const targetPath = file || ipa || apk;
+  const { resolved, sizeBytes, platform } = resolveWorkspacePackagePath(targetPath);
+  const meta = inspectPackage(resolved, sizeBytes);
+  const platLabel = PLATFORMS[platform].label;
 
   const ttlMinutes = Math.min(
     MAX_TTL_MINUTES,
@@ -1275,26 +922,39 @@ async function serveIpa({
 
   let chosen = String(provider || 'auto').trim();
   if (chosen === 'auto') {
-    if (cachedProviders.tailscale) chosen = 'tailscale-serve';
-    else if (cachedProviders.cloudflared) chosen = 'cloudflared';
+    if (providers.tailscale) chosen = 'tailscale-serve';
+    else if (providers.cloudflared) chosen = 'cloudflared';
+    else if (platform === 'android' && providers.lan) chosen = 'lan';
     else {
       throw new Error(
-        'No HTTPS tunnel provider is ready. Start Tailscale (`tailscale serve`/`funnel`) or install `cloudflared`.',
+        platform === 'android'
+          ? 'No OTA transport provider is ready. Start Tailscale (`tailscale serve`/`funnel`), install `cloudflared`, or connect to a LAN network.'
+          : 'No HTTPS tunnel provider is ready for iOS OTA. Start Tailscale (`tailscale serve`/`funnel`) or install `cloudflared`.',
       );
     }
   }
-  if (!['tailscale-serve', 'tailscale-funnel', 'cloudflared', 'loopback'].includes(chosen)) {
+  if (!['tailscale-serve', 'tailscale-funnel', 'cloudflared', 'lan', 'loopback'].includes(chosen)) {
     throw new Error(`Unsupported provider: ${chosen}`);
+  }
+  if (chosen === 'lan') {
+    if (platform === 'ios') {
+      throw new Error(
+        'iOS OTA requires trusted HTTPS (`tailscale-serve`, `tailscale-funnel`, or `cloudflared`). Local Wi-Fi `lan` HTTP is only supported for Android .apk installs.',
+      );
+    }
+    if (!providers.lanIp) {
+      throw new Error('No local Wi-Fi / LAN IPv4 address detected on this host.');
+    }
   }
 
   const serveStartedAt = Date.now();
-  const now = serveStartedAt;
   const id = crypto.randomBytes(4).toString('hex');
   const token = crypto.randomBytes(24).toString('base64url');
   const entry = {
     id,
     token,
-    ipaPath: resolved,
+    platform,
+    filePath: resolved,
     meta,
     provider: chosen,
     status: 'starting',
@@ -1305,8 +965,8 @@ async function serveIpa({
     maxDownloads,
     ttlMinutes,
     postCard: post_card !== false,
-    createdAt: now,
-    expiresAt: now + ttlMinutes * 60 * 1000,
+    createdAt: serveStartedAt,
+    expiresAt: serveStartedAt + ttlMinutes * 60 * 1000,
     session,
     logs: [],
     server: null,
@@ -1322,46 +982,78 @@ async function serveIpa({
 
   shares.set(id, entry);
   try {
-    const localPort = await startLocalHttpServer(entry);
-    // Safety cap while waiting for tunnel startup/verification; replaced with the full
-    // user TTL once activateShare() confirms the link is live.
+    const bindHost = chosen === 'lan' ? '0.0.0.0' : '127.0.0.1';
+    const localPort = await startLocalHttpServer(entry, bindHost);
     armExpiryTimer(entry, MAX_VERIFY_MS + 60 * 1000);
+
+    const tunnelHooks = {
+      shares,
+      appendLog,
+      pushCanvasState,
+      stopShare,
+      startVerification,
+      postVerificationFailureCard,
+    };
 
     if (chosen === 'loopback') {
       entry.baseUrl = `http://127.0.0.1:${localPort}`;
       entry.status = 'live';
+      armExpiryTimer(entry, ttlMinutes * 60 * 1000);
       appendLog(entry, `Serving ${path.basename(resolved)} on ${entry.baseUrl}`);
       rememberShareForReserve(entry);
-      await recordRecentIpa(entry);
+      await recordRecentPackage(entry);
       await pushCanvasState();
       await syncDockBadge();
+      if (entry.postCard && entry.session) {
+        await postSessionArtifacts(entry);
+      }
+    } else if (chosen === 'lan') {
+      entry.baseUrl = `http://${providers.lanIp}:${localPort}`;
+      entry.status = 'live';
+      armExpiryTimer(entry, ttlMinutes * 60 * 1000);
+      appendLog(entry, `Serving ${path.basename(resolved)} on local Wi-Fi ${entry.baseUrl}`);
+      rememberShareForReserve(entry);
+      await recordRecentPackage(entry);
+      await pushCanvasState();
+      await syncDockBadge();
+      if (entry.postCard && entry.session) {
+        await postSessionArtifacts(entry);
+      }
     } else if (chosen === 'cloudflared') {
-      await attachTunnelProcess(entry, {
-        command: 'cloudflared',
-        args: ['tunnel', '--url', `http://127.0.0.1:${localPort}`, '--no-autoupdate'],
-        urlRegex: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
-        timeoutMs: 7000,
-        fallbackUrl: '',
-        onExitLabel: 'cloudflared',
-      });
+      await attachTunnelProcess(
+        entry,
+        {
+          command: 'cloudflared',
+          args: ['tunnel', '--url', `http://127.0.0.1:${localPort}`, '--no-autoupdate'],
+          urlRegex: /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i,
+          timeoutMs: 7000,
+          fallbackUrl: '',
+          onExitLabel: 'cloudflared',
+        },
+        tunnelHooks,
+      );
     } else {
       const subcmd = chosen === 'tailscale-funnel' ? 'funnel' : 'serve';
-      const httpsPort = pickUnusedTailscalePort();
+      const httpsPort = pickUnusedTailscalePort(shares);
       entry.tailscaleHttpsPort = httpsPort;
-      const fallbackUrl = cachedProviders.tailscaleDnsName
-        ? `https://${cachedProviders.tailscaleDnsName}${httpsPort === 443 ? '' : `:${httpsPort}`}`
+      const fallbackUrl = providers.tailscaleDnsName
+        ? `https://${providers.tailscaleDnsName}${httpsPort === 443 ? '' : `:${httpsPort}`}`
         : '';
-      await attachTunnelProcess(entry, {
-        command: 'tailscale',
-        args: [subcmd, `--https=${httpsPort}`, `http://127.0.0.1:${localPort}`],
-        urlRegex: /https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?/i,
-        timeoutMs: 6000,
-        fallbackUrl,
-        onExitLabel: `tailscale ${subcmd}`,
-      });
+      await attachTunnelProcess(
+        entry,
+        {
+          command: 'tailscale',
+          args: [subcmd, `--https=${httpsPort}`, `http://127.0.0.1:${localPort}`],
+          urlRegex: /https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?/i,
+          timeoutMs: 6000,
+          fallbackUrl,
+          onExitLabel: `tailscale ${subcmd}`,
+        },
+        tunnelHooks,
+      );
     }
 
-    if (entry.baseUrl) {
+    if (entry.baseUrl && entry.status !== 'live') {
       const verifyPromise = startVerification(entry);
       const remainingSyncMs = Math.max(1000, serveStartedAt + SERVE_SYNC_BUDGET_MS - Date.now());
       let budgetTimer;
@@ -1375,7 +1067,7 @@ async function serveIpa({
 
       if (shares.get(id) !== entry) {
         const recent = entry.logs.slice(-2).join(' | ');
-        throw new Error(recent || `iOS OTA share ${id} stopped before becoming reachable.`);
+        throw new Error(recent || `${platLabel} OTA share ${id} stopped before becoming reachable.`);
       }
     }
   } catch (err) {
@@ -1389,22 +1081,23 @@ async function serveIpa({
   return {
     ...out,
     text: out.installUrl
-      ? `iOS OTA link live for ${out.appName} ${out.shortVersion} (${out.bundleId}): ${out.installUrl} (via ${out.provider}; expires in ${ttlMinutes}m or after ${out.maxDownloads} downloads).`
+      ? `${platLabel} OTA link live for ${out.appName} ${out.versionName} (${out.identifier}): ${out.installUrl} (via ${out.provider}; expires in ${ttlMinutes}m or after ${out.maxDownloads} downloads).`
       : out.status === 'verifying'
-        ? `iOS OTA tunnel started for ${out.appName} ${out.shortVersion} (${out.bundleId}) via ${out.provider} (share ${out.id}), verifying DNS and HTTPS reachability before announcing the link. The install card and canvas will update automatically once ready (use list to check status).`
-        : `iOS OTA server starting for ${out.appName} via ${out.provider} (share ${out.id}); verifying reachability before announcing the link.`,
+        ? `${platLabel} OTA tunnel started for ${out.appName} ${out.versionName} (${out.identifier}) via ${out.provider} (share ${out.id}), verifying DNS and HTTPS reachability before announcing the link. The install card and canvas will update automatically once ready (use list to check status).`
+        : `${platLabel} OTA server starting for ${out.appName} via ${out.provider} (share ${out.id}); verifying reachability before announcing the link.`,
   };
 }
 
 async function postBuildProgressCard(build, { title, body, tone = 'info', actions = [] }) {
   const session = build?.serveOptions?.session;
   if (!session || build?.serveOptions?.post_card === false) return;
+  const platLabel = PLATFORMS[build.platform].label;
   try {
     await hostCall('sessions.post_card', {
       session,
-      card_id: `ios-ota-build-${build.jobId}`,
+      card_id: `mobile-ota-build-${build.jobId}`,
       title,
-      subtitle: `${build.projectName} · ${build.mode}`,
+      subtitle: `${build.projectName} · ${platLabel} ${build.mode}`,
       body,
       tone,
       actions,
@@ -1416,6 +1109,7 @@ async function postBuildProgressCard(build, { title, body, tone = 'info', action
 
 async function pollActiveBuild(build) {
   let lastTail = '';
+  const spec = PLATFORMS[build.platform];
   try {
     while (activeBuild === build && build.status === 'building') {
       const st = await hostCall('jobs.status', {
@@ -1431,27 +1125,25 @@ async function pollActiveBuild(build) {
         await pushCanvasState();
       }
 
-      if (st?.state === 'running') {
-        continue;
-      }
+      if (st?.state === 'running') continue;
 
       build.exitCode = typeof st?.exit_code === 'number' ? st.exit_code : null;
       if (st?.state === 'done' && (build.exitCode === null || build.exitCode === 0)) {
-        const found = findIpaInProject(build.projectDir, {
-          ipaRelPath: build.ipaRelPath || '',
-          overridePath: build.requestedIpaOverride,
+        const found = findPackageInProject(build.projectDir, build.platform, {
+          outputRelPath: build.outputRelPath || '',
+          overridePath: build.requestedFileOverride,
         });
         if (!found) {
           build.status = 'failed';
           build.finishedAt = Date.now();
-          const expectedHint = build.requestedIpaOverride || build.ipaRelPath;
+          const expectedHint = build.requestedFileOverride || build.outputRelPath;
           build.error = expectedHint
-            ? `Build finished (exit 0), but no .ipa was found at ${path.join(build.projectDir, expectedHint)}.`
-            : `Build finished (exit 0), but no .ipa was found in ${build.projectDir}. Set the project's IPA output path in Build Config.`;
+            ? `Build finished (exit 0), but no ${spec.ext} was found at ${path.join(build.projectDir, expectedHint)}.`
+            : `Build finished (exit 0), but no ${spec.ext} was found in ${build.projectDir}. Set the project's ${spec.ext} output path in Build Config.`;
           await pushCanvasState();
           await syncDockBadge();
           await postBuildProgressCard(build, {
-            title: `iOS Build Missing IPA (${build.projectName})`,
+            title: `${spec.label} Build Missing ${spec.ext.slice(1).toUpperCase()} (${build.projectName})`,
             body: build.error,
             tone: 'warning',
             actions: [{ id: 'open_installer', label: 'Open Installer', primary: true, open_canvas: 'installer' }],
@@ -1459,25 +1151,26 @@ async function pollActiveBuild(build) {
           return;
         }
 
-        build.ipaPath = found.ipaPath;
+        build.filePath = found.filePath;
         const git = inspectProjectGit(build.projectDir);
         let meta = null;
         try {
-          meta = inspectIpa(found.ipaPath, found.sizeBytes);
+          meta = inspectPackage(found.filePath, found.sizeBytes);
         } catch {
           meta = null;
         }
-        buildReceipts[build.projectDir] = {
-          ipaPath: found.ipaPath,
-          ipaMtimeMs: found.mtimeMs,
+        buildReceipts[receiptKey(build.projectDir, build.platform)] = {
+          platform: build.platform,
+          filePath: found.filePath,
+          fileMtimeMs: found.mtimeMs,
           head: git.head,
           dirtyHash: git.dirtyHash,
           mode: build.mode,
           builtAt: Date.now(),
           appName: meta?.appName || '',
-          shortVersion: meta?.shortVersion || '',
-          buildNumber: meta?.buildNumber || '',
-          bundleId: meta?.bundleId || '',
+          versionName: meta?.versionName || '',
+          versionCode: meta?.versionCode || '',
+          identifier: meta?.identifier || '',
           sizeBytes: found.sizeBytes,
         };
         await saveBuildReceipts();
@@ -1487,19 +1180,17 @@ async function pollActiveBuild(build) {
         await pushCanvasState();
 
         try {
-          const served = await serveIpa({
-            ipa: found.ipaPath,
-            ...build.serveOptions,
-          });
+          const served = await servePackage({ file: found.filePath, ...build.serveOptions });
           build.status = 'done';
           build.finishedAt = Date.now();
           build.shareId = served.id;
           await pushCanvasState();
           await syncDockBadge();
+          const linkLabel = build.platform === 'android' ? 'Open Android Install Page' : 'Open Install Page in Safari';
           await postBuildProgressCard(build, {
-            title: `iOS Build Ready (${meta?.appName || build.projectName})`,
+            title: `${spec.label} Build Ready (${meta?.appName || build.projectName})`,
             body: served.installUrl
-              ? `Build succeeded and OTA link is live.\n\n[Open Install Page in Safari](${served.installUrl})`
+              ? `Build succeeded and OTA link is live.\n\n[${linkLabel}](${served.installUrl})`
               : `Build succeeded and OTA tunnel is starting (share \`${served.id}\`).`,
             tone: 'success',
             actions: [{ id: 'open_installer', label: 'Open Installer & QR', primary: true, open_canvas: 'installer' }],
@@ -1524,7 +1215,7 @@ async function pollActiveBuild(build) {
       await pushCanvasState();
       await syncDockBadge();
       await postBuildProgressCard(build, {
-        title: `iOS Build ${build.status === 'stopped' ? 'Canceled' : 'Failed'} (${build.projectName})`,
+        title: `${spec.label} Build ${build.status === 'stopped' ? 'Canceled' : 'Failed'} (${build.projectName})`,
         body: build.error,
         tone: build.status === 'stopped' ? 'neutral' : 'warning',
         actions: [{ id: 'open_installer', label: 'Inspect Build Log', primary: true, open_canvas: 'installer' }],
@@ -1543,8 +1234,11 @@ async function pollActiveBuild(build) {
 }
 
 async function buildAndServe({
+  platform = '',
   project = '',
+  file = '',
   ipa = '',
+  apk = '',
   mode = 'debug',
   force_rebuild = false,
   provider = 'auto',
@@ -1556,19 +1250,29 @@ async function buildAndServe({
   folders = [],
 } = {}) {
   await ensureStorageLoaded();
-  cachedProviders = detectProviders();
+  detectProviders();
   const normalizedMode = String(mode || 'debug').trim().toLowerCase() === 'release' ? 'release' : 'debug';
 
   if (activeBuild && (activeBuild.status === 'building' || activeBuild.status === 'serving')) {
     const serialized = serializeBuild(activeBuild);
+    const platLabel = PLATFORMS[activeBuild.platform].label;
     return {
       status: activeBuild.status,
       built: false,
       inProgress: true,
       build: serialized,
-      text: `An iOS build for ${activeBuild.projectName} (${activeBuild.mode}) is already ${activeBuild.status} (job ${activeBuild.jobId}).`,
+      text: `A ${platLabel} build for ${activeBuild.projectName} (${activeBuild.mode}) is already ${activeBuild.status} (job ${activeBuild.jobId}).`,
     };
   }
+
+  const fileOverride = file || ipa || apk;
+  const inferredPlatform =
+    (platform && normalizePlatform(platform)) ||
+    (ipa ? 'ios' : '') ||
+    (apk ? 'android' : '') ||
+    platformFromFile(fileOverride) ||
+    lastSelectedPlatform;
+  const spec = PLATFORMS[inferredPlatform];
 
   const projects = discoverProjects(
     all_projects.length ? all_projects : lastKnownContext.projects,
@@ -1577,34 +1281,37 @@ async function buildAndServe({
   );
   const target = resolveTargetProject(
     project,
-    ipa,
+    fileOverride,
     projects,
     cachedConfig,
     cachedProjectConfigs,
     lastSelectedProject,
   );
   await saveSelectedProject(target.path);
-  const projectSettings = resolveProjectSettings(target.path, {
+  await saveSelectedPlatform(inferredPlatform);
+
+  const projectSettings = resolveProjectPlatformSettings(target.path, inferredPlatform, {
     config: cachedConfig,
     projectConfigs: cachedProjectConfigs,
   });
-  const found = findIpaInProject(target.path, {
-    ipaRelPath: projectSettings.ipaRelPath,
-    overridePath: ipa,
+  const found = findPackageInProject(target.path, inferredPlatform, {
+    outputRelPath: projectSettings.outputRelPath,
+    overridePath: fileOverride,
   });
   const git = inspectProjectGit(target.path);
-  const receipt = buildReceipts[target.path] || null;
+  const receipt = buildReceipts[receiptKey(target.path, inferredPlatform)] || null;
   const freshness = computeFreshness({
-    ipaPath: found?.ipaPath || '',
-    ipaMtimeMs: found?.mtimeMs || 0,
+    filePath: found?.filePath || '',
+    fileMtimeMs: found?.mtimeMs || 0,
     git,
     receipt,
     mode: normalizedMode,
+    platform: inferredPlatform,
   });
 
   if (!force_rebuild && !freshness.needsBuild && found) {
-    const served = await serveIpa({
-      ipa: found.ipaPath,
+    const served = await servePackage({
+      file: found.filePath,
       provider,
       ttl_minutes,
       max_downloads,
@@ -1621,12 +1328,12 @@ async function buildAndServe({
     };
   }
 
-  const commandKey = normalizedMode === 'release' ? 'release_build_command' : 'build_command';
+  const commandKey = normalizedMode === 'release' ? spec.releaseKey : spec.debugKey;
   const configuredCommand =
     normalizedMode === 'release' ? projectSettings.releaseBuildCommand : projectSettings.buildCommand;
   if (!configuredCommand) {
     throw new Error(
-      `No ${normalizedMode} build command configured for ${target.name}. Configure a custom build script for this project in the iOS OTA Installer panel.`,
+      `No ${spec.label} ${normalizedMode} build command configured for ${target.name}. Configure a custom build script for this project in the Mobile OTA Installer panel.`,
     );
   }
   const started = await hostCall('jobs.start', {
@@ -1637,6 +1344,7 @@ async function buildAndServe({
 
   const build = {
     jobId: started.job_id,
+    platform: inferredPlatform,
     projectDir: target.path,
     projectName: target.name,
     mode: normalizedMode,
@@ -1647,9 +1355,13 @@ async function buildAndServe({
     exitCode: null,
     error: null,
     tail: '',
-    ipaRelPath: projectSettings.ipaRelPath,
-    ipaPath: found?.ipaPath || (ipa || projectSettings.ipaRelPath ? path.join(target.path, ipa || projectSettings.ipaRelPath) : ''),
-    requestedIpaOverride: ipa || '',
+    outputRelPath: projectSettings.outputRelPath,
+    filePath:
+      found?.filePath ||
+      (fileOverride || projectSettings.outputRelPath
+        ? path.join(target.path, fileOverride || projectSettings.outputRelPath)
+        : ''),
+    requestedFileOverride: fileOverride || '',
     shareId: null,
     serveOptions: {
       provider,
@@ -1663,8 +1375,8 @@ async function buildAndServe({
   await pushCanvasState();
   await syncDockBadge();
   await postBuildProgressCard(build, {
-    title: `Building ${target.name} for iOS (${normalizedMode})`,
-    body: `Running \`${build.command}\` natively on the host (${force_rebuild ? 'forced rebuild' : freshness.reason}). OTA will start automatically once the .ipa is ready.`,
+    title: `Building ${target.name} for ${spec.label} (${normalizedMode})`,
+    body: `Running \`${build.command}\` natively on the host (${force_rebuild ? 'forced rebuild' : freshness.reason}). OTA will start automatically once the ${spec.ext} is ready.`,
     tone: 'info',
     actions: [
       { id: 'open_installer', label: 'Watch Build Log', primary: true, open_canvas: 'installer' },
@@ -1672,24 +1384,22 @@ async function buildAndServe({
     ],
   });
 
-  // Poll in background so this RPC returns immediately under CALL_TIMEOUT.
   void pollActiveBuild(build);
 
   return {
     status: 'building',
+    platform: inferredPlatform,
     built: true,
     skippedBuild: false,
     freshnessReason: force_rebuild ? 'Forced rebuild' : freshness.reason,
     project: target.path,
     build: serializeBuild(build),
-    text: `Started native host iOS ${normalizedMode} build for ${target.name} (job ${build.jobId}; ${force_rebuild ? 'forced rebuild' : freshness.reason}). Progress is streaming in the iOS OTA Installer canvas, and OTA will start automatically when the build finishes.`,
+    text: `Started native host ${spec.label} ${normalizedMode} build for ${target.name} (job ${build.jobId}; ${force_rebuild ? 'forced rebuild' : freshness.reason}). Progress is streaming in the Mobile OTA Installer canvas, and OTA will start automatically when the build finishes.`,
   };
 }
 
 async function cancelActiveBuild(jobId = '') {
-  if (!activeBuild) {
-    return { stopped: false, text: 'No iOS build is currently running.' };
-  }
+  if (!activeBuild) return { stopped: false, text: 'No mobile build is currently running.' };
   const targetId = String(jobId || activeBuild.jobId || '').trim();
   if (!targetId || activeBuild.jobId !== targetId) {
     return { stopped: false, text: `No active build matching job ${targetId}.` };
@@ -1707,7 +1417,7 @@ async function cancelActiveBuild(jobId = '') {
   activeBuild.error = 'Build canceled by user.';
   await pushCanvasState();
   await syncDockBadge();
-  return { stopped: true, jobId: targetId, text: `Canceled iOS build ${targetId}.` };
+  return { stopped: true, jobId: targetId, text: `Canceled build ${targetId}.` };
 }
 
 async function handleAction(method, args, session, ctx = {}) {
@@ -1729,9 +1439,7 @@ async function handleAction(method, args, session, ctx = {}) {
       folders: lastKnownContext.folders,
     });
   }
-  if (method === 'cancel_build') {
-    return cancelActiveBuild(args?.job_id || args?.jobId || '');
-  }
+  if (method === 'cancel_build') return cancelActiveBuild(args?.job_id || args?.jobId || '');
   if (method === 'dismiss_build') {
     if (activeBuild && activeBuild.status !== 'building' && activeBuild.status !== 'serving') {
       activeBuild = null;
@@ -1741,13 +1449,18 @@ async function handleAction(method, args, session, ctx = {}) {
     return { ok: true };
   }
   if (method === 'serve') {
-    return serveIpa({ ...(args || {}), session: session || null });
+    return servePackage({ ...(args || {}), session: session || null });
   }
   if (method === 'select_project') {
     const raw = typeof args?.project === 'string' ? args.project : '';
     const saved = await saveSelectedProject(raw);
     await pushCanvasState();
     return { ok: true, selectedProject: saved };
+  }
+  if (method === 'select_platform') {
+    const saved = await saveSelectedPlatform(args?.platform);
+    await pushCanvasState();
+    return { ok: true, selectedPlatform: saved };
   }
   if (method === 'suggest_paths') {
     let dataDir = '';
@@ -1758,15 +1471,17 @@ async function handleAction(method, args, session, ctx = {}) {
         dataDir = '';
       }
     }
-    const workspaceRoots = allowedIpaRoots().filter((r) => !dataDir || r !== dataDir);
+    const workspaceRoots = allowedPackageRoots().filter((r) => !dataDir || r !== dataDir);
     const kind = typeof args?.kind === 'string' ? args.kind : 'command';
+    const plat = normalizePlatform(args?.platform, lastSelectedPlatform);
     const items = suggestPaths({
       projectDir: typeof args?.project === 'string' ? args.project : '',
       query: typeof args?.query === 'string' ? args.query : '',
       kind,
+      platform: plat,
       allowedRoots: workspaceRoots,
-      recentIpas,
-      projects: kind === 'ipa_absolute' ? cachedProjectSummaries : [],
+      recentPackages,
+      projects: kind.endsWith('_absolute') ? cachedProjectSummaries : [],
       limit: args?.limit,
     });
     return { items };
@@ -1782,19 +1497,19 @@ async function handleAction(method, args, session, ctx = {}) {
     await syncDockBadge();
     const parts = [];
     if (state.activeBuild) {
-      parts.push(`Build (${state.activeBuild.projectName}, ${state.activeBuild.mode}): ${state.activeBuild.status}`);
+      const pLabel = PLATFORMS[state.activeBuild.platform]?.label || state.activeBuild.platform;
+      parts.push(
+        `Build (${state.activeBuild.projectName}, ${pLabel} ${state.activeBuild.mode}): ${state.activeBuild.status}`,
+      );
     }
     if (state.shares.length) {
       parts.push(
-        `${state.shares.length} active iOS OTA share(s): ${state.shares.map((s) => `${s.appName} (${s.id}: ${s.installUrl || s.status})`).join(', ')}`,
+        `${state.shares.length} active Mobile OTA share(s): ${state.shares.map((s) => `${s.appName} [${s.platform}] (${s.id}: ${s.installUrl || s.status})`).join(', ')}`,
       );
     } else {
-      parts.push('No active iOS OTA shares.');
+      parts.push('No active Mobile OTA shares.');
     }
-    return {
-      ...state,
-      text: parts.join(' | '),
-    };
+    return { ...state, text: parts.join(' | ') };
   }
   if (method === 'stop') {
     if (args?.id) {
@@ -1804,7 +1519,7 @@ async function handleAction(method, args, session, ctx = {}) {
       await syncDockBadge();
       return {
         stopped: removed ? [id] : [],
-        text: removed ? `Stopped iOS OTA share ${id}.` : `No active iOS OTA share with id ${id}.`,
+        text: removed ? `Stopped Mobile OTA share ${id}.` : `No active Mobile OTA share with id ${id}.`,
       };
     }
     const stopped = stopAllShares();
@@ -1812,10 +1527,10 @@ async function handleAction(method, args, session, ctx = {}) {
     await syncDockBadge();
     return {
       stopped,
-      text: stopped.length ? `Stopped iOS OTA shares: ${stopped.join(', ')}.` : 'No active iOS OTA shares.',
+      text: stopped.length ? `Stopped Mobile OTA shares: ${stopped.join(', ')}.` : 'No active Mobile OTA shares.',
     };
   }
-  throw new Error(`Unknown ios-ota method: ${method}`);
+  throw new Error(`Unknown mobile-ota method: ${method}`);
 }
 
 async function handleCardAction(params) {
@@ -1836,7 +1551,7 @@ async function handleCardAction(params) {
         await hostCall('sessions.post_card', {
           session: params.session,
           card_id: params.card_id,
-          title: 'iOS OTA Link Stopped',
+          title: 'Mobile OTA Link Stopped',
           subtitle: shareId,
           body: removed ? 'The temporary install link has been shut down.' : 'This install link had already expired.',
           tone: 'neutral',
@@ -1849,21 +1564,27 @@ async function handleCardAction(params) {
     return { ok: true, stopped: removed };
   }
   if (actionId.startsWith('cancel_build:')) {
-    const jobId = actionId.slice('cancel_build:'.length);
-    return cancelActiveBuild(jobId);
+    return cancelActiveBuild(actionId.slice('cancel_build:'.length));
   }
   if (actionId.startsWith('reserve:')) {
     const shareId = actionId.slice('reserve:'.length);
-    const remembered = rememberedShares.get(shareId) || (recentIpas[0] ? {
-      ipa: recentIpas[0].ipa,
-      provider: recentIpas[0].lastProvider || 'auto',
-      maxDownloads: DEFAULT_MAX_DOWNLOADS,
-    } : null);
-    if (!remembered?.ipa) {
-      return { ok: false, error: 'Could not find the previous .ipa to re-serve. Open the Installer panel to select one.' };
+    const remembered =
+      rememberedShares.get(shareId) ||
+      (recentPackages[0]
+        ? {
+            file: recentPackages[0].file,
+            provider: recentPackages[0].lastProvider || 'auto',
+            maxDownloads: DEFAULT_MAX_DOWNLOADS,
+          }
+        : null);
+    if (!remembered?.file) {
+      return {
+        ok: false,
+        error: 'Could not find the previous package to re-serve. Open the Installer panel to select one.',
+      };
     }
-    const served = await serveIpa({
-      ipa: remembered.ipa,
+    const served = await servePackage({
+      file: remembered.file,
       provider: remembered.provider || 'auto',
       ttl_minutes: 60,
       max_downloads: remembered.maxDownloads || DEFAULT_MAX_DOWNLOADS,
@@ -1879,6 +1600,7 @@ async function handleHook(event, payload) {
   if (event === 'session.settled' && payload?.session) {
     if (stopAllShares((entry) => entry.session === payload.session).length > 0) {
       await pushCanvasState();
+      await syncDockBadge();
     }
   }
   return { ok: true };
@@ -1896,9 +1618,7 @@ function shutdownAndExit() {
 }
 
 function maybeExitOnEof() {
-  if (stdinClosed && inFlight === 0) {
-    shutdownAndExit();
-  }
+  if (stdinClosed && inFlight === 0) shutdownAndExit();
 }
 
 function startStdioServer() {
@@ -1946,17 +1666,13 @@ function startStdioServer() {
 
     try {
       if (frame.method === 'plugin.initialize') {
-        detectProviders({ force: true });
-        if (frame.params?.config) {
-          setCachedConfig(frame.params.config);
-        }
-        if (frame.params?.project_config) {
-          setCachedProjectConfigs(frame.params.project_config);
-        }
+        const prov = detectProviders({ force: true });
+        if (frame.params?.config) setCachedConfig(frame.params.config);
+        if (frame.params?.project_config) setCachedProjectConfigs(frame.params.project_config);
         reply({
           protocol: 'icebow-plugin/1',
           ready: true,
-          providers: { tailscale: cachedProviders.tailscale, cloudflared: cachedProviders.cloudflared },
+          providers: { tailscale: prov.tailscale, cloudflared: prov.cloudflared, lan: prov.lan },
         });
         setImmediate(async () => {
           await ensureStorageLoaded();
@@ -1965,12 +1681,8 @@ function startStdioServer() {
           await syncDockBadge();
         });
       } else if (frame.method === 'plugin.config_changed') {
-        if (frame.params && 'config' in frame.params) {
-          setCachedConfig(frame.params.config);
-        }
-        if (frame.params && 'project_config' in frame.params) {
-          setCachedProjectConfigs(frame.params.project_config);
-        }
+        if (frame.params && 'config' in frame.params) setCachedConfig(frame.params.config);
+        if (frame.params && 'project_config' in frame.params) setCachedProjectConfigs(frame.params.project_config);
         if (typeof frame.params?.updated_project === 'string' && frame.params.updated_project.trim()) {
           void saveSelectedProject(frame.params.updated_project.trim());
         }
@@ -2037,7 +1749,11 @@ export {
   cancelActiveBuild,
   checkTryCloudflareAuthoritativeDns,
   computeFreshness,
+  detectLanAddress,
   discoverProjects,
+  inspectApk,
+  inspectIpa,
+  inspectPackage,
   probeHttpHead,
   probeShareReady,
   serializeShare,

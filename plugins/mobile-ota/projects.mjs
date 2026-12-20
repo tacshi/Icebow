@@ -3,16 +3,77 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export function firstCommandToken(cmd) {
-  const trimmed = String(cmd || '').trim();
-  if (!trimmed) return '';
-  const match = trimmed.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
-  return (match && (match[1] || match[2] || match[3])) || '';
+import { formatBytes } from './inspect.mjs';
+
+export const PLATFORMS = {
+  ios: {
+    id: 'ios',
+    label: 'iOS',
+    ext: '.ipa',
+    debugKey: 'ios_build_command',
+    releaseKey: 'ios_release_build_command',
+    pathKey: 'ipa_rel_path',
+    autoSearchDirs: ['build/nsh/ios', 'build/ios/ipa', 'build/ipa', 'build/export', 'build', 'dist', 'output'],
+    scriptSearchDirs: ['scripts', 'bin', 'tools', 'ios', 'fastlane', 'ci', '.github/scripts'],
+    discoveryRoots: ['build', 'dist', 'output', 'out', 'artifacts', 'exports'],
+  },
+  android: {
+    id: 'android',
+    label: 'Android',
+    ext: '.apk',
+    debugKey: 'android_build_command',
+    releaseKey: 'android_release_build_command',
+    pathKey: 'apk_rel_path',
+    autoSearchDirs: [
+      'build/nsh/android',
+      'app/build/outputs/apk/debug',
+      'app/build/outputs/apk/release',
+      'app/build/outputs/apk',
+      'android/app/build/outputs/apk/debug',
+      'android/app/build/outputs/apk/release',
+      'android/app/build/outputs/apk',
+      'build/app/outputs/flutter-apk',
+      'build/outputs/apk/debug',
+      'build/outputs/apk/release',
+      'build/outputs/apk',
+      'build/android',
+      'build/apk',
+      'build',
+      'dist',
+      'output',
+    ],
+    scriptSearchDirs: ['scripts', 'bin', 'tools', 'android', 'fastlane', 'ci', '.github/scripts'],
+    discoveryRoots: [
+      'build',
+      'app/build/outputs/apk',
+      'android/app/build/outputs/apk',
+      'dist',
+      'output',
+      'out',
+      'artifacts',
+      'exports',
+    ],
+  },
+};
+
+export function normalizePlatform(raw, fallback = 'ios') {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'ios' || val === 'android') return val;
+  return fallback === 'android' ? 'android' : 'ios';
 }
 
-const AUTO_IPA_SEARCH_DIRS = ['build/nsh/ios', 'build/ios/ipa', 'build/ipa', 'build/export', 'build', 'dist', 'output'];
-const SCRIPT_SEARCH_DIRS = ['scripts', 'bin', 'tools', 'ios', 'fastlane', 'ci', '.github/scripts'];
-const IPA_DISCOVERY_ROOTS = ['build', 'dist', 'output', 'out', 'artifacts', 'exports'];
+export function platformFromFile(rawPath) {
+  const lower = String(rawPath || '').trim().toLowerCase();
+  if (lower.endsWith('.ipa')) return 'ios';
+  if (lower.endsWith('.apk')) return 'android';
+  return '';
+}
+
+export function receiptKey(projectDir, platform) {
+  return `${projectDir}::${normalizePlatform(platform)}`;
+}
+
+const ALL_SCRIPT_SEARCH_DIRS = ['scripts', 'bin', 'tools', 'ios', 'android', 'fastlane', 'ci', '.github/scripts'];
 const SKIP_SCAN_DIRS = new Set([
   '.git',
   'node_modules',
@@ -20,6 +81,11 @@ const SKIP_SCAN_DIRS = new Set([
   'Pods',
   'DerivedData',
   '.build',
+  '.gradle',
+  '.idea',
+  '.cxx',
+  'intermediates',
+  'tmp',
   'vendor',
   '.venv',
   '__pycache__',
@@ -27,8 +93,23 @@ const SKIP_SCAN_DIRS = new Set([
   '.cache',
   '.cargo',
 ]);
-const SCRIPT_EXTENSIONS = new Set(['.sh', '.bash', '.zsh', '.mjs', '.js', '.cjs', '.ts', '.py', '.rb', '.pl', '.command']);
-const BUILD_FILENAMES = new Set(['makefile', 'fastfile', 'justfile', 'rakefile']);
+const SCRIPT_EXTENSIONS = new Set([
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.mjs',
+  '.js',
+  '.cjs',
+  '.ts',
+  '.py',
+  '.rb',
+  '.pl',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.command',
+]);
+const BUILD_FILENAMES = new Set(['gradlew', 'gradlew.bat', 'makefile', 'fastfile', 'justfile', 'rakefile']);
 
 function isWithinRoot(candidatePath, rootPath) {
   return candidatePath === rootPath || candidatePath.startsWith(rootPath + path.sep);
@@ -36,26 +117,6 @@ function isWithinRoot(candidatePath, rootPath) {
 
 function toPosixPath(p) {
   return p.split(path.sep).join('/');
-}
-
-function isScriptFile(name, stat) {
-  const lower = name.toLowerCase();
-  const ext = path.extname(lower);
-  if (SCRIPT_EXTENSIONS.has(ext) || BUILD_FILENAMES.has(lower)) return true;
-  if (stat && stat.isFile() && (stat.mode & 0o111) !== 0 && !lower.endsWith('.ipa')) return true;
-  return false;
-}
-
-function isIosRelevantPath(relPath) {
-  return /(^|[/_.-])(ios|ipa|xcode|archive|fastlane|release|build|run|testflight|ota)([/_.-]|$)/i.test(relPath);
-}
-
-function isStrongIosPath(relPath) {
-  return /(^|[/_.-])(ios|ipa|xcode|fastlane|testflight|ota)([/_.-]|$)/i.test(relPath);
-}
-
-function isBuildActionPath(relPath) {
-  return /(^|[/_.-])(build|run|release|archive|export|package|deploy|dist|ipa)([/_.-]|$)/i.test(relPath);
 }
 
 function safeRealpath(p) {
@@ -66,7 +127,49 @@ function safeRealpath(p) {
   }
 }
 
-function collectProjectScripts(projectDir, maxEntries = 260) {
+function cleanStr(val) {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function isScriptFile(name, stat) {
+  const lower = name.toLowerCase();
+  const ext = path.extname(lower);
+  if (SCRIPT_EXTENSIONS.has(ext) || BUILD_FILENAMES.has(lower)) return true;
+  if (stat && stat.isFile() && (stat.mode & 0o111) !== 0 && !lower.endsWith('.ipa') && !lower.endsWith('.apk')) {
+    return true;
+  }
+  return false;
+}
+
+function scoreScriptForPlatform(relPath, platform) {
+  const isBuild = /(^|[/_.-])(build|run|release|archive|assemble|export|package|deploy|dist|ipa|apk|gradlew)([/_.-]|$)/i.test(
+    relPath,
+  );
+  if (platform === 'android') {
+    const strong = /(^|[/_.-])(android|apk|gradle|gradlew|flutter|fastlane|ota)([/_.-]|$)/i.test(relPath);
+    const relevant = /(^|[/_.-])(android|apk|gradle|gradlew|flutter|fastlane|release|build|run|ota)([/_.-]|$)/i.test(
+      relPath,
+    );
+    const otherOnly = /(^|[/_.-])(ios|ipa|xcode|testflight|simulator)([/_.-]|$)/i.test(relPath) && !strong;
+    if (otherOnly) return -30;
+    if (strong && isBuild) return 90;
+    if (strong) return 55;
+    if (relevant) return 30;
+    return 0;
+  }
+  const strong = /(^|[/_.-])(ios|ipa|xcode|fastlane|testflight|ota)([/_.-]|$)/i.test(relPath);
+  const relevant = /(^|[/_.-])(ios|ipa|xcode|archive|fastlane|release|build|run|testflight|ota)([/_.-]|$)/i.test(
+    relPath,
+  );
+  const otherOnly = /(^|[/_.-])(android|apk|gradle|gradlew)([/_.-]|$)/i.test(relPath) && !strong;
+  if (otherOnly) return -30;
+  if (strong && isBuild) return 90;
+  if (strong) return 55;
+  if (relevant) return 30;
+  return 0;
+}
+
+function collectProjectScripts(projectDir, platform, maxEntries = 260) {
   const results = [];
   const seen = new Set();
   let visited = 0;
@@ -90,9 +193,7 @@ function collectProjectScripts(projectDir, maxEntries = 260) {
 
       if (entry.isDirectory()) {
         if (SKIP_SCAN_DIRS.has(name)) continue;
-        if (maxDepth > 0) {
-          visitDir(full, rel, maxDepth - 1);
-        }
+        if (maxDepth > 0) visitDir(full, rel, maxDepth - 1);
         continue;
       }
       if (!entry.isFile() && !entry.isSymbolicLink()) continue;
@@ -104,21 +205,16 @@ function collectProjectScripts(projectDir, maxEntries = 260) {
       } catch {
         continue;
       }
-      if (!stat.isFile()) continue;
-      if (!isScriptFile(name, stat)) continue;
-      if (seen.has(rel)) continue;
+      if (!stat.isFile() || !isScriptFile(name, stat) || seen.has(rel)) continue;
       seen.add(rel);
-      const executable = (stat.mode & 0o111) !== 0;
-      results.push({ rel, name, executable });
+      results.push({ rel, name, executable: (stat.mode & 0o111) !== 0 });
     }
   };
 
-  // Root-level scripts / Makefiles.
   visitDir(projectDir, '', 0);
-  // Common script directories (up to 2 levels deep).
-  for (const sub of SCRIPT_SEARCH_DIRS) {
-    const abs = path.join(projectDir, sub);
-    const resolved = safeRealpath(abs);
+  const searchDirs = PLATFORMS[platform]?.scriptSearchDirs || ALL_SCRIPT_SEARCH_DIRS;
+  for (const sub of searchDirs) {
+    const resolved = safeRealpath(path.join(projectDir, sub));
     if (!resolved || !isWithinRoot(resolved, projectDir)) continue;
     try {
       if (!fs.statSync(resolved).isDirectory()) continue;
@@ -130,7 +226,9 @@ function collectProjectScripts(projectDir, maxEntries = 260) {
   return results;
 }
 
-function discoverProjectIpas(projectDir, maxEntries = 360) {
+function discoverProjectPackages(projectDir, platform, maxEntries = 420) {
+  const spec = PLATFORMS[normalizePlatform(platform)];
+  const ext = spec.ext;
   const results = [];
   const seen = new Set();
   let visited = 0;
@@ -146,8 +244,7 @@ function discoverProjectIpas(projectDir, maxEntries = 360) {
     for (const entry of entries) {
       if (visited >= maxEntries) break;
       const name = entry.name;
-      if (name === '.git' || name === 'node_modules') continue;
-      if (name.startsWith('.')) continue;
+      if (name === '.git' || name === 'node_modules' || name.startsWith('.')) continue;
       const full = path.join(dirAbs, name);
       const rel = relPrefix ? `${relPrefix}/${name}` : name;
       visited += 1;
@@ -157,7 +254,7 @@ function discoverProjectIpas(projectDir, maxEntries = 360) {
         if (depth > 0) walk(full, rel, depth - 1);
         continue;
       }
-      if (!name.toLowerCase().endsWith('.ipa')) continue;
+      if (!name.toLowerCase().endsWith(ext)) continue;
       let resolved;
       let stat;
       try {
@@ -167,26 +264,22 @@ function discoverProjectIpas(projectDir, maxEntries = 360) {
       } catch {
         continue;
       }
-      if (!stat.isFile()) continue;
-      if (seen.has(rel)) continue;
+      if (!stat.isFile() || seen.has(rel)) continue;
       seen.add(rel);
       results.push({ rel, abs: resolved, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
     }
   };
 
-  // Root-level .ipa files.
   walk(projectDir, '', 0);
-  // Common build/output roots (depth up to 4 to reach build/nsh/ios/*.ipa).
-  for (const sub of IPA_DISCOVERY_ROOTS) {
-    const abs = path.join(projectDir, sub);
-    const resolved = safeRealpath(abs);
+  for (const sub of spec.discoveryRoots) {
+    const resolved = safeRealpath(path.join(projectDir, sub));
     if (!resolved || !isWithinRoot(resolved, projectDir)) continue;
     try {
       if (!fs.statSync(resolved).isDirectory()) continue;
     } catch {
       continue;
     }
-    walk(resolved, sub, 4);
+    walk(resolved, sub, 5);
   }
 
   results.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -197,11 +290,17 @@ export function suggestPaths({
   projectDir = '',
   query = '',
   kind = 'command',
+  platform = 'ios',
   allowedRoots = [],
-  recentIpas = [],
+  recentPackages = [],
   projects = [],
   limit = 12,
 } = {}) {
+  const plat = normalizePlatform(platform);
+  const spec = PLATFORMS[plat];
+  const ext = spec.ext;
+  const pkgBadge = plat === 'android' ? 'apk' : 'ipa';
+
   const maxItems = Math.max(1, Math.min(30, Number(limit) || 12));
   const canonicalRoots = [];
   const rootSet = new Set();
@@ -221,9 +320,7 @@ export function suggestPaths({
     const resolved = safeRealpath(projectDir.trim());
     if (resolved && isAllowedPath(resolved)) {
       try {
-        if (fs.statSync(resolved).isDirectory()) {
-          canonicalProject = resolved;
-        }
+        if (fs.statSync(resolved).isDirectory()) canonicalProject = resolved;
       } catch {
         // Ignore unreadable project directory.
       }
@@ -233,45 +330,36 @@ export function suggestPaths({
   const byValue = new Map();
   const pushCandidate = (item) => {
     const existing = byValue.get(item.value);
-    if (!existing || item.score > existing.score) {
-      byValue.set(item.value, item);
-    }
+    if (!existing || item.score > existing.score) byValue.set(item.value, item);
   };
 
-  const normalizedKind = kind === 'ipa_relative' || kind === 'ipa_absolute' ? kind : 'command';
+  let normalizedKind = 'command';
+  if (kind === 'package_relative' || kind === 'ipa_relative' || kind === 'apk_relative') {
+    normalizedKind = 'package_relative';
+  } else if (kind === 'package_absolute' || kind === 'ipa_absolute' || kind === 'apk_absolute') {
+    normalizedKind = 'package_absolute';
+  }
   const rawQuery = String(query || '').trim();
 
-  if (normalizedKind === 'command' || normalizedKind === 'ipa_relative') {
+  if (normalizedKind === 'command' || normalizedKind === 'package_relative') {
     if (!canonicalProject) return [];
     const dotSlash = rawQuery.startsWith('./');
     const cleanQuery = (dotSlash ? rawQuery.slice(2) : rawQuery).replace(/\\/g, '/');
-    if (cleanQuery.startsWith('/')) return [];
-    const segments = cleanQuery.split('/');
-    if (segments.includes('..')) return [];
+    if (cleanQuery.startsWith('/') || cleanQuery.split('/').includes('..')) return [];
 
     const formatRel = (rel) => (dotSlash ? `./${rel}` : rel);
     const queryLower = cleanQuery.toLowerCase();
 
     if (normalizedKind === 'command') {
-      const scripts = collectProjectScripts(canonicalProject);
-
+      const scripts = collectProjectScripts(canonicalProject, plat);
       if (!cleanQuery) {
         for (const s of scripts) {
-          let score = 100;
-          if (isStrongIosPath(s.rel) && isBuildActionPath(s.rel)) score += 90;
-          else if (isStrongIosPath(s.rel)) score += 55;
-          else if (isIosRelevantPath(s.rel)) score += 30;
+          let score = 100 + scoreScriptForPlatform(s.rel, plat);
           if (s.executable) score += 20;
           if (s.rel.startsWith('scripts/')) score += 15;
-          pushCandidate({
-            value: formatRel(s.rel),
-            label: formatRel(s.rel),
-            kind: 'script',
-            isDir: false,
-            score,
-          });
+          pushCandidate({ value: formatRel(s.rel), label: formatRel(s.rel), kind: 'script', isDir: false, score });
         }
-        for (const sub of SCRIPT_SEARCH_DIRS) {
+        for (const sub of spec.scriptSearchDirs) {
           const resolved = safeRealpath(path.join(canonicalProject, sub));
           if (!resolved || !isWithinRoot(resolved, canonicalProject)) continue;
           try {
@@ -293,9 +381,9 @@ export function suggestPaths({
         const dirPart = slashIdx >= 0 ? cleanQuery.slice(0, slashIdx) : '';
         const namePart = slashIdx >= 0 ? cleanQuery.slice(slashIdx + 1) : cleanQuery;
         const nameLower = namePart.toLowerCase();
-
         const baseDir = dirPart ? path.join(canonicalProject, dirPart) : canonicalProject;
         const resolvedBase = safeRealpath(baseDir);
+
         if (resolvedBase && isWithinRoot(resolvedBase, canonicalProject)) {
           try {
             const entries = fs.readdirSync(resolvedBase, { withFileTypes: true });
@@ -308,8 +396,7 @@ export function suggestPaths({
               const contains = !starts && entryLower.includes(nameLower);
               if (!starts && !contains) continue;
 
-              const full = path.join(resolvedBase, name);
-              const resolvedEntry = safeRealpath(full);
+              const resolvedEntry = safeRealpath(path.join(resolvedBase, name));
               if (!resolvedEntry || !isWithinRoot(resolvedEntry, canonicalProject)) continue;
               let stat;
               try {
@@ -325,13 +412,10 @@ export function suggestPaths({
               let score = starts ? 140 : 80;
               if (nameLower && name.startsWith(namePart)) score += 10;
               if (isDir) {
-                score += SCRIPT_SEARCH_DIRS.includes(name) ? 65 : 20;
+                score += spec.scriptSearchDirs.includes(name) ? 65 : 20;
               } else if (scriptLike) {
-                score += 28;
+                score += 28 + scoreScriptForPlatform(rel, plat);
                 if ((stat.mode & 0o111) !== 0) score += 12;
-                if (isStrongIosPath(rel) && isBuildActionPath(rel)) score += 80;
-                else if (isStrongIosPath(rel)) score += 45;
-                else if (isIosRelevantPath(rel)) score += 20;
               } else {
                 score -= 15;
               }
@@ -349,8 +433,6 @@ export function suggestPaths({
           }
         }
 
-        // Also surface matching scripts inside common script folders (e.g. typing `scrip` or `run-ios`
-        // immediately suggests `scripts/run-ios.sh`).
         for (const s of scripts) {
           const relLower = s.rel.toLowerCase();
           const baseLower = s.name.toLowerCase();
@@ -359,36 +441,25 @@ export function suggestPaths({
           const relContains = !relStarts && !baseStarts && relLower.includes(queryLower);
           if (!relStarts && !baseStarts && !relContains) continue;
 
-          let score = relStarts ? 150 : baseStarts ? 135 : 95;
-          if (isStrongIosPath(s.rel) && isBuildActionPath(s.rel)) score += 80;
-          else if (isStrongIosPath(s.rel)) score += 45;
-          else if (isIosRelevantPath(s.rel)) score += 20;
+          let score = (relStarts ? 150 : baseStarts ? 135 : 95) + scoreScriptForPlatform(s.rel, plat);
           if (s.executable) score += 12;
-          pushCandidate({
-            value: formatRel(s.rel),
-            label: formatRel(s.rel),
-            kind: 'script',
-            isDir: false,
-            score,
-          });
+          pushCandidate({ value: formatRel(s.rel), label: formatRel(s.rel), kind: 'script', isDir: false, score });
         }
       }
     } else {
-      // kind === 'ipa_relative'
-      const discovered = discoverProjectIpas(canonicalProject);
-
+      const discovered = discoverProjectPackages(canonicalProject, plat);
       if (!cleanQuery) {
-        for (const ipa of discovered) {
+        for (const pkg of discovered) {
           pushCandidate({
-            value: formatRel(ipa.rel),
-            label: formatRel(ipa.rel),
-            kind: 'ipa',
+            value: formatRel(pkg.rel),
+            label: formatRel(pkg.rel),
+            kind: pkgBadge,
             isDir: false,
-            detail: formatBytes(ipa.sizeBytes),
+            detail: formatBytes(pkg.sizeBytes),
             score: 200,
           });
         }
-        for (const sub of IPA_DISCOVERY_ROOTS) {
+        for (const sub of spec.discoveryRoots) {
           const resolved = safeRealpath(path.join(canonicalProject, sub));
           if (!resolved || !isWithinRoot(resolved, canonicalProject)) continue;
           try {
@@ -410,9 +481,9 @@ export function suggestPaths({
         const dirPart = slashIdx >= 0 ? cleanQuery.slice(0, slashIdx) : '';
         const namePart = slashIdx >= 0 ? cleanQuery.slice(slashIdx + 1) : cleanQuery;
         const nameLower = namePart.toLowerCase();
-
         const baseDir = dirPart ? path.join(canonicalProject, dirPart) : canonicalProject;
         const resolvedBase = safeRealpath(baseDir);
+
         if (resolvedBase && isWithinRoot(resolvedBase, canonicalProject)) {
           try {
             const entries = fs.readdirSync(resolvedBase, { withFileTypes: true });
@@ -425,8 +496,7 @@ export function suggestPaths({
               const contains = !starts && entryLower.includes(nameLower);
               if (!starts && !contains) continue;
 
-              const full = path.join(resolvedBase, name);
-              const resolvedEntry = safeRealpath(full);
+              const resolvedEntry = safeRealpath(path.join(resolvedBase, name));
               if (!resolvedEntry || !isWithinRoot(resolvedEntry, canonicalProject)) continue;
               let stat;
               try {
@@ -435,20 +505,20 @@ export function suggestPaths({
                 continue;
               }
               const isDir = stat.isDirectory();
-              const isIpa = stat.isFile() && entryLower.endsWith('.ipa');
-              if (!isDir && !isIpa) continue;
+              const isMatch = stat.isFile() && entryLower.endsWith(ext);
+              if (!isDir && !isMatch) continue;
               const rel = dirPart ? `${dirPart}/${name}${isDir ? '/' : ''}` : `${name}${isDir ? '/' : ''}`;
 
               let score = starts ? 140 : 85;
-              if (isIpa) score += 60;
-              else if (IPA_DISCOVERY_ROOTS.includes(name)) score += 25;
+              if (isMatch) score += 60;
+              else if (spec.discoveryRoots.includes(name)) score += 25;
 
               pushCandidate({
                 value: formatRel(rel),
                 label: formatRel(rel),
-                kind: isDir ? 'dir' : 'ipa',
+                kind: isDir ? 'dir' : pkgBadge,
                 isDir,
-                detail: isIpa ? formatBytes(stat.size) : undefined,
+                detail: isMatch ? formatBytes(stat.size) : undefined,
                 score,
               });
             }
@@ -457,33 +527,34 @@ export function suggestPaths({
           }
         }
 
-        for (const ipa of discovered) {
-          const relLower = ipa.rel.toLowerCase();
-          const baseLower = path.basename(ipa.rel).toLowerCase();
+        for (const pkg of discovered) {
+          const relLower = pkg.rel.toLowerCase();
+          const baseLower = path.basename(pkg.rel).toLowerCase();
           const relStarts = relLower.startsWith(queryLower);
           const baseStarts = baseLower.startsWith(queryLower);
           const relContains = !relStarts && !baseStarts && relLower.includes(queryLower);
           if (!relStarts && !baseStarts && !relContains) continue;
 
           pushCandidate({
-            value: formatRel(ipa.rel),
-            label: formatRel(ipa.rel),
-            kind: 'ipa',
+            value: formatRel(pkg.rel),
+            label: formatRel(pkg.rel),
+            kind: pkgBadge,
             isDir: false,
-            detail: formatBytes(ipa.sizeBytes),
+            detail: formatBytes(pkg.sizeBytes),
             score: relStarts ? 210 : baseStarts ? 190 : 155,
           });
         }
       }
     }
   } else {
-    // kind === 'ipa_absolute'
-    const knownIpas = new Map();
-    const addKnownIpa = (rawAbs, detail = '', boost = 0) => {
+    // package_absolute: suggest both .ipa and .apk, prioritizing the active platform
+    const knownPkgs = new Map();
+    const addKnownPkg = (rawAbs, detail = '', boost = 0) => {
       if (typeof rawAbs !== 'string' || !rawAbs.trim()) return;
       const resolved = safeRealpath(rawAbs.trim());
       if (!resolved || !isAllowedPath(resolved)) return;
-      if (!resolved.toLowerCase().endsWith('.ipa')) return;
+      const p = platformFromFile(resolved);
+      if (!p) return;
       let stat;
       try {
         stat = fs.statSync(resolved);
@@ -492,66 +563,61 @@ export function suggestPaths({
       }
       if (!stat.isFile()) return;
       const posix = toPosixPath(resolved);
-      const prev = knownIpas.get(posix);
-      if (!prev || boost > prev.boost) {
-        knownIpas.set(posix, { abs: posix, detail: detail || formatBytes(stat.size), boost });
+      const totalBoost = boost + (p === plat ? 15 : 0);
+      const prev = knownPkgs.get(posix);
+      if (!prev || totalBoost > prev.boost) {
+        knownPkgs.set(posix, {
+          abs: posix,
+          kind: p === 'android' ? 'apk' : 'ipa',
+          detail: detail || formatBytes(stat.size),
+          boost: totalBoost,
+        });
       }
     };
 
-    for (const item of Array.isArray(recentIpas) ? recentIpas : []) {
-      if (item && typeof item.ipa === 'string') {
-        addKnownIpa(item.ipa, item.sizeBytes ? formatBytes(item.sizeBytes) : '', 20);
+    for (const item of Array.isArray(recentPackages) ? recentPackages : []) {
+      const file = item && (item.file || item.ipa || item.apk);
+      if (typeof file === 'string') {
+        addKnownPkg(file, item.sizeBytes ? formatBytes(item.sizeBytes) : '', 20);
       }
     }
     const knownProjectDirs = new Set();
     for (const proj of Array.isArray(projects) ? projects : []) {
       if (proj && typeof proj.path === 'string') {
         const resolvedProj = safeRealpath(proj.path);
-        if (resolvedProj && isAllowedPath(resolvedProj)) {
-          knownProjectDirs.add(toPosixPath(resolvedProj));
-        }
+        if (resolvedProj && isAllowedPath(resolvedProj)) knownProjectDirs.add(toPosixPath(resolvedProj));
       }
-      if (proj && typeof proj.ipaPath === 'string') {
-        addKnownIpa(proj.ipaPath, proj.ipaSizeBytes ? formatBytes(proj.ipaSizeBytes) : '', 15);
+      for (const p of ['ios', 'android']) {
+        const sub = proj && proj[p];
+        if (sub && typeof sub.artifactPath === 'string' && sub.artifactPath) {
+          addKnownPkg(sub.artifactPath, sub.artifactSizeBytes ? formatBytes(sub.artifactSizeBytes) : '', 15);
+        }
       }
     }
     if (canonicalProject) {
       knownProjectDirs.add(toPosixPath(canonicalProject));
-      for (const ipa of discoverProjectIpas(canonicalProject)) {
-        addKnownIpa(ipa.abs, formatBytes(ipa.sizeBytes), 10);
+      for (const p of ['ios', 'android']) {
+        for (const pkg of discoverProjectPackages(canonicalProject, p)) {
+          addKnownPkg(pkg.abs, formatBytes(pkg.sizeBytes), 10);
+        }
       }
     }
-    for (const root of canonicalRoots) {
-      knownProjectDirs.add(toPosixPath(root));
-    }
+    for (const root of canonicalRoots) knownProjectDirs.add(toPosixPath(root));
 
     const queryLower = rawQuery.toLowerCase();
 
     if (!rawQuery || !rawQuery.startsWith('/')) {
-      for (const ipa of knownIpas.values()) {
-        const lower = ipa.abs.toLowerCase();
-        const baseLower = path.basename(ipa.abs).toLowerCase();
+      for (const pkg of knownPkgs.values()) {
+        const lower = pkg.abs.toLowerCase();
+        const baseLower = path.basename(pkg.abs).toLowerCase();
         if (queryLower && !lower.includes(queryLower)) continue;
-        const score = (!queryLower ? 200 : baseLower.startsWith(queryLower) ? 220 : 180) + ipa.boost;
-        pushCandidate({
-          value: ipa.abs,
-          label: ipa.abs,
-          kind: 'ipa',
-          isDir: false,
-          detail: ipa.detail,
-          score,
-        });
+        const score = (!queryLower ? 200 : baseLower.startsWith(queryLower) ? 220 : 180) + pkg.boost;
+        pushCandidate({ value: pkg.abs, label: pkg.abs, kind: pkg.kind, isDir: false, detail: pkg.detail, score });
       }
       for (const dir of knownProjectDirs) {
         const dirWithSlash = dir.endsWith('/') ? dir : `${dir}/`;
         if (queryLower && !dirWithSlash.toLowerCase().includes(queryLower)) continue;
-        pushCandidate({
-          value: dirWithSlash,
-          label: dirWithSlash,
-          kind: 'dir',
-          isDir: true,
-          score: 100,
-        });
+        pushCandidate({ value: dirWithSlash, label: dirWithSlash, kind: 'dir', isDir: true, score: 100 });
       }
     } else {
       const normalized = rawQuery.replace(/\\/g, '/');
@@ -560,8 +626,8 @@ export function suggestPaths({
       const dirPart = normalized.slice(0, slashIdx) || '/';
       const namePart = normalized.slice(slashIdx + 1);
       const nameLower = namePart.toLowerCase();
-
       const resolvedDir = safeRealpath(dirPart);
+
       if (resolvedDir && isAllowedPath(resolvedDir)) {
         try {
           const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
@@ -574,8 +640,7 @@ export function suggestPaths({
             const contains = !starts && entryLower.includes(nameLower);
             if (!starts && !contains) continue;
 
-            const full = path.join(resolvedDir, name);
-            const resolvedEntry = safeRealpath(full);
+            const resolvedEntry = safeRealpath(path.join(resolvedDir, name));
             if (!resolvedEntry || !isAllowedPath(resolvedEntry)) continue;
             let stat;
             try {
@@ -584,50 +649,43 @@ export function suggestPaths({
               continue;
             }
             const isDir = stat.isDirectory();
-            const isIpa = stat.isFile() && entryLower.endsWith('.ipa');
-            if (!isDir && !isIpa) continue;
+            const filePlat = stat.isFile() ? platformFromFile(entryLower) : '';
+            if (!isDir && !filePlat) continue;
             const value = `${toPosixPath(resolvedEntry)}${isDir ? '/' : ''}`;
 
             pushCandidate({
               value,
               label: value,
-              kind: isDir ? 'dir' : 'ipa',
+              kind: isDir ? 'dir' : filePlat === 'android' ? 'apk' : 'ipa',
               isDir,
-              detail: isIpa ? formatBytes(stat.size) : undefined,
-              score: (starts ? 150 : 95) + (isIpa ? 60 : 10),
+              detail: filePlat ? formatBytes(stat.size) : undefined,
+              score: (starts ? 150 : 95) + (filePlat ? 60 + (filePlat === plat ? 15 : 0) : 10),
             });
           }
         } catch {
           // Unreadable directory.
         }
       } else {
-        // Above allowed roots: only reveal known workspace folders / known IPAs that start with the typed prefix.
         for (const dir of knownProjectDirs) {
           const dirWithSlash = dir.endsWith('/') ? dir : `${dir}/`;
           if (dirWithSlash.toLowerCase().startsWith(queryLower)) {
-            pushCandidate({
-              value: dirWithSlash,
-              label: dirWithSlash,
-              kind: 'dir',
-              isDir: true,
-              score: 120,
-            });
+            pushCandidate({ value: dirWithSlash, label: dirWithSlash, kind: 'dir', isDir: true, score: 120 });
           }
         }
       }
 
-      for (const ipa of knownIpas.values()) {
-        const lower = ipa.abs.toLowerCase();
+      for (const pkg of knownPkgs.values()) {
+        const lower = pkg.abs.toLowerCase();
         const starts = lower.startsWith(queryLower);
         const contains = !starts && lower.includes(queryLower);
         if (!starts && !contains) continue;
         pushCandidate({
-          value: ipa.abs,
-          label: ipa.abs,
-          kind: 'ipa',
+          value: pkg.abs,
+          label: pkg.abs,
+          kind: pkg.kind,
           isDir: false,
-          detail: ipa.detail,
-          score: (starts ? 215 : 170) + ipa.boost,
+          detail: pkg.detail,
+          score: (starts ? 215 : 170) + pkg.boost,
         });
       }
     }
@@ -669,42 +727,39 @@ export function resolveWorktreeMainRepo(projectDir) {
   }
 }
 
-function cleanStr(val) {
-  return typeof val === 'string' ? val.trim() : '';
-}
-
-export function resolveProjectSettings(projectDir, { config = {}, projectConfigs = {} } = {}) {
+export function resolveProjectPlatformSettings(projectDir, platform, { config = {}, projectConfigs = {} } = {}) {
+  const spec = PLATFORMS[normalizePlatform(platform)];
   const map = projectConfigs && typeof projectConfigs === 'object' ? projectConfigs : {};
   const ownRaw = map[projectDir] && typeof map[projectDir] === 'object' ? map[projectDir] : {};
   const own = {
-    build_command: cleanStr(ownRaw.build_command),
-    release_build_command: cleanStr(ownRaw.release_build_command),
-    ipa_rel_path: cleanStr(ownRaw.ipa_rel_path),
+    build_command: cleanStr(ownRaw[spec.debugKey]),
+    release_build_command: cleanStr(ownRaw[spec.releaseKey]),
+    output_rel_path: cleanStr(ownRaw[spec.pathKey]),
   };
 
   const mainRepo = resolveWorktreeMainRepo(projectDir);
   const inheritedRaw =
     mainRepo && mainRepo !== projectDir && map[mainRepo] && typeof map[mainRepo] === 'object' ? map[mainRepo] : {};
   const inherited = {
-    build_command: cleanStr(inheritedRaw.build_command),
-    release_build_command: cleanStr(inheritedRaw.release_build_command),
-    ipa_rel_path: cleanStr(inheritedRaw.ipa_rel_path),
+    build_command: cleanStr(inheritedRaw[spec.debugKey]),
+    release_build_command: cleanStr(inheritedRaw[spec.releaseKey]),
+    output_rel_path: cleanStr(inheritedRaw[spec.pathKey]),
   };
 
   const globalCfg = {
-    build_command: cleanStr(config?.build_command),
-    release_build_command: cleanStr(config?.release_build_command),
-    ipa_rel_path: cleanStr(config?.ipa_rel_path),
+    build_command: cleanStr(config?.[spec.debugKey]),
+    release_build_command: cleanStr(config?.[spec.releaseKey]),
+    output_rel_path: cleanStr(config?.[spec.pathKey]),
   };
 
   const pick = (key) => own[key] || inherited[key] || globalCfg[key] || '';
   const buildCommand = pick('build_command');
   const releaseBuildCommand = pick('release_build_command');
-  const ipaRelPath = pick('ipa_rel_path');
+  const outputRelPath = pick('output_rel_path');
 
-  const hasOwn = Boolean(own.build_command || own.release_build_command || own.ipa_rel_path);
-  const hasInherited = Boolean(inherited.build_command || inherited.release_build_command || inherited.ipa_rel_path);
-  const hasGlobal = Boolean(globalCfg.build_command || globalCfg.release_build_command || globalCfg.ipa_rel_path);
+  const hasOwn = Boolean(own.build_command || own.release_build_command || own.output_rel_path);
+  const hasInherited = Boolean(inherited.build_command || inherited.release_build_command || inherited.output_rel_path);
+  const hasGlobal = Boolean(globalCfg.build_command || globalCfg.release_build_command || globalCfg.output_rel_path);
 
   let source = 'none';
   if (hasOwn) source = 'project';
@@ -714,53 +769,92 @@ export function resolveProjectSettings(projectDir, { config = {}, projectConfigs
   return {
     buildCommand,
     releaseBuildCommand,
-    ipaRelPath,
+    outputRelPath,
     source,
     inheritedFrom: hasInherited ? mainRepo : '',
     own,
   };
 }
 
-export function findIpaInProject(projectDir, { ipaRelPath = '', overridePath = '' } = {}) {
+function candidatePenalty(filePath, platform) {
+  if (platform !== 'android') return 0;
+  const base = path.basename(filePath).toLowerCase();
+  if (base.includes('androidtest') || base.includes('-test.apk')) return 2;
+  if (base.includes('unsigned')) return 1;
+  return 0;
+}
+
+export function findPackageInProject(projectDir, platform, { outputRelPath = '', overridePath = '' } = {}) {
+  const plat = normalizePlatform(platform);
+  const spec = PLATFORMS[plat];
+  const ext = spec.ext;
   const candidates = [];
-  const tryCandidate = (p) => {
+  const seen = new Set();
+
+  const collectDir = (dirAbs, depth) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dirAbs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const name = entry.name;
+      if (name.startsWith('.') || SKIP_SCAN_DIRS.has(name)) continue;
+      const full = path.join(dirAbs, name);
+      if (entry.isDirectory()) {
+        if (depth > 0) collectDir(full, depth - 1);
+        continue;
+      }
+      if (!name.toLowerCase().endsWith(ext)) continue;
+      try {
+        const r = fs.realpathSync(full);
+        if (seen.has(r)) continue;
+        const s = fs.statSync(r);
+        if (s.isFile()) {
+          seen.add(r);
+          candidates.push({ filePath: r, mtimeMs: s.mtimeMs, sizeBytes: s.size });
+        }
+      } catch {
+        // Ignore unreadable entry.
+      }
+    }
+  };
+
+  const tryCandidate = (p, maxDepth = 2) => {
     if (!p) return;
     const abs = path.isAbsolute(p) ? p : path.join(projectDir, p);
     try {
       const resolved = fs.realpathSync(abs);
       const stat = fs.statSync(resolved);
-      if (stat.isFile() && resolved.toLowerCase().endsWith('.ipa')) {
-        candidates.push({ ipaPath: resolved, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
-      } else if (stat.isDirectory()) {
-        for (const name of fs.readdirSync(resolved)) {
-          if (name.toLowerCase().endsWith('.ipa')) {
-            const full = path.join(resolved, name);
-            try {
-              const r = fs.realpathSync(full);
-              const s = fs.statSync(r);
-              if (s.isFile()) candidates.push({ ipaPath: r, mtimeMs: s.mtimeMs, sizeBytes: s.size });
-            } catch {
-              // Ignore unreadable entry.
-            }
-          }
+      if (stat.isFile() && resolved.toLowerCase().endsWith(ext)) {
+        if (!seen.has(resolved)) {
+          seen.add(resolved);
+          candidates.push({ filePath: resolved, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
         }
+      } else if (stat.isDirectory()) {
+        collectDir(resolved, maxDepth);
       }
     } catch {
       // Missing candidate.
     }
   };
 
-  if (overridePath) tryCandidate(overridePath);
-  if (ipaRelPath) tryCandidate(ipaRelPath);
+  if (overridePath) tryCandidate(overridePath, 2);
+  if (outputRelPath) tryCandidate(outputRelPath, 2);
 
   if (candidates.length === 0) {
-    for (const relDir of AUTO_IPA_SEARCH_DIRS) {
-      tryCandidate(relDir);
+    for (const relDir of spec.autoSearchDirs) {
+      tryCandidate(relDir, relDir === 'build' ? 1 : 2);
     }
   }
 
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  candidates.sort((a, b) => {
+    const penDiff = candidatePenalty(a.filePath, plat) - candidatePenalty(b.filePath, plat);
+    if (penDiff !== 0) return penDiff;
+    return b.mtimeMs - a.mtimeMs;
+  });
   return candidates[0];
 }
 
@@ -813,7 +907,15 @@ export function inspectProjectGit(projectDir) {
     if (rel.includes(' -> ')) rel = rel.split(' -> ').pop().trim();
     if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
     const norm = rel.replace(/\\/g, '/');
-    if (norm.startsWith('build/') || norm.startsWith('target/')) continue;
+    if (
+      norm.startsWith('build/') ||
+      norm.startsWith('target/') ||
+      norm.startsWith('.gradle/') ||
+      norm.startsWith('app/build/') ||
+      norm.startsWith('android/app/build/')
+    ) {
+      continue;
+    }
     dirtyCount += 1;
     let mtime = 0;
     let size = 0;
@@ -841,14 +943,13 @@ export function inspectProjectGit(projectDir) {
   };
 }
 
-export function computeFreshness({ ipaPath, ipaMtimeMs, git, receipt, mode = 'debug' }) {
-  if (!ipaPath || !ipaMtimeMs) {
-    return { needsBuild: true, reason: 'No built .ipa found' };
+export function computeFreshness({ filePath, fileMtimeMs, git, receipt, mode = 'debug', platform = 'ios' }) {
+  const ext = PLATFORMS[normalizePlatform(platform)].ext;
+  if (!filePath || !fileMtimeMs) {
+    return { needsBuild: true, reason: `No built ${ext} found` };
   }
   const hasMatchingReceipt =
-    receipt &&
-    receipt.ipaPath === ipaPath &&
-    Math.abs((receipt.ipaMtimeMs || 0) - ipaMtimeMs) <= 2000;
+    receipt && receipt.filePath === filePath && Math.abs((receipt.fileMtimeMs || 0) - fileMtimeMs) <= 2000;
 
   if (hasMatchingReceipt) {
     if (receipt.mode && mode && receipt.mode !== mode) {
@@ -868,21 +969,98 @@ export function computeFreshness({ ipaPath, ipaMtimeMs, git, receipt, mode = 'de
   }
 
   if (git && git.available) {
-    if (git.maxDirtyMtimeMs && git.maxDirtyMtimeMs > ipaMtimeMs + 1000) {
-      return { needsBuild: true, reason: 'Uncommitted edits are newer than .ipa' };
+    if (git.maxDirtyMtimeMs && git.maxDirtyMtimeMs > fileMtimeMs + 1000) {
+      return { needsBuild: true, reason: `Uncommitted edits are newer than ${ext}` };
     }
-    if (git.commitEpochMs && git.commitEpochMs > ipaMtimeMs + 1000) {
-      return { needsBuild: true, reason: `Commit ${git.shortHead} is newer than .ipa` };
+    if (git.commitEpochMs && git.commitEpochMs > fileMtimeMs + 1000) {
+      return { needsBuild: true, reason: `Commit ${git.shortHead} is newer than ${ext}` };
     }
     const ref = git.branch ? `${git.branch}@${git.shortHead}` : git.shortHead;
     return { needsBuild: false, reason: `Up to date with ${ref}` };
   }
 
-  return { needsBuild: false, reason: 'Existing .ipa ready' };
+  return { needsBuild: false, reason: `Existing ${ext} ready` };
 }
 
-export function projectHasBuildSupport(_projectDir, buildCommand = '', releaseBuildCommand = '') {
-  return Boolean(cleanStr(buildCommand) || cleanStr(releaseBuildCommand));
+function buildPlatformSummary(projectDir, platform, { config, projectConfigs, buildReceipts, git, inspectPackage }) {
+  const settings = resolveProjectPlatformSettings(projectDir, platform, { config, projectConfigs });
+  const hasBuildScript = Boolean(settings.buildCommand || settings.releaseBuildCommand);
+  const found = findPackageInProject(projectDir, platform, { outputRelPath: settings.outputRelPath });
+  let meta = null;
+  if (found && typeof inspectPackage === 'function') {
+    try {
+      meta = inspectPackage(found.filePath, found.sizeBytes);
+    } catch {
+      meta = null;
+    }
+  }
+  const receipt = buildReceipts[receiptKey(projectDir, platform)] || null;
+  const debugFresh = computeFreshness({
+    filePath: found?.filePath || '',
+    fileMtimeMs: found?.mtimeMs || 0,
+    git,
+    receipt,
+    mode: 'debug',
+    platform,
+  });
+  const releaseFresh = computeFreshness({
+    filePath: found?.filePath || '',
+    fileMtimeMs: found?.mtimeMs || 0,
+    git,
+    receipt,
+    mode: 'release',
+    platform,
+  });
+  const suggestedScripts = suggestPaths({
+    projectDir,
+    query: '',
+    kind: 'command',
+    platform,
+    allowedRoots: [projectDir],
+    limit: 8,
+  }).map(({ value, kind, isDir }) => ({ value, kind, isDir }));
+  const suggestedArtifacts = suggestPaths({
+    projectDir,
+    query: '',
+    kind: 'package_relative',
+    platform,
+    allowedRoots: [projectDir],
+    limit: 4,
+  }).map(({ value, kind, isDir, detail }) => (detail ? { value, kind, isDir, detail } : { value, kind, isDir }));
+
+  return {
+    hasBuildScript,
+    hasDebugCommand: Boolean(settings.buildCommand),
+    hasReleaseCommand: Boolean(settings.releaseBuildCommand),
+    buildCommand: settings.buildCommand,
+    releaseBuildCommand: settings.releaseBuildCommand,
+    outputRelPath: settings.outputRelPath,
+    configSource: settings.source,
+    configInheritedFrom: settings.inheritedFrom,
+    ownConfig: settings.own,
+    artifactPath: found?.filePath || '',
+    artifactMtimeMs: found?.mtimeMs || 0,
+    artifactSizeBytes: found?.sizeBytes || 0,
+    appName: meta?.appName || '',
+    identifier: meta?.identifier || '',
+    versionName: meta?.versionName || '',
+    versionCode: meta?.versionCode || '',
+    abis: meta?.abis || [],
+    signed: meta ? meta.signed : true,
+    needsBuild: debugFresh.needsBuild,
+    freshnessReason: debugFresh.reason,
+    needsBuildRelease: releaseFresh.needsBuild,
+    freshnessReasonRelease: releaseFresh.reason,
+    lastBuildMode: receipt?.mode || '',
+    suggestedScripts,
+    suggestedArtifacts,
+  };
+}
+
+function projectSortScore(p) {
+  const iosScore = (p.ios?.hasBuildScript ? 2 : 0) + (p.ios?.artifactPath ? 1 : 0);
+  const androidScore = (p.android?.hasBuildScript ? 2 : 0) + (p.android?.artifactPath ? 1 : 0);
+  return iosScore + androidScore;
 }
 
 export function scanProjects({
@@ -893,7 +1071,7 @@ export function scanProjects({
   config = {},
   projectConfigs = {},
   buildReceipts = {},
-  inspectIpa,
+  inspectPackage,
 }) {
   const seen = new Set();
   const candidates = [];
@@ -906,9 +1084,7 @@ export function scanProjects({
     } catch {
       return;
     }
-    if (path.basename(resolved) === 'worktrees' && !fs.existsSync(path.join(resolved, '.git'))) {
-      return;
-    }
+    if (path.basename(resolved) === 'worktrees' && !fs.existsSync(path.join(resolved, '.git'))) return;
     if (seen.has(resolved)) return;
     seen.add(resolved);
     candidates.push({ path: resolved, name: nameHint || path.basename(resolved) });
@@ -924,14 +1100,7 @@ export function scanProjects({
   if (Array.isArray(ctxFolders)) {
     for (const f of ctxFolders) addCandidate(f);
   }
-  let resolvedDataDir = '';
-  if (pluginDataDir) {
-    try {
-      resolvedDataDir = fs.realpathSync(pluginDataDir);
-    } catch {
-      resolvedDataDir = '';
-    }
-  }
+  const resolvedDataDir = pluginDataDir ? safeRealpath(pluginDataDir) : '';
   for (const root of allowedRoots) {
     if (resolvedDataDir && root === resolvedDataDir) continue;
     addCandidate(root);
@@ -939,87 +1108,36 @@ export function scanProjects({
 
   const summaries = [];
   for (const cand of candidates) {
-    const settings = resolveProjectSettings(cand.path, { config, projectConfigs });
-    const hasBuildScript = projectHasBuildSupport(cand.path, settings.buildCommand, settings.releaseBuildCommand);
-    const foundIpa = findIpaInProject(cand.path, { ipaRelPath: settings.ipaRelPath });
-    let ipaMeta = null;
-    if (foundIpa && typeof inspectIpa === 'function') {
-      try {
-        ipaMeta = inspectIpa(foundIpa.ipaPath, foundIpa.sizeBytes);
-      } catch {
-        ipaMeta = null;
-      }
-    }
     const git = inspectProjectGit(cand.path);
-    const receipt = buildReceipts[cand.path] || null;
-    const debugFresh = computeFreshness({
-      ipaPath: foundIpa?.ipaPath || '',
-      ipaMtimeMs: foundIpa?.mtimeMs || 0,
+    const ios = buildPlatformSummary(cand.path, 'ios', {
+      config,
+      projectConfigs,
+      buildReceipts,
       git,
-      receipt,
-      mode: 'debug',
+      inspectPackage,
     });
-    const releaseFresh = computeFreshness({
-      ipaPath: foundIpa?.ipaPath || '',
-      ipaMtimeMs: foundIpa?.mtimeMs || 0,
+    const android = buildPlatformSummary(cand.path, 'android', {
+      config,
+      projectConfigs,
+      buildReceipts,
       git,
-      receipt,
-      mode: 'release',
+      inspectPackage,
     });
-
-    const suggestedScripts = suggestPaths({
-      projectDir: cand.path,
-      query: '',
-      kind: 'command',
-      allowedRoots: [cand.path],
-      limit: 8,
-    }).map(({ value, kind, isDir }) => ({ value, kind, isDir }));
-    const suggestedIpas = suggestPaths({
-      projectDir: cand.path,
-      query: '',
-      kind: 'ipa_relative',
-      allowedRoots: [cand.path],
-      limit: 4,
-    }).map(({ value, kind, isDir, detail }) => (detail ? { value, kind, isDir, detail } : { value, kind, isDir }));
-
     summaries.push({
       name: cand.name,
       path: cand.path,
-      hasBuildScript,
-      hasDebugCommand: Boolean(settings.buildCommand),
-      hasReleaseCommand: Boolean(settings.releaseBuildCommand),
-      buildCommand: settings.buildCommand,
-      releaseBuildCommand: settings.releaseBuildCommand,
-      ipaRelPath: settings.ipaRelPath,
-      configSource: settings.source,
-      configInheritedFrom: settings.inheritedFrom,
-      ownConfig: settings.own,
-      ipaPath: foundIpa?.ipaPath || '',
-      ipaMtimeMs: foundIpa?.mtimeMs || 0,
-      ipaSizeBytes: foundIpa?.sizeBytes || 0,
-      appName: ipaMeta?.appName || '',
-      bundleId: ipaMeta?.bundleId || '',
-      shortVersion: ipaMeta?.shortVersion || '',
-      buildNumber: ipaMeta?.buildNumber || '',
       branch: git.branch,
       shortHead: git.shortHead,
       dirty: git.dirty,
       dirtyCount: git.dirtyCount,
-      needsBuild: debugFresh.needsBuild,
-      freshnessReason: debugFresh.reason,
-      needsBuildRelease: releaseFresh.needsBuild,
-      freshnessReasonRelease: releaseFresh.reason,
-      lastBuildMode: receipt?.mode || '',
-      suggestedScripts,
-      suggestedIpas,
+      ios,
+      android,
     });
   }
 
   summaries.sort((a, b) => {
-    const scoreA = (a.hasBuildScript ? 2 : 0) + (a.ipaPath ? 1 : 0);
-    const scoreB = (b.hasBuildScript ? 2 : 0) + (b.ipaPath ? 1 : 0);
-    if (scoreB !== scoreA) return scoreB - scoreA;
-    return a.name.localeCompare(b.name);
+    const diff = projectSortScore(b) - projectSortScore(a);
+    return diff !== 0 ? diff : a.name.localeCompare(b.name);
   });
 
   return summaries;
@@ -1027,79 +1145,85 @@ export function scanProjects({
 
 export function refreshProjectSummariesConfig(
   summaries,
-  { config = {}, projectConfigs = {}, buildReceipts = {}, inspectIpa } = {},
+  { config = {}, projectConfigs = {}, buildReceipts = {}, inspectPackage } = {},
 ) {
   if (!Array.isArray(summaries)) return [];
   const next = summaries.map((proj) => {
     if (!proj || !proj.path) return proj;
-    const settings = resolveProjectSettings(proj.path, { config, projectConfigs });
-    const hasBuildScript = projectHasBuildSupport(proj.path, settings.buildCommand, settings.releaseBuildCommand);
-    const updated = {
-      ...proj,
-      hasBuildScript,
-      hasDebugCommand: Boolean(settings.buildCommand),
-      hasReleaseCommand: Boolean(settings.releaseBuildCommand),
-      buildCommand: settings.buildCommand,
-      releaseBuildCommand: settings.releaseBuildCommand,
-      ipaRelPath: settings.ipaRelPath,
-      configSource: settings.source,
-      configInheritedFrom: settings.inheritedFrom,
-      ownConfig: settings.own,
-    };
-    if ((proj.ipaRelPath || '') !== (settings.ipaRelPath || '')) {
-      const foundIpa = findIpaInProject(proj.path, { ipaRelPath: settings.ipaRelPath });
-      let ipaMeta = null;
-      if (foundIpa && typeof inspectIpa === 'function') {
-        try {
-          ipaMeta = inspectIpa(foundIpa.ipaPath, foundIpa.sizeBytes);
-        } catch {
-          ipaMeta = null;
+    const git = inspectProjectGit(proj.path);
+    const updated = { ...proj };
+    for (const plat of ['ios', 'android']) {
+      const prev = proj[plat] || {};
+      const settings = resolveProjectPlatformSettings(proj.path, plat, { config, projectConfigs });
+      const hasBuildScript = Boolean(settings.buildCommand || settings.releaseBuildCommand);
+      const nextSub = {
+        ...prev,
+        hasBuildScript,
+        hasDebugCommand: Boolean(settings.buildCommand),
+        hasReleaseCommand: Boolean(settings.releaseBuildCommand),
+        buildCommand: settings.buildCommand,
+        releaseBuildCommand: settings.releaseBuildCommand,
+        outputRelPath: settings.outputRelPath,
+        configSource: settings.source,
+        configInheritedFrom: settings.inheritedFrom,
+        ownConfig: settings.own,
+      };
+      if ((prev.outputRelPath || '') !== (settings.outputRelPath || '')) {
+        const found = findPackageInProject(proj.path, plat, { outputRelPath: settings.outputRelPath });
+        let meta = null;
+        if (found && typeof inspectPackage === 'function') {
+          try {
+            meta = inspectPackage(found.filePath, found.sizeBytes);
+          } catch {
+            meta = null;
+          }
         }
+        const receipt = buildReceipts[receiptKey(proj.path, plat)] || null;
+        const debugFresh = computeFreshness({
+          filePath: found?.filePath || '',
+          fileMtimeMs: found?.mtimeMs || 0,
+          git,
+          receipt,
+          mode: 'debug',
+          platform: plat,
+        });
+        const releaseFresh = computeFreshness({
+          filePath: found?.filePath || '',
+          fileMtimeMs: found?.mtimeMs || 0,
+          git,
+          receipt,
+          mode: 'release',
+          platform: plat,
+        });
+        nextSub.artifactPath = found?.filePath || '';
+        nextSub.artifactMtimeMs = found?.mtimeMs || 0;
+        nextSub.artifactSizeBytes = found?.sizeBytes || 0;
+        nextSub.appName = meta?.appName || '';
+        nextSub.identifier = meta?.identifier || '';
+        nextSub.versionName = meta?.versionName || '';
+        nextSub.versionCode = meta?.versionCode || '';
+        nextSub.abis = meta?.abis || [];
+        nextSub.signed = meta ? meta.signed : true;
+        nextSub.needsBuild = debugFresh.needsBuild;
+        nextSub.freshnessReason = debugFresh.reason;
+        nextSub.needsBuildRelease = releaseFresh.needsBuild;
+        nextSub.freshnessReasonRelease = releaseFresh.reason;
       }
-      const git = inspectProjectGit(proj.path);
-      const receipt = buildReceipts[proj.path] || null;
-      const debugFresh = computeFreshness({
-        ipaPath: foundIpa?.ipaPath || '',
-        ipaMtimeMs: foundIpa?.mtimeMs || 0,
-        git,
-        receipt,
-        mode: 'debug',
-      });
-      const releaseFresh = computeFreshness({
-        ipaPath: foundIpa?.ipaPath || '',
-        ipaMtimeMs: foundIpa?.mtimeMs || 0,
-        git,
-        receipt,
-        mode: 'release',
-      });
-      updated.ipaPath = foundIpa?.ipaPath || '';
-      updated.ipaMtimeMs = foundIpa?.mtimeMs || 0;
-      updated.ipaSizeBytes = foundIpa?.sizeBytes || 0;
-      updated.appName = ipaMeta?.appName || '';
-      updated.bundleId = ipaMeta?.bundleId || '';
-      updated.shortVersion = ipaMeta?.shortVersion || '';
-      updated.buildNumber = ipaMeta?.buildNumber || '';
-      updated.needsBuild = debugFresh.needsBuild;
-      updated.freshnessReason = debugFresh.reason;
-      updated.needsBuildRelease = releaseFresh.needsBuild;
-      updated.freshnessReasonRelease = releaseFresh.reason;
+      updated[plat] = nextSub;
     }
     return updated;
   });
 
   next.sort((a, b) => {
-    const scoreA = (a.hasBuildScript ? 2 : 0) + (a.ipaPath ? 1 : 0);
-    const scoreB = (b.hasBuildScript ? 2 : 0) + (b.ipaPath ? 1 : 0);
-    if (scoreB !== scoreA) return scoreB - scoreA;
-    return a.name.localeCompare(b.name);
+    const diff = projectSortScore(b) - projectSortScore(a);
+    return diff !== 0 ? diff : a.name.localeCompare(b.name);
   });
-
   return next;
 }
 
 export function resolveTargetProject(
   rawProject,
-  rawIpa,
+  rawFile,
   projects,
   config = {},
   projectConfigs = {},
@@ -1109,25 +1233,21 @@ export function resolveTargetProject(
     const resolved = fs.realpathSync(String(rawProject).trim());
     const matched = projects.find((p) => p.path === resolved);
     if (matched) return matched;
-    const settings = resolveProjectSettings(resolved, { config, projectConfigs });
+    const git = inspectProjectGit(resolved);
     return {
       name: path.basename(resolved),
       path: resolved,
-      hasBuildScript: projectHasBuildSupport(resolved, settings.buildCommand, settings.releaseBuildCommand),
-      hasDebugCommand: Boolean(settings.buildCommand),
-      hasReleaseCommand: Boolean(settings.releaseBuildCommand),
-      buildCommand: settings.buildCommand,
-      releaseBuildCommand: settings.releaseBuildCommand,
-      ipaRelPath: settings.ipaRelPath,
-      configSource: settings.source,
-      configInheritedFrom: settings.inheritedFrom,
-      ownConfig: settings.own,
-      ipaPath: findIpaInProject(resolved, { ipaRelPath: settings.ipaRelPath, overridePath: rawIpa })?.ipaPath || '',
+      branch: git.branch,
+      shortHead: git.shortHead,
+      dirty: git.dirty,
+      dirtyCount: git.dirtyCount,
+      ios: buildPlatformSummary(resolved, 'ios', { config, projectConfigs, buildReceipts: {}, git }),
+      android: buildPlatformSummary(resolved, 'android', { config, projectConfigs, buildReceipts: {}, git }),
     };
   }
-  if (rawIpa && String(rawIpa).trim()) {
-    const ipaAbs = path.resolve(String(rawIpa).trim());
-    const matched = projects.find((p) => ipaAbs === p.path || ipaAbs.startsWith(p.path + path.sep));
+  if (rawFile && String(rawFile).trim()) {
+    const fileAbs = path.resolve(String(rawFile).trim());
+    const matched = projects.find((p) => fileAbs === p.path || fileAbs.startsWith(p.path + path.sep));
     if (matched) return matched;
   }
   if (preferredProject && String(preferredProject).trim()) {
@@ -1137,151 +1257,4 @@ export function resolveTargetProject(
   }
   if (projects.length > 0) return projects[0];
   throw new Error('No workspace project found. Add a project to Icebow or provide an explicit `project` path.');
-}
-
-export function escapeXml(raw) {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-export function escapeHtml(raw) {
-  return String(raw || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-export function formatBytes(bytes) {
-  if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes || 0} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-export function buildManifestPlist(meta, ipaUrl) {
-  return [
-    '<?xml version="1.0" encoding="UTF-8"?>',
-    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-    '<plist version="1.0">',
-    '<dict>',
-    '  <key>items</key>',
-    '  <array>',
-    '    <dict>',
-    '      <key>assets</key>',
-    '      <array>',
-    '        <dict>',
-    '          <key>kind</key>',
-    '          <string>software-package</string>',
-    '          <key>url</key>',
-    `          <string>${escapeXml(ipaUrl)}</string>`,
-    '        </dict>',
-    '      </array>',
-    '      <key>metadata</key>',
-    '      <dict>',
-    '        <key>bundle-identifier</key>',
-    `        <string>${escapeXml(meta.bundleId)}</string>`,
-    '        <key>bundle-version</key>',
-    `        <string>${escapeXml(meta.bundleVersion)}</string>`,
-    '        <key>kind</key>',
-    '        <string>software</string>',
-    '        <key>title</key>',
-    `        <string>${escapeXml(meta.appName)}</string>`,
-    '      </dict>',
-    '    </dict>',
-    '  </array>',
-    '</dict>',
-    '</plist>',
-    '',
-  ].join('\n');
-}
-
-export function buildInstallPage(meta, manifestUrl, share) {
-  const itmsUrl = `itms-services://?action=download-manifest&url=${encodeURIComponent(manifestUrl)}`;
-  const versionLine =
-    meta.buildNumber && meta.buildNumber !== meta.shortVersion
-      ? `${meta.shortVersion} (${meta.buildNumber})`
-      : meta.shortVersion;
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Install ${escapeHtml(meta.appName)}</title>
-  <style>
-    :root { color-scheme: light dark; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      background: #f5f5f7;
-      color: #1d1d1f;
-    }
-    @media (prefers-color-scheme: dark) {
-      body { background: #111214; color: #f5f5f7; }
-      .card { background: #1c1d21; border-color: #2c2e35; }
-      .meta { color: #a1a1aa; }
-      .note { background: #26282e; color: #d4d4d8; }
-    }
-    .card {
-      width: 100%;
-      max-width: 380px;
-      background: #ffffff;
-      border: 1px solid #e5e5ea;
-      border-radius: 18px;
-      padding: 24px;
-      box-sizing: border-box;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-    h1 { margin: 0; font-size: 22px; line-height: 1.25; }
-    .meta { font-size: 13px; color: #6e6e73; line-height: 1.5; word-break: break-word; }
-    .btn {
-      display: block;
-      text-align: center;
-      text-decoration: none;
-      background: #0071e3;
-      color: #ffffff;
-      font-weight: 600;
-      font-size: 16px;
-      padding: 14px 18px;
-      border-radius: 12px;
-    }
-    .note {
-      font-size: 12.5px;
-      line-height: 1.45;
-      padding: 12px;
-      border-radius: 10px;
-      background: #f2f2f7;
-      color: #3a3a3c;
-    }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <h1>${escapeHtml(meta.appName)}</h1>
-    <div class="meta">
-      Version ${escapeHtml(versionLine)}<br>
-      ${escapeHtml(meta.bundleId)}<br>
-      ${escapeHtml(formatBytes(meta.sizeBytes))}
-    </div>
-    <a class="btn" href="${escapeHtml(itmsUrl)}">Install on this Device</a>
-    <div class="note">
-      Tap <strong>Install on this Device</strong> in Safari, confirm the iOS prompt, then return to the Home Screen.
-      Development builds require Developer Mode and a provisioning profile containing this device's UDID.
-      Link expires at ${escapeHtml(new Date(share.expiresAt).toLocaleTimeString())}.
-    </div>
-  </main>
-</body>
-</html>
-`;
 }

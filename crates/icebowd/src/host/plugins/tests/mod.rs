@@ -1031,7 +1031,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     );
     assert!(catalog.iter().any(|p| p.id == "preview-tunnel"));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
-    assert!(catalog.iter().any(|p| p.id == "ios-ota" && p.tools.contains(&"serve".to_owned())));
+    assert!(catalog.iter().any(|p| p.id == "mobile-ota" && p.tools.contains(&"serve".to_owned())));
     assert!(catalog.iter().any(|p| {
         p.id == "tv-remote" && p.name == "Xiaomi / Android TV Remote" && p.tier == PluginTier::Declarative
     }));
@@ -1075,7 +1075,7 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     assert!(restored.built_in);
     assert!(restored.enabled);
 
-    let optional = mgr2.install_built_in("ios-ota").await.unwrap();
+    let optional = mgr2.install_built_in("mobile-ota").await.unwrap();
     assert!(optional.built_in);
     assert!(optional.enabled);
 
@@ -1359,12 +1359,12 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
     std::fs::create_dir_all(&plugins_dir).unwrap();
 
     // Stage three built-ins (leaving `preview-tunnel` dismissed) plus one custom declarative plugin,
-    // and drop OS metadata junk into `ios-ota`.
-    builtin::stage("ios-ota", &plugins_dir.join("ios-ota")).unwrap();
+    // and drop OS metadata junk into `mobile-ota`.
+    builtin::stage("mobile-ota", &plugins_dir.join("mobile-ota")).unwrap();
     builtin::stage("tv-remote", &plugins_dir.join("tv-remote")).unwrap();
     builtin::stage("linear", &plugins_dir.join("linear")).unwrap();
-    std::fs::write(plugins_dir.join("ios-ota/.DS_Store"), b"finder-junk").unwrap();
-    std::fs::write(plugins_dir.join("ios-ota/Thumbs.db"), b"explorer-junk").unwrap();
+    std::fs::write(plugins_dir.join("mobile-ota/.DS_Store"), b"finder-junk").unwrap();
+    std::fs::write(plugins_dir.join("mobile-ota/Thumbs.db"), b"explorer-junk").unwrap();
 
     let custom_dir = plugins_dir.join("my-custom");
     std::fs::create_dir_all(&custom_dir).unwrap();
@@ -1378,7 +1378,7 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
         plugins_dir.join("state.json"),
         r#"{
   "plugins": {
-    "ios-ota": { "enabled": true, "source": { "kind": "built_in" } },
+    "mobile-ota": { "enabled": true, "source": { "kind": "built_in" } },
     "tv-remote": { "enabled": false, "source": { "kind": "built_in" } },
     "linear": { "enabled": false, "source": { "kind": "built_in" } },
     "my-custom": { "enabled": false, "source": { "kind": "custom" } }
@@ -1392,7 +1392,7 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
     let bridge = Arc::new(FakeBridge::default());
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
 
-    let ota = mgr.summary_of("ios-ota").expect("ios-ota should be installed");
+    let ota = mgr.summary_of("mobile-ota").expect("mobile-ota should be installed");
     assert!(ota.enabled, "enabled built-in must stay enabled");
     assert_eq!(ota.source.kind, icebow_proto::PluginSourceKind::BuiltIn);
     assert!(ota.update.is_none(), ".DS_Store and Thumbs.db must not flag built-in as locally modified");
@@ -1417,7 +1417,7 @@ async fn state_json_preserves_disabled_and_dismissed_builtins_and_ignores_os_jun
     mgr.shutdown().await;
 
     let mgr2 = PluginManager::open(&tmp, bridge, shared, HostConnectors::open(&tmp).unwrap()).unwrap();
-    assert!(mgr2.summary_of("ios-ota").unwrap().enabled);
+    assert!(mgr2.summary_of("mobile-ota").unwrap().enabled);
     assert!(!mgr2.summary_of("tv-remote").unwrap().enabled);
     assert!(!mgr2.summary_of("linear").unwrap().enabled);
     assert!(!mgr2.summary_of("my-custom").unwrap().enabled);
