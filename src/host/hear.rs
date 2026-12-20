@@ -791,7 +791,8 @@ impl Host {
     fn hear_file_read(&self, session: SessionId, file: ShownFile, from: Option<String>) {
         let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
         if matches {
-            if icebow_proto::shows_kept_pictures(&file.text)
+            if from.is_none()
+                && icebow_proto::shows_kept_pictures(&file.text)
                 && self.sent_along.with_untracked(|all| !all.contains_key(&session))
             {
                 self.ask(Call::Attached { session: session.clone() });

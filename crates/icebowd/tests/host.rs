@@ -668,6 +668,45 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
     let fetched_pdf = icebow_client::fetch_bytes(&preview_url, 1024 * 1024).unwrap();
     assert_eq!(fetched_pdf, pdf_bytes);
 
+    // Image files expose both the files_door download URL (including cache-busted retries) and
+    // backward-compatible kept markdown without duplicating files in `shown/` across repeated reads.
+    let png_path = outbox.join("widgets-dark.png");
+    let png_bytes: Vec<u8> = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0cIDATx\x9cc`\x00\x00\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82".to_vec();
+    std::fs::write(&png_path, &png_bytes).unwrap();
+    let png_link = if cfg!(windows) {
+        format!("file:///{}", png_path.to_string_lossy().replace('\\', "/"))
+    } else {
+        format!("file://{}", png_path.display())
+    };
+    assert!(device.ask(Call::ReadFile { session: session.clone(), path: png_link.clone() }));
+    let (png_shown_1, png_from_1) = until(&updates, |update| match update {
+        Update::FileRead { session: of, file, from } if *of == session && file.name == "widgets-dark.png" => {
+            Some((file.as_ref().clone(), from.clone()))
+        }
+        _ => None,
+    });
+    assert!(!png_shown_1.binary);
+    assert!(png_shown_1.markdown);
+    assert_eq!(png_shown_1.bytes, png_bytes.len() as u64);
+    assert!(png_shown_1.download.starts_with("linked/"));
+    let png_from_1 = png_from_1.expect("files_door base URL for png");
+    let png_preview_url =
+        icebow_client::file_url(&png_from_1, &png_shown_1.download).expect("loopback png preview url");
+    assert_eq!(icebow_client::fetch_bytes(&png_preview_url, 1024 * 1024).unwrap(), png_bytes);
+    assert_eq!(icebow_client::fetch_bytes(&format!("{png_preview_url}?retry=1"), 1024 * 1024).unwrap(), png_bytes);
+
+    assert!(device.ask(Call::ReadFile { session: session.clone(), path: png_link }));
+    let (png_shown_2, _) = until(&updates, |update| match update {
+        Update::FileRead { session: of, file, from } if *of == session && file.name == "widgets-dark.png" => {
+            Some((file.as_ref().clone(), from.clone()))
+        }
+        _ => None,
+    });
+    assert_eq!(png_shown_2.text, png_shown_1.text, "re-reading an identical image must reuse the kept shown file");
+    let shown_dir = home.join("shown").join(&session.0);
+    let kept_count = std::fs::read_dir(&shown_dir).unwrap().count();
+    assert_eq!(kept_count, 1, "expected exactly one kept file in shown/, found {kept_count}");
+
     // `results.artifacts` lists the session's artifacts (including handed files) with paths
     // directly openable via `results.readFile`.
     assert!(device.ask(Call::ListArtifacts { session: session.clone() }));
