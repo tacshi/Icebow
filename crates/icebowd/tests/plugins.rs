@@ -1646,6 +1646,7 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
     })
     .unwrap();
 
+    icebow_client::ask_once(&home, Call::AddProject { path: proj.to_string_lossy().into_owned() }).unwrap();
     icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
     icebow_client::ask_once(&home, Call::AddPlugin { path: custom_plugin_dir.to_string_lossy().into_owned() }).unwrap();
 
@@ -1778,6 +1779,39 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
         saved_cfg["ipa_rel_path"], "build/nsh/ios/Icebow.ipa",
         "expected saved ipa_rel_path in status: {status}"
     );
+    assert_eq!(
+        status["result"]["selectedProject"], canonical_proj,
+        "expected saving project config to remember active project: {status}"
+    );
+    let projects_arr = status["result"]["projects"].as_array().unwrap();
+    let proj_summary = projects_arr.iter().find(|p| p["path"] == canonical_proj).expect("project summary present");
+    assert!(
+        proj_summary["suggestedScripts"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|s| s["value"] == "scripts/run-ios.sh")),
+        "expected precomputed suggestedScripts on project summary: {proj_summary}"
+    );
+    assert!(
+        proj_summary["suggestedIpas"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|s| s["value"] == "build/nsh/ios/Icebow.ipa")),
+        "expected precomputed suggestedIpas on project summary: {proj_summary}"
+    );
+
+    // 4b. Explicit select_project persists last active project for dropdown restoration.
+    let sel_res = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-select-project".into(),
+            method: "select_project".into(),
+            params: json!({ "project": proj.to_string_lossy() }),
+        },
+    )
+    .unwrap();
+    assert_eq!(sel_res["result"]["selectedProject"], canonical_proj);
 
     // 5. Fallback config save rejects missing canvas and non-built-in plugins.
     let no_canvas_err = icebow_client::ask_once(
@@ -1811,6 +1845,19 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
         },
     );
     assert!(third_party_err.is_err(), "fallback save for non-built-in plugin must be rejected");
+
+    let third_party_native_err = icebow_client::ask_once(
+        &home,
+        Call::SetPluginProjectConfig {
+            plugin: "third-party-demo".into(),
+            project: proj.to_string_lossy().into_owned(),
+            values: BTreeMap::from([("build_command".into(), json!("echo nope"))]),
+            session: None,
+            canvas: Some("panel".into()),
+            call_id: "tp-native".into(),
+        },
+    );
+    assert!(third_party_native_err.is_err(), "canvas SetPluginProjectConfig for non-built-in plugin must be rejected");
 
     drop(running);
     let _ = std::fs::remove_dir_all(&tmp);

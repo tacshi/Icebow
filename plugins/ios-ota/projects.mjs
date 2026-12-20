@@ -967,6 +967,21 @@ export function scanProjects({
       mode: 'release',
     });
 
+    const suggestedScripts = suggestPaths({
+      projectDir: cand.path,
+      query: '',
+      kind: 'command',
+      allowedRoots: [cand.path],
+      limit: 8,
+    }).map(({ value, kind, isDir }) => ({ value, kind, isDir }));
+    const suggestedIpas = suggestPaths({
+      projectDir: cand.path,
+      query: '',
+      kind: 'ipa_relative',
+      allowedRoots: [cand.path],
+      limit: 4,
+    }).map(({ value, kind, isDir, detail }) => (detail ? { value, kind, isDir, detail } : { value, kind, isDir }));
+
     summaries.push({
       name: cand.name,
       path: cand.path,
@@ -995,6 +1010,8 @@ export function scanProjects({
       needsBuildRelease: releaseFresh.needsBuild,
       freshnessReasonRelease: releaseFresh.reason,
       lastBuildMode: receipt?.mode || '',
+      suggestedScripts,
+      suggestedIpas,
     });
   }
 
@@ -1008,7 +1025,86 @@ export function scanProjects({
   return summaries;
 }
 
-export function resolveTargetProject(rawProject, rawIpa, projects, config = {}, projectConfigs = {}) {
+export function refreshProjectSummariesConfig(
+  summaries,
+  { config = {}, projectConfigs = {}, buildReceipts = {}, inspectIpa } = {},
+) {
+  if (!Array.isArray(summaries)) return [];
+  const next = summaries.map((proj) => {
+    if (!proj || !proj.path) return proj;
+    const settings = resolveProjectSettings(proj.path, { config, projectConfigs });
+    const hasBuildScript = projectHasBuildSupport(proj.path, settings.buildCommand, settings.releaseBuildCommand);
+    const updated = {
+      ...proj,
+      hasBuildScript,
+      hasDebugCommand: Boolean(settings.buildCommand),
+      hasReleaseCommand: Boolean(settings.releaseBuildCommand),
+      buildCommand: settings.buildCommand,
+      releaseBuildCommand: settings.releaseBuildCommand,
+      ipaRelPath: settings.ipaRelPath,
+      configSource: settings.source,
+      configInheritedFrom: settings.inheritedFrom,
+      ownConfig: settings.own,
+    };
+    if ((proj.ipaRelPath || '') !== (settings.ipaRelPath || '')) {
+      const foundIpa = findIpaInProject(proj.path, { ipaRelPath: settings.ipaRelPath });
+      let ipaMeta = null;
+      if (foundIpa && typeof inspectIpa === 'function') {
+        try {
+          ipaMeta = inspectIpa(foundIpa.ipaPath, foundIpa.sizeBytes);
+        } catch {
+          ipaMeta = null;
+        }
+      }
+      const git = inspectProjectGit(proj.path);
+      const receipt = buildReceipts[proj.path] || null;
+      const debugFresh = computeFreshness({
+        ipaPath: foundIpa?.ipaPath || '',
+        ipaMtimeMs: foundIpa?.mtimeMs || 0,
+        git,
+        receipt,
+        mode: 'debug',
+      });
+      const releaseFresh = computeFreshness({
+        ipaPath: foundIpa?.ipaPath || '',
+        ipaMtimeMs: foundIpa?.mtimeMs || 0,
+        git,
+        receipt,
+        mode: 'release',
+      });
+      updated.ipaPath = foundIpa?.ipaPath || '';
+      updated.ipaMtimeMs = foundIpa?.mtimeMs || 0;
+      updated.ipaSizeBytes = foundIpa?.sizeBytes || 0;
+      updated.appName = ipaMeta?.appName || '';
+      updated.bundleId = ipaMeta?.bundleId || '';
+      updated.shortVersion = ipaMeta?.shortVersion || '';
+      updated.buildNumber = ipaMeta?.buildNumber || '';
+      updated.needsBuild = debugFresh.needsBuild;
+      updated.freshnessReason = debugFresh.reason;
+      updated.needsBuildRelease = releaseFresh.needsBuild;
+      updated.freshnessReasonRelease = releaseFresh.reason;
+    }
+    return updated;
+  });
+
+  next.sort((a, b) => {
+    const scoreA = (a.hasBuildScript ? 2 : 0) + (a.ipaPath ? 1 : 0);
+    const scoreB = (b.hasBuildScript ? 2 : 0) + (b.ipaPath ? 1 : 0);
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return a.name.localeCompare(b.name);
+  });
+
+  return next;
+}
+
+export function resolveTargetProject(
+  rawProject,
+  rawIpa,
+  projects,
+  config = {},
+  projectConfigs = {},
+  preferredProject = '',
+) {
   if (rawProject && String(rawProject).trim()) {
     const resolved = fs.realpathSync(String(rawProject).trim());
     const matched = projects.find((p) => p.path === resolved);
@@ -1032,6 +1128,11 @@ export function resolveTargetProject(rawProject, rawIpa, projects, config = {}, 
   if (rawIpa && String(rawIpa).trim()) {
     const ipaAbs = path.resolve(String(rawIpa).trim());
     const matched = projects.find((p) => ipaAbs === p.path || ipaAbs.startsWith(p.path + path.sep));
+    if (matched) return matched;
+  }
+  if (preferredProject && String(preferredProject).trim()) {
+    const pref = safeRealpath(String(preferredProject).trim()) || String(preferredProject).trim();
+    const matched = projects.find((p) => p.path === pref);
     if (matched) return matched;
   }
   if (projects.length > 0) return projects[0];

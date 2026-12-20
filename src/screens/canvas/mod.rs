@@ -1053,11 +1053,11 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                     let call_id = parsed["callId"].as_str().unwrap_or_default().to_owned();
                     let project = parsed["project"].as_str().unwrap_or_default().trim().to_owned();
                     if !call_id.is_empty() {
-                        let is_built_in = untracked(|| {
+                        let disallowed_third_party = untracked(|| {
                             host.settings()
-                                .is_some_and(|s| s.plugins.iter().any(|p| p.id == msg_producer && p.built_in))
+                                .is_some_and(|s| !s.plugins.iter().any(|p| p.id == msg_producer && p.built_in))
                         });
-                        if !is_built_in {
+                        if disallowed_third_party {
                             let js = format!(
                                 "window.__icebowResolveCall && window.__icebowResolveCall({}, false, {});",
                                 js_json(&Value::String(call_id)),
