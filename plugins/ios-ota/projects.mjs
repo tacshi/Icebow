@@ -11,6 +11,639 @@ export function firstCommandToken(cmd) {
 }
 
 const AUTO_IPA_SEARCH_DIRS = ['build/nsh/ios', 'build/ios/ipa', 'build/ipa', 'build/export', 'build', 'dist', 'output'];
+const SCRIPT_SEARCH_DIRS = ['scripts', 'bin', 'tools', 'ios', 'fastlane', 'ci', '.github/scripts'];
+const IPA_DISCOVERY_ROOTS = ['build', 'dist', 'output', 'out', 'artifacts', 'exports'];
+const SKIP_SCAN_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'target',
+  'Pods',
+  'DerivedData',
+  '.build',
+  'vendor',
+  '.venv',
+  '__pycache__',
+  '.next',
+  '.cache',
+  '.cargo',
+]);
+const SCRIPT_EXTENSIONS = new Set(['.sh', '.bash', '.zsh', '.mjs', '.js', '.cjs', '.ts', '.py', '.rb', '.pl', '.command']);
+const BUILD_FILENAMES = new Set(['makefile', 'fastfile', 'justfile', 'rakefile']);
+
+function isWithinRoot(candidatePath, rootPath) {
+  return candidatePath === rootPath || candidatePath.startsWith(rootPath + path.sep);
+}
+
+function toPosixPath(p) {
+  return p.split(path.sep).join('/');
+}
+
+function isScriptFile(name, stat) {
+  const lower = name.toLowerCase();
+  const ext = path.extname(lower);
+  if (SCRIPT_EXTENSIONS.has(ext) || BUILD_FILENAMES.has(lower)) return true;
+  if (stat && stat.isFile() && (stat.mode & 0o111) !== 0 && !lower.endsWith('.ipa')) return true;
+  return false;
+}
+
+function isIosRelevantPath(relPath) {
+  return /(^|[/_.-])(ios|ipa|xcode|archive|fastlane|release|build|run|testflight|ota)([/_.-]|$)/i.test(relPath);
+}
+
+function isStrongIosPath(relPath) {
+  return /(^|[/_.-])(ios|ipa|xcode|fastlane|testflight|ota)([/_.-]|$)/i.test(relPath);
+}
+
+function isBuildActionPath(relPath) {
+  return /(^|[/_.-])(build|run|release|archive|export|package|deploy|dist|ipa)([/_.-]|$)/i.test(relPath);
+}
+
+function safeRealpath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return '';
+  }
+}
+
+function collectProjectScripts(projectDir, maxEntries = 260) {
+  const results = [];
+  const seen = new Set();
+  let visited = 0;
+
+  const visitDir = (dirAbs, relPrefix, maxDepth) => {
+    if (visited >= maxEntries || maxDepth < 0) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dirAbs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (visited >= maxEntries) break;
+      const name = entry.name;
+      if (name === '.git') continue;
+      if (name.startsWith('.') && relPrefix !== '.github') continue;
+      const full = path.join(dirAbs, name);
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      visited += 1;
+
+      if (entry.isDirectory()) {
+        if (SKIP_SCAN_DIRS.has(name)) continue;
+        if (maxDepth > 0) {
+          visitDir(full, rel, maxDepth - 1);
+        }
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      let stat;
+      try {
+        const resolved = fs.realpathSync(full);
+        if (!isWithinRoot(resolved, projectDir)) continue;
+        stat = fs.statSync(resolved);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      if (!isScriptFile(name, stat)) continue;
+      if (seen.has(rel)) continue;
+      seen.add(rel);
+      const executable = (stat.mode & 0o111) !== 0;
+      results.push({ rel, name, executable });
+    }
+  };
+
+  // Root-level scripts / Makefiles.
+  visitDir(projectDir, '', 0);
+  // Common script directories (up to 2 levels deep).
+  for (const sub of SCRIPT_SEARCH_DIRS) {
+    const abs = path.join(projectDir, sub);
+    const resolved = safeRealpath(abs);
+    if (!resolved || !isWithinRoot(resolved, projectDir)) continue;
+    try {
+      if (!fs.statSync(resolved).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    visitDir(resolved, sub, 2);
+  }
+  return results;
+}
+
+function discoverProjectIpas(projectDir, maxEntries = 360) {
+  const results = [];
+  const seen = new Set();
+  let visited = 0;
+
+  const walk = (dirAbs, relPrefix, depth) => {
+    if (visited >= maxEntries || depth < 0) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dirAbs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (visited >= maxEntries) break;
+      const name = entry.name;
+      if (name === '.git' || name === 'node_modules') continue;
+      if (name.startsWith('.')) continue;
+      const full = path.join(dirAbs, name);
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      visited += 1;
+
+      if (entry.isDirectory()) {
+        if (SKIP_SCAN_DIRS.has(name)) continue;
+        if (depth > 0) walk(full, rel, depth - 1);
+        continue;
+      }
+      if (!name.toLowerCase().endsWith('.ipa')) continue;
+      let resolved;
+      let stat;
+      try {
+        resolved = fs.realpathSync(full);
+        if (!isWithinRoot(resolved, projectDir)) continue;
+        stat = fs.statSync(resolved);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      if (seen.has(rel)) continue;
+      seen.add(rel);
+      results.push({ rel, abs: resolved, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
+    }
+  };
+
+  // Root-level .ipa files.
+  walk(projectDir, '', 0);
+  // Common build/output roots (depth up to 4 to reach build/nsh/ios/*.ipa).
+  for (const sub of IPA_DISCOVERY_ROOTS) {
+    const abs = path.join(projectDir, sub);
+    const resolved = safeRealpath(abs);
+    if (!resolved || !isWithinRoot(resolved, projectDir)) continue;
+    try {
+      if (!fs.statSync(resolved).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    walk(resolved, sub, 4);
+  }
+
+  results.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return results;
+}
+
+export function suggestPaths({
+  projectDir = '',
+  query = '',
+  kind = 'command',
+  allowedRoots = [],
+  recentIpas = [],
+  projects = [],
+  limit = 12,
+} = {}) {
+  const maxItems = Math.max(1, Math.min(30, Number(limit) || 12));
+  const canonicalRoots = [];
+  const rootSet = new Set();
+  for (const raw of Array.isArray(allowedRoots) ? allowedRoots : []) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const resolved = safeRealpath(raw.trim());
+    if (!resolved || rootSet.has(resolved)) continue;
+    rootSet.add(resolved);
+    canonicalRoots.push(resolved);
+  }
+
+  const isAllowedPath = (absPath) =>
+    canonicalRoots.length === 0 || canonicalRoots.some((root) => isWithinRoot(absPath, root));
+
+  let canonicalProject = '';
+  if (typeof projectDir === 'string' && projectDir.trim()) {
+    const resolved = safeRealpath(projectDir.trim());
+    if (resolved && isAllowedPath(resolved)) {
+      try {
+        if (fs.statSync(resolved).isDirectory()) {
+          canonicalProject = resolved;
+        }
+      } catch {
+        // Ignore unreadable project directory.
+      }
+    }
+  }
+
+  const byValue = new Map();
+  const pushCandidate = (item) => {
+    const existing = byValue.get(item.value);
+    if (!existing || item.score > existing.score) {
+      byValue.set(item.value, item);
+    }
+  };
+
+  const normalizedKind = kind === 'ipa_relative' || kind === 'ipa_absolute' ? kind : 'command';
+  const rawQuery = String(query || '').trim();
+
+  if (normalizedKind === 'command' || normalizedKind === 'ipa_relative') {
+    if (!canonicalProject) return [];
+    const dotSlash = rawQuery.startsWith('./');
+    const cleanQuery = (dotSlash ? rawQuery.slice(2) : rawQuery).replace(/\\/g, '/');
+    if (cleanQuery.startsWith('/')) return [];
+    const segments = cleanQuery.split('/');
+    if (segments.includes('..')) return [];
+
+    const formatRel = (rel) => (dotSlash ? `./${rel}` : rel);
+    const queryLower = cleanQuery.toLowerCase();
+
+    if (normalizedKind === 'command') {
+      const scripts = collectProjectScripts(canonicalProject);
+
+      if (!cleanQuery) {
+        for (const s of scripts) {
+          let score = 100;
+          if (isStrongIosPath(s.rel) && isBuildActionPath(s.rel)) score += 90;
+          else if (isStrongIosPath(s.rel)) score += 55;
+          else if (isIosRelevantPath(s.rel)) score += 30;
+          if (s.executable) score += 20;
+          if (s.rel.startsWith('scripts/')) score += 15;
+          pushCandidate({
+            value: formatRel(s.rel),
+            label: formatRel(s.rel),
+            kind: 'script',
+            isDir: false,
+            score,
+          });
+        }
+        for (const sub of SCRIPT_SEARCH_DIRS) {
+          const resolved = safeRealpath(path.join(canonicalProject, sub));
+          if (!resolved || !isWithinRoot(resolved, canonicalProject)) continue;
+          try {
+            if (!fs.statSync(resolved).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          const relDir = `${sub}/`;
+          pushCandidate({
+            value: formatRel(relDir),
+            label: formatRel(relDir),
+            kind: 'dir',
+            isDir: true,
+            score: sub === 'scripts' ? 115 : 85,
+          });
+        }
+      } else {
+        const slashIdx = cleanQuery.lastIndexOf('/');
+        const dirPart = slashIdx >= 0 ? cleanQuery.slice(0, slashIdx) : '';
+        const namePart = slashIdx >= 0 ? cleanQuery.slice(slashIdx + 1) : cleanQuery;
+        const nameLower = namePart.toLowerCase();
+
+        const baseDir = dirPart ? path.join(canonicalProject, dirPart) : canonicalProject;
+        const resolvedBase = safeRealpath(baseDir);
+        if (resolvedBase && isWithinRoot(resolvedBase, canonicalProject)) {
+          try {
+            const entries = fs.readdirSync(resolvedBase, { withFileTypes: true });
+            for (const entry of entries) {
+              const name = entry.name;
+              if (name === '.git') continue;
+              if (name.startsWith('.') && !namePart.startsWith('.')) continue;
+              const entryLower = name.toLowerCase();
+              const starts = !nameLower || entryLower.startsWith(nameLower);
+              const contains = !starts && entryLower.includes(nameLower);
+              if (!starts && !contains) continue;
+
+              const full = path.join(resolvedBase, name);
+              const resolvedEntry = safeRealpath(full);
+              if (!resolvedEntry || !isWithinRoot(resolvedEntry, canonicalProject)) continue;
+              let stat;
+              try {
+                stat = fs.statSync(resolvedEntry);
+              } catch {
+                continue;
+              }
+              const isDir = stat.isDirectory();
+              if (!isDir && !stat.isFile()) continue;
+              const rel = dirPart ? `${dirPart}/${name}${isDir ? '/' : ''}` : `${name}${isDir ? '/' : ''}`;
+              const scriptLike = !isDir && isScriptFile(name, stat);
+
+              let score = starts ? 140 : 80;
+              if (nameLower && name.startsWith(namePart)) score += 10;
+              if (isDir) {
+                score += SCRIPT_SEARCH_DIRS.includes(name) ? 65 : 20;
+              } else if (scriptLike) {
+                score += 28;
+                if ((stat.mode & 0o111) !== 0) score += 12;
+                if (isStrongIosPath(rel) && isBuildActionPath(rel)) score += 80;
+                else if (isStrongIosPath(rel)) score += 45;
+                else if (isIosRelevantPath(rel)) score += 20;
+              } else {
+                score -= 15;
+              }
+
+              pushCandidate({
+                value: formatRel(rel),
+                label: formatRel(rel),
+                kind: isDir ? 'dir' : scriptLike ? 'script' : 'file',
+                isDir,
+                score,
+              });
+            }
+          } catch {
+            // Unreadable directory.
+          }
+        }
+
+        // Also surface matching scripts inside common script folders (e.g. typing `scrip` or `run-ios`
+        // immediately suggests `scripts/run-ios.sh`).
+        for (const s of scripts) {
+          const relLower = s.rel.toLowerCase();
+          const baseLower = s.name.toLowerCase();
+          const relStarts = relLower.startsWith(queryLower);
+          const baseStarts = baseLower.startsWith(queryLower);
+          const relContains = !relStarts && !baseStarts && relLower.includes(queryLower);
+          if (!relStarts && !baseStarts && !relContains) continue;
+
+          let score = relStarts ? 150 : baseStarts ? 135 : 95;
+          if (isStrongIosPath(s.rel) && isBuildActionPath(s.rel)) score += 80;
+          else if (isStrongIosPath(s.rel)) score += 45;
+          else if (isIosRelevantPath(s.rel)) score += 20;
+          if (s.executable) score += 12;
+          pushCandidate({
+            value: formatRel(s.rel),
+            label: formatRel(s.rel),
+            kind: 'script',
+            isDir: false,
+            score,
+          });
+        }
+      }
+    } else {
+      // kind === 'ipa_relative'
+      const discovered = discoverProjectIpas(canonicalProject);
+
+      if (!cleanQuery) {
+        for (const ipa of discovered) {
+          pushCandidate({
+            value: formatRel(ipa.rel),
+            label: formatRel(ipa.rel),
+            kind: 'ipa',
+            isDir: false,
+            detail: formatBytes(ipa.sizeBytes),
+            score: 200,
+          });
+        }
+        for (const sub of IPA_DISCOVERY_ROOTS) {
+          const resolved = safeRealpath(path.join(canonicalProject, sub));
+          if (!resolved || !isWithinRoot(resolved, canonicalProject)) continue;
+          try {
+            if (!fs.statSync(resolved).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          const relDir = `${sub}/`;
+          pushCandidate({
+            value: formatRel(relDir),
+            label: formatRel(relDir),
+            kind: 'dir',
+            isDir: true,
+            score: sub === 'build' ? 120 : 95,
+          });
+        }
+      } else {
+        const slashIdx = cleanQuery.lastIndexOf('/');
+        const dirPart = slashIdx >= 0 ? cleanQuery.slice(0, slashIdx) : '';
+        const namePart = slashIdx >= 0 ? cleanQuery.slice(slashIdx + 1) : cleanQuery;
+        const nameLower = namePart.toLowerCase();
+
+        const baseDir = dirPart ? path.join(canonicalProject, dirPart) : canonicalProject;
+        const resolvedBase = safeRealpath(baseDir);
+        if (resolvedBase && isWithinRoot(resolvedBase, canonicalProject)) {
+          try {
+            const entries = fs.readdirSync(resolvedBase, { withFileTypes: true });
+            for (const entry of entries) {
+              const name = entry.name;
+              if (name === '.git' || SKIP_SCAN_DIRS.has(name)) continue;
+              if (name.startsWith('.') && !namePart.startsWith('.')) continue;
+              const entryLower = name.toLowerCase();
+              const starts = !nameLower || entryLower.startsWith(nameLower);
+              const contains = !starts && entryLower.includes(nameLower);
+              if (!starts && !contains) continue;
+
+              const full = path.join(resolvedBase, name);
+              const resolvedEntry = safeRealpath(full);
+              if (!resolvedEntry || !isWithinRoot(resolvedEntry, canonicalProject)) continue;
+              let stat;
+              try {
+                stat = fs.statSync(resolvedEntry);
+              } catch {
+                continue;
+              }
+              const isDir = stat.isDirectory();
+              const isIpa = stat.isFile() && entryLower.endsWith('.ipa');
+              if (!isDir && !isIpa) continue;
+              const rel = dirPart ? `${dirPart}/${name}${isDir ? '/' : ''}` : `${name}${isDir ? '/' : ''}`;
+
+              let score = starts ? 140 : 85;
+              if (isIpa) score += 60;
+              else if (IPA_DISCOVERY_ROOTS.includes(name)) score += 25;
+
+              pushCandidate({
+                value: formatRel(rel),
+                label: formatRel(rel),
+                kind: isDir ? 'dir' : 'ipa',
+                isDir,
+                detail: isIpa ? formatBytes(stat.size) : undefined,
+                score,
+              });
+            }
+          } catch {
+            // Unreadable directory.
+          }
+        }
+
+        for (const ipa of discovered) {
+          const relLower = ipa.rel.toLowerCase();
+          const baseLower = path.basename(ipa.rel).toLowerCase();
+          const relStarts = relLower.startsWith(queryLower);
+          const baseStarts = baseLower.startsWith(queryLower);
+          const relContains = !relStarts && !baseStarts && relLower.includes(queryLower);
+          if (!relStarts && !baseStarts && !relContains) continue;
+
+          pushCandidate({
+            value: formatRel(ipa.rel),
+            label: formatRel(ipa.rel),
+            kind: 'ipa',
+            isDir: false,
+            detail: formatBytes(ipa.sizeBytes),
+            score: relStarts ? 210 : baseStarts ? 190 : 155,
+          });
+        }
+      }
+    }
+  } else {
+    // kind === 'ipa_absolute'
+    const knownIpas = new Map();
+    const addKnownIpa = (rawAbs, detail = '', boost = 0) => {
+      if (typeof rawAbs !== 'string' || !rawAbs.trim()) return;
+      const resolved = safeRealpath(rawAbs.trim());
+      if (!resolved || !isAllowedPath(resolved)) return;
+      if (!resolved.toLowerCase().endsWith('.ipa')) return;
+      let stat;
+      try {
+        stat = fs.statSync(resolved);
+      } catch {
+        return;
+      }
+      if (!stat.isFile()) return;
+      const posix = toPosixPath(resolved);
+      const prev = knownIpas.get(posix);
+      if (!prev || boost > prev.boost) {
+        knownIpas.set(posix, { abs: posix, detail: detail || formatBytes(stat.size), boost });
+      }
+    };
+
+    for (const item of Array.isArray(recentIpas) ? recentIpas : []) {
+      if (item && typeof item.ipa === 'string') {
+        addKnownIpa(item.ipa, item.sizeBytes ? formatBytes(item.sizeBytes) : '', 20);
+      }
+    }
+    const knownProjectDirs = new Set();
+    for (const proj of Array.isArray(projects) ? projects : []) {
+      if (proj && typeof proj.path === 'string') {
+        const resolvedProj = safeRealpath(proj.path);
+        if (resolvedProj && isAllowedPath(resolvedProj)) {
+          knownProjectDirs.add(toPosixPath(resolvedProj));
+        }
+      }
+      if (proj && typeof proj.ipaPath === 'string') {
+        addKnownIpa(proj.ipaPath, proj.ipaSizeBytes ? formatBytes(proj.ipaSizeBytes) : '', 15);
+      }
+    }
+    if (canonicalProject) {
+      knownProjectDirs.add(toPosixPath(canonicalProject));
+      for (const ipa of discoverProjectIpas(canonicalProject)) {
+        addKnownIpa(ipa.abs, formatBytes(ipa.sizeBytes), 10);
+      }
+    }
+    for (const root of canonicalRoots) {
+      knownProjectDirs.add(toPosixPath(root));
+    }
+
+    const queryLower = rawQuery.toLowerCase();
+
+    if (!rawQuery || !rawQuery.startsWith('/')) {
+      for (const ipa of knownIpas.values()) {
+        const lower = ipa.abs.toLowerCase();
+        const baseLower = path.basename(ipa.abs).toLowerCase();
+        if (queryLower && !lower.includes(queryLower)) continue;
+        const score = (!queryLower ? 200 : baseLower.startsWith(queryLower) ? 220 : 180) + ipa.boost;
+        pushCandidate({
+          value: ipa.abs,
+          label: ipa.abs,
+          kind: 'ipa',
+          isDir: false,
+          detail: ipa.detail,
+          score,
+        });
+      }
+      for (const dir of knownProjectDirs) {
+        const dirWithSlash = dir.endsWith('/') ? dir : `${dir}/`;
+        if (queryLower && !dirWithSlash.toLowerCase().includes(queryLower)) continue;
+        pushCandidate({
+          value: dirWithSlash,
+          label: dirWithSlash,
+          kind: 'dir',
+          isDir: true,
+          score: 100,
+        });
+      }
+    } else {
+      const normalized = rawQuery.replace(/\\/g, '/');
+      if (normalized.split('/').includes('..')) return [];
+      const slashIdx = normalized.lastIndexOf('/');
+      const dirPart = normalized.slice(0, slashIdx) || '/';
+      const namePart = normalized.slice(slashIdx + 1);
+      const nameLower = namePart.toLowerCase();
+
+      const resolvedDir = safeRealpath(dirPart);
+      if (resolvedDir && isAllowedPath(resolvedDir)) {
+        try {
+          const entries = fs.readdirSync(resolvedDir, { withFileTypes: true });
+          for (const entry of entries) {
+            const name = entry.name;
+            if (name === '.git' || SKIP_SCAN_DIRS.has(name)) continue;
+            if (name.startsWith('.') && !namePart.startsWith('.')) continue;
+            const entryLower = name.toLowerCase();
+            const starts = !nameLower || entryLower.startsWith(nameLower);
+            const contains = !starts && entryLower.includes(nameLower);
+            if (!starts && !contains) continue;
+
+            const full = path.join(resolvedDir, name);
+            const resolvedEntry = safeRealpath(full);
+            if (!resolvedEntry || !isAllowedPath(resolvedEntry)) continue;
+            let stat;
+            try {
+              stat = fs.statSync(resolvedEntry);
+            } catch {
+              continue;
+            }
+            const isDir = stat.isDirectory();
+            const isIpa = stat.isFile() && entryLower.endsWith('.ipa');
+            if (!isDir && !isIpa) continue;
+            const value = `${toPosixPath(resolvedEntry)}${isDir ? '/' : ''}`;
+
+            pushCandidate({
+              value,
+              label: value,
+              kind: isDir ? 'dir' : 'ipa',
+              isDir,
+              detail: isIpa ? formatBytes(stat.size) : undefined,
+              score: (starts ? 150 : 95) + (isIpa ? 60 : 10),
+            });
+          }
+        } catch {
+          // Unreadable directory.
+        }
+      } else {
+        // Above allowed roots: only reveal known workspace folders / known IPAs that start with the typed prefix.
+        for (const dir of knownProjectDirs) {
+          const dirWithSlash = dir.endsWith('/') ? dir : `${dir}/`;
+          if (dirWithSlash.toLowerCase().startsWith(queryLower)) {
+            pushCandidate({
+              value: dirWithSlash,
+              label: dirWithSlash,
+              kind: 'dir',
+              isDir: true,
+              score: 120,
+            });
+          }
+        }
+      }
+
+      for (const ipa of knownIpas.values()) {
+        const lower = ipa.abs.toLowerCase();
+        const starts = lower.startsWith(queryLower);
+        const contains = !starts && lower.includes(queryLower);
+        if (!starts && !contains) continue;
+        pushCandidate({
+          value: ipa.abs,
+          label: ipa.abs,
+          kind: 'ipa',
+          isDir: false,
+          detail: ipa.detail,
+          score: (starts ? 215 : 170) + ipa.boost,
+        });
+      }
+    }
+  }
+
+  return Array.from(byValue.values())
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      const depthA = a.value.split('/').length;
+      const depthB = b.value.split('/').length;
+      if (depthA !== depthB) return depthA - depthB;
+      return a.value.localeCompare(b.value);
+    })
+    .slice(0, maxItems)
+    .map(({ score: _score, ...rest }) => rest);
+}
 
 export function resolveWorktreeMainRepo(projectDir) {
   try {

@@ -804,6 +804,26 @@ impl Host {
                 if let Some(ref s) = session {
                     self.reject_if_read_only_role(s, "plugin_call")?;
                 }
+                if method.trim() == "__icebow.setProjectConfig" {
+                    if canvas.as_deref().map(str::trim).unwrap_or_default().is_empty() {
+                        bail!("Project config updates via plugin call require a Stage Canvas.");
+                    }
+                    if !self.plugins.is_built_in(&plugin) {
+                        bail!("Project config updates from Canvas are only allowed for built-in plugins.");
+                    }
+                    let project = params["project"].as_str().map(str::trim).unwrap_or_default();
+                    if project.is_empty() {
+                        bail!("Project path is required.");
+                    }
+                    let values: std::collections::BTreeMap<String, Value> = params
+                        .get("values")
+                        .and_then(Value::as_object)
+                        .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                        .unwrap_or_default();
+                    let result = self.plugins.set_project_config(&plugin, project, values).await?;
+                    self.shared.tell(Change::Settings);
+                    return Ok(json!({ "result": result, "plugins": self.plugins.list() }));
+                }
                 let result =
                     self.plugins.call_plugin(&plugin, session.as_ref(), canvas.as_deref(), &method, params).await?;
                 Ok(json!({ "result": result }))

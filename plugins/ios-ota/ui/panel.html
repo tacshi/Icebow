@@ -462,6 +462,113 @@
       margin-left: 5px;
       vertical-align: middle;
     }
+    .ac-wrap {
+      position: relative;
+      width: 100%;
+      min-width: 0;
+    }
+    .row > .ac-wrap {
+      flex: 1 1 200px;
+      width: auto;
+    }
+    .ac-wrap input[type="text"] {
+      width: 100%;
+    }
+    .ac-menu {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: calc(100% + 4px);
+      z-index: 40;
+      background: var(--icebow-card);
+      border: 1px solid var(--icebow-border);
+      border-radius: 8px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+      max-height: 204px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .ac-item {
+      width: 100%;
+      height: auto;
+      min-height: 32px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--icebow-fg);
+      border: 1px solid transparent;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      text-align: left;
+      font-weight: 400;
+      white-space: normal;
+      cursor: pointer;
+    }
+    .ac-item:hover,
+    .ac-item.active {
+      background: var(--icebow-muted);
+      border-color: var(--icebow-border);
+      opacity: 1;
+    }
+    .ac-path {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+    .ac-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .ac-detail {
+      font-size: 10.5px;
+      color: var(--icebow-muted-fg);
+      white-space: nowrap;
+    }
+    .ac-badge {
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      padding: 1px 5px;
+      border-radius: 999px;
+      background: var(--icebow-muted);
+      color: var(--icebow-muted-fg);
+      border: 1px solid var(--icebow-border);
+      white-space: nowrap;
+    }
+    .ac-badge.ipa {
+      color: #22c55e;
+      border-color: rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.08);
+    }
+    .ac-badge.script {
+      color: var(--icebow-fg);
+    }
+    @media (pointer: coarse) {
+      input, select, .field input[type="text"] {
+        font-size: 16px;
+        height: 38px;
+      }
+      .ac-item {
+        min-height: 38px;
+        padding: 8px 10px;
+      }
+      .ac-path {
+        font-size: 13px;
+      }
+    }
   </style>
 </head>
 <body>
@@ -540,21 +647,30 @@
             <label for="cfgDebugCmd">Debug build command</label>
             <span id="tagDebugActive" class="field-tag active" hidden>Active</span>
           </div>
-          <input id="cfgDebugCmd" type="text" placeholder="e.g. scripts/run-ios.sh --ipa" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <div class="ac-wrap">
+            <input id="cfgDebugCmd" type="text" placeholder="e.g. scripts/run-ios.sh --ipa" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
+            <div class="ac-menu" role="listbox" hidden></div>
+          </div>
         </div>
         <div class="field">
           <div class="field-head">
             <label for="cfgReleaseCmd">Release build command (optional)</label>
             <span id="tagReleaseActive" class="field-tag active" hidden>Active</span>
           </div>
-          <input id="cfgReleaseCmd" type="text" placeholder="e.g. scripts/run-ios.sh --release --ipa" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <div class="ac-wrap">
+            <input id="cfgReleaseCmd" type="text" placeholder="e.g. scripts/run-ios.sh --release --ipa" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
+            <div class="ac-menu" role="listbox" hidden></div>
+          </div>
         </div>
         <div class="field">
           <div class="field-head">
             <label for="cfgIpaPath">IPA output path (optional)</label>
             <span class="field-tag">Relative</span>
           </div>
-          <input id="cfgIpaPath" type="text" placeholder="e.g. build/ios/MyApp.ipa (auto-detect if blank)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <div class="ac-wrap">
+            <input id="cfgIpaPath" type="text" placeholder="e.g. build/ios/MyApp.ipa (auto-detect if blank)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
+            <div class="ac-menu" role="listbox" hidden></div>
+          </div>
         </div>
       </div>
       <div class="config-actions">
@@ -575,7 +691,10 @@
     <details id="manualDetails">
       <summary>Serve a custom .ipa path directly</summary>
       <div class="row">
-        <input id="ipaPath" type="text" placeholder="/path/to/MyApp.ipa" aria-label="Signed IPA path">
+        <div class="ac-wrap">
+          <input id="ipaPath" type="text" placeholder="/path/to/MyApp.ipa" aria-label="Signed IPA path" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
+          <div class="ac-menu" role="listbox" hidden></div>
+        </div>
         <button id="serveBtn" class="ghost" type="button">Serve IPA</button>
       </div>
     </details>
@@ -875,6 +994,7 @@
     const cfgDebugCmd = document.getElementById('cfgDebugCmd');
     const cfgReleaseCmd = document.getElementById('cfgReleaseCmd');
     const cfgIpaPath = document.getElementById('cfgIpaPath');
+    const ipaPathInput = document.getElementById('ipaPath');
     const tagDebugActive = document.getElementById('tagDebugActive');
     const tagReleaseActive = document.getElementById('tagReleaseActive');
     const saveConfigBtn = document.getElementById('saveConfigBtn');
@@ -996,6 +1116,7 @@
     }
 
     function closeConfigEditor(proj) {
+      closeAllAutocompletes();
       editingProjectPath = '';
       editorDirty = false;
       if (proj && !proj.hasBuildScript) {
@@ -1025,7 +1146,10 @@
       const proj = selectedProject();
       if (!proj) return;
       showError('');
-      if (!window.icebow || typeof window.icebow.setProjectConfig !== 'function') {
+      closeAllAutocompletes();
+      const canNativeSave = Boolean(window.icebow && typeof window.icebow.setProjectConfig === 'function');
+      const canCallFallback = Boolean(window.icebow && typeof window.icebow.call === 'function');
+      if (!canNativeSave && !canCallFallback) {
         showError('Project config requires a newer Icebow app.');
         return;
       }
@@ -1039,7 +1163,14 @@
       savingConfig = true;
       updateEditorButtons(proj);
       try {
-        await window.icebow.setProjectConfig(proj.path, values);
+        if (canNativeSave) {
+          await window.icebow.setProjectConfig(proj.path, values);
+        } else {
+          await window.icebow.call('__icebow.setProjectConfig', {
+            project: proj.path,
+            values,
+          });
+        }
         editingProjectPath = '';
         editorDirty = false;
         editorDismissedForProject = clearAll ? proj.path : '';
@@ -1302,6 +1433,308 @@
       }
     }
 
+    const autocompleteClosers = [];
+
+    function closeAllAutocompletes() {
+      for (const close of autocompleteClosers) close();
+    }
+
+    function extractCommandToken(text, caretPos) {
+      const value = String(text || '');
+      const pos = Math.max(0, Math.min(value.length, Number.isFinite(caretPos) ? caretPos : value.length));
+      const tokens = [];
+      let i = 0;
+      while (i < value.length) {
+        while (i < value.length && /\s/.test(value[i])) i++;
+        if (i >= value.length) break;
+        const start = i;
+        let quote = '';
+        let unquoted = '';
+        while (i < value.length) {
+          const ch = value[i];
+          if (quote) {
+            if (ch === quote) {
+              quote = '';
+              i++;
+            } else {
+              unquoted += ch;
+              i++;
+            }
+          } else if (ch === '"' || ch === "'") {
+            quote = ch;
+            i++;
+          } else if (/\s/.test(ch)) {
+            break;
+          } else {
+            unquoted += ch;
+            i++;
+          }
+        }
+        tokens.push({ start, end: i, raw: value.slice(start, i), token: unquoted });
+      }
+      if (tokens.length === 0) {
+        return { token: '', start: pos, end: pos, isFirstToken: true };
+      }
+      for (let idx = 0; idx < tokens.length; idx++) {
+        const t = tokens[idx];
+        if (pos >= t.start && pos <= t.end) {
+          return { token: t.token, start: t.start, end: t.end, isFirstToken: idx === 0 };
+        }
+      }
+      const isBeforeFirst = pos < tokens[0].start;
+      return { token: '', start: pos, end: pos, isFirstToken: isBeforeFirst };
+    }
+
+    function shellQuoteIfNeeded(p) {
+      return /\s/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p;
+    }
+
+    function attachPathAutocomplete(inputEl, { kind, onChange } = {}) {
+      const wrap = inputEl && inputEl.closest('.ac-wrap');
+      const menuEl = wrap ? wrap.querySelector('.ac-menu') : null;
+      if (!inputEl || !menuEl) return;
+
+      let items = [];
+      let activeIndex = -1;
+      let reqSeq = 0;
+      let debounceTimer = 0;
+      let blurTimer = 0;
+      let interactingMenu = false;
+
+      function close() {
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+          debounceTimer = 0;
+        }
+        if (blurTimer) {
+          clearTimeout(blurTimer);
+          blurTimer = 0;
+        }
+        interactingMenu = false;
+        items = [];
+        activeIndex = -1;
+        menuEl.hidden = true;
+        menuEl.innerHTML = '';
+        inputEl.setAttribute('aria-expanded', 'false');
+      }
+      autocompleteClosers.push(close);
+
+      menuEl.addEventListener('pointerdown', () => {
+        interactingMenu = true;
+        if (blurTimer) {
+          clearTimeout(blurTimer);
+          blurTimer = 0;
+        }
+      });
+      document.addEventListener('pointerdown', (ev) => {
+        if (!menuEl.hidden && !wrap.contains(ev.target)) {
+          close();
+        }
+      });
+      document.addEventListener('focusin', (ev) => {
+        if (!menuEl.hidden && !wrap.contains(ev.target)) {
+          close();
+        }
+      });
+
+      function updateActiveHighlight() {
+        const btns = menuEl.querySelectorAll('.ac-item');
+        btns.forEach((btn, idx) => {
+          const isActive = idx === activeIndex;
+          btn.classList.toggle('active', isActive);
+          btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+          if (isActive) btn.scrollIntoView({ block: 'nearest' });
+        });
+      }
+
+      function applySuggestion(item) {
+        if (!item) return;
+        if (blurTimer) {
+          clearTimeout(blurTimer);
+          blurTimer = 0;
+        }
+        if (kind === 'command') {
+          const caret = inputEl.selectionStart != null ? inputEl.selectionStart : inputEl.value.length;
+          const tok = extractCommandToken(inputEl.value, caret);
+          const inserted = shellQuoteIfNeeded(item.value);
+          const before = inputEl.value.slice(0, tok.start);
+          const after = inputEl.value.slice(tok.end);
+          inputEl.value = before + inserted + after;
+          const nextPos = before.length + inserted.length;
+          try {
+            inputEl.setSelectionRange(nextPos, nextPos);
+          } catch {
+            // Ignore selection errors on unsupported inputs.
+          }
+        } else {
+          inputEl.value = item.value;
+          try {
+            inputEl.setSelectionRange(item.value.length, item.value.length);
+          } catch {
+            // Ignore selection errors.
+          }
+        }
+        if (typeof onChange === 'function') onChange();
+        inputEl.focus();
+        if (item.isDir) {
+          requestSuggestions(true);
+        } else {
+          close();
+        }
+      }
+
+      function renderMenu(nextItems) {
+        items = Array.isArray(nextItems) ? nextItems : [];
+        activeIndex = -1;
+        menuEl.innerHTML = '';
+        if (items.length === 0) {
+          menuEl.hidden = true;
+          inputEl.setAttribute('aria-expanded', 'false');
+          return;
+        }
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ac-item';
+          btn.setAttribute('role', 'option');
+          btn.setAttribute('aria-selected', 'false');
+
+          const pathSpan = document.createElement('span');
+          pathSpan.className = 'ac-path';
+          pathSpan.textContent = item.label || item.value;
+          btn.appendChild(pathSpan);
+
+          const metaSpan = document.createElement('span');
+          metaSpan.className = 'ac-meta';
+          if (item.detail) {
+            const det = document.createElement('span');
+            det.className = 'ac-detail';
+            det.textContent = item.detail;
+            metaSpan.appendChild(det);
+          }
+          if (item.kind) {
+            const badge = document.createElement('span');
+            badge.className = `ac-badge ${item.kind}`;
+            badge.textContent = item.kind;
+            metaSpan.appendChild(badge);
+          }
+          btn.appendChild(metaSpan);
+
+          btn.addEventListener('mousedown', (ev) => {
+            ev.preventDefault();
+          });
+          btn.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            applySuggestion(item);
+          });
+          menuEl.appendChild(btn);
+        }
+        menuEl.hidden = false;
+        inputEl.setAttribute('aria-expanded', 'true');
+      }
+
+      async function fetchSuggestions() {
+        if (!window.icebow || typeof window.icebow.call !== 'function') return;
+        const proj = selectedProject();
+        if (kind !== 'ipa_absolute' && !proj) {
+          close();
+          return;
+        }
+        let query = inputEl.value;
+        if (kind === 'command') {
+          const caret = inputEl.selectionStart != null ? inputEl.selectionStart : inputEl.value.length;
+          const tok = extractCommandToken(inputEl.value, caret);
+          if (!tok.isFirstToken) {
+            if (!tok.token || tok.token.startsWith('-')) {
+              close();
+              return;
+            }
+          }
+          query = tok.token;
+        }
+        const seq = ++reqSeq;
+        try {
+          const res = await window.icebow.call('suggest_paths', {
+            project: proj ? proj.path : '',
+            query,
+            kind,
+            limit: 12,
+          });
+          if (seq !== reqSeq || document.activeElement !== inputEl) return;
+          const next = res && Array.isArray(res.items) ? res.items : [];
+          // Hide dropdown if the only suggestion is already an exact non-dir match.
+          if (next.length === 1 && !next[0].isDir && next[0].value === query.trim()) {
+            close();
+            return;
+          }
+          renderMenu(next);
+        } catch {
+          if (seq === reqSeq) close();
+        }
+      }
+
+      function requestSuggestions(immediate = false) {
+        if (debounceTimer) {
+          clearTimeout(debounceTimer);
+          debounceTimer = 0;
+        }
+        if (immediate) {
+          void fetchSuggestions();
+        } else {
+          debounceTimer = setTimeout(() => {
+            debounceTimer = 0;
+            void fetchSuggestions();
+          }, 80);
+        }
+      }
+
+      inputEl.addEventListener('focus', () => {
+        interactingMenu = false;
+        if (blurTimer) {
+          clearTimeout(blurTimer);
+          blurTimer = 0;
+        }
+        requestSuggestions(true);
+      });
+      inputEl.addEventListener('input', () => {
+        requestSuggestions(false);
+      });
+      inputEl.addEventListener('click', () => {
+        requestSuggestions(true);
+      });
+      inputEl.addEventListener('blur', () => {
+        if (interactingMenu) return;
+        blurTimer = setTimeout(() => {
+          blurTimer = 0;
+          if (!interactingMenu && !wrap.contains(document.activeElement)) close();
+        }, 160);
+      });
+      inputEl.addEventListener('keydown', (ev) => {
+        if (menuEl.hidden || items.length === 0) return;
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          activeIndex = (activeIndex + 1) % items.length;
+          updateActiveHighlight();
+        } else if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          activeIndex = activeIndex <= 0 ? items.length - 1 : activeIndex - 1;
+          updateActiveHighlight();
+        } else if (ev.key === 'Tab') {
+          ev.preventDefault();
+          applySuggestion(items[activeIndex >= 0 ? activeIndex : 0]);
+        } else if (ev.key === 'Enter' && activeIndex >= 0) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          applySuggestion(items[activeIndex]);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          close();
+        }
+      });
+    }
+
     modeDebugBtn.addEventListener('click', () => setMode('debug'));
     modeReleaseBtn.addEventListener('click', () => setMode('release'));
     for (const btn of ttlButtons) {
@@ -1311,6 +1744,7 @@
       });
     }
     projectSelect.addEventListener('change', () => {
+      closeAllAutocompletes();
       selectedProjectPath = projectSelect.value;
       editingProjectPath = '';
       editorDirty = false;
@@ -1321,11 +1755,16 @@
     closeConfigBtn.addEventListener('click', () => closeConfigEditor(selectedProject()));
     saveConfigBtn.addEventListener('click', () => saveProjectConfig(false));
     clearConfigBtn.addEventListener('click', () => saveProjectConfig(true));
+    const markEditorDirty = () => {
+      editorDirty = true;
+      updateEditorButtons(selectedProject());
+    };
+    attachPathAutocomplete(cfgDebugCmd, { kind: 'command', onChange: markEditorDirty });
+    attachPathAutocomplete(cfgReleaseCmd, { kind: 'command', onChange: markEditorDirty });
+    attachPathAutocomplete(cfgIpaPath, { kind: 'ipa_relative', onChange: markEditorDirty });
+    attachPathAutocomplete(ipaPathInput, { kind: 'ipa_absolute' });
     for (const inputEl of [cfgDebugCmd, cfgReleaseCmd, cfgIpaPath]) {
-      inputEl.addEventListener('input', () => {
-        editorDirty = true;
-        updateEditorButtons(selectedProject());
-      });
+      inputEl.addEventListener('input', markEditorDirty);
       inputEl.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') {
           ev.preventDefault();
