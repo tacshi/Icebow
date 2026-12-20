@@ -236,18 +236,15 @@ pub(super) fn host_status_text(entry: &HostPluginEntry, platforms: &[String]) ->
     if !s.trouble.is_empty() {
         return "Error".to_owned();
     }
-    let tier = match s.tier {
-        PluginTier::Declarative => "Ready",
-        PluginTier::Subprocess | PluginTier::Mcp if s.sandboxed => "Sandboxed",
+    let idle = match s.tier {
         PluginTier::Subprocess | PluginTier::Mcp => "Installed",
-        PluginTier::Unknown => "Ready",
+        PluginTier::Declarative | PluginTier::Unknown => "Ready",
     };
+    let state = if s.running { "Running" } else { idle };
     let base = if s.scorecard.calls_ok > 0 {
-        format!("{tier} \u{00b7} {}ms", s.scorecard.p50_latency_ms)
-    } else if s.running {
-        format!("Running \u{00b7} {tier}")
+        format!("{state} \u{00b7} {}ms", s.scorecard.p50_latency_ms)
     } else {
-        tier.to_owned()
+        state.to_owned()
     };
     if s.local_enabled_override == Some(true) { format!("{base} \u{00b7} On locally") } else { base }
 }
@@ -703,5 +700,31 @@ mod tests {
         let linear = merged.iter().find(|m| m.id == "linear").unwrap();
         assert!(!linear.any_error);
         assert_eq!(linear.divergence_note, "Local conflict on ROCKYPC");
+    }
+
+    #[test]
+    fn host_status_text_omits_sandboxed_label() {
+        let mut summary = sample_summary("linear", "Linear", PluginSourceKind::BuiltIn);
+        summary.sandboxed = true;
+        let mut entry = HostPluginEntry {
+            home: PathBuf::from("/mac"),
+            host_id: "host-mac".into(),
+            name: "This Mac".into(),
+            is_own: true,
+            connected: true,
+            summary: Some(summary.clone()),
+            sync_state: None,
+            missing_secret: false,
+        };
+        assert_eq!(host_status_text(&entry, &[]), "Installed");
+
+        summary.running = true;
+        entry.summary = Some(summary.clone());
+        assert_eq!(host_status_text(&entry, &[]), "Running");
+
+        summary.scorecard.calls_ok = 3;
+        summary.scorecard.p50_latency_ms = 14;
+        entry.summary = Some(summary);
+        assert_eq!(host_status_text(&entry, &[]), "Running \u{00b7} 14ms");
     }
 }
