@@ -141,6 +141,7 @@ fn handle_lifecycle(
                 if let Some(open) = host.open.get_untracked() {
                     host.follow(&open);
                 }
+                host.rex_resync_watch();
             };
             if woke_from_background {
                 if !untracked(|| host.connected()) {
@@ -182,6 +183,7 @@ fn awake_on_return(host: Host, client: Stored<Client>, ended: Signal<bool>) {
                 host.follow(&open);
             }
             client.with(|client| client.awake());
+            host.rex_resync_watch();
         }
     });
 }
@@ -941,6 +943,10 @@ impl Host {
 
     fn task(&self, task: impl std::future::Future<Output = ()> + 'static) {
         self.owner.run(|| drop(spawn(task)));
+    }
+
+    pub(crate) fn spawn_task(&self, task: impl std::future::Future<Output = ()> + 'static) {
+        self.task(task);
     }
 
     pub(crate) fn ask(&self, call: Call) -> bool {

@@ -241,6 +241,13 @@ impl TerminalApi {
         self.term.write(data);
     }
 
+    /// Pastes `text` into the terminal using the emulator's current
+    /// bracketed-paste mode (stripping nested paste markers), scrolls to the
+    /// active prompt, and emits [`TerminalEvent::Data`].
+    pub fn paste(&self, text: &str) {
+        self.term.paste(text);
+    }
+
     /// Restores the underlying emulator from a serialized terminal snapshot
     /// (such as Ghostty's `GHOSTSNP` binary format), returning `Ok(Some(n))`
     /// with the number of bytes consumed when complete, `Ok(None)` when more

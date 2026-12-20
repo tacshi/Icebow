@@ -99,8 +99,8 @@ pub(crate) use tokens::{
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_bar::{
-    WheelDirection, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button,
-    key_direction_wheel, key_toggle_button,
+    WheelDirection, key_attach_menu_button, key_bar_divider, key_bar_frame_with_leading, key_button, key_circle_button,
+    key_direction_wheel, key_icon_button, key_icon_toggle_button, key_toggle_button,
 };
 pub(crate) use widgets::key_recorder::{binding_chips, controller_connected_banner, key_recorder, quick_bind_overlay};
 pub(crate) use widgets::open::open_in;

@@ -346,6 +346,10 @@ pub(crate) struct RexCache {
     pub pane_target: Option<(String, String, String)>,
     pub pane_live: bool,
     pub pane_exited: bool,
+    /// Set when `Call::RexWatch { host: None }` could have been dropped (failed write or mobile
+    /// backgrounding right before OS suspension), so the next watch forces a fresh snapshot
+    /// instead of hitting a stale `Connection.rex_watches` entry on `icebowd`.
+    pub unwatch_may_have_dropped: bool,
     pub sending: bool,
     pub last_sent: Option<icebow_proto::RexSendOutcome>,
     pub starting: bool,
@@ -362,6 +366,7 @@ impl RexCache {
         self.list_loading = false;
         self.pane_loading = false;
         self.pane_live = false;
+        self.unwatch_may_have_dropped = false;
         self.watched_keys.clear();
         self.sending = false;
         self.starting = false;

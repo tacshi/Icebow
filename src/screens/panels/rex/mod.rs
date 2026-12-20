@@ -1148,6 +1148,7 @@ impl Open {
         // stop cleanly when switching/closing or when mobile enters the background (so
         // `RexStreamHub` immediately auto-fits any remaining desktop watcher to its own width).
         let watched_host: Stored<Option<Host>> = stored(None);
+        let was_mobile_backgrounded = std::cell::Cell::new(false);
         effect(move || {
             let cur = self.active();
             let mobile_backgrounded = !is_desktop() && lifecycle() == Lifecycle::Background;
@@ -1162,22 +1163,29 @@ impl Open {
                 _ => Vec::new(),
             };
             untracked(|| {
+                if mobile_backgrounded {
+                    was_mobile_backgrounded.set(true);
+                }
                 let prev = watched_host.get();
                 match cur {
                     Some(ActiveRex::Pane { host, target }) if should_watch => {
+                        let resumed_from_bg = was_mobile_backgrounded.replace(false);
                         if let Some(old) = prev
                             && old != host
                         {
                             old.rex_watch(None);
                         }
                         let _ = watched_host.replace(Some(host));
-                        host.rex_watch_window(Some((
-                            target.host_id,
-                            target.session_id,
-                            target.block_id,
-                            visible_blocks,
-                            Some(DEFAULT_READ_LINES),
-                        )));
+                        host.rex_watch_window_with_refresh(
+                            Some((
+                                target.host_id,
+                                target.session_id,
+                                target.block_id,
+                                visible_blocks,
+                                Some(DEFAULT_READ_LINES),
+                            )),
+                            resumed_from_bg,
+                        );
                     }
                     _ => {
                         if let Some(old) = watched_host.replace(None) {

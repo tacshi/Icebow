@@ -43,7 +43,10 @@ pub(super) use crate::screens::terminal::terminal_url_at;
 use crate::{
     desk::Desk,
     host::{Host, RexSizeMismatch},
-    screens::terminal::keys,
+    screens::terminal::{
+        keys,
+        upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
+    },
     ui::{
         Icon, MinimapPulse, PAGER_EDGE_CLAMP, SwipeRule, TerminalDockTab, TerminalMiniPane, Type, label,
         pager_edge_translate_x, pager_page_stride, pager_spring, panes, swipe_committed, swipe_spring,
@@ -90,6 +93,7 @@ pub(in crate::screens) fn main_view(desk: Desk, open: Open) -> impl IntoElement 
 
 fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget) -> impl IntoElement {
     let copied = signal(false);
+    let uploading = signal(false);
     let shared_keys = keys::TerminalKeys::current();
     let modifiers = shared_keys.map_or_else(|| signal(keys::Modifiers::default()), keys::TerminalKeys::modifiers);
     let term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>> = stored(HashMap::new());
@@ -333,6 +337,53 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         host.rex_claim_size(&key);
         host.rex_write(target.host_id, target.session_id, target.block_id, bytes.as_bytes().to_vec());
     });
+
+    let paste_text_active: Rc<dyn Fn(&str)> = {
+        let send_fallback = send_bytes_active.clone();
+        Rc::new(move |text: &str| {
+            if text.is_empty() {
+                return;
+            }
+            modifiers.set(keys::Modifiers::default());
+            let block = active_target.with_untracked(|t| t.block_id.clone());
+            let used_api = term_refs.with(|map| {
+                if let Some(api) = map.get(&block).and_then(|r| r.api::<TerminalApi>()) {
+                    api.paste(text);
+                    api.clear_input();
+                    api.focus();
+                    true
+                } else {
+                    false
+                }
+            });
+            if !used_api {
+                send_fallback(text);
+            }
+        })
+    };
+    let can_upload_active: Rc<dyn Fn() -> bool> = Rc::new(move || {
+        let cur = active_target.get();
+        host.rex_list().with(|list| {
+            list.as_ref().is_some_and(|list| {
+                list.hosts
+                    .iter()
+                    .find(|h| h.id == cur.host_id || h.label.eq_ignore_ascii_case(&cur.host_label))
+                    .is_some_and(|h| h.is_local)
+            })
+        })
+    });
+    let do_paste_active: Rc<dyn Fn()> = {
+        let paste_text = paste_text_active.clone();
+        Rc::new(move || paste_clipboard(host, paste_text.clone()))
+    };
+    let do_upload_photo_active: Rc<dyn Fn()> = {
+        let paste_text = paste_text_active.clone();
+        Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Photos, uploading, paste_text.clone()))
+    };
+    let do_upload_files_active: Rc<dyn Fn()> = {
+        let paste_text = paste_text_active.clone();
+        Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Files, uploading, paste_text.clone()))
+    };
 
     let send_reply_active: Rc<dyn Fn(String)> = Rc::new(move |message: String| {
         if message.trim().is_empty() {
@@ -614,7 +665,14 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 move |bytes| send(bytes),
                 active_application_cursor,
                 || true,
-            ),
+            )
+            .with_actions(keys::TerminalKeyActions {
+                paste: do_paste_active.clone(),
+                upload_photo: do_upload_photo_active.clone(),
+                upload_files: do_upload_files_active.clone(),
+                can_upload: can_upload_active.clone(),
+                uploading: Rc::new(move || uploading.get()),
+            }),
         );
     }
 
@@ -690,6 +748,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             active_window_memo,
             active_target,
             modifiers,
+            uploading,
             term_refs,
             stage_drag,
             paged,
@@ -735,6 +794,10 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
             alive,
             quiet_current_blocked,
             do_add_window.clone(),
+            do_paste_active,
+            do_upload_photo_active,
+            do_upload_files_active,
+            can_upload_active,
         )
     };
 
@@ -1099,11 +1162,28 @@ fn phone_rex_pane(
             quiet_current_blocked();
             let armed = modifiers.get_untracked();
             if !armed.is_empty() {
-                let encoded = keys::apply_modifiers(data, armed);
                 modifiers.set(keys::Modifiers::default());
-                send_bytes(&encoded);
-                if let Some(api) = term_ref.api::<TerminalApi>() {
-                    api.clear_input();
+                if keys::is_paste_chord(data, armed) {
+                    if let Some(api) = term_ref.api::<TerminalApi>() {
+                        api.clear_input();
+                    }
+                    let paste_fallback = send_bytes.clone();
+                    let paste_fn: Rc<dyn Fn(&str)> = Rc::new(move |text: &str| {
+                        if let Some(api) = term_ref.api::<TerminalApi>() {
+                            api.paste(text);
+                            api.clear_input();
+                            api.focus();
+                        } else {
+                            paste_fallback(text);
+                        }
+                    });
+                    paste_clipboard(host, paste_fn);
+                } else {
+                    let encoded = keys::apply_modifiers(data, armed);
+                    send_bytes(&encoded);
+                    if let Some(api) = term_ref.api::<TerminalApi>() {
+                        api.clear_input();
+                    }
                 }
             } else {
                 send_bytes(data);
@@ -1214,6 +1294,10 @@ fn mobile_single_pane_pager(
     alive: Rc<Cell<bool>>,
     quiet_current_blocked: Rc<dyn Fn()>,
     do_add_window: Rc<dyn Fn()>,
+    do_paste: Rc<dyn Fn()>,
+    do_upload_photo: Rc<dyn Fn()>,
+    do_upload_files: Rc<dyn Fn()>,
+    can_upload: Rc<dyn Fn() -> bool>,
 ) -> View {
     let active_index = computed(move || {
         let cur_block = active_target.with(|t| t.block_id.clone());
@@ -1334,6 +1418,15 @@ fn mobile_single_pane_pager(
     let end_map = minimap;
     let pan_started_on_start = pan_started.clone();
     let pan_started_on_end = pan_started;
+    let selection_menu = move || {
+        let upload_ok = (can_upload)();
+        terminal_selection_menu(
+            None,
+            do_paste.clone(),
+            upload_ok.then(|| do_upload_photo.clone()),
+            upload_ok.then(|| do_upload_files.clone()),
+        )
+    };
     let terminal_surface = view()
         .element_ref(&surface_ref)
         .relative()
@@ -1342,6 +1435,7 @@ fn mobile_single_pane_pager(
         .min_h(px(0.0))
         .overflow_hidden()
         .selectable(true)
+        .selection_menu(selection_menu)
         .bg(|| theme().muted.opacity(0.45))
         .test_id("rex-terminal-pager")
         .on_layout(move |bounds: &Bounds<Points>| {

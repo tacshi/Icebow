@@ -382,6 +382,10 @@ pub(crate) struct AreaIvars {
     edit_menu: RefCell<Option<Retained<AnyObject>>>,
     /// The interaction's menu shows (its delegate hears).
     menu_shown: Cell<bool>,
+    /// Area coordinates where a long press on empty space opened the edit menu
+    /// (for areas whose `selectionMenu` exposes selection-independent actions
+    /// such as Paste).
+    menu_anchor: Cell<Option<CGPoint>>,
     /// The haptic of touch selection, made on first use.
     feedback: RefCell<Option<Retained<UISelectionFeedbackGenerator>>>,
     /// The haptic of a long press selecting, made on first use.
@@ -507,7 +511,8 @@ define_class!(
         #[unsafe(method(handleLongPress:))]
         fn handle_long_press(&self, recognizer: &UIGestureRecognizer) {
             let Some(area) = self.superview() else { return };
-            let at = pt(recognizer.locationInView(Some(&area)));
+            let location = recognizer.locationInView(Some(&area));
+            let at = pt(location);
             let state = recognizer.state();
             if state == UIGestureRecognizerState::Began {
                 self.hide_menu();
@@ -526,9 +531,17 @@ define_class!(
                     self.report();
                 }
                 if selected {
+                    self.ivars().menu_anchor.set(None);
                     self.press_haptic();
+                } else if self.has_empty_area_menu() {
+                    self.ivars().menu_anchor.set(Some(location));
+                    self.press_haptic();
+                    self.show_menu();
                 }
             } else if state == UIGestureRecognizerState::Changed {
+                if !self.ivars().long_press_dragging.get() {
+                    return;
+                }
                 let changed = {
                     let texts = self.ivars().texts.borrow();
                     self.ivars().model.borrow_mut().drag(&*texts, at)
@@ -541,7 +554,9 @@ define_class!(
                 if self.ivars().long_press_dragging.replace(false) {
                     self.report();
                 }
-                if state == UIGestureRecognizerState::Ended {
+                if state == UIGestureRecognizerState::Ended
+                    && self.ivars().menu_anchor.get().is_none()
+                {
                     self.show_menu();
                 }
             }
@@ -728,10 +743,10 @@ define_class!(
         }
 
         /// `UIEditMenuInteractionDelegate`: the menu keeps clear of the
-        /// selection.
+        /// selection (or anchors at the held point on empty space).
         #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
         fn edit_menu_target_rect(&self, _interaction: &AnyObject, _configuration: &AnyObject) -> CGRect {
-            self.selection_rect()
+            self.menu_rect()
                 .unwrap_or(CGRect::new(CGPoint::ZERO, CGSize::ZERO))
         }
 
@@ -755,6 +770,7 @@ define_class!(
         #[unsafe(method(editMenuInteraction:willDismissMenuForConfiguration:animator:))]
         fn edit_menu_will_dismiss(&self, _interaction: &AnyObject, _configuration: &AnyObject, _animator: &AnyObject) {
             self.ivars().menu_shown.set(false);
+            self.ivars().menu_anchor.set(None);
         }
     }
 
@@ -1158,7 +1174,7 @@ impl AreaResponder {
         let empty = self.ivars().model.borrow().is_empty();
         let is_tap = recognizer.isKindOfClass(UITapGestureRecognizer::class());
         if is_tap {
-            return !empty;
+            return !empty || self.menu_visible() || self.ivars().menu_anchor.get().is_some();
         }
         let at = recognizer.locationInView(Some(&area));
         if over_input(&area, at) {
@@ -1189,7 +1205,26 @@ impl AreaResponder {
                     && texts.shows(i, point)
             })
         };
-        over_text || (self.is_pointer(recognizer) && !empty)
+        over_text
+            || (self.is_pointer(recognizer) && !empty)
+            || (!self.is_pointer(recognizer) && self.has_empty_area_menu())
+    }
+
+    /// Whether this selectable area exposes actions (such as Paste) that apply
+    /// even when no text is selected, so long-pressing empty space opens the
+    /// native edit menu.
+    fn has_empty_area_menu(&self) -> bool {
+        self.superview()
+            .and_then(|area| area.downcast_ref::<NshView>().map(NshView::selection_menu))
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    matches!(
+                        item,
+                        nsh_core::desktop::MenuItem::Action(a)
+                            if a.enabled && a.label.eq_ignore_ascii_case("paste")
+                    )
+                })
+            })
     }
 
     /// The click count of a pointer press at `at`.
@@ -1673,6 +1708,17 @@ impl AreaResponder {
         menu.clone()
     }
 
+    /// The selection's extent in the area, or the held empty-space anchor when
+    /// the edit menu was opened without a selection.
+    fn menu_rect(&self) -> Option<CGRect> {
+        self.selection_rect().or_else(|| {
+            self.ivars()
+                .menu_anchor
+                .get()
+                .map(|at| CGRect::new(at, CGSize::new(1.0, 1.0)))
+        })
+    }
+
     /// Shows the edit menu over the selection (touch selections only).
     // `UIMenuController` before iOS 16.
     #[allow(deprecated)]
@@ -1680,7 +1726,7 @@ impl AreaResponder {
         if !self.ivars().touch.get() {
             return;
         }
-        let Some(rect) = self.selection_rect() else {
+        let Some(rect) = self.menu_rect() else {
             return;
         };
         if !self.isFirstResponder() && !self.becomeFirstResponder() {
@@ -1709,6 +1755,7 @@ impl AreaResponder {
 
     #[allow(deprecated)]
     fn hide_menu(&self) {
+        self.ivars().menu_anchor.set(None);
         if let Some(menu) = self.ivars().edit_menu.borrow().as_ref() {
             // SAFETY: UIEditMenuInteraction's `dismissMenu`.
             let _: () = unsafe { msg_send![&**menu, dismissMenu] };

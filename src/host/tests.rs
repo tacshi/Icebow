@@ -1162,3 +1162,72 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
     app.wait_for("text:hydrated-ok")?;
     Ok(())
 }
+
+#[test]
+fn rex_watch_resync_and_dropped_unwatch_force_fresh_snapshot() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RexWatchResyncHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-rex-resync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host_id = HostId("d".repeat(64));
+        icebow_link::pair_with(&home, &host_id, &["127.0.0.1:4433".into()], "RockyMac").unwrap();
+
+        let shown = signal(home.clone());
+        let shared = Shared::new(shown);
+        let host = Host::start_test_with_cache(Place::Elsewhere { home: home.clone(), code: None }, shared);
+        host.hear_for_test(Update::Link(Link::Connected));
+
+        let key = ("rockymac-rex".to_owned(), "default".to_owned(), "block:1".to_owned());
+
+        // Simulate a live watch whose unwatch fails to flush (e.g. mobile background suspension):
+        // `rex_watch(None)` must mark `unwatch_may_have_dropped = true` so the next watch forces a
+        // fresh `GHOSTSNP` snapshot instead of hitting a stale `Connection.rex_watches` entry.
+        host.rex_cache().update(|r| {
+            r.pane_live = true;
+            r.pane_target = Some(key.clone());
+            r.watched_keys = vec![key.clone()];
+        });
+        host.rex_watch(None);
+        assert!(host.rex_cache().with_untracked(|r| !r.pane_live && r.unwatch_may_have_dropped));
+
+        // The next watch consumes `unwatch_may_have_dropped` (upgrading to `force_refresh: true`)
+        // and records `pane_target` / `watched_keys`.
+        host.rex_watch_window(Some((key.0.clone(), key.1.clone(), key.2.clone(), vec![key.2.clone()], Some(120))));
+        assert!(
+            host.rex_cache().with_untracked(|r| !r.unwatch_may_have_dropped && r.pane_target.as_ref() == Some(&key))
+        );
+
+        // `rex_resync_watch` clears `unwatch_may_have_dropped` and re-triggers `start_rex_watch`
+        // even when `pane_live` is already true with the same target and watched keys.
+        host.rex_cache().update(|r| {
+            r.pane_live = true;
+            r.unwatch_may_have_dropped = true;
+        });
+        host.rex_resync_watch();
+        assert!(host.rex_cache().with_untracked(|r| !r.unwatch_may_have_dropped));
+
+        // Disconnecting clears transient flags cleanly.
+        host.rex_cache().update(|r| {
+            r.pane_live = true;
+            r.unwatch_may_have_dropped = true;
+        });
+        host.hear_for_test(Update::Link(Link::Lost("sleep".into())));
+        assert!(host.rex_cache().with_untracked(|r| !r.pane_live && !r.unwatch_may_have_dropped));
+
+        host.end();
+        let _ = std::fs::remove_dir_all(&home);
+        view().child(text("rex-resync-ok"))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RexWatchResyncHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:rex-resync-ok")?;
+    Ok(())
+}

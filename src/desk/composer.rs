@@ -855,6 +855,14 @@ impl Desk {
         self.owner.run(|| drop(spawn(chooses)));
     }
 
+    /// Opens the platform photo/video library picker and returns staged local file paths
+    /// (shared by the chat composer and terminal file upload).
+    pub(crate) async fn pick_gallery_paths(&self) -> Result<Option<Vec<PathBuf>>, String> {
+        let folder = self.home.with(|home| home.join(PASTED));
+        let look = self.prefs.look();
+        choose_gallery(folder, Vec::new(), look).await
+    }
+
     pub(crate) fn choose_attachment(&self, kind: AttachKind) {
         match kind {
             AttachKind::Files => self.choose(OpenDialog::files().title("Attach files")),
