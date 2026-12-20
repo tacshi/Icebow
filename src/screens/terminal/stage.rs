@@ -22,6 +22,7 @@ use super::{
         active_status_dot, cells_of, clipped, folder_name, open_command_click, program_status_dot, resolved_titles,
         screen, shell_status_strip, terminal_quote_text, waiting_tab_name, waiting_view,
     },
+    upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
 };
 use crate::{
     desk::Desk,
@@ -310,6 +311,7 @@ fn shell_view(
     stage_drag: StageDragLock,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
+    uploading: Signal<bool>,
     start: impl Fn() -> Start + Copy + 'static,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
@@ -367,17 +369,42 @@ fn shell_view(
         }
     });
     let selected = signal(String::new());
-    let quote_selection = move || {
+    let quote_selection: Rc<dyn Fn()> = Rc::new(move || {
         let text = selected.with_untracked(|raw| terminal_quote_text(raw));
         if !text.is_empty() {
             on_quote(Quote::from(text.as_str()));
         }
+    });
+    let paste_id = id.clone();
+    let paste_text: Rc<dyn Fn(&str)> = Rc::new(move |text: &str| {
+        modifiers.set(keys::Modifiers::default());
+        shells.paste(&paste_id, text);
+    });
+    let menu_paste: Rc<dyn Fn()> = {
+        let paste_text = paste_text.clone();
+        Rc::new(move || paste_clipboard(host, paste_text.clone()))
     };
+    let menu_upload_photo: Rc<dyn Fn()> = {
+        let paste_text = paste_text.clone();
+        Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Photos, uploading, paste_text.clone()))
+    };
+    let menu_upload_files: Rc<dyn Fn()> = {
+        let paste_text = paste_text.clone();
+        Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Files, uploading, paste_text.clone()))
+    };
+    let menu_id = id.clone();
     let selection_menu = move || {
-        if selected.with(|raw| !terminal_quote_text(raw).is_empty()) {
-            vec![MenuItem::new("Quote").on_select(quote_selection.clone())]
+        let quote = selected.with(|raw| !terminal_quote_text(raw).is_empty()).then(|| quote_selection.clone());
+        let is_agent = shells.shell(&menu_id).is_some_and(|shell| shell.agent);
+        if is_agent {
+            quote.map(|q| vec![MenuItem::new("Quote").on_select(move || q())]).unwrap_or_default()
         } else {
-            Vec::new()
+            terminal_selection_menu(
+                quote,
+                menu_paste.clone(),
+                Some(menu_upload_photo.clone()),
+                Some(menu_upload_files.clone()),
+            )
         }
     };
     let (typing, sizing) = (id.clone(), id.clone());
@@ -451,10 +478,15 @@ fn shell_view(
                         }
                         let armed = modifiers.get_untracked();
                         if !armed.is_empty() {
-                            let data = keys::apply_modifiers(data, armed);
                             modifiers.set(keys::Modifiers::default());
-                            shells.typed(&typing, &data);
-                            shells.clear_input(&typing);
+                            if keys::is_paste_chord(data, armed) {
+                                shells.clear_input(&typing);
+                                paste_clipboard(host, paste_text.clone());
+                            } else {
+                                let data = keys::apply_modifiers(data, armed);
+                                shells.typed(&typing, &data);
+                                shells.clear_input(&typing);
+                            }
                         } else {
                             shells.typed(&typing, data);
                         }
@@ -492,6 +524,7 @@ fn pane(
     stage_drag: StageDragLock,
     autofocus_allowed: Signal<bool>,
     modifiers: Signal<keys::Modifiers>,
+    uploading: Signal<bool>,
     start: impl Fn() -> Start + Copy + 'static,
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
@@ -951,6 +984,7 @@ fn pane(
                             stage_drag,
                             autofocus_allowed,
                             modifiers,
+                            uploading,
                             start,
                             on_quote,
                         )
@@ -1086,6 +1120,7 @@ pub(super) fn body(
 
     let shared_keys = keys::TerminalKeys::current();
     let modifiers = shared_keys.map_or_else(|| signal(keys::Modifiers::default()), keys::TerminalKeys::modifiers);
+    let uploading = signal(false);
     let drag_x = animated_value(0.0);
     let has_prev = animated_value(0.0);
     let has_next = animated_value(0.0);
@@ -1238,6 +1273,7 @@ pub(super) fn body(
                     stage_drag,
                     autofocus_allowed,
                     modifiers,
+                    uploading,
                     start,
                     on_quote.clone(),
                 )
@@ -1296,6 +1332,23 @@ pub(super) fn body(
     });
 
     let bound_target_id = (!is_desktop()).then_some(shared_keys).flatten().map(|hub| {
+        let paste_focused: Rc<dyn Fn(&str)> = Rc::new(move |text: &str| {
+            modifiers.set(keys::Modifiers::default());
+            shells.paste_to_focused(text);
+        });
+        let bar_paste: Rc<dyn Fn()> = {
+            let paste_focused = paste_focused.clone();
+            Rc::new(move || paste_clipboard(host, paste_focused.clone()))
+        };
+        let bar_upload_photo: Rc<dyn Fn()> = {
+            let paste_focused = paste_focused.clone();
+            Rc::new(move || {
+                upload_and_insert(desk, host, TerminalUploadSource::Photos, uploading, paste_focused.clone())
+            })
+        };
+        let bar_upload_files: Rc<dyn Fn()> = Rc::new(move || {
+            upload_and_insert(desk, host, TerminalUploadSource::Files, uploading, paste_focused.clone())
+        });
         hub.bind(
             panes_ref,
             keys::TerminalKeyTarget::new(
@@ -1311,7 +1364,14 @@ pub(super) fn body(
                 move |bytes| shells.send_to_focused(bytes),
                 move || shells.focused_application_cursor(),
                 move || !shells.focused_is_agent() && shells.focused_has_shell() && shells.is_visible(),
-            ),
+            )
+            .with_actions(keys::TerminalKeyActions {
+                paste: bar_paste,
+                upload_photo: bar_upload_photo,
+                upload_files: bar_upload_files,
+                can_upload: Rc::new(|| true),
+                uploading: Rc::new(move || uploading.get()),
+            }),
         )
     });
 

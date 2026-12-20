@@ -607,8 +607,23 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         ),
         false,
     ));
+    let cmd_key_row = (!is_desktop()).then(|| {
+        view().child(rule()).child(setting(
+            "Command key in terminal bar",
+            "Show a \u{2318} modifier key in the mobile terminal toolbar.",
+            toggle(
+                "Command key in terminal bar",
+                move || prefs.terminal_cmd_key(),
+                move |on| prefs.set_terminal_cmd_key(on),
+            ),
+            false,
+        ))
+    });
 
     view()
         .child(group_of("Theme", view().child(theme_row).child(accent_row).child(text_size_row).child(icon_row)))
-        .child(group_of("Interface", view().child(notif_row).child(quota_row).child(cursor_blink_row)))
+        .child(group_of(
+            "Interface",
+            view().child(notif_row).child(quota_row).child(cursor_blink_row).child(cmd_key_row),
+        ))
 }

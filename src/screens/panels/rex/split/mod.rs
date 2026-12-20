@@ -30,7 +30,10 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::NavZone,
-    screens::terminal::keys,
+    screens::terminal::{
+        keys,
+        upload::{TerminalUploadSource, paste_clipboard, terminal_selection_menu, upload_and_insert},
+    },
     ui::{
         Icon, Ink, NavFocusable, Size, ToolIcon, Type, Variant, button, icon, ink, is_shell_command, label,
         looks_like_shell_prompt_title,
@@ -95,6 +98,7 @@ pub(super) fn rex_split_stage(
     active_window: Memo<RexWindowView>,
     active_target: Memo<RexTarget>,
     modifiers: Signal<keys::Modifiers>,
+    uploading: Signal<bool>,
     term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
     stage_drag: StageDragLock,
     paged: bool,
@@ -314,6 +318,7 @@ pub(super) fn rex_split_stage(
                     pane_drag,
                     stage_drag,
                     modifiers,
+                    uploading,
                     term_refs,
                     on_user_input.clone(),
                     on_add_window.clone(),
@@ -363,6 +368,7 @@ fn rex_split_pane(
     pane_drag: PaneDragChannels,
     stage_drag: StageDragLock,
     modifiers: Signal<keys::Modifiers>,
+    uploading: Signal<bool>,
     term_refs: Stored<HashMap<String, ComponentRef<nsh_base::Terminal>>>,
     on_user_input: Rc<dyn Fn()>,
     on_add_window: Rc<dyn Fn()>,
@@ -376,6 +382,8 @@ fn rex_split_pane(
     let initial_target = stage_slot.with_untracked(|s| s.slot.pane.target.clone());
     let pane_key = initial_target.key();
     let block_id = initial_target.block_id.clone();
+    let upload_host_id = initial_target.host_id.clone();
+    let upload_host_label = initial_target.host_label.clone();
 
     let term_ref = component_ref::<nsh_base::Terminal>();
     let alive = Rc::new(Cell::new(true));
@@ -511,6 +519,22 @@ fn rex_split_pane(
     let (pad_x, pad_y) = terminal_viewport_padding();
     let focused_test_id = format!("rex-terminal-{}", block_id);
 
+    let paste_send = data_send.clone();
+    let paste_text: Rc<dyn Fn(&str)> = Rc::new(move |text: &str| {
+        if text.is_empty() {
+            return;
+        }
+        modifiers.set(keys::Modifiers::default());
+        if let Some(api) = term_ref.api::<TerminalApi>() {
+            api.paste(text);
+            api.clear_input();
+            api.focus();
+        } else {
+            paste_send(text);
+        }
+    });
+    let chord_paste_text = paste_text.clone();
+
     let terminal_el = nsh_base::terminal()
         .component_ref(&term_ref)
         .answers(false)
@@ -536,11 +560,18 @@ fn rex_split_pane(
             on_user_input();
             let armed = modifiers.get_untracked();
             if !armed.is_empty() {
-                let encoded = keys::apply_modifiers(data, armed);
                 modifiers.set(keys::Modifiers::default());
-                data_send(&encoded);
-                if let Some(api) = term_ref.api::<TerminalApi>() {
-                    api.clear_input();
+                if keys::is_paste_chord(data, armed) {
+                    if let Some(api) = term_ref.api::<TerminalApi>() {
+                        api.clear_input();
+                    }
+                    paste_clipboard(host, chord_paste_text.clone());
+                } else {
+                    let encoded = keys::apply_modifiers(data, armed);
+                    data_send(&encoded);
+                    if let Some(api) = term_ref.api::<TerminalApi>() {
+                        api.clear_input();
+                    }
                 }
             } else {
                 data_send(data);
@@ -1212,6 +1243,33 @@ fn rex_split_pane(
         computed(move || pane_card_z_index(stage_slot.with(|s| s.slot.floating.as_ref().map(|f| f.z_index))));
     let z_index = move || z_index_memo.get();
 
+    let menu_paste: Rc<dyn Fn()> = {
+        let paste_text = paste_text.clone();
+        Rc::new(move || paste_clipboard(host, paste_text.clone()))
+    };
+    let menu_upload_photo: Rc<dyn Fn()> = {
+        let paste_text = paste_text.clone();
+        Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Photos, uploading, paste_text.clone()))
+    };
+    let menu_upload_files: Rc<dyn Fn()> =
+        Rc::new(move || upload_and_insert(desk, host, TerminalUploadSource::Files, uploading, paste_text.clone()));
+    let selection_menu = move || {
+        let can_upload = host.rex_list().with(|list| {
+            list.as_ref().is_some_and(|list| {
+                list.hosts
+                    .iter()
+                    .find(|h| h.id == upload_host_id || h.label.eq_ignore_ascii_case(&upload_host_label))
+                    .is_some_and(|h| h.is_local)
+            })
+        });
+        terminal_selection_menu(
+            None,
+            menu_paste.clone(),
+            can_upload.then(|| menu_upload_photo.clone()),
+            can_upload.then(|| menu_upload_files.clone()),
+        )
+    };
+
     pane_card_shell(
         format!("rex-split-pane-{block_id}"),
         format!("rex-floating-pane-{block_id}"),
@@ -1239,6 +1297,7 @@ fn rex_split_pane(
             .overflow_hidden()
             .on_layout(move |b: &Bounds<Points>| record_size.record(b))
             .selectable(true)
+            .selection_menu(selection_menu)
             .focusable(false)
             .on_press(move |_: &PressEvent| pane_focus_press(true))
             .on_mouse_up(move |_: &MouseEvent| pane_focus_mouse(true))

@@ -11,6 +11,7 @@ mod stage;
 mod status;
 #[cfg(test)]
 mod tests;
+pub(crate) mod upload;
 
 use self::stage::{TabDragBridge, body};
 pub(crate) use self::status::open_command_click;

@@ -958,6 +958,13 @@ impl Host {
     /// Watches one or more visible Rex terminal blocks inside the active window simultaneously
     /// while keeping already-streamed sibling panes alive without replaying snapshots.
     pub(crate) fn rex_watch_window(&self, target: Option<RexWatchWindowTarget>) {
+        self.rex_watch_window_with_refresh(target, false);
+    }
+
+    /// Watches one or more visible Rex terminal blocks, optionally forcing a fresh `GHOSTSNP`
+    /// snapshot replay (for example when resuming from mobile background where the prior unwatch
+    /// frame may have been dropped before iOS suspended the socket).
+    pub(crate) fn rex_watch_window_with_refresh(&self, target: Option<RexWatchWindowTarget>, force_refresh: bool) {
         let Some((host, session, focused_block, mut blocks, lines)) = target else {
             let was_live = self.rex.with_untracked(|r| r.pane_live);
             let changed = self.rex_feed.with(|feed| feed.set_targets(None, &[], false));
@@ -973,11 +980,7 @@ impl Host {
             if !was_live {
                 return;
             }
-            self.rex.update(|r| {
-                r.pane_live = false;
-                r.watched_keys.clear();
-            });
-            let _ = self.ask(Call::RexWatch {
+            let sent = self.ask(Call::RexWatch {
                 host: None,
                 session: None,
                 block: None,
@@ -989,6 +992,12 @@ impl Host {
                 update_viewport: false,
                 force_refresh: false,
             });
+            let mobile_backgrounding = !is_desktop() && untracked(lifecycle) == Lifecycle::Background;
+            self.rex.update(|r| {
+                r.pane_live = false;
+                r.watched_keys.clear();
+                r.unwatch_may_have_dropped = !sent || mobile_backgrounding;
+            });
             return;
         };
         if !blocks.iter().any(|b| b == &focused_block) {
@@ -997,13 +1006,48 @@ impl Host {
         let primary_key = (host.clone(), session.clone(), focused_block.clone());
         let watched_keys: Vec<(String, String, String)> =
             blocks.iter().map(|b| (host.clone(), session.clone(), b.clone())).collect();
-        let already_same = self.rex.with_untracked(|r| {
-            r.pane_live && r.pane_target.as_ref() == Some(&primary_key) && r.watched_keys == watched_keys
+        let (already_same, unwatch_dropped) = self.rex.with_untracked(|r| {
+            let same = r.pane_live && r.pane_target.as_ref() == Some(&primary_key) && r.watched_keys == watched_keys;
+            (same, r.unwatch_may_have_dropped)
         });
-        if already_same {
+        let effective_refresh = force_refresh || unwatch_dropped;
+        if already_same && !effective_refresh {
             return;
         }
-        self.start_rex_watch(host, session, focused_block, blocks, lines, false);
+        if unwatch_dropped {
+            self.rex.update(|r| r.unwatch_may_have_dropped = false);
+        }
+        self.start_rex_watch(host, session, focused_block, blocks, lines, effective_refresh);
+    }
+
+    /// Re-subscribes the currently watched Rex panes with a fresh snapshot after mobile wake,
+    /// OS sleep recovery, or `ClientTsnet` network rebinding so a live connection whose prior
+    /// watch raced with suspension never leaves the active tab blank.
+    pub(crate) fn rex_resync_watch(&self) {
+        if !untracked(|| self.connected()) {
+            return;
+        }
+        let active = self.rex.with_untracked(|r| {
+            if !r.pane_live {
+                return None;
+            }
+            let (host, session, block) = r.pane_target.clone()?;
+            let mut blocks: Vec<String> = r
+                .watched_keys
+                .iter()
+                .filter(|(h, s, _)| (h == &host || h.eq_ignore_ascii_case(&host)) && s == &session)
+                .map(|(_, _, b)| b.clone())
+                .collect();
+            if !blocks.iter().any(|b| b == &block) {
+                blocks.insert(0, block.clone());
+            }
+            Some((host, session, block, blocks))
+        });
+        let Some((host, session, block, blocks)) = active else {
+            return;
+        };
+        self.rex.update(|r| r.unwatch_may_have_dropped = false);
+        self.start_rex_watch(host, session, block, blocks, Some(120), true);
     }
 
     /// Forces a fresh `rex.watch` stream + metadata read for the active Rex pane (e.g. Refresh button).

@@ -1243,6 +1243,37 @@ impl Shells {
         self.typed(&id, data);
         self.clear_input(&id);
     }
+
+    /// Pastes `text` into shell `id` using its mounted terminal's bracketed-paste mode (falling
+    /// back to raw write if no widget is mounted yet) and returns keyboard focus to the terminal.
+    pub(crate) fn paste(&self, id: &TerminalId, text: &str) {
+        if text.is_empty() || self.shell(id).is_some_and(|shell| shell.agent) {
+            return;
+        }
+        let pasted = self.feeds.with(|feeds| {
+            if let Some(api) = feeds.get(id).and_then(Feed::api) {
+                api.paste(text);
+                api.clear_input();
+                api.focus();
+                true
+            } else {
+                false
+            }
+        });
+        if !pasted {
+            self.scroll_to_bottom(id);
+            self.typed(id, text);
+            self.clear_input(id);
+        }
+    }
+
+    pub(crate) fn paste_to_focused(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(id) = self.tabs.with_untracked(Tabs::focused_shell) else { return };
+        self.paste(&id, text);
+    }
 }
 
 /// Loopback ports of all running Icebow-managed dev servers in `shells`.

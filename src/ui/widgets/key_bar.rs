@@ -1,10 +1,10 @@
-use nsh_base::{ButtonElement, theme};
+use nsh_base::{ButtonElement, MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
-use crate::ui::button::{focus_ring, frosted_interactive};
+use crate::ui::button::{focus_ring, frosted_interactive, system_menu};
 use crate::ui::{
     icons::{Icon, icon, icon_of},
-    motion,
+    motion, status,
     text::{Type, label, mono},
     tokens,
 };
@@ -32,7 +32,7 @@ fn keycap_base(min_width: f32) -> ButtonElement {
         .disabled_style(|s| s.opacity(0.45))
 }
 
-/// A compact tactile keycap inside the floating mobile terminal pill (e.g. `Esc`, `Tab`, `/`, `|`).
+/// A compact tactile keycap inside the floating mobile terminal pill (e.g. `Home`, `/`, `|`).
 pub fn key_button(caption: &'static str, name: &'static str, monospace: bool) -> ButtonElement {
     let face = if monospace {
         mono(caption, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)
@@ -40,6 +40,26 @@ pub fn key_button(caption: &'static str, name: &'static str, monospace: bool) ->
         label(caption, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1)
     };
     keycap_base(34.0).px_2p5().accessibility_label(name).child(face)
+}
+
+/// A compact vector-icon keycap inside the floating mobile terminal pill (e.g. `⎋`, `⇥`).
+pub fn key_icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
+    keycap_base(32.0).px_2().accessibility_label(name).child(icon(glyph, 15.0))
+}
+
+/// A sticky vector-icon modifier keycap (`⌃`, `⌥`, `⇧`, `⌘`) whose filled primary pill and
+/// accessibility selection state show when it is armed for the next key.
+pub fn key_icon_toggle_button(
+    glyph: Icon,
+    name: &'static str,
+    armed: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    keycap_base(32.0)
+        .px_2()
+        .accessibility_label(name)
+        .selected(armed)
+        .style_when(armed, |s| s.bg(|| theme().primary).text_color(|| theme().primary_foreground))
+        .child(icon(glyph, 15.0))
 }
 
 /// A sticky modifier keycap (`Ctrl`, `Shift`, `Alt`) whose filled primary pill and accessibility
@@ -87,6 +107,29 @@ pub fn key_circle_button(
 /// Subtle vertical separator between logical groups of keys inside the floating mobile key pill.
 pub fn key_bar_divider() -> View {
     view().w(px(1.0)).h(px(16.0)).mx_0p5().flex_shrink_0().bg(|| theme().border.opacity(0.75))
+}
+
+/// Pinned leading attach/paste menu button inside the floating mobile terminal pill.
+pub fn key_attach_menu_button(
+    items: impl Fn() -> Vec<MenuButtonItem> + 'static,
+    uploading: impl Fn() -> bool + 'static,
+    on_select: impl Fn(&str) + 'static,
+) -> View {
+    let target = tokens::touch_target();
+    let height = (target - 10.0).max(32.0);
+    let face = view()
+        .min_w(px(32.0))
+        .h(px(height))
+        .px_2()
+        .rounded_full()
+        .items_center()
+        .justify_center()
+        .text_color(|| theme().foreground)
+        .child(dynamic(move || {
+            if uploading() { status::muted_ring(14.0).into_element() } else { icon(Icon::Attach, 15.0).into_element() }
+        }));
+    let trigger = system_menu(|| "Attach or paste".into(), items, on_select, face).test_id("terminal-key-bar-attach");
+    view().flex_row().items_center().child(trigger).child(key_bar_divider())
 }
 
 /// Cardinal direction highlighted on [`key_direction_wheel`].
@@ -274,13 +317,15 @@ pub fn key_direction_wheel(
 /// Floating Liquid Glass / frosted accessory bar sitting above the mobile software keyboard:
 /// a horizontally scrollable key pill on the left, the circular direction wheel beside it, and a
 /// circular keyboard dismiss button on the trailing edge.
+#[allow(dead_code)]
 pub fn key_bar_frame<K, W, T>(keys: impl IntoChild<K>, wheel: impl IntoChild<W>, trailing: impl IntoChild<T>) -> View {
-    key_bar_frame_with_target(None::<fn() -> SharedString>, keys, wheel, trailing)
+    key_bar_frame_with_leading(None::<fn() -> SharedString>, None::<View>, keys, wheel, trailing)
 }
 
 /// Shared floating Liquid Glass / frosted accessory bar with an optional leading target badge
 /// shown on multi-pane tablet layouts (`panes()`) so users always know which terminal receives
 /// keys from the single shared bar.
+#[allow(dead_code)]
 pub fn key_bar_frame_with_target<F, K, W, T>(
     target: Option<F>,
     keys: impl IntoChild<K>,
@@ -289,6 +334,22 @@ pub fn key_bar_frame_with_target<F, K, W, T>(
 ) -> View
 where
     F: Fn() -> SharedString + Copy + 'static,
+{
+    key_bar_frame_with_leading(target, None::<View>, keys, wheel, trailing)
+}
+
+/// Shared floating Liquid Glass / frosted accessory bar with an optional pinned leading control
+/// inside the glass pill (e.g. file upload / attach menu) and an optional tablet target badge.
+pub fn key_bar_frame_with_leading<F, L, K, W, T>(
+    target: Option<F>,
+    leading: Option<L>,
+    keys: impl IntoChild<K>,
+    wheel: impl IntoChild<W>,
+    trailing: impl IntoChild<T>,
+) -> View
+where
+    F: Fn() -> SharedString + Copy + 'static,
+    L: IntoElement,
 {
     let side = tokens::touch_target();
     let target_chip = target.map(|label_fn| {
@@ -323,6 +384,8 @@ where
             },
         )
     });
+    let has_leading = leading.is_some();
+    let leading_slot = leading.map(|el| view().flex_row().flex_shrink_0().items_center().pl_1p5().child(el));
     let rail = scroll()
         .horizontal()
         .fading_edge_length(|| nsh_core::FadingEdge { start: px(0.0), end: px(24.0) })
@@ -331,7 +394,16 @@ where
         .h_full()
         .keyboard_taps(KeyboardTaps::Always)
         .label("Terminal keys")
-        .child(view().flex_row().items_center().gap_0p5().pl_1p5().pr_5().h_full().child(keys));
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_0p5()
+                .pl(px(if has_leading { 2.0 } else { 6.0 }))
+                .pr_5()
+                .h_full()
+                .child(keys),
+        );
     let pill = frosted_interactive(
         view()
             .flex_row()
@@ -342,6 +414,7 @@ where
             .rounded_full()
             .overflow_hidden()
             .child(target_chip)
+            .child(leading_slot)
             .child(rail),
     );
     let row = view()

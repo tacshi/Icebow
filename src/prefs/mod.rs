@@ -27,6 +27,7 @@ const MUTED: &str = "muted";
 const NOTIFICATIONS: &str = "notifications";
 const QUOTA_STRIP: &str = "quota_strip";
 const TERMINAL_CURSOR_BLINK: &str = "terminal_cursor_blink";
+const TERMINAL_CMD_KEY: &str = "terminal_cmd_key";
 const SPELL_CHECK: &str = "spell_check";
 const WELCOMED: &str = "welcomed";
 const PROXY_MODE: &str = "proxy_mode";
@@ -534,6 +535,28 @@ fn publish_terminal_cursor_blink(on: bool) {
     }
 }
 
+/// Reactive bridge so the mobile terminal key bar follows the optional `terminal_cmd_key`
+/// preference without threading `Desk` through every terminal helper.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct TerminalCmdKeyState(bool);
+
+pub(crate) fn terminal_cmd_key() -> bool {
+    try_global::<TerminalCmdKeyState>().is_some_and(|sig| sig.get().0)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn set_terminal_cmd_key_for_test(on: bool) {
+    publish_terminal_cmd_key(on);
+}
+
+fn publish_terminal_cmd_key(on: bool) {
+    if let Some(sig) = try_global::<TerminalCmdKeyState>()
+        && sig.get_untracked().0 != on
+    {
+        sig.set(TerminalCmdKeyState(on));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Chosen {
     look: Appearance,
@@ -554,6 +577,7 @@ struct Chosen {
     notifications: bool,
     quota_strip: bool,
     terminal_cursor_blink: bool,
+    terminal_cmd_key: bool,
     spell_check: bool,
     /// The steps of setting Icebow up done or passed by.
     welcomed: Vec<String>,
@@ -583,6 +607,7 @@ impl Default for Chosen {
             notifications: true,
             quota_strip: true,
             terminal_cursor_blink: true,
+            terminal_cmd_key: false,
             spell_check: true,
             welcomed: Vec::new(),
             proxy_mode: ProxyMode::System,
@@ -654,6 +679,8 @@ impl Chosen {
                 (QUOTA_STRIP, "on" | "true" | "1") => chosen.quota_strip = true,
                 (TERMINAL_CURSOR_BLINK, "off" | "false" | "0") => chosen.terminal_cursor_blink = false,
                 (TERMINAL_CURSOR_BLINK, "on" | "true" | "1") => chosen.terminal_cursor_blink = true,
+                (TERMINAL_CMD_KEY, "off" | "false" | "0") => chosen.terminal_cmd_key = false,
+                (TERMINAL_CMD_KEY, "on" | "true" | "1") => chosen.terminal_cmd_key = true,
                 (SPELL_CHECK, "off" | "false" | "0") => chosen.spell_check = false,
                 (SPELL_CHECK, "on" | "true" | "1") => chosen.spell_check = true,
                 (WELCOMED, steps) => {
@@ -737,6 +764,9 @@ impl Chosen {
         }
         if !self.terminal_cursor_blink {
             out.push_str(&format!("{TERMINAL_CURSOR_BLINK}=off\n"));
+        }
+        if self.terminal_cmd_key {
+            out.push_str(&format!("{TERMINAL_CMD_KEY}=on\n"));
         }
         if !self.spell_check {
             out.push_str(&format!("{SPELL_CHECK}=off\n"));
@@ -831,6 +861,7 @@ impl Prefs {
         set_font_scale(chosen.text_size.scale());
         publish_system_accent(chosen.system_accent);
         publish_terminal_cursor_blink(chosen.terminal_cursor_blink);
+        publish_terminal_cmd_key(chosen.terminal_cmd_key);
         icebow_link::set_proxy(chosen.proxy());
         Self { chosen: signal(chosen), folder: stored(folder) }
     }
@@ -1060,6 +1091,15 @@ impl Prefs {
         self.keep(|chosen| chosen.terminal_cursor_blink = on);
     }
 
+    pub(crate) fn terminal_cmd_key(&self) -> bool {
+        self.chosen.with(|chosen| chosen.terminal_cmd_key)
+    }
+
+    pub(crate) fn set_terminal_cmd_key(&self, on: bool) {
+        publish_terminal_cmd_key(on);
+        self.keep(|chosen| chosen.terminal_cmd_key = on);
+    }
+
     pub(crate) fn is_muted(&self, key: &str) -> bool {
         self.chosen.with(|chosen| chosen.muted.iter().any(|entry| entry == key))
     }
@@ -1165,6 +1205,7 @@ mod tests {
                     notifications: false,
                     quota_strip: false,
                     terminal_cursor_blink: false,
+                    terminal_cmd_key: true,
                     spell_check: false,
                     welcomed: vec!["agents".to_owned()],
                     proxy_mode: ProxyMode::Custom,
@@ -1197,6 +1238,7 @@ mod tests {
                 notifications: true,
                 quota_strip: true,
                 terminal_cursor_blink: true,
+                terminal_cmd_key: false,
                 spell_check: true,
                 welcomed: Vec::new(),
                 proxy_mode: ProxyMode::System,

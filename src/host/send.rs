@@ -34,6 +34,7 @@ impl Host {
                 self.follow(&open);
             }
             self.client.with(|client| client.awake());
+            self.rex_resync_watch();
         }
     }
 

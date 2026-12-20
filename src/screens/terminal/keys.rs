@@ -5,13 +5,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use nsh_base::MenuButtonItem;
 use nsh_core::{Haptic, HapticImpact, prelude::*};
 
 use crate::{
     terminal::Shells,
     ui::{
-        Icon, WheelDirection, key_bar_divider, key_bar_frame, key_bar_frame_with_target, key_button, key_circle_button,
-        key_direction_wheel, key_toggle_button,
+        Icon, WheelDirection, key_attach_menu_button, key_bar_divider, key_bar_frame_with_leading, key_button,
+        key_circle_button, key_direction_wheel, key_icon_button, key_icon_toggle_button,
     },
 };
 
@@ -28,6 +29,16 @@ pub(crate) fn soft_keyboard_visible() -> bool {
 
 static NEXT_TARGET_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Optional clipboard & file-upload actions attached to a mobile terminal key bar target.
+#[derive(Clone)]
+pub(crate) struct TerminalKeyActions {
+    pub paste: Rc<dyn Fn()>,
+    pub upload_photo: Rc<dyn Fn()>,
+    pub upload_files: Rc<dyn Fn()>,
+    pub can_upload: Rc<dyn Fn() -> bool>,
+    pub uploading: Rc<dyn Fn() -> bool>,
+}
+
 /// Registration for an interactive terminal surface participating in the single shared mobile
 /// key bar.
 #[derive(Clone)]
@@ -37,6 +48,7 @@ pub(crate) struct TerminalKeyTarget {
     send: Rc<dyn Fn(&str)>,
     app_cursor: Rc<dyn Fn() -> bool>,
     can_accept: Rc<dyn Fn() -> bool>,
+    actions: Option<TerminalKeyActions>,
 }
 
 impl PartialEq for TerminalKeyTarget {
@@ -60,7 +72,13 @@ impl TerminalKeyTarget {
             send: Rc::new(send),
             app_cursor: Rc::new(app_cursor),
             can_accept: Rc::new(can_accept),
+            actions: None,
         }
+    }
+
+    pub(crate) fn with_actions(mut self, actions: TerminalKeyActions) -> Self {
+        self.actions = Some(actions);
+        self
     }
 }
 
@@ -172,12 +190,37 @@ impl TerminalKeys {
             }),
         };
         let target_label = move || self.current_target().map(|target| (target.label)()).unwrap_or_default();
+        let actions = TerminalKeyActions {
+            paste: Rc::new(move || {
+                if let Some(actions) = self.current_target_untracked().and_then(|t| t.actions) {
+                    (actions.paste)();
+                }
+            }),
+            upload_photo: Rc::new(move || {
+                if let Some(actions) = self.current_target_untracked().and_then(|t| t.actions) {
+                    (actions.upload_photo)();
+                }
+            }),
+            upload_files: Rc::new(move || {
+                if let Some(actions) = self.current_target_untracked().and_then(|t| t.actions) {
+                    (actions.upload_files)();
+                }
+            }),
+            can_upload: Rc::new(move || {
+                self.current_target().and_then(|t| t.actions).is_some_and(|actions| (actions.can_upload)())
+            }),
+            uploading: Rc::new(move || {
+                self.current_target().and_then(|t| t.actions).is_some_and(|actions| (actions.uploading)())
+            }),
+        };
+        let has_actions = move || self.current_target().is_some_and(|t| t.actions.is_some());
         let visible = computed(move || {
             soft_keyboard_visible() && self.current_target().is_some_and(|target| (target.can_accept)())
         });
         dynamic(move || {
             visible.get().then(|| {
-                visible_bar_with_target(sink.clone(), self.modifiers, Some(target_label)).element_ref(&bar_ref)
+                let actions = has_actions().then(|| actions.clone());
+                visible_bar_with_target(sink.clone(), self.modifiers, Some(target_label), actions).element_ref(&bar_ref)
             })
         })
     }
@@ -206,18 +249,26 @@ pub(crate) struct Modifiers {
     pub ctrl: bool,
     pub shift: bool,
     pub alt: bool,
+    pub cmd: bool,
 }
 
 impl Modifiers {
     pub(crate) fn is_empty(self) -> bool {
-        !self.ctrl && !self.shift && !self.alt
+        !self.ctrl && !self.shift && !self.alt && !self.cmd
     }
 
-    /// xterm modifier parameter (`1 + shift(1) + alt(2) + ctrl(4)`), or `None` when unmodified.
+    /// xterm / Kitty modifier parameter (`1 + shift(1) + alt(2) + ctrl(4) + super(8)`), or `None`
+    /// when unmodified.
     fn xterm_param(self) -> Option<u8> {
-        let mask = u8::from(self.shift) | (u8::from(self.alt) << 1) | (u8::from(self.ctrl) << 2);
+        let mask =
+            u8::from(self.shift) | (u8::from(self.alt) << 1) | (u8::from(self.ctrl) << 2) | (u8::from(self.cmd) << 3);
         (mask != 0).then_some(mask + 1)
     }
+}
+
+/// True when `data` combined with armed `mods` is the mobile `⌘V` paste chord.
+pub(crate) fn is_paste_chord(data: &str, mods: Modifiers) -> bool {
+    mods.cmd && !mods.ctrl && !mods.alt && matches!(data, "v" | "V")
 }
 
 /// Keys exposed by the mobile terminal key bar.
@@ -372,9 +423,17 @@ pub(super) fn wheel_tap_direction(loc_x: f32, loc_y: f32, side: f32) -> Option<W
 }
 
 fn encode_cursor(code: char, mods: Modifiers, application_cursor: bool) -> String {
+    // Cmd+Left / Cmd+Right jump to line start / end, matching Apple terminals (`APPLE_LINE_EDITING`).
+    if mods.cmd && !mods.ctrl && !mods.alt && !mods.shift {
+        match code {
+            'D' => return "\x01".to_owned(),
+            'C' => return "\x05".to_owned(),
+            _ => {}
+        }
+    }
     // Alt+Left / Alt+Right send readline's backward-word / forward-word sequences, matching
     // `nsh_base::Terminal`'s hardware key bindings.
-    if mods.alt && !mods.ctrl && !mods.shift {
+    if mods.alt && !mods.ctrl && !mods.shift && !mods.cmd {
         match code {
             'D' => return "\x1bb".to_owned(),
             'C' => return "\x1bf".to_owned(),
@@ -459,7 +518,10 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
         "\x1b[6~" => Some(6),
         _ => None,
     } {
-        if number == 3 && mods.alt && !mods.ctrl && !mods.shift {
+        if number == 3 && mods.cmd && !mods.ctrl && !mods.alt && !mods.shift {
+            return "\x0b".to_owned();
+        }
+        if number == 3 && mods.alt && !mods.ctrl && !mods.shift && !mods.cmd {
             return "\x1bd".to_owned();
         }
         return encode_tilde(number, mods);
@@ -476,14 +538,16 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
 
     match ch {
         '\r' => {
-            if (mods.shift || mods.alt) && !mods.ctrl {
+            if (mods.shift || mods.alt) && !mods.ctrl && !mods.cmd {
                 "\x1b\r".to_owned()
             } else {
                 "\r".to_owned()
             }
         }
         '\x7f' => {
-            if mods.ctrl && mods.alt {
+            if mods.cmd && !mods.ctrl && !mods.alt {
+                "\x15".to_owned()
+            } else if mods.ctrl && mods.alt {
                 "\x1b\x08".to_owned()
             } else if mods.alt {
                 "\x1b\x7f".to_owned()
@@ -494,6 +558,17 @@ pub(crate) fn apply_modifiers(data: &str, mods: Modifiers) -> String {
             }
         }
         '\t' => encode_key(ToolKey::Tab, mods, false),
+        _ if mods.cmd => {
+            // Apple terminal Cmd+K clears screen (Ctrl-L); other Cmd+<key> chords encode via
+            // Kitty CSI u with the Super modifier bit so modern TUIs (Neovim, Ghostty, tmux)
+            // receive them cleanly.
+            if !mods.ctrl && !mods.alt && !mods.shift && matches!(ch, 'k' | 'K') {
+                return "\x0c".to_owned();
+            }
+            let codepoint = ch.to_ascii_lowercase() as u32;
+            let param = mods.xterm_param().unwrap_or(9);
+            format!("\x1b[{codepoint};{param}u")
+        }
         _ if mods.ctrl => {
             if let Some(byte) = ctrl_byte(ch) {
                 let ctrl_char = byte as char;
@@ -747,9 +822,19 @@ fn action_key(
     key_button(caption, name, monospace).on_press(move || send_tool_key(&sink, modifiers, key))
 }
 
+fn icon_action_key(
+    sink: KeySink,
+    modifiers: Signal<Modifiers>,
+    glyph: Icon,
+    name: &'static str,
+    key: ToolKey,
+) -> impl IntoElement {
+    key_icon_button(glyph, name).on_press(move || send_tool_key(&sink, modifiers, key))
+}
+
 /// Mobile terminal accessory bar sitting above the software keyboard with keys mobile keyboards
-/// omit: floating glass pill (`Esc`, `Tab`, sticky `Ctrl`/`Alt`/`Shift`, navigation, shell
-/// symbols), Rex-style circular Direction Wheel, and floating keyboard dismiss button.
+/// omit: floating glass pill (pinned attach/paste menu, icon keys `⎋`/`⇥`/`⌃`/`⌥`/`⇧`/optional `⌘`,
+/// navigation, shell symbols), Rex-style circular Direction Wheel, and floating keyboard dismiss button.
 pub(super) fn bar(shells: Shells, modifiers: Signal<Modifiers>) -> impl IntoElement {
     bar_for(move |bytes| shells.send_to_focused(bytes), move || shells.focused_application_cursor(), modifiers)
 }
@@ -767,32 +852,74 @@ pub(crate) fn bar_for(
 }
 
 fn visible_bar(sink: KeySink, modifiers: Signal<Modifiers>) -> View {
-    visible_bar_with_target(sink, modifiers, None::<fn() -> SharedString>)
+    visible_bar_with_target(sink, modifiers, None::<fn() -> SharedString>, None)
 }
 
-fn visible_bar_with_target<F>(sink: KeySink, modifiers: Signal<Modifiers>, target: Option<F>) -> View
+fn attach_menu_button(actions: TerminalKeyActions) -> View {
+    let can_upload = actions.can_upload.clone();
+    let uploading = actions.uploading.clone();
+    let paste = actions.paste.clone();
+    let upload_photo = actions.upload_photo.clone();
+    let upload_files = actions.upload_files.clone();
+    let items = move || {
+        let mut list = Vec::new();
+        if (can_upload)() {
+            list.push(MenuButtonItem::new("photo", "Photo Library").icon("photo.on.rectangle"));
+            list.push(MenuButtonItem::new("files", "Choose Files").icon("doc"));
+        }
+        list.push(MenuButtonItem::new("paste", "Paste").icon("doc.on.clipboard"));
+        list
+    };
+    let on_select = move |id: &str| match id {
+        "photo" => (upload_photo)(),
+        "files" => (upload_files)(),
+        "paste" => (paste)(),
+        _ => {}
+    };
+    key_attach_menu_button(items, move || (uploading)(), on_select)
+}
+
+fn visible_bar_with_target<F>(
+    sink: KeySink,
+    modifiers: Signal<Modifiers>,
+    target: Option<F>,
+    actions: Option<TerminalKeyActions>,
+) -> View
 where
     F: Fn() -> SharedString + Copy + 'static,
 {
     let hide_keyboard = key_circle_button(|| Icon::ChevronDown, || "Hide keyboard".into(), dismiss_keyboard);
 
-    let ctrl = key_toggle_button("Ctrl", "Control", move || modifiers.get().ctrl)
+    // Clear an armed `cmd` modifier automatically if the user disables the optional Cmd key pref.
+    effect(move || {
+        if !crate::prefs::terminal_cmd_key() && modifiers.get_untracked().cmd {
+            modifiers.update(|m| m.cmd = false);
+        }
+    });
+
+    let ctrl = key_icon_toggle_button(Icon::KeyControl, "Control", move || modifiers.get().ctrl)
         .on_press(move || modifiers.update(|m| m.ctrl = !m.ctrl));
-    let alt = key_toggle_button("Alt", "Alt", move || modifiers.get().alt)
+    let alt = key_icon_toggle_button(Icon::KeyOption, "Alt", move || modifiers.get().alt)
         .on_press(move || modifiers.update(|m| m.alt = !m.alt));
-    let shift = key_toggle_button("Shift", "Shift", move || modifiers.get().shift)
+    let shift = key_icon_toggle_button(Icon::KeyShift, "Shift", move || modifiers.get().shift)
         .on_press(move || modifiers.update(|m| m.shift = !m.shift));
+    let cmd = when(crate::prefs::terminal_cmd_key, move || {
+        key_icon_toggle_button(Icon::Command, "Command", move || modifiers.get().cmd)
+            .test_id("terminal-key-cmd")
+            .on_press(move || modifiers.update(|m| m.cmd = !m.cmd))
+    });
 
     let keys = view()
         .flex_row()
         .items_center()
         .gap_0p5()
-        // Core terminal keys immediately visible in the pill without scrolling.
-        .child(action_key(sink.clone(), modifiers, "Esc", "Escape", ToolKey::Escape, false))
-        .child(action_key(sink.clone(), modifiers, "Tab", "Tab", ToolKey::Tab, false))
+        // Core terminal keys immediately visible as crisp icons in the pill without scrolling.
+        .child(icon_action_key(sink.clone(), modifiers, Icon::KeyEscape, "Escape", ToolKey::Escape))
+        .child(icon_action_key(sink.clone(), modifiers, Icon::KeyTab, "Tab", ToolKey::Tab))
         .child(ctrl)
         .child(alt)
         .child(shift)
+        .child(cmd)
         // Navigation keys reachable with a short swipe inside the pill.
         .child(key_bar_divider())
         .child(action_key(sink.clone(), modifiers, "Home", "Home", ToolKey::Home, false))
@@ -807,24 +934,22 @@ where
         .child(action_key(sink.clone(), modifiers, "~", "Tilde", ToolKey::Char('~'), true));
 
     let wheel = direction_wheel(sink, modifiers);
+    let leading = actions.map(attach_menu_button);
 
-    if let Some(target_label) = target {
-        key_bar_frame_with_target(Some(target_label), keys, wheel, hide_keyboard)
-    } else {
-        key_bar_frame(keys, wheel, hide_keyboard)
-    }
+    key_bar_frame_with_leading(target, leading, keys, wheel, hide_keyboard)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false };
-    const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false };
-    const SHIFT: Modifiers = Modifiers { ctrl: false, shift: true, alt: false };
-    const ALT: Modifiers = Modifiers { ctrl: false, shift: false, alt: true };
-    const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, shift: true, alt: false };
-    const CTRL_ALT: Modifiers = Modifiers { ctrl: true, shift: false, alt: true };
+    const NONE: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, cmd: false };
+    const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false, cmd: false };
+    const SHIFT: Modifiers = Modifiers { ctrl: false, shift: true, alt: false, cmd: false };
+    const ALT: Modifiers = Modifiers { ctrl: false, shift: false, alt: true, cmd: false };
+    const CMD: Modifiers = Modifiers { ctrl: false, shift: false, alt: false, cmd: true };
+    const CTRL_SHIFT: Modifiers = Modifiers { ctrl: true, shift: true, alt: false, cmd: false };
+    const CTRL_ALT: Modifiers = Modifiers { ctrl: true, shift: false, alt: true, cmd: false };
 
     #[test]
     fn encodes_basic_and_application_cursor_keys() {
@@ -887,7 +1012,18 @@ mod tests {
         assert_eq!(apply_modifiers("\x1b[3~", CTRL), "\x1b[3;5~");
         assert_eq!(apply_modifiers("\x1b[2~", SHIFT), "\x1b[2;2~");
         assert_eq!(apply_modifiers("b", ALT), "\x1bb");
-        assert_eq!(apply_modifiers("b", Modifiers { ctrl: false, shift: true, alt: true }), "\x1bB");
+        assert_eq!(apply_modifiers("b", Modifiers { ctrl: false, shift: true, alt: true, cmd: false }), "\x1bB");
+
+        // Command modifier: Apple line editing, Cmd+K clear, Cmd+V paste chord, and CSI u fallback.
+        assert_eq!(encode_key(ToolKey::Left, CMD, false), "\x01");
+        assert_eq!(encode_key(ToolKey::Right, CMD, false), "\x05");
+        assert_eq!(apply_modifiers("\x7f", CMD), "\x15");
+        assert_eq!(apply_modifiers("\x1b[3~", CMD), "\x0b");
+        assert_eq!(apply_modifiers("k", CMD), "\x0c");
+        assert_eq!(apply_modifiers("p", CMD), "\x1b[112;9u");
+        assert!(is_paste_chord("v", CMD));
+        assert!(is_paste_chord("V", CMD));
+        assert!(!is_paste_chord("v", CTRL));
 
         // Multi-character pastes pass through unchanged.
         assert_eq!(apply_modifiers("git status", CTRL), "git status");
@@ -1201,6 +1337,81 @@ mod tests {
         // Focusing a non-terminal input (sidebar search) hides the shared key bar even with keyboard up.
         app.type_text("id:sidebar-search", "icebow")?;
         app.wait_for_gone("id:terminal-key-bar", std::time::Duration::from_secs(1))?;
+        Ok(())
+    }
+
+    #[test]
+    fn optional_cmd_key_and_attach_menu_render_in_mobile_toolbar() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::{Arc, Mutex, OnceLock};
+
+        use nsh_core::{geometry::Points, platform::Os};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::{DragOptions, Headless};
+
+        static SENT_CMD: OnceLock<Arc<Mutex<Vec<String>>>> = OnceLock::new();
+        let sent = SENT_CMD.get_or_init(|| Arc::new(Mutex::new(Vec::new()))).clone();
+        sent.lock().unwrap().clear();
+
+        #[component]
+        fn CmdAndAttachBench() -> impl IntoElement {
+            let log = SENT_CMD.get().unwrap().clone();
+            let mods = signal(Modifiers::default());
+            let show_cmd = signal(false);
+            let sink = KeySink {
+                send: Rc::new(move |bytes| log.lock().unwrap().push(bytes.to_owned())),
+                app_cursor: Rc::new(|| false),
+            };
+            let actions = TerminalKeyActions {
+                paste: Rc::new(|| {}),
+                upload_photo: Rc::new(|| {}),
+                upload_files: Rc::new(|| {}),
+                can_upload: Rc::new(|| true),
+                uploading: Rc::new(|| false),
+            };
+            view()
+                .flex_1()
+                .justify_end()
+                .child(
+                    nsh_base::button()
+                        .test_id("toggle-cmd-pref")
+                        .on_press(move || {
+                            let next = !show_cmd.get_untracked();
+                            show_cmd.set(next);
+                            crate::prefs::set_terminal_cmd_key_for_test(next);
+                        })
+                        .child(text("Toggle Cmd")),
+                )
+                .child(visible_bar_with_target(sink, mods, None::<fn() -> SharedString>, Some(actions)))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<CmdAndAttachBench>());
+        config.environment.os = Os::Ios;
+        config.environment.keyboard_height = Points(301.0);
+        config.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:terminal-key-bar-attach")?;
+
+        // Cmd key is hidden by default until enabled in preferences.
+        assert!(app.screen().layout("id:terminal-key-cmd")?.is_none(), "Cmd key should be off by default");
+
+        // Enable optional Cmd key -> icon toggle appears, arms, and sends Ctrl-A on Cmd+Left.
+        app.press("id:toggle-cmd-pref")?;
+        app.wait_for("id:terminal-key-cmd")?;
+        app.press("Command")?;
+        app.drag(
+            "id:terminal-direction-wheel",
+            nsh_engine::Point::new(Points(-24.0), Points(0.0)),
+            DragOptions::default(),
+        )?;
+        assert!(
+            sent.lock().unwrap().contains(&"\x01".to_owned()),
+            "Cmd+Left should emit line-start Ctrl-A: {:?}",
+            sent.lock().unwrap()
+        );
+
+        // Disable optional Cmd key again -> cleanly disappears.
+        app.press("id:toggle-cmd-pref")?;
+        app.wait_for_gone("id:terminal-key-cmd", std::time::Duration::from_secs(1))?;
         Ok(())
     }
 }
