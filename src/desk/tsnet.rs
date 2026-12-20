@@ -15,6 +15,7 @@ use icebow_proto::{EmbeddedTailscaleState, EmbeddedTailscaleStatus, TailscaleLog
 use nsh_core::{
     platform::{Lifecycle, NetworkKind},
     prelude::*,
+    time::unix_ms,
 };
 
 #[derive(Clone, Copy)]
@@ -35,6 +36,8 @@ pub(crate) struct ClientTsnet {
 /// `NetworkKind::None` (e.g. switching Wi-Fi SSIDs), coming online from a cold offline start, or
 /// sustained cellular offline lasted at least this long.
 const BRIEF_OFFLINE_THRESHOLD: Duration = Duration::from_secs(3);
+const RECOVERY_NUDGE_TIMEOUT: Duration = Duration::from_secs(6);
+const PROLONGED_INACTIVE_RECOVERY_MS: f64 = 30_000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct OnlineRoute {
@@ -74,17 +77,35 @@ impl NetworkRouteTracker {
     }
 }
 
-/// Only full OS background suspension (`Lifecycle::Background`) freezes in-process sockets on
+/// Full OS background suspension (`Lifecycle::Background`) freezes in-process sockets on
 /// iOS/Android. Transient `Lifecycle::Inactive` transitions (Notification Center, Control Center,
-/// system sheets, cold-launch activation) must not trigger `tsnet` rebinds or disrupt live links.
-fn should_recover_on_lifecycle(was_backgrounded: &mut bool, next: Lifecycle) -> bool {
-    match next {
-        Lifecycle::Background => {
-            *was_backgrounded = true;
-            false
+/// system sheets, cold-launch activation) must not trigger `tsnet` rebinds or disrupt live links,
+/// but a prolonged wall-clock `Inactive` interval (>= 30s) also triggers recovery in case iOS
+/// coalesced `Background` before delivering `Active` or the device slept while inactive.
+#[derive(Default)]
+struct LifecycleRecoveryTracker {
+    was_backgrounded: bool,
+    inactive_since_ms: Option<f64>,
+}
+
+impl LifecycleRecoveryTracker {
+    fn on_lifecycle(&mut self, next: Lifecycle, now_ms: f64) -> bool {
+        match next {
+            Lifecycle::Background => {
+                self.was_backgrounded = true;
+                self.inactive_since_ms = None;
+                false
+            }
+            Lifecycle::Inactive => {
+                self.inactive_since_ms.get_or_insert(now_ms);
+                false
+            }
+            Lifecycle::Active => {
+                let from_background = std::mem::replace(&mut self.was_backgrounded, false);
+                let inactive_ms = self.inactive_since_ms.take().map(|since| (now_ms - since).max(0.0));
+                from_background || inactive_ms.is_some_and(|ms| ms >= PROLONGED_INACTIVE_RECOVERY_MS)
+            }
         }
-        Lifecycle::Inactive => false,
-        Lifecycle::Active => std::mem::replace(was_backgrounded, false),
     }
 }
 
@@ -184,9 +205,9 @@ impl ClientTsnet {
                         pending_again.store(false, Ordering::Release);
                         let do_tsnet = pending_tsnet.swap(false, Ordering::AcqRel);
                         if do_tsnet {
-                            sup.network_change().await;
+                            let _ = tokio::time::timeout(RECOVERY_NUDGE_TIMEOUT, sup.network_change()).await;
                         }
-                        icebow_link::network_changed().await;
+                        let _ = tokio::time::timeout(RECOVERY_NUDGE_TIMEOUT, icebow_link::network_changed()).await;
                         net_tx.send_modify(|v| *v = v.wrapping_add(1));
                         if !pending_again.swap(false, Ordering::AcqRel) {
                             resuming.store(false, Ordering::Release);
@@ -217,13 +238,14 @@ impl ClientTsnet {
         }
 
         // On iOS/Android, OS suspension freezes in-process sockets; nudge `tsnet` and `iroh` when
-        // returning from full background so tunnels recover promptly before reconnecting hosts.
+        // returning from full background (or a prolonged inactive spell in case `Background` was
+        // coalesced) so tunnels recover promptly before reconnecting hosts.
         if cfg!(any(target_os = "ios", target_os = "android")) {
-            let was_backgrounded = stored(false);
+            let tracker = stored(LifecycleRecoveryTracker::default());
             let trigger = trigger_recovery;
             effect(move || {
                 let state = lifecycle();
-                if was_backgrounded.with(|away| should_recover_on_lifecycle(away, state)) {
+                if tracker.with(|state_tracker| state_tracker.on_lifecycle(state, unix_ms())) {
                     let st = untracked(|| status_sig.get());
                     trigger(should_nudge_tsnet(&st));
                 }
@@ -437,20 +459,26 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_recovery_only_triggers_after_background_not_transient_inactive() {
-        let mut was_backgrounded = false;
+    fn lifecycle_recovery_triggers_after_background_or_prolonged_inactive_not_transient_inactive() {
+        let mut tracker = LifecycleRecoveryTracker::default();
+        let t0 = 1_000_000.0;
 
-        // Cold launch Inactive -> Active and foreground Inactive blips must not trigger rebind.
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
+        // Cold launch Inactive -> Active and transient foreground Inactive blips must not trigger rebind.
+        assert!(!tracker.on_lifecycle(Lifecycle::Inactive, t0));
+        assert!(!tracker.on_lifecycle(Lifecycle::Active, t0 + 500.0));
+        assert!(!tracker.on_lifecycle(Lifecycle::Inactive, t0 + 2_000.0));
+        assert!(!tracker.on_lifecycle(Lifecycle::Active, t0 + 10_000.0));
 
         // Full backgrounding (often preceded/followed by Inactive on iOS) triggers once on Active.
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Background));
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Inactive));
-        assert!(should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
-        assert!(!should_recover_on_lifecycle(&mut was_backgrounded, Lifecycle::Active));
+        assert!(!tracker.on_lifecycle(Lifecycle::Inactive, t0 + 20_000.0));
+        assert!(!tracker.on_lifecycle(Lifecycle::Background, t0 + 20_100.0));
+        assert!(!tracker.on_lifecycle(Lifecycle::Inactive, t0 + 25_000.0));
+        assert!(tracker.on_lifecycle(Lifecycle::Active, t0 + 25_200.0));
+        assert!(!tracker.on_lifecycle(Lifecycle::Active, t0 + 25_300.0));
+
+        // Prolonged wall-clock Inactive (e.g. Lock Screen / coalesced Background during sleep) triggers recovery.
+        assert!(!tracker.on_lifecycle(Lifecycle::Inactive, t0 + 40_000.0));
+        assert!(tracker.on_lifecycle(Lifecycle::Active, t0 + 40_000.0 + PROLONGED_INACTIVE_RECOVERY_MS));
+        assert!(!tracker.on_lifecycle(Lifecycle::Active, t0 + 40_000.0 + PROLONGED_INACTIVE_RECOVERY_MS + 100.0));
     }
 }

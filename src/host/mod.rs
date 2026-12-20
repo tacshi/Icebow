@@ -96,38 +96,69 @@ struct Reviewing {
     kept: Option<SharedString>,
 }
 
-fn handle_lifecycle(host: Host, client: Stored<Client>, away: Stored<bool>, behind: Stored<bool>, state: Lifecycle) {
+const AWAY_AWAKE_THRESHOLD_MS: f64 = 5_000.0;
+const MOBILE_PROLONGED_INACTIVE_DEFER_MS: f64 = 35_000.0;
+
+fn handle_lifecycle(
+    host: Host,
+    client: Stored<Client>,
+    away: Stored<bool>,
+    behind_since_ms: Stored<Option<f64>>,
+    state: Lifecycle,
+) {
     match state {
         Lifecycle::Background => {
             away.with(|away| *away = true);
-            behind.with(|behind| *behind = true);
+            behind_since_ms.with(|since| {
+                since.get_or_insert_with(unix_ms);
+            });
             host.flush_cache_now();
         }
         Lifecycle::Inactive => {
-            behind.with(|behind| *behind = true);
+            behind_since_ms.with(|since| {
+                since.get_or_insert_with(unix_ms);
+            });
             host.flush_cache_now();
         }
         Lifecycle::Active => {
             let woke_from_background = away.replace(false);
-            // On mobile, `ClientTsnet` handles `Background -> Active` by rebinding `tsnet` and
-            // `iroh` first and then bumping `network_epoch` to call `host.reconnect()` on every
-            // remote host. Calling `client.awake()` immediately here would probe pre-rebind
+            let away_ms = behind_since_ms.replace(None).map(|since| (unix_ms() - since).max(0.0));
+            // On mobile, `ClientTsnet` handles `Background -> Active` (and prolonged
+            // `Inactive -> Active`) by rebinding `tsnet` and `iroh` first and then bumping
+            // `network_epoch` to call `host.reconnect()` on every remote host. Sending
+            // `client.awake()` or `Call::InFront` immediately here would write onto pre-rebind
             // sockets and race with `tsnet` recovery.
-            let deferred_mobile_recovery = cfg!(any(target_os = "ios", target_os = "android")) && host.elsewhere();
+            let deferred_mobile_recovery = cfg!(any(target_os = "ios", target_os = "android"))
+                && host.elsewhere()
+                && (woke_from_background || away_ms.is_some_and(|ms| ms >= MOBILE_PROLONGED_INACTIVE_DEFER_MS));
+            if deferred_mobile_recovery {
+                if !untracked(|| host.connected()) {
+                    host.arm_offline_grace();
+                }
+                return;
+            }
+            let promote_open = || {
+                if let Some(open) = host.open.get_untracked() {
+                    host.follow(&open);
+                }
+            };
             if woke_from_background {
                 if !untracked(|| host.connected()) {
                     host.arm_offline_grace();
                 }
-                if !deferred_mobile_recovery {
-                    client.with(|client| client.awake());
-                }
-            }
-            if behind.replace(false) {
-                if !woke_from_background && !untracked(|| host.connected()) {
+                promote_open();
+                client.with(|client| client.awake());
+            } else if let Some(elapsed_ms) = away_ms {
+                if !untracked(|| host.connected()) {
                     host.arm_offline_grace();
+                    promote_open();
                     client.with(|client| client.awake());
+                } else if elapsed_ms >= AWAY_AWAKE_THRESHOLD_MS {
+                    promote_open();
+                    client.with(|client| client.awake());
+                } else {
+                    client.with(|client| client.ask(Call::InFront {}));
                 }
-                client.with(|client| client.ask(Call::InFront {}));
             }
         }
     }
@@ -136,16 +167,19 @@ fn handle_lifecycle(host: Host, client: Stored<Client>, away: Stored<bool>, behi
 /// Opens the way to the host again when Icebow comes back from the background or a sleep, and tells
 /// the host whenever Icebow comes to the front, so it looks at once for work merged meanwhile.
 fn awake_on_return(host: Host, client: Stored<Client>, ended: Signal<bool>) {
-    let (away, behind) = (stored(false), stored(false));
+    let (away, behind_since_ms) = (stored(false), stored(None::<f64>));
     effect(move || {
         if !ended.get_untracked() {
-            handle_lifecycle(host, client, away, behind, lifecycle());
+            handle_lifecycle(host, client, away, behind_since_ms, lifecycle());
         }
     });
     effect(move || {
         if !ended.get_untracked() && wake_count() > 0 {
             if !untracked(|| host.connected()) {
                 host.arm_offline_grace();
+            }
+            if let Some(open) = host.open.get_untracked() {
+                host.follow(&open);
             }
             client.with(|client| client.awake());
         }
