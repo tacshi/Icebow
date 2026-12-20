@@ -421,25 +421,56 @@ define_class!(
         /// (`nsh/keymap`): a key a binding takes never reaches the input.
         #[unsafe(method(pressesBegan:withEvent:))]
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            if !crate::keymap::input_began(self.as_ref(), presses) {
-                // SAFETY: calling the superclass implementation.
-                let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
+            match crate::keymap::input_began(self.as_ref(), presses) {
+                crate::keymap::PressHandling::PassThrough => {
+                    // SAFETY: calling the superclass implementation.
+                    let _: () =
+                        unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
+                }
+                crate::keymap::PressHandling::Remaining(remaining) => {
+                    // SAFETY: calling the superclass implementation with the unconsumed presses.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesBegan: &*remaining, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::ConsumedAll => {}
             }
         }
 
         #[unsafe(method(pressesEnded:withEvent:))]
         fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            if !crate::keymap::input_ended(self.as_ref(), presses) {
-                // SAFETY: calling the superclass implementation.
-                let _: () = unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
+            match crate::keymap::input_ended(self.as_ref(), presses) {
+                crate::keymap::PressHandling::PassThrough => {
+                    // SAFETY: calling the superclass implementation.
+                    let _: () =
+                        unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
+                }
+                crate::keymap::PressHandling::Remaining(remaining) => {
+                    // SAFETY: calling the superclass implementation with the unconsumed presses.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesEnded: &*remaining, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::ConsumedAll => {}
             }
         }
 
         #[unsafe(method(pressesCancelled:withEvent:))]
         fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            if !crate::keymap::input_ended(self.as_ref(), presses) {
-                // SAFETY: calling the superclass implementation.
-                let _: () = unsafe { msg_send![super(self), pressesCancelled: presses, withEvent: event] };
+            match crate::keymap::input_ended(self.as_ref(), presses) {
+                crate::keymap::PressHandling::PassThrough => {
+                    // SAFETY: calling the superclass implementation.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesCancelled: presses, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::Remaining(remaining) => {
+                    // SAFETY: calling the superclass implementation with the unconsumed presses.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesCancelled: &*remaining, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::ConsumedAll => {}
             }
         }
 
@@ -1196,25 +1227,56 @@ define_class!(
         /// (`nsh/keymap`): a key a binding takes never reaches the input.
         #[unsafe(method(pressesBegan:withEvent:))]
         fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            if !crate::keymap::input_began(self.as_ref(), presses) {
-                // SAFETY: calling the superclass implementation.
-                let _: () = unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
+            match crate::keymap::input_began(self.as_ref(), presses) {
+                crate::keymap::PressHandling::PassThrough => {
+                    // SAFETY: calling the superclass implementation.
+                    let _: () =
+                        unsafe { msg_send![super(self), pressesBegan: presses, withEvent: event] };
+                }
+                crate::keymap::PressHandling::Remaining(remaining) => {
+                    // SAFETY: calling the superclass implementation with the unconsumed presses.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesBegan: &*remaining, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::ConsumedAll => {}
             }
         }
 
         #[unsafe(method(pressesEnded:withEvent:))]
         fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            if !crate::keymap::input_ended(self.as_ref(), presses) {
-                // SAFETY: calling the superclass implementation.
-                let _: () = unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
+            match crate::keymap::input_ended(self.as_ref(), presses) {
+                crate::keymap::PressHandling::PassThrough => {
+                    // SAFETY: calling the superclass implementation.
+                    let _: () =
+                        unsafe { msg_send![super(self), pressesEnded: presses, withEvent: event] };
+                }
+                crate::keymap::PressHandling::Remaining(remaining) => {
+                    // SAFETY: calling the superclass implementation with the unconsumed presses.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesEnded: &*remaining, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::ConsumedAll => {}
             }
         }
 
         #[unsafe(method(pressesCancelled:withEvent:))]
         fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
-            if !crate::keymap::input_ended(self.as_ref(), presses) {
-                // SAFETY: calling the superclass implementation.
-                let _: () = unsafe { msg_send![super(self), pressesCancelled: presses, withEvent: event] };
+            match crate::keymap::input_ended(self.as_ref(), presses) {
+                crate::keymap::PressHandling::PassThrough => {
+                    // SAFETY: calling the superclass implementation.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesCancelled: presses, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::Remaining(remaining) => {
+                    // SAFETY: calling the superclass implementation with the unconsumed presses.
+                    let _: () = unsafe {
+                        msg_send![super(self), pressesCancelled: &*remaining, withEvent: event]
+                    };
+                }
+                crate::keymap::PressHandling::ConsumedAll => {}
             }
         }
 

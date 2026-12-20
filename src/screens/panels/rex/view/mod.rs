@@ -326,6 +326,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
         term_refs.with(|map| {
             if let Some(api) = map.get(&target.block_id).and_then(|r| r.api::<TerminalApi>()) {
                 api.scroll_to_bottom();
+                api.clear_input();
             }
         });
         open.mark_focused(true);

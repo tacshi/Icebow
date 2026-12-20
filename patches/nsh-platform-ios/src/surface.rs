@@ -78,8 +78,17 @@ impl MountSink for MainThreadSink {
         let mounter = self.mounter.clone();
         DispatchQueue::main().exec_async(move || {
             let mtm = MainThreadMarker::new().expect("main queue runs on the main thread");
-            if let Some(mounter) = mounter.get(mtm).borrow_mut().as_mut() {
-                mounter.apply(batch);
+            let target = {
+                let mut guard = mounter.get(mtm).borrow_mut();
+                if let Some(mounter) = guard.as_mut() {
+                    mounter.apply(batch);
+                    Some(mounter.target().clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(target) = target {
+                target.drain_pending();
             }
         });
     }

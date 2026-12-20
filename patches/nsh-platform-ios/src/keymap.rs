@@ -71,10 +71,43 @@ impl KeymapState {
     }
 }
 
-/// The presses of a `UIPress` set, with their keys (`UIKey`); presses of
-/// no key (a remote's, a game controller's) are left out.
+/// How the keymap handled a batch of `UIPress`es from `pressesBegan:` /
+/// `pressesEnded:` / `pressesCancelled:`.
+pub(crate) enum PressHandling {
+    /// No press in the set was consumed; forward the original set unchanged.
+    PassThrough,
+    /// Every press in the set was consumed; forward nothing to `super`.
+    ConsumedAll,
+    /// Some presses were consumed and others were not; forward only the
+    /// remaining unconsumed presses so a rapid roll with a bound key never
+    /// drops an unbound printable character.
+    Remaining(Retained<NSSet<UIPress>>),
+}
+
+/// Returns the presses of an unordered `NSSet<UIPress>` in chronological order
+/// (`UIPress.timestamp`), with a deterministic HID-usage tie-breaker.
+pub(crate) fn ordered_presses(
+    presses: &NSSet<UIPress>,
+    mtm: MainThreadMarker,
+) -> Vec<Retained<UIPress>> {
+    let mut ordered: Vec<Retained<UIPress>> = presses.iter().collect();
+    if ordered.len() > 1 {
+        ordered.sort_by(|a, b| {
+            a.timestamp()
+                .total_cmp(&b.timestamp())
+                .then_with(|| a.key(mtm).map(|k| code(&k)).cmp(&b.key(mtm).map(|k| code(&k))))
+        });
+    }
+    ordered
+}
+
+/// The presses of a `UIPress` set in timestamp order, with their keys
+/// (`UIKey`); presses of no key (a remote's, a game controller's) are left out.
 fn keys(presses: &NSSet<UIPress>, mtm: MainThreadMarker) -> Vec<Retained<UIKey>> {
-    presses.iter().filter_map(|press| press.key(mtm)).collect()
+    ordered_presses(presses, mtm)
+        .into_iter()
+        .filter_map(|press| press.key(mtm))
+        .collect()
 }
 
 /// `UIKey.keyCode`: the key's USB HID usage.
@@ -169,25 +202,44 @@ pub(crate) fn began(
     editing: bool,
     control: bool,
 ) -> bool {
+    !matches!(
+        began_filtered(target, presses, editing, control),
+        PressHandling::PassThrough
+    )
+}
+
+fn began_filtered(
+    target: &EventTarget,
+    presses: &NSSet<UIPress>,
+    editing: bool,
+    control: bool,
+) -> PressHandling {
     let mtm = MainThreadMarker::from(target);
     keyboard_input(target, presses, mtm);
     let state = target.keymap();
     if !state.active() {
-        return false;
+        return PressHandling::PassThrough;
     }
     let mut consumed = false;
-    for key in keys(presses, mtm) {
+    let mut remaining: Vec<Retained<UIPress>> = Vec::new();
+    for press in ordered_presses(presses, mtm) {
+        let Some(key) = press.key(mtm) else {
+            remaining.push(press);
+            continue;
+        };
         let code = code(&key);
         // UIKit sends a key's press once: one already held lost its
         // release to a responder elsewhere (the focus moved), so it is
         // pressed anew.
         state.held.borrow_mut().retain(|(held, _)| *held != code);
         let Some(table) = state.table.borrow().clone() else {
+            remaining.push(press);
             continue;
         };
         let stroke = keystroke(&key);
         // The dev host's Cmd+R reloads, whatever the app binds.
         if cfg!(feature = "dev") && stroke.is_some_and(|s| s.reloads(nsh_core::platform::Os::Ios)) {
+            remaining.push(press);
             continue;
         }
         // Presses come once: no auto-repeat to match (`KeyMatch::Held`).
@@ -201,9 +253,13 @@ pub(crate) fn began(
             // moves the focus); its release is theirs too.
             KeyMatch::Notify(id) => {
                 fire(target, id);
+                remaining.push(press);
                 continue;
             }
-            KeyMatch::Held => continue,
+            KeyMatch::Held => {
+                remaining.push(press);
+                continue;
+            }
             // No binding: the characters the key types, for a binding of
             // typed characters (a list's typeahead). Consumed, its release
             // is too.
@@ -211,6 +267,8 @@ pub(crate) fn began(
                 if typed(target, &table, &key, editing, control) {
                     state.held.borrow_mut().push((code, None));
                     consumed = true;
+                } else {
+                    remaining.push(press);
                 }
                 continue;
             }
@@ -225,28 +283,51 @@ pub(crate) fn began(
         }
         consumed = true;
     }
-    consumed
+    if !consumed {
+        PressHandling::PassThrough
+    } else if remaining.is_empty() {
+        PressHandling::ConsumedAll
+    } else {
+        PressHandling::Remaining(NSSet::from_retained_slice(&remaining))
+    }
 }
 
 /// `pressesEnded:` / `pressesCancelled:`: whether `presses` are releases
 /// of keys the table consumed (then they are consumed too).
 pub(crate) fn ended(target: &EventTarget, presses: &NSSet<UIPress>) -> bool {
+    !matches!(ended_filtered(target, presses), PressHandling::PassThrough)
+}
+
+fn ended_filtered(target: &EventTarget, presses: &NSSet<UIPress>) -> PressHandling {
     let state = target.keymap();
     if state.held.borrow().is_empty() {
-        return false;
+        return PressHandling::PassThrough;
     }
     let mtm = MainThreadMarker::from(target);
     let mut consumed = false;
-    for key in keys(presses, mtm) {
+    let mut remaining: Vec<Retained<UIPress>> = Vec::new();
+    for press in ordered_presses(presses, mtm) {
+        let Some(key) = press.key(mtm) else {
+            remaining.push(press);
+            continue;
+        };
         let code = code(&key);
         let mut held = state.held.borrow_mut();
         if let Some(i) = held.iter().position(|(h, _)| *h == code) {
             held.remove(i);
             state.generation.set(state.generation.get() + 1);
             consumed = true;
+        } else {
+            remaining.push(press);
         }
     }
-    consumed
+    if !consumed {
+        PressHandling::PassThrough
+    } else if remaining.is_empty() {
+        PressHandling::ConsumedAll
+    } else {
+        PressHandling::Remaining(NSSet::from_retained_slice(&remaining))
+    }
 }
 
 /// Matches the characters hardware key `key` types (`UIKey.characters`,
@@ -376,19 +457,25 @@ fn schedule(target: &EventTarget, code: isize, generation: u64, delay: Duration)
         .ok();
 }
 
-/// `pressesBegan:withEvent:` of text input `view`: whether the table
-/// consumed `presses`. While an input method composes, its keys are its
-/// own (choosing a candidate, committing).
-pub(crate) fn input_began(view: &UIView, presses: &NSSet<UIPress>) -> bool {
+/// `pressesBegan:withEvent:` of text input `view`: which presses the table
+/// consumed. While an input method composes, its keys are its own (choosing a
+/// candidate, committing).
+pub(crate) fn input_began(view: &UIView, presses: &NSSet<UIPress>) -> PressHandling {
     if crate::input::marked_text(view).is_some() {
-        return false;
+        return PressHandling::PassThrough;
     }
-    crate::input::target_of(view).is_some_and(|target| began(&target, presses, true, false))
+    crate::input::target_of(view)
+        .map_or(PressHandling::PassThrough, |target| {
+            began_filtered(&target, presses, true, false)
+        })
 }
 
 /// `pressesEnded:` / `pressesCancelled:` of text input `view`.
-pub(crate) fn input_ended(view: &UIView, presses: &NSSet<UIPress>) -> bool {
-    crate::input::target_of(view).is_some_and(|target| ended(&target, presses))
+pub(crate) fn input_ended(view: &UIView, presses: &NSSet<UIPress>) -> PressHandling {
+    crate::input::target_of(view)
+        .map_or(PressHandling::PassThrough, |target| {
+            ended_filtered(&target, presses)
+        })
 }
 
 /// `pressesBegan:withEvent:` of the surface's root view, which gets the
