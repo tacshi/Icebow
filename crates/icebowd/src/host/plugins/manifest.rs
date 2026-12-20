@@ -46,6 +46,7 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "sources",
     "sessions.read",
     "sessions.wake",
+    "jobs",
     "triggers",
     "notices",
     "providers",

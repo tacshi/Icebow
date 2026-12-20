@@ -725,6 +725,25 @@ pub(crate) fn build_plugin_save_request(
     if m.inject.iter().any(|c| c == "sessions.wake") {
         lines.push("\u{26a0} `sessions.wake` can create or message sessions and post timeline cards.".to_owned());
     }
+    if m.inject.iter().any(|c| c == "jobs") {
+        let cmd_defaults: Vec<String> = m
+            .config
+            .iter()
+            .filter(|f| f.kind == icebow_proto::PluginConfigKind::String)
+            .filter_map(|f| {
+                let val = f.default_value.as_str()?.trim();
+                (!val.is_empty()).then(|| format!("`{}` = `{val}`", f.key))
+            })
+            .collect();
+        let detail = if cmd_defaults.is_empty() {
+            String::new()
+        } else {
+            format!(" Configured defaults: {}.", cmd_defaults.join(", "))
+        };
+        lines.push(format!(
+            "\u{26a0} `jobs` can run configured host commands unsandboxed inside workspace folders.{detail}"
+        ));
+    }
     if !m.resolved_skills.is_empty() {
         let names = m.skill_names();
         lines.push(format!("Bundled skills ({}): {}", names.len(), names.join(", ")));

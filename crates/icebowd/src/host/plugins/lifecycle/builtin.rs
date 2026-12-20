@@ -77,6 +77,7 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         files: &[
             bundled_file!("ios-ota", "icebow-plugin.json"),
             bundled_file!("ios-ota", "server.mjs"),
+            bundled_file!("ios-ota", "projects.mjs"),
             bundled_file!("ios-ota", "ui/panel.html"),
             bundled_file!("ios-ota", "skills/release/SKILL.md"),
         ],

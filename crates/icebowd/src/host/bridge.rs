@@ -1,13 +1,15 @@
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{Event, SessionId, SessionSummary};
+use icebow_proto::{Event, JobId, JobShell, JobStatus, JobSync, SessionId, SessionSummary};
 use serde_json::{Value, json};
 
 use super::{
+    jobs::{Jobs, StartRequest},
     plugins::{self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager},
     sessions::{self, Sessions},
     shared::{Change, Shared},
@@ -16,6 +18,7 @@ use super::{
 pub(super) struct HostPluginBridge {
     shared: Arc<Shared>,
     stage: sessions::Stage,
+    jobs: Arc<Jobs>,
     plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
     sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
 }
@@ -185,6 +188,42 @@ impl HostBridge for HostPluginBridge {
             sessions.request_plugin_approval(prompt).await
         })
     }
+
+    fn job_start<'a>(
+        &'a self,
+        _plugin: &'a str,
+        command: &'a str,
+        folder: &'a Path,
+        timeout_secs: u64,
+    ) -> plugins::BridgeFuture<'a, Result<JobId>> {
+        let jobs = self.jobs.clone();
+        let command = command.to_owned();
+        let folder = folder.to_string_lossy().into_owned();
+        Box::pin(async move {
+            jobs.start(StartRequest {
+                command,
+                folder: Some(folder),
+                shell: JobShell::Default,
+                sync: JobSync::None,
+                env: BTreeMap::new(),
+                artifacts: Vec::new(),
+                timeout_secs,
+            })
+            .await
+        })
+    }
+
+    fn job_status<'a>(&'a self, job: &'a JobId, wait_secs: u64) -> plugins::BridgeFuture<'a, Result<JobStatus>> {
+        let jobs = self.jobs.clone();
+        let job = job.clone();
+        Box::pin(async move { jobs.status(&job, wait_secs).await })
+    }
+
+    fn job_stop<'a>(&'a self, job: &'a JobId) -> plugins::BridgeFuture<'a, Result<JobStatus>> {
+        let jobs = self.jobs.clone();
+        let job = job.clone();
+        Box::pin(async move { jobs.stop(&job).await })
+    }
 }
 
 /// Wraps external untrusted text returned by a plugin tool (`untrusted_output: true`) in explicit
@@ -235,11 +274,13 @@ pub(super) fn fence_untrusted(plugin: &str, tool: &str, raw: &str) -> String {
 pub(super) fn open_plugins_with_bridge(
     home: &Path,
     shared: &Arc<Shared>,
+    jobs: Arc<Jobs>,
     connectors: Arc<HostConnectors>,
 ) -> Result<(Arc<PluginManager>, Arc<HostPluginBridge>)> {
     let bridge = Arc::new(HostPluginBridge {
         shared: shared.clone(),
         stage: sessions::Stage::new(shared.clone()),
+        jobs,
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
     });
@@ -250,5 +291,5 @@ pub(super) fn open_plugins_with_bridge(
 
 #[cfg(test)]
 pub(in crate::host) fn open_plugins(home: &Path, shared: &Arc<Shared>) -> Result<Arc<PluginManager>> {
-    open_plugins_with_bridge(home, shared, HostConnectors::open(home)?).map(|(p, _)| p)
+    open_plugins_with_bridge(home, shared, Jobs::new(shared.clone()), HostConnectors::open(home)?).map(|(p, _)| p)
 }

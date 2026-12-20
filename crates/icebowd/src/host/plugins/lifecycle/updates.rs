@@ -676,6 +676,24 @@ pub(in crate::host::plugins) fn compute_update_warnings(
     if next.inject.iter().any(|c| c == "sessions.wake") {
         warnings.push("Can create or message sessions and post timeline cards (`sessions.wake`).".to_owned());
     }
+    if next.inject.iter().any(|c| c == "jobs") {
+        warnings.push("Can run configured host commands unsandboxed inside workspace folders (`jobs`).".to_owned());
+        let prev_cfg: BTreeMap<&str, &serde_json::Value> =
+            prev.config.iter().map(|f| (f.key.as_str(), &f.default_value)).collect();
+        let changed_defaults: Vec<&str> = next
+            .config
+            .iter()
+            .filter(|f| f.kind == icebow_proto::PluginConfigKind::String)
+            .filter(|f| prev_cfg.get(f.key.as_str()).is_none_or(|old| *old != &f.default_value))
+            .map(|f| f.key.as_str())
+            .collect();
+        if !changed_defaults.is_empty() {
+            warnings.push(format!(
+                "Adds or changes default config commands usable with `jobs`: {}.",
+                changed_defaults.join(", ")
+            ));
+        }
+    }
     if !next.resolved_skills.is_empty() {
         let prev_by_name: BTreeMap<&str, &super::super::skills::ResolvedSkill> =
             prev.resolved_skills.iter().map(|s| (s.name.as_str(), s)).collect();

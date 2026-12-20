@@ -4,6 +4,7 @@
   <title>iOS OTA Installer</title>
   <style>
     [hidden] { display: none !important; }
+    * { box-sizing: border-box; }
     html, body { max-width: 100%; overflow-x: hidden; }
     body {
       padding: 16px;
@@ -24,6 +25,13 @@
       font-weight: 600;
       letter-spacing: -0.01em;
     }
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--icebow-muted-fg);
+    }
     .badges {
       display: flex;
       gap: 6px;
@@ -32,6 +40,7 @@
     .pill {
       display: inline-flex;
       align-items: center;
+      gap: 5px;
       font-size: 11px;
       padding: 3px 8px;
       border-radius: 999px;
@@ -44,6 +53,38 @@
     .pill.ready {
       color: var(--icebow-fg);
       font-weight: 500;
+    }
+    .pill.fresh {
+      color: #22c55e;
+      border-color: rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.08);
+      font-weight: 500;
+    }
+    .pill.stale {
+      color: #f59e0b;
+      border-color: rgba(245, 158, 11, 0.35);
+      background: rgba(245, 158, 11, 0.08);
+      font-weight: 500;
+    }
+    .pill.danger {
+      color: #ef4444;
+      border-color: rgba(239, 68, 68, 0.35);
+      background: rgba(239, 68, 68, 0.08);
+      font-weight: 500;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+    .dot.pulse {
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
     }
     .stack {
       display: flex;
@@ -66,6 +107,14 @@
       display: flex;
       gap: 8px;
       align-items: center;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .row-between {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
       flex-wrap: wrap;
       min-width: 0;
     }
@@ -137,10 +186,6 @@
       flex: 1 1 200px;
       min-width: 0;
     }
-    input[type="number"] {
-      width: 72px;
-      flex-shrink: 0;
-    }
     select option {
       background: var(--icebow-card);
       color: var(--icebow-fg);
@@ -150,6 +195,13 @@
       display: inline-flex;
       align-items: center;
       flex-shrink: 0;
+      min-width: 0;
+    }
+    .select-wrap.grow {
+      flex: 1 1 200px;
+    }
+    .select-wrap.grow select {
+      width: 100%;
     }
     .select-wrap select {
       padding-right: 28px;
@@ -162,6 +214,29 @@
       height: 12px;
       color: var(--icebow-muted-fg);
       pointer-events: none;
+    }
+    .seg {
+      display: inline-flex;
+      border-radius: 7px;
+      border: 1px solid var(--icebow-border);
+      background: var(--icebow-bg);
+      padding: 2px;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .seg button {
+      height: 28px;
+      padding: 0 9px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: transparent;
+      color: var(--icebow-muted-fg);
+      border-radius: 5px;
+    }
+    .seg button.active {
+      background: var(--icebow-muted);
+      color: var(--icebow-fg);
+      font-weight: 600;
     }
     button {
       background: var(--icebow-accent);
@@ -189,10 +264,19 @@
       background: var(--icebow-muted);
       color: var(--icebow-fg);
       border-color: var(--icebow-border);
-      height: 28px;
+      height: 30px;
       padding: 0 10px;
       font-size: 11.5px;
       font-weight: 500;
+    }
+    button.danger {
+      background: rgba(239, 68, 68, 0.14);
+      color: #ef4444;
+      border-color: rgba(239, 68, 68, 0.35);
+      height: 30px;
+      padding: 0 10px;
+      font-size: 11.5px;
+      font-weight: 600;
     }
     .url {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -216,12 +300,19 @@
       font-size: 11px;
       line-height: 1.45;
       color: var(--icebow-muted-fg);
-      max-height: 84px;
+      max-height: 96px;
       overflow-x: hidden;
       overflow-y: auto;
       white-space: pre-wrap;
       overflow-wrap: anywhere;
       margin: 0;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: var(--icebow-bg);
+      border: 1px solid var(--icebow-border);
+    }
+    .logs.build-logs {
+      max-height: 160px;
     }
     .error {
       font-size: 12px;
@@ -229,9 +320,29 @@
       color: #ef4444;
       padding: 8px 10px;
       border-radius: 7px;
-      border: 1px solid var(--icebow-border);
-      background: var(--icebow-muted);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      background: rgba(239, 68, 68, 0.08);
       overflow-wrap: anywhere;
+    }
+    details summary {
+      cursor: pointer;
+      font-size: 11.5px;
+      color: var(--icebow-muted-fg);
+      user-select: none;
+    }
+    details[open] summary {
+      margin-bottom: 8px;
+    }
+    .recent-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--icebow-bg);
+      border: 1px solid var(--icebow-border);
+      min-width: 0;
     }
   </style>
 </head>
@@ -243,9 +354,26 @@
 
   <div class="card">
     <div class="row">
-      <input id="ipaPath" type="text" placeholder="/path/to/build/nsh/ios/Icebow.ipa" aria-label="Signed IPA path">
+      <div class="select-wrap grow">
+        <select id="projectSelect" aria-label="Workspace project"></select>
+        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <button id="refreshBtn" class="ghost" type="button" title="Refresh project freshness">Refresh</button>
     </div>
+
+    <div class="row-between" id="freshnessRow" hidden>
+      <span id="freshnessPill" class="pill"></span>
+      <span id="projectMeta" class="meta"></span>
+    </div>
+
     <div class="row">
+      <div class="seg" role="group" aria-label="Build mode">
+        <button type="button" id="modeDebug" class="active">Debug</button>
+        <button type="button" id="modeRelease">Release</button>
+      </div>
+
       <div class="select-wrap">
         <select id="provider" aria-label="HTTPS provider">
           <option value="auto">Auto</option>
@@ -257,14 +385,33 @@
           <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
       </div>
-      <input id="ttl" type="number" min="1" max="60" value="15" title="TTL (minutes)" aria-label="TTL in minutes">
-      <span class="meta">min</span>
-      <button id="serveBtn" type="button">Serve IPA</button>
+
+      <div class="seg" role="group" aria-label="Link TTL">
+        <button type="button" data-ttl="15">15m</button>
+        <button type="button" data-ttl="30" class="active">30m</button>
+        <button type="button" data-ttl="60">60m</button>
+      </div>
     </div>
+
+    <div class="row">
+      <button id="primaryActionBtn" type="button">Build &amp; Serve</button>
+      <button id="forceRebuildBtn" class="ghost" type="button" hidden>Force Rebuild &amp; Serve</button>
+    </div>
+
     <div id="statusMsg" class="error" hidden></div>
+
+    <details id="manualDetails">
+      <summary>Serve a custom .ipa path directly</summary>
+      <div class="row">
+        <input id="ipaPath" type="text" placeholder="/path/to/build/nsh/ios/Icebow.ipa" aria-label="Signed IPA path">
+        <button id="serveBtn" class="ghost" type="button">Serve IPA</button>
+      </div>
+    </details>
   </div>
 
+  <div id="buildSection" hidden></div>
   <div id="list" class="stack"></div>
+  <div id="recentSection" class="stack" hidden></div>
 
   <script>
     // Minimal QR Code encoder (Byte mode, ECC Level L, Versions 1..10, max 271 bytes)
@@ -280,7 +427,6 @@
       }
       for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
 
-      // [version, totalCodewords, ecPerBlock, numBlocks, alignCenters]
       const VERSIONS = [
         null,
         [1, 26, 7, 1, []],
@@ -346,7 +492,7 @@
         const pushBits = (val, len) => {
           for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
         };
-        pushBits(0b0100, 4); // Byte mode
+        pushBits(0b0100, 4);
         pushBits(bytes.length, ver <= 9 ? 8 : 16);
         for (const b of bytes) pushBits(b, 8);
         const capBits = dataCap * 8;
@@ -430,7 +576,6 @@
           }
         }
 
-        // Reserve format info & dark module
         for (let i = 0; i <= 8; i++) {
           if (i !== 6) {
             setFunc(8, i, false);
@@ -443,7 +588,6 @@
         }
         setFunc(size - 8, 8, true);
 
-        // Version info for versions >= 7
         if (ver >= 7) {
           let rem = ver;
           for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >> 11) * 0x1f25);
@@ -457,7 +601,6 @@
           }
         }
 
-        // Place data bits (mask 0: (r + c) % 2 === 0)
         let bitIdx = 0;
         const totalBits = codewords.length * 8;
         for (let right = size - 1; right >= 1; right -= 2) {
@@ -479,7 +622,6 @@
           }
         }
 
-        // Format bits for ECC Level L (01) + Mask 0 (000) => 01000
         const fmtData = (0b01 << 3) | 0;
         let rem = fmtData;
         for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >> 9) * 0x537);
@@ -527,7 +669,25 @@
     })();
 
     const statusMsg = document.getElementById('statusMsg');
+    const projectSelect = document.getElementById('projectSelect');
+    const freshnessRow = document.getElementById('freshnessRow');
+    const freshnessPill = document.getElementById('freshnessPill');
+    const projectMeta = document.getElementById('projectMeta');
+    const modeDebugBtn = document.getElementById('modeDebug');
+    const modeReleaseBtn = document.getElementById('modeRelease');
+    const providerSelect = document.getElementById('provider');
+    const primaryActionBtn = document.getElementById('primaryActionBtn');
+    const forceRebuildBtn = document.getElementById('forceRebuildBtn');
+    const refreshBtn = document.getElementById('refreshBtn');
     const serveBtn = document.getElementById('serveBtn');
+    const ttlButtons = Array.from(document.querySelectorAll('[data-ttl]'));
+
+    let currentState = window.icebow.state || {};
+    let selectedMode = 'debug';
+    let selectedTtl = 30;
+    let userSetTtl = false;
+    let selectedProjectPath = '';
+    let busy = false;
 
     function showError(msg) {
       if (!msg) {
@@ -552,22 +712,127 @@
       return m > 0 ? `${m}m ${s}s left` : `${s}s left`;
     }
 
-    async function serveIpa() {
+    function formatElapsed(startedAt, finishedAt) {
+      const end = finishedAt || Date.now();
+      const secs = Math.max(0, Math.round((end - startedAt) / 1000));
+      const m = Math.floor(secs / 60);
+      const s = secs % 60;
+      return m > 0 ? `${m}m ${s}s` : `${s}s`;
+    }
+
+    function setTtl(mins, fromUser = true) {
+      selectedTtl = mins;
+      if (fromUser) userSetTtl = true;
+      for (const btn of ttlButtons) {
+        btn.classList.toggle('active', Number(btn.dataset.ttl) === mins);
+      }
+    }
+
+    function setMode(mode) {
+      selectedMode = mode === 'release' ? 'release' : 'debug';
+      modeDebugBtn.classList.toggle('active', selectedMode === 'debug');
+      modeReleaseBtn.classList.toggle('active', selectedMode === 'release');
+      updateProjectControls();
+    }
+
+    function selectedProject() {
+      const projects = Array.isArray(currentState.projects) ? currentState.projects : [];
+      return projects.find((p) => p.path === selectedProjectPath) || projects[0] || null;
+    }
+
+    function updateProjectControls() {
+      const proj = selectedProject();
+      const activeBuild = currentState.activeBuild;
+      const isBuilding = activeBuild && (activeBuild.status === 'building' || activeBuild.status === 'serving');
+
+      if (!proj) {
+        freshnessRow.hidden = true;
+        primaryActionBtn.textContent = 'Build & Serve';
+        primaryActionBtn.disabled = true;
+        forceRebuildBtn.hidden = true;
+        return;
+      }
+
+      const needsBuild = selectedMode === 'release' ? Boolean(proj.needsBuildRelease) : Boolean(proj.needsBuild);
+      const reason = selectedMode === 'release'
+        ? (proj.freshnessReasonRelease || '')
+        : (proj.freshnessReason || '');
+
+      freshnessRow.hidden = false;
+      freshnessPill.className = 'pill ' + (needsBuild ? 'stale' : 'fresh');
+      freshnessPill.textContent = needsBuild ? `Needs build · ${reason}` : reason || 'Up to date';
+
+      const metaParts = [];
+      if (proj.branch || proj.shortHead) {
+        const ref = proj.branch ? `${proj.branch}@${proj.shortHead}` : proj.shortHead;
+        metaParts.push(proj.dirty ? `${ref} (${proj.dirtyCount} edited)` : ref);
+      }
+      if (proj.ipaSizeBytes) {
+        metaParts.push(formatBytes(proj.ipaSizeBytes));
+      }
+      projectMeta.textContent = metaParts.join(' · ');
+
+      if (isBuilding) {
+        primaryActionBtn.textContent = activeBuild.status === 'serving' ? 'Starting OTA…' : 'Building…';
+        primaryActionBtn.disabled = true;
+        forceRebuildBtn.hidden = true;
+      } else if (!needsBuild && proj.ipaPath) {
+        primaryActionBtn.textContent = `Serve Now (${selectedTtl}m)`;
+        primaryActionBtn.disabled = busy;
+        forceRebuildBtn.hidden = false;
+        forceRebuildBtn.disabled = busy;
+      } else {
+        primaryActionBtn.textContent = `Build & Serve (${selectedTtl}m)`;
+        primaryActionBtn.disabled = busy;
+        forceRebuildBtn.hidden = true;
+      }
+    }
+
+    async function triggerBuildAndServe(forceRebuild = false) {
       showError('');
-      const ipa = document.getElementById('ipaPath').value.trim();
-      const provider = document.getElementById('provider').value;
-      const ttl_minutes = Number(document.getElementById('ttl').value) || 15;
+      const proj = selectedProject();
+      if (!proj) {
+        showError('No workspace project found. Add a project to Icebow or serve a custom .ipa path below.');
+        return;
+      }
+      busy = true;
+      updateProjectControls();
+      try {
+        await window.icebow.call('build_and_serve', {
+          project: proj.path,
+          mode: selectedMode,
+          force_rebuild: forceRebuild,
+          provider: providerSelect.value,
+          ttl_minutes: selectedTtl,
+        });
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        busy = false;
+        updateProjectControls();
+      }
+    }
+
+    async function serveIpa(ipaOverride, ttlOverride) {
+      showError('');
+      const ipa = (ipaOverride || document.getElementById('ipaPath').value || '').trim();
+      const provider = providerSelect.value;
+      const ttl_minutes = Number(ttlOverride) || selectedTtl;
       if (!ipa) {
         showError('Enter the path to a signed .ipa file in your workspace.');
         return;
       }
+      busy = true;
       serveBtn.disabled = true;
+      updateProjectControls();
       try {
         await window.icebow.call('serve', { ipa, provider, ttl_minutes });
       } catch (err) {
         showError(err.message || String(err));
       } finally {
+        busy = false;
         serveBtn.disabled = false;
+        updateProjectControls();
       }
     }
 
@@ -580,10 +845,168 @@
       }
     }
 
-    serveBtn.addEventListener('click', serveIpa);
+    async function cancelBuild(jobId) {
+      showError('');
+      try {
+        await window.icebow.call('cancel_build', { job_id: jobId });
+      } catch (err) {
+        showError(err.message || String(err));
+      }
+    }
+
+    async function dismissBuild() {
+      showError('');
+      try {
+        await window.icebow.call('dismiss_build', {});
+      } catch (err) {
+        showError(err.message || String(err));
+      }
+    }
+
+    async function refreshStatus() {
+      showError('');
+      refreshBtn.disabled = true;
+      try {
+        const res = await window.icebow.call('status', {});
+        if (res && (res.providers || res.shares || res.projects)) render(res);
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    }
+
+    modeDebugBtn.addEventListener('click', () => setMode('debug'));
+    modeReleaseBtn.addEventListener('click', () => setMode('release'));
+    for (const btn of ttlButtons) {
+      btn.addEventListener('click', () => {
+        setTtl(Number(btn.dataset.ttl), true);
+        updateProjectControls();
+      });
+    }
+    projectSelect.addEventListener('change', () => {
+      selectedProjectPath = projectSelect.value;
+      updateProjectControls();
+    });
+    primaryActionBtn.addEventListener('click', () => triggerBuildAndServe(false));
+    forceRebuildBtn.addEventListener('click', () => triggerBuildAndServe(true));
+    refreshBtn.addEventListener('click', refreshStatus);
+    serveBtn.addEventListener('click', () => serveIpa());
+
+    function renderBuild(build) {
+      const section = document.getElementById('buildSection');
+      if (!build) {
+        section.hidden = true;
+        section.innerHTML = '';
+        return;
+      }
+      section.hidden = false;
+      section.innerHTML = '';
+
+      const card = document.createElement('div');
+      card.className = 'card';
+
+      const top = document.createElement('div');
+      top.className = 'row-between';
+
+      const left = document.createElement('div');
+      left.className = 'row';
+      const badge = document.createElement('span');
+      const isRunning = build.status === 'building' || build.status === 'serving';
+      badge.className = 'pill ' + (
+        isRunning ? 'stale'
+          : build.status === 'done' ? 'fresh'
+            : build.status === 'failed' ? 'danger'
+              : ''
+      );
+      if (isRunning) {
+        const dot = document.createElement('span');
+        dot.className = 'dot pulse';
+        badge.appendChild(dot);
+      }
+      const labelText = build.status === 'building'
+        ? `Building ${build.projectName} (${build.mode})`
+        : build.status === 'serving'
+          ? `Starting OTA (${build.projectName})`
+          : build.status === 'done'
+            ? `Built ${build.projectName} (${build.mode})`
+            : build.status === 'stopped'
+              ? `Canceled (${build.projectName})`
+              : `Build failed (${build.projectName})`;
+      badge.appendChild(document.createTextNode(labelText));
+      left.appendChild(badge);
+
+      const elapsed = document.createElement('span');
+      elapsed.className = 'meta';
+      elapsed.textContent = formatElapsed(build.startedAt, build.finishedAt);
+      if (isRunning && build.startedAt) {
+        elapsed.dataset.startedAt = String(build.startedAt);
+      }
+      left.appendChild(elapsed);
+      top.appendChild(left);
+
+      const right = document.createElement('div');
+      right.className = 'row';
+      if (build.status === 'building') {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.className = 'danger';
+        cancelBtn.type = 'button';
+        cancelBtn.textContent = 'Cancel Build';
+        cancelBtn.onclick = () => cancelBuild(build.jobId);
+        right.appendChild(cancelBtn);
+      } else if (!isRunning) {
+        if (build.status === 'failed' || build.status === 'stopped') {
+          const retryBtn = document.createElement('button');
+          retryBtn.className = 'ghost';
+          retryBtn.type = 'button';
+          retryBtn.textContent = 'Retry';
+          retryBtn.onclick = () => triggerBuildAndServe(true);
+          right.appendChild(retryBtn);
+        }
+        const dismissBtn = document.createElement('button');
+        dismissBtn.className = 'ghost';
+        dismissBtn.type = 'button';
+        dismissBtn.textContent = 'Dismiss';
+        dismissBtn.onclick = dismissBuild;
+        right.appendChild(dismissBtn);
+      }
+      top.appendChild(right);
+      card.appendChild(top);
+
+      if (build.command) {
+        const cmdMeta = document.createElement('div');
+        cmdMeta.className = 'meta';
+        cmdMeta.textContent = `$ ${build.command}`;
+        card.appendChild(cmdMeta);
+      }
+
+      if (build.error) {
+        const errEl = document.createElement('div');
+        errEl.className = 'error';
+        errEl.textContent = build.error;
+        card.appendChild(errEl);
+      }
+
+      if (build.tail) {
+        const pre = document.createElement('pre');
+        pre.className = 'logs build-logs';
+        pre.textContent = build.tail;
+        card.appendChild(pre);
+        requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
+      }
+
+      section.appendChild(card);
+    }
 
     function render(state) {
-      const s = state || {};
+      currentState = state || {};
+      const s = currentState;
+
+      if (!userSetTtl && s.config && s.config.default_ttl) {
+        const cfgTtl = Number(s.config.default_ttl);
+        if ([15, 30, 60].includes(cfgTtl)) setTtl(cfgTtl, false);
+      }
+
       const prov = s.providers || {};
       const provEl = document.getElementById('providers');
       provEl.innerHTML = '';
@@ -594,15 +1017,41 @@
         provEl.appendChild(span);
       }
 
+      const projects = Array.isArray(s.projects) ? s.projects : [];
+      projectSelect.innerHTML = '';
+      if (projects.length === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'No workspace projects detected';
+        projectSelect.appendChild(opt);
+        selectedProjectPath = '';
+      } else {
+        if (!projects.some((p) => p.path === selectedProjectPath)) {
+          selectedProjectPath = projects[0].path;
+        }
+        for (const p of projects) {
+          const opt = document.createElement('option');
+          opt.value = p.path;
+          const suffix = p.ipaPath ? (p.needsBuild ? ' (stale)' : ' (ready)') : (p.hasBuildScript ? ' (buildable)' : '');
+          opt.textContent = `${p.name}${suffix}`;
+          projectSelect.appendChild(opt);
+        }
+        projectSelect.value = selectedProjectPath;
+      }
+      updateProjectControls();
+
+      renderBuild(s.activeBuild || null);
+
       const listEl = document.getElementById('list');
       listEl.innerHTML = '';
       const shares = Array.isArray(s.shares) ? s.shares : [];
-      if (shares.length === 0) {
+      const activeIpas = new Set(shares.map((item) => item.ipa));
+
+      if (shares.length === 0 && !s.activeBuild) {
         const empty = document.createElement('div');
         empty.className = 'meta';
-        empty.textContent = 'No active OTA links. Build a signed .ipa (e.g., scripts/run-ios.sh --ipa) and serve it above.';
+        empty.textContent = 'No active OTA links. Tap Build & Serve above to build (if needed) and generate a link.';
         listEl.appendChild(empty);
-        return;
       }
 
       for (const item of shares) {
@@ -621,12 +1070,16 @@
         name.textContent = `${item.appName} ${ver}`;
         const meta = document.createElement('div');
         meta.className = 'meta';
-        const statusText = item.status === 'live'
-          ? formatRemaining(item.expiresAt)
-          : item.status === 'verifying'
-            ? 'verifying link…'
-            : (item.status || 'starting');
-        meta.textContent = `${item.bundleId} · ${formatBytes(item.sizeBytes)} · ${item.provider} · ${item.downloads}/${item.maxDownloads} downloads · ${statusText}`;
+        const prefix = `${item.bundleId} · ${formatBytes(item.sizeBytes)} · ${item.provider} · ${item.downloads}/${item.maxDownloads} downloads · `;
+        meta.appendChild(document.createTextNode(prefix));
+        const statusSpan = document.createElement('span');
+        if (item.status === 'live' && item.expiresAt) {
+          statusSpan.dataset.expiresAt = String(item.expiresAt);
+          statusSpan.textContent = formatRemaining(item.expiresAt);
+        } else {
+          statusSpan.textContent = item.status === 'verifying' ? 'verifying link…' : (item.status || 'starting');
+        }
+        meta.appendChild(statusSpan);
         info.appendChild(name);
         info.appendChild(meta);
 
@@ -704,12 +1157,76 @@
 
         listEl.appendChild(card);
       }
+
+      const recentSection = document.getElementById('recentSection');
+      const recent = (Array.isArray(s.recent) ? s.recent : []).filter((r) => r && r.ipa && !activeIpas.has(r.ipa));
+      recentSection.innerHTML = '';
+      if (recent.length > 0) {
+        recentSection.hidden = false;
+        const label = document.createElement('div');
+        label.className = 'section-label';
+        label.textContent = 'Recent IPAs (One-Tap Re-serve)';
+        recentSection.appendChild(label);
+        for (const item of recent.slice(0, 4)) {
+          const row = document.createElement('div');
+          row.className = 'recent-row';
+          const info = document.createElement('div');
+          info.className = 'share-info';
+          const title = document.createElement('div');
+          title.className = 'share-name';
+          const ver = item.buildNumber && item.buildNumber !== item.shortVersion
+            ? `${item.shortVersion} (${item.buildNumber})`
+            : item.shortVersion;
+          title.textContent = `${item.appName} ${ver}`;
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = `${item.bundleId} · ${formatBytes(item.sizeBytes)}`;
+          info.appendChild(title);
+          info.appendChild(meta);
+          row.appendChild(info);
+
+          const btns = document.createElement('div');
+          btns.className = 'row';
+          const reserveBtn = document.createElement('button');
+          reserveBtn.className = 'ghost';
+          reserveBtn.type = 'button';
+          reserveBtn.textContent = `Re-serve (${selectedTtl}m)`;
+          reserveBtn.onclick = () => serveIpa(item.ipa, selectedTtl);
+          btns.appendChild(reserveBtn);
+
+          if (selectedTtl !== 60) {
+            const oneHourBtn = document.createElement('button');
+            oneHourBtn.className = 'ghost';
+            oneHourBtn.type = 'button';
+            oneHourBtn.textContent = '60m';
+            oneHourBtn.onclick = () => serveIpa(item.ipa, 60);
+            btns.appendChild(oneHourBtn);
+          }
+
+          row.appendChild(btns);
+          recentSection.appendChild(row);
+        }
+      } else {
+        recentSection.hidden = true;
+      }
     }
+
+    // Lightweight 1s ticker that only updates countdown/elapsed text nodes without touching focus or scroll.
+    setInterval(() => {
+      for (const el of document.querySelectorAll('[data-expires-at]')) {
+        const ts = Number(el.dataset.expiresAt);
+        if (Number.isFinite(ts)) el.textContent = formatRemaining(ts);
+      }
+      for (const el of document.querySelectorAll('[data-started-at]')) {
+        const ts = Number(el.dataset.startedAt);
+        if (Number.isFinite(ts)) el.textContent = formatElapsed(ts, null);
+      }
+    }, 1000);
 
     render(window.icebow.state);
     window.icebow.onState(render);
     window.icebow.call('status', {}).then((res) => {
-      if (res && (res.providers || res.shares)) render(res);
+      if (res && (res.providers || res.shares || res.projects)) render(res);
     }).catch(() => {});
   </script>
 </body>
