@@ -1608,3 +1608,167 @@ fn select_program_status_prefers_finished_root_over_stale_child_blocked_and_fall
             if state == "blocked" && kind.as_deref() == Some("auth") && detail.as_deref() == Some("Sign in required")
     ));
 }
+
+#[tokio::test]
+async fn rex_write_terminal_serializes_and_coalesces_rapid_keystrokes_in_order() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{
+        Message,
+        handshake::server::{Request, Response},
+        http::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL},
+    };
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+
+    let received: Arc<Mutex<HashMap<String, Vec<String>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let peak_in_flight: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active_in_flight: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+    let server_received = received.clone();
+    let server_peak = peak_in_flight.clone();
+    let server_active = active_in_flight.clone();
+
+    let server_task = tokio::spawn(async move {
+        let ws = tokio_tungstenite::accept_hdr_async(server_io, |_req: &Request, mut resp: Response| {
+            resp.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("rex.control.v1"));
+            Ok(resp)
+        })
+        .await
+        .expect("accept mock rex ws");
+        let (mut sink, mut stream) = ws.split();
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Message>();
+        let writer = tokio::spawn(async move {
+            while let Some(msg) = out_rx.recv().await {
+                if sink.send(msg).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Initial `welcome` frame expected by `RexClient::connect_stream`.
+        let welcome = json!({
+            "type": "welcome",
+            "protocol": "rex.control.v1",
+            "client": { "id": "c1" },
+            "limits": { "max_message_bytes": 65536 },
+        });
+        let _ = out_tx.send(Message::Text(welcome.to_string().into()));
+
+        while let Some(Ok(msg)) = stream.next().await {
+            let Message::Text(text) = msg else { continue };
+            let Ok(req) = serde_json::from_str::<Value>(&text) else { continue };
+            if req["type"].as_str() != Some("request") {
+                continue;
+            }
+            let id = req["id"].as_str().unwrap_or_default().to_owned();
+            let method = req["method"].as_str().unwrap_or_default().to_owned();
+            let payload = req["payload"].clone();
+            match method.as_str() {
+                "client.keymap" | "client.list" => {
+                    let resp = json!({ "type": "response", "id": id, "payload": {} });
+                    let _ = out_tx.send(Message::Text(resp.to_string().into()));
+                }
+                "session.attach_all" => {
+                    let resp = json!({ "type": "response", "id": id, "payload": { "sessions": [] } });
+                    let _ = out_tx.send(Message::Text(resp.to_string().into()));
+                }
+                "com.superlogical.terminal.write" => {
+                    // Simulate a server that handles RPC frames concurrently with variable delay
+                    // (which would transpose unserialized fire-and-forget keystrokes).
+                    let out_tx = out_tx.clone();
+                    let server_received = server_received.clone();
+                    let server_peak = server_peak.clone();
+                    let server_active = server_active.clone();
+                    tokio::spawn(async move {
+                        let block_id = payload["block_id"].as_str().unwrap_or_default().to_owned();
+                        let data = payload["args"]["data"].as_str().unwrap_or_default().to_owned();
+                        {
+                            let mut active = server_active.lock().unwrap();
+                            let count = active.entry(block_id.clone()).or_default();
+                            *count += 1;
+                            let mut peak = server_peak.lock().unwrap();
+                            let max = peak.entry(block_id.clone()).or_default();
+                            *max = (*max).max(*count);
+                        }
+                        let delay_ms = match data.as_str() {
+                            ":" => 35,
+                            "w" => 30,
+                            _ => 5,
+                        };
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        server_received.lock().unwrap().entry(block_id.clone()).or_default().push(data.clone());
+                        {
+                            let mut active = server_active.lock().unwrap();
+                            if let Some(count) = active.get_mut(&block_id) {
+                                *count = count.saturating_sub(1);
+                            }
+                        }
+                        let resp = json!({
+                            "type": "response",
+                            "id": id,
+                            "payload": { "bytes_written": data.len() },
+                        });
+                        let _ = out_tx.send(Message::Text(resp.to_string().into()));
+                    });
+                }
+                _ => {
+                    let resp = json!({ "type": "response", "id": id, "payload": {} });
+                    let _ = out_tx.send(Message::Text(resp.to_string().into()));
+                }
+            }
+        }
+        writer.abort();
+    });
+
+    let on_perform: PerformHandler = Arc::new(|_| Box::pin(async { RexPerformReply::Ok(json!({})) }));
+    let (client, io_task) = RexClient::connect_plain(
+        client_io,
+        "127.0.0.1",
+        0,
+        "icebow",
+        "icebow",
+        None,
+        on_perform,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("connect mock RexClient");
+
+    // Rapid `:wq\r` burst to block `b1` plus an interleaved write to another block `b2`.
+    client.write_terminal("s1", "b1", b":").unwrap();
+    client.write_terminal("s1", "b2", b"ok").unwrap();
+    client.write_terminal("s1", "b1", b"w").unwrap();
+    client.write_terminal("s1", "b1", b"q").unwrap();
+    client.write_terminal("s1", "b1", b"\r").unwrap();
+
+    // Wait for all serialized writes to land.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let done = {
+            let map = received.lock().unwrap();
+            let b1: String = map.get("b1").map(|v| v.concat()).unwrap_or_default();
+            let b2: String = map.get("b2").map(|v| v.concat()).unwrap_or_default();
+            b1 == ":wq\r" && b2 == "ok"
+        };
+        if done {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for writes: {:?}", received.lock().unwrap());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let map = received.lock().unwrap();
+    let b1_chunks = map.get("b1").expect("b1 chunks");
+    assert_eq!(b1_chunks.concat(), ":wq\r");
+    // First keystroke went out immediately (`:`), and subsequent burst bytes coalesced behind it.
+    assert_eq!(b1_chunks[0], ":");
+    assert_eq!(b1_chunks[1], "wq\r");
+    assert_eq!(peak_in_flight.lock().unwrap().get("b1").copied(), Some(1));
+    assert_eq!(map.get("b2").map(|v| v.concat()).as_deref(), Some("ok"));
+
+    client.close();
+    io_task.abort();
+    server_task.abort();
+}

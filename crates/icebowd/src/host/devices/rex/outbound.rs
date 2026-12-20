@@ -877,21 +877,14 @@ impl RexBridge {
     }
 
     /// Writes raw interactive keystrokes/bytes straight to a Rex terminal block without a
-    /// `session.list` lookup, enqueueing in strict FIFO order on the live control WebSocket.
+    /// `session.list` lookup, serializing per-block `com.superlogical.terminal.write` RPCs in
+    /// strict FIFO order on the live control WebSocket.
     pub(in crate::host) fn write_raw(&self, host: &str, session_id: &str, block_id: &str, data: &[u8]) -> Result<()> {
         if data.is_empty() {
             return Ok(());
         }
         let (cfg, client) = self.connected_client(host)?;
-        let text = String::from_utf8_lossy(data);
-        client.fire(
-            "com.superlogical.terminal.write",
-            json!({
-                "session_id": session_id,
-                "block_id": block_id,
-                "args": { "data": text },
-            }),
-        )?;
+        client.write_terminal(session_id, block_id, data)?;
         let _ = self.pane_events.send((cfg.id, session_id.to_owned(), block_id.to_owned()));
         Ok(())
     }

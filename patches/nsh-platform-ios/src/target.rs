@@ -30,9 +30,35 @@ use crate::{
     press::{PressAt, PressRecognizer},
 };
 
+enum PendingAction {
+    Mounter(Box<dyn FnOnce(&mut crate::mount::Mounter) + 'static>),
+    Dispatch {
+        id: NodeId,
+        event: EventKind,
+        payload: EventPayload,
+    },
+}
+
+struct ResetBool<'a>(&'a std::cell::Cell<bool>);
+
+impl Drop for ResetBool<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 pub(crate) struct TargetIvars {
     control: EngineControl,
     mounter: SharedMounter,
+    /// FIFO queue of mounter callbacks and direct event dispatches that
+    /// arrived while the mounter was mutably borrowed (e.g. during
+    /// `apply_batch`) or while earlier queued work was draining. Ensures later
+    /// UIKit events never overtake deferred ones.
+    pending: std::cell::RefCell<std::collections::VecDeque<PendingAction>>,
+    /// True while [`EventTarget::drain_pending`] is actively draining `pending`.
+    draining: std::cell::Cell<bool>,
+    /// True when a main-queue async drain is already scheduled.
+    drain_scheduled: std::cell::Cell<bool>,
     /// Scrolls the core asked for that each scroll view applied, reported
     /// with its offsets (`EngineControl::scroll`).
     scrolls_applied: std::cell::RefCell<rustc_hash::FxHashMap<NodeId, u32>>,
@@ -757,6 +783,9 @@ impl EventTarget {
         let this = Self::alloc(mtm).set_ivars(TargetIvars {
             control,
             mounter,
+            pending: Default::default(),
+            draining: Default::default(),
+            drain_scheduled: Default::default(),
             scrolls_applied: Default::default(),
             keymap: Default::default(),
             keyboard: Default::default(),
@@ -937,7 +966,19 @@ impl EventTarget {
     }
 
     pub(crate) fn dispatch(&self, id: NodeId, event: EventKind, payload: EventPayload) {
-        self.ivars().control.dispatch_event(id, event, payload);
+        let mounter_busy = self.ivars().mounter.get(self.mtm()).try_borrow().is_err();
+        if !mounter_busy
+            && !self.ivars().draining.get()
+            && self.ivars().pending.borrow().is_empty()
+        {
+            self.ivars().control.dispatch_event(id, event, payload);
+            return;
+        }
+        self.ivars()
+            .pending
+            .borrow_mut()
+            .push_back(PendingAction::Dispatch { id, event, payload });
+        self.drain_pending();
     }
 
     fn pan_should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
@@ -1222,30 +1263,72 @@ impl EventTarget {
         }
     }
 
-    /// Runs `f` on the mounter. UIKit can call back synchronously while the
-    /// mounter applies a batch (e.g. setting `contentOffset`); then the call
-    /// is deferred to the next main-queue turn instead of re-entering.
-    fn with_mounter(&self, f: impl FnOnce(&mut crate::mount::Mounter) + Send + 'static) {
+    /// Runs `f` on the mounter in strict FIFO order relative to other mounter
+    /// callbacks and direct event dispatches. UIKit can call back synchronously
+    /// while the mounter applies a batch (e.g. setting `contentOffset` or
+    /// editing text); queued callbacks are drained in arrival order once the
+    /// mounter borrow ends so subsequent UIKit events never overtake them.
+    fn with_mounter(&self, f: impl FnOnce(&mut crate::mount::Mounter) + 'static) {
+        self.ivars()
+            .pending
+            .borrow_mut()
+            .push_back(PendingAction::Mounter(Box::new(f)));
+        self.drain_pending();
+    }
+
+    /// Drains queued mounter callbacks and event dispatches in strict FIFO
+    /// order if the mounter is not currently borrowed.
+    pub(crate) fn drain_pending(&self) {
+        if self.ivars().draining.get() {
+            return;
+        }
         let mtm = self.mtm();
         let shared = &self.ivars().mounter;
-        let busy = match shared.get(mtm).try_borrow_mut() {
-            Ok(mut guard) => {
-                if let Some(m) = guard.as_mut() {
-                    f(m);
-                }
-                return;
-            }
-            Err(_) => true,
-        };
-        if busy {
-            let shared = shared.clone();
-            DispatchQueue::main().exec_async(move || {
-                let mtm = MainThreadMarker::new().expect("main queue");
-                if let Some(m) = shared.get(mtm).borrow_mut().as_mut() {
-                    f(m);
-                }
-            });
+        if shared.get(mtm).try_borrow().is_err() {
+            self.schedule_drain();
+            return;
         }
+        self.ivars().draining.set(true);
+        let _reset = ResetBool(&self.ivars().draining);
+        loop {
+            let next = self.ivars().pending.borrow_mut().pop_front();
+            let Some(action) = next else {
+                break;
+            };
+            match action {
+                PendingAction::Mounter(f) => {
+                    let Ok(mut guard) = shared.get(mtm).try_borrow_mut() else {
+                        self.ivars()
+                            .pending
+                            .borrow_mut()
+                            .push_front(PendingAction::Mounter(f));
+                        self.schedule_drain();
+                        return;
+                    };
+                    if let Some(m) = guard.as_mut() {
+                        f(m);
+                    }
+                }
+                PendingAction::Dispatch { id, event, payload } => {
+                    self.ivars().control.dispatch_event(id, event, payload);
+                }
+            }
+        }
+    }
+
+    fn schedule_drain(&self) {
+        if self.ivars().drain_scheduled.replace(true) {
+            return;
+        }
+        let target = MainThreadBound::new(Weak::from(self), self.mtm());
+        DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().expect("main queue");
+            let Some(target) = target.into_inner(mtm).load() else {
+                return;
+            };
+            target.ivars().drain_scheduled.set(false);
+            target.drain_pending();
+        });
     }
 }
 

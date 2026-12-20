@@ -290,7 +290,7 @@ fn reported_began(view: &NshView, presses: &NSSet<UIPress>) -> bool {
     let mut consumed = false;
     let mut tab: Option<bool> = None;
     let mut activates = false;
-    for press in presses.iter() {
+    for press in crate::keymap::ordered_presses(presses, mtm) {
         let Some(key) = press.key(mtm) else {
             continue;
         };
@@ -358,7 +358,7 @@ fn reported_ended(view: &NshView, presses: &NSSet<UIPress>) -> bool {
     let state = target.keyboard();
     let listens = listens(view, &target);
     let mut handled = false;
-    for press in presses.iter() {
+    for press in crate::keymap::ordered_presses(presses, mtm) {
         let Some(key) = press.key(mtm) else {
             continue;
         };
@@ -396,7 +396,7 @@ fn reported_cancelled(view: &NshView, presses: &NSSet<UIPress>) -> bool {
     let mtm = view.mtm();
     let state = target.keyboard();
     let mut cancelled = false;
-    for press in presses.iter() {
+    for press in crate::keymap::ordered_presses(presses, mtm) {
         let Some(key) = press.key(mtm) else {
             continue;
         };
@@ -817,7 +817,7 @@ pub(crate) fn root_raw(
     let mtm = MainThreadMarker::from(view);
     let state = target.keyboard();
     let mut consumed = false;
-    for press in presses.iter() {
+    for press in crate::keymap::ordered_presses(presses, mtm) {
         let Some(key) = press.key(mtm) else {
             continue;
         };

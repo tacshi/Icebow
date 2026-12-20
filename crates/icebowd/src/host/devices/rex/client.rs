@@ -40,6 +40,28 @@ const DEFAULT_MAX_MESSAGE_BYTES: usize = 65_536;
 const MAX_NEGOTIATED_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REPLY_ERROR_BYTES: usize = 4096;
 const PING_INTERVAL: Duration = Duration::from_secs(90);
+const TERMINAL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct TerminalWriteQueue {
+    pending: String,
+    in_flight: bool,
+}
+
+fn take_utf8_chunk(pending: &mut String, max_bytes: usize) -> String {
+    if pending.len() <= max_bytes {
+        return std::mem::take(pending);
+    }
+    let mut split = max_bytes.min(pending.len());
+    while split > 0 && !pending.is_char_boundary(split) {
+        split -= 1;
+    }
+    if split == 0 {
+        split = pending.chars().next().map_or(0, char::len_utf8);
+    }
+    let rest = pending.split_off(split);
+    std::mem::replace(pending, rest)
+}
 
 /// Metadata returned by Rex's `welcome` frame plus the active resolved client label.
 #[derive(Debug, Clone)]
@@ -110,6 +132,7 @@ pub(super) type HostsChangedCallback = Arc<dyn Fn() + Send + Sync>;
 pub(super) struct RexClient {
     tx: mpsc::UnboundedSender<Message>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>>,
+    write_queues: Arc<Mutex<HashMap<(String, String), TerminalWriteQueue>>>,
     next_id: Arc<AtomicU64>,
     welcome: RexWelcome,
     max_message_bytes: usize,
@@ -302,6 +325,7 @@ impl RexClient {
         let mut client = Self {
             tx: tx.clone(),
             pending: pending.clone(),
+            write_queues: Arc::new(Mutex::new(HashMap::new())),
             next_id: Arc::new(AtomicU64::new(1)),
             welcome,
             max_message_bytes,
@@ -557,8 +581,7 @@ impl RexClient {
         &self.welcome
     }
 
-    /// Invokes a Rex control API method and awaits its response.
-    pub(super) async fn call(&self, method: &str, payload: Value, timeout: Duration) -> Result<Value> {
+    fn enqueue_call(&self, method: &str, payload: Value) -> Result<(String, oneshot::Receiver<Result<Value>>)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let frame = if payload.is_null() {
             json!({ "type": "request", "id": id, "method": method })
@@ -576,7 +599,37 @@ impl RexClient {
             self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             bail!("Rex control connection is closed");
         }
+        Ok((id, rx))
+    }
 
+    fn write_chunk_cap(&self) -> usize {
+        // Reserve ample headroom for worst-case JSON escaping (`\u00XX`, 6x) plus the RPC envelope.
+        (self.max_message_bytes / 8).clamp(512, 16_384)
+    }
+
+    fn enqueue_terminal_write(
+        &self,
+        session_id: &str,
+        block_id: &str,
+        data: &str,
+    ) -> Result<(String, oneshot::Receiver<Result<Value>>)> {
+        self.enqueue_call(
+            "com.superlogical.terminal.write",
+            json!({
+                "session_id": session_id,
+                "block_id": block_id,
+                "args": { "data": data },
+            }),
+        )
+    }
+
+    fn clear_write_queue(&self, key: &(String, String)) {
+        self.write_queues.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    }
+
+    /// Invokes a Rex control API method and awaits its response.
+    pub(super) async fn call(&self, method: &str, payload: Value, timeout: Duration) -> Result<Value> {
+        let (id, rx) = self.enqueue_call(method, payload)?;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => bail!("Rex control connection closed while waiting for `{method}`"),
@@ -585,6 +638,86 @@ impl RexClient {
                 bail!("Rex request `{method}` timed out after {}s", timeout.as_secs())
             }
         }
+    }
+
+    /// Enqueues interactive terminal bytes for `(session_id, block_id)` in strict per-block FIFO
+    /// order, keeping at most one `com.superlogical.terminal.write` RPC in flight per block while
+    /// coalescing bytes that arrive before the in-flight RPC completes.
+    ///
+    /// Waiting for each write RPC's acknowledgement before dispatching the next prevents a Rex
+    /// server that handles WebSocket RPC frames concurrently from reordering rapid keystrokes
+    /// (e.g. `:wq` arriving as `:qw`) while preserving zero added latency for the first keystroke.
+    pub(super) fn write_terminal(&self, session_id: &str, block_id: &str, data: &[u8]) -> Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if self.tx.is_closed() {
+            bail!("Rex control connection is closed");
+        }
+        let text = String::from_utf8_lossy(data);
+        let key = (session_id.to_owned(), block_id.to_owned());
+        let first = {
+            let mut queues = self.write_queues.lock().unwrap_or_else(|e| e.into_inner());
+            let queue = queues.entry(key.clone()).or_default();
+            queue.pending.push_str(&text);
+            if queue.in_flight {
+                return Ok(());
+            }
+            queue.in_flight = true;
+            take_utf8_chunk(&mut queue.pending, self.write_chunk_cap())
+        };
+
+        let (first_id, first_rx) = match self.enqueue_terminal_write(&key.0, &key.1, &first) {
+            Ok(pair) => pair,
+            Err(err) => {
+                self.clear_write_queue(&key);
+                return Err(err);
+            }
+        };
+
+        let client = self.clone();
+        tokio::spawn(async move {
+            let mut current_id = first_id;
+            let mut current_rx = first_rx;
+            loop {
+                let outcome = tokio::time::timeout(TERMINAL_WRITE_TIMEOUT, current_rx).await;
+                match outcome {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => {
+                        // Connection closed while awaiting response; drop remaining unsent bytes.
+                        client.clear_write_queue(&key);
+                        return;
+                    }
+                    Err(_) => {
+                        client.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&current_id);
+                    }
+                }
+                let next = {
+                    let mut queues = client.write_queues.lock().unwrap_or_else(|e| e.into_inner());
+                    match queues.get_mut(&key) {
+                        Some(queue) if !queue.pending.is_empty() => {
+                            take_utf8_chunk(&mut queue.pending, client.write_chunk_cap())
+                        }
+                        _ => {
+                            queues.remove(&key);
+                            return;
+                        }
+                    }
+                };
+                match client.enqueue_terminal_write(&key.0, &key.1, &next) {
+                    Ok((id, rx)) => {
+                        current_id = id;
+                        current_rx = rx;
+                    }
+                    Err(_) => {
+                        client.clear_write_queue(&key);
+                        return;
+                    }
+                }
+            }
+        });
+
+        Ok(())
     }
 
     /// Enqueues a Rex control API request immediately in strict FIFO order without waiting for

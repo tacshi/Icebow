@@ -28,6 +28,7 @@ use std::{
 };
 
 use nsh_core::{
+    EventKind, EventPayload, PayloadValue,
     element::{Style, measure_text},
     platform::Lifecycle,
     prelude::*,
@@ -436,6 +437,10 @@ struct Term {
     viewport_rows: Memo<usize>,
     /// What of the hidden input's text was sent.
     sink_text: Rc<RefCell<SinkText>>,
+    /// Controlled value of the hidden input, mirroring platform edits so
+    /// [`Term::clear_input`] resets the native field via `MountItem::InputValue`
+    /// with stale-edit `count` protection instead of unguarded `InsertText`.
+    sink_value: Signal<String>,
     /// The URL currently hovered with the platform link-open modifier held.
     hovered_link: Signal<Option<HoveredLink>>,
     /// Native cursor blink animation controller.
@@ -479,22 +484,60 @@ struct SinkText {
     /// was sent before it is never erased (an input method rewriting more
     /// than its composition, a suggestion for the whole input).
     composed_from: usize,
-    /// The input is being emptied after a line was sent
-    /// ([`Term::clear_input`]): its next change is that reset, not an
-    /// edit for the program.
-    clearing: bool,
+    /// What the hidden input held right before [`Term::clear_input`] asked the
+    /// platform to empty it via `sink_value.set(String::new())`. Kept until
+    /// the next edit reveals whether the platform accepted the empty value
+    /// (new text starts fresh) or dropped it as stale because the user kept
+    /// typing before it landed (new text extends `old`).
+    emptied: Option<String>,
+    /// Set when the platform announces a ranged `Backspace` (`start < end`)
+    /// immediately before `ChangeText`, so a deletion racing with
+    /// [`Term::clear_input`] still diffs against `emptied`.
+    ranged_delete: bool,
 }
 
 /// What erases a character before the cursor (the Backspace key's byte).
 const BACKSPACE: char = '\u{7f}';
 
 impl SinkText {
+    /// Marks the sink as being cleared after a line or control key was sent.
+    /// Returns `true` when there was non-empty uncommitted text to clear.
+    fn mark_cleared(&mut self) -> bool {
+        if self.composing || self.sent.is_empty() {
+            return false;
+        }
+        self.emptied = Some(std::mem::take(&mut self.sent));
+        self.ranged_delete = false;
+        true
+    }
+
+    /// Resolves any pending [`Self::emptied`] baseline against the newly
+    /// reported native `text`.
+    fn resolve_emptied(&mut self, text: &str, ranged_delete: bool) {
+        if let Some(old) = self.emptied.take() {
+            if (text != old && text.starts_with(old.as_str()))
+                || (ranged_delete && text.len() < old.len() && old.starts_with(text))
+            {
+                self.sent = old;
+            } else {
+                self.sent.clear();
+            }
+        }
+    }
+
     /// The input reported its text `text`: what to send of it.
     fn changed(&mut self, text: &str) -> String {
         if self.composing && self.live {
+            let ranged_delete = std::mem::take(&mut self.ranged_delete);
+            let had_emptied = self.emptied.is_some();
+            self.resolve_emptied(text, ranged_delete);
+            if had_emptied {
+                self.composed_from = self.sent.chars().count();
+            }
             return self.rewrite(text);
         }
         if self.composing {
+            self.ranged_delete = false;
             self.pending = Some(text.to_owned());
             return String::new();
         }
@@ -546,14 +589,8 @@ impl SinkText {
     /// with what was sent (the platform's own reset) sends what follows
     /// the part they share.
     fn commit(&mut self, text: &str) -> String {
-        // The emptying lands as a change that drops the line (what was
-        // typed after it was sent already); typing before it lands goes on
-        // as usual.
-        if self.clearing && !text.starts_with(self.sent.as_str()) {
-            self.clearing = false;
-            text.clone_into(&mut self.sent);
-            return String::new();
-        }
+        let ranged_delete = std::mem::take(&mut self.ranged_delete);
+        self.resolve_emptied(text, ranged_delete);
         // A software keyboard's Delete edits the text natively: one
         // backspace for each character it took off the end.
         if text.len() < self.sent.len() && self.sent.starts_with(text) {
@@ -815,6 +852,9 @@ impl Term {
             sink.live = live;
             sink.changed(text)
         };
+        // Mirror the native edit into the controlled value signal so `Core`
+        // sees the same text and emits no redundant `MountItem::InputValue`.
+        self.sink_value.set(text.to_owned());
         self.send_input(&typed);
     }
 
@@ -833,34 +873,71 @@ impl Term {
         self.send_input(&typed);
     }
 
-    /// Empties the hidden input after a line was sent: a phone's keyboard
-    /// composes only what is typed next, not every line typed into the
-    /// input before (run together, they read as one long word it offers to
-    /// correct). An edit like the user's, reported as a change that only
-    /// deletes, so nothing goes to the program.
+    /// Empties the hidden input after a line or control key was sent: a
+    /// phone's keyboard composes only what is typed next, not every line
+    /// typed into the input before (run together, they read as one long word
+    /// it offers to correct). Uses the controlled `sink_value` signal so the
+    /// platform applies `MountItem::InputValue` with stale-edit `count`
+    /// protection, never clobbering characters typed before the clear lands
+    /// and never firing a re-entrant `handleEditingChanged:` during a mount
+    /// batch.
     fn clear_input(&self) {
-        let should_clear = {
-            let sink = self.sink_text.borrow();
-            !sink.composing && !sink.sent.is_empty()
-        };
-        if should_clear {
-            self.sink_text.borrow_mut().clearing = true;
-            self.sink.set_selection(0, u32::MAX);
-            self.sink.insert_text("");
+        if self.sink_text.borrow_mut().mark_cleared() {
+            self.sink_value.set(String::new());
         }
     }
 
     /// A key the hidden input reported (a software keyboard's Delete on an
-    /// empty input changes no text): a Backspace there erases on the
-    /// program's side, unless it edits a composition.
-    fn sink_key(&self, key: &str) {
-        let empty = {
-            let sink = self.sink_text.borrow();
-            sink.sent.is_empty() && !sink.composing
-        };
-        if key == "Backspace" && empty {
+    /// empty input changes no text, or on iOS a ranged edit before
+    /// `ChangeText`): a Backspace on an empty input erases on the program's
+    /// side, unless it edits a composition.
+    fn sink_key(&self, key: &str, range: Option<(usize, usize)>) {
+        if key != "Backspace" {
+            self.sink_text.borrow_mut().ranged_delete = false;
+            return;
+        }
+        let mut sink = self.sink_text.borrow_mut();
+        if sink.composing {
+            return;
+        }
+        // When the platform reports a non-empty deletion range (`start < end`),
+        // the native field still holds text and `on_change` will follow with
+        // the exact deletion; do not double-send Backspace here.
+        if let Some((start, end)) = range
+            && start < end
+        {
+            sink.ranged_delete = true;
+            return;
+        }
+        let empty = sink.sent.is_empty();
+        drop(sink);
+        if empty {
             self.send_input(&BACKSPACE.to_string());
         }
+    }
+
+    fn sink_key_event(&self, payload: &EventPayload) {
+        let EventPayload::Map(fields) = payload else {
+            return;
+        };
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value)
+        };
+        let Some(PayloadValue::Str(key)) = field("key") else {
+            return;
+        };
+        let range = match (field("start"), field("end")) {
+            (Some(PayloadValue::Number(start)), Some(PayloadValue::Number(end)))
+                if *start >= 0.0 && *end >= *start =>
+            {
+                Some((*start as usize, *end as usize))
+            }
+            _ => None,
+        };
+        self.sink_key(key, range);
     }
 
     fn paste(&self, text: &str) {
@@ -1104,6 +1181,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
         rows_frame,
         viewport_rows,
         sink_text: Rc::default(),
+        sink_value: signal(String::new()),
         hovered_link: signal(None),
         blink: CursorBlink::new(),
     };
@@ -1117,6 +1195,7 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
                 term.focused.set(false);
                 term.composition.set(None);
                 *term.sink_text.borrow_mut() = SinkText::default();
+                term.sink_value.set(String::new());
             }
         });
     }
@@ -1981,6 +2060,7 @@ fn sink(
         unmount.pending_focus.set(false);
         unmount.sink_ready.set(false);
     });
+    let value = term.sink_value;
     input()
         .on_layout(move |b: &Bounds<Points>| {
             layout
@@ -2023,7 +2103,7 @@ fn sink(
         // the program's Enter, and the keyboard stays. A hardware Enter is
         // the key binding's, which takes it before the input submits.
         .submit_behavior(SubmitBehavior::Submit)
-        .value(String::new())
+        .value(move || value.get())
         .label(move || props.accessibility_label.get().unwrap_or_default())
         .on_change(move |text: &str| {
             change.sink_changed(text, props.send_composing.get_untracked())
@@ -2032,7 +2112,9 @@ fn sink(
             compose.sink_composed(c, props.send_composing.get_untracked())
         })
         .on_paste(move |p: &PasteEvent| paste.paste(&p.text))
-        .on_key_press(move |k: &str| key.sink_key(k))
+        .on(EventKind::KeyPress, move |p: &EventPayload| {
+            key.sink_key_event(p)
+        })
         .on_submit(move |_: &str| {
             submit.send_input("\r");
             submit.clear_input();
@@ -2191,15 +2273,57 @@ mod tests {
     fn the_inputs_emptying_after_a_line_sends_nothing() {
         let mut sink = SinkText::default();
         assert_eq!(sink.changed("ls"), "ls");
-        sink.clearing = true;
-        // Typed before the emptying landed.
+        assert!(sink.mark_cleared());
+        // Calling clear_input twice in a row is a clean no-op.
+        assert!(!sink.mark_cleared());
+        // Platform dropped the stale clear because user typed before it landed:
+        // the native text still extends `"ls"`.
         assert_eq!(sink.changed("lsa"), "a");
-        // The emptying: the line dropped, what follows was sent.
-        assert_eq!(sink.changed("a"), "");
         // Deleting afterwards reaches the program again.
-        assert_eq!(sink.changed(""), "\u{7f}");
-        sink.clearing = true;
+        assert_eq!(sink.changed("ls"), "\u{7f}");
+        assert!(sink.mark_cleared());
+        // Platform accepted the clear and emptied the field; typing fresh text
+        // (even matching the previous line or a prefix of it) sends it verbatim.
         assert_eq!(sink.changed(""), "");
+        assert_eq!(sink.changed(":"), ":");
+        assert_eq!(sink.changed(":w"), "w");
+        assert_eq!(sink.changed(":wq"), "q");
+    }
+
+    #[test]
+    fn rapid_typing_after_clear_never_drops_or_reorders_characters() {
+        // Case A: clear landed before user started typing `:wq` (or repeating `ls`).
+        let mut sink = SinkText::default();
+        assert_eq!(sink.changed("ls"), "ls");
+        assert!(sink.mark_cleared());
+        assert_eq!(sink.changed("l"), "l");
+        assert_eq!(sink.changed("ls"), "s");
+
+        // Exact same single character repeated after clear.
+        let mut sink = SinkText::default();
+        assert_eq!(sink.changed("w"), "w");
+        assert!(sink.mark_cleared());
+        assert_eq!(sink.changed("w"), "w");
+        assert_eq!(sink.changed("wq"), "q");
+
+        // Case B: user typed `:`, `w`, `q` before clear reached the platform
+        // (platform drops stale InputValue; text extends `"foo"`).
+        let mut sink = SinkText::default();
+        assert_eq!(sink.changed("foo"), "foo");
+        assert!(sink.mark_cleared());
+        assert_eq!(sink.changed("foo:"), ":");
+        assert_eq!(sink.changed("foo:w"), "w");
+        assert_eq!(sink.changed("foo:wq"), "q");
+
+        // Case C: software Backspace arrives while clear is still in-flight
+        // (platform announces ranged deletion on `"foo"` -> `"fo"`).
+        let mut sink = SinkText::default();
+        assert_eq!(sink.changed("foo"), "foo");
+        assert!(sink.mark_cleared());
+        sink.ranged_delete = true;
+        assert_eq!(sink.changed("fo"), "\u{7f}");
+        assert_eq!(sink.changed("fow"), "w");
+        assert_eq!(sink.changed("fowq"), "q");
     }
 
     #[test]
