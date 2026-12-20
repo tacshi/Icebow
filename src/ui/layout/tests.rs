@@ -1264,7 +1264,7 @@ fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Res
     fn PhoneCapsuleFrameBench() -> impl IntoElement {
         leave_room_underneath();
         let room = room_below();
-        let subtitle = place_subtitle(|| Some("ROCKYPC".into()), || vec!["Icebow".into()], || Some("w219".into()));
+        let subtitle = place_subtitle(|| vec!["Icebow".into()], || Some("w219".into()));
         let page = stacked(
             "session",
             Some(PageBar::titled_with_subtitle(|| BarTitle::plain("Remote Control Feature"), subtitle)),
@@ -1429,7 +1429,6 @@ fn page_bar_long_title_and_subtitle_fit_between_nav_buttons_and_react_to_trail_a
     fn LongSessionBarBench() -> impl IntoElement {
         let show_third = signal(false);
         let subtitle = place_subtitle(
-            || Some("RockyMac-Studio-Workstation".into()),
             || vec!["Icebow-Very-Long-Project-Name".into()],
             || Some("feature/very-long-branch-name".into()),
         );

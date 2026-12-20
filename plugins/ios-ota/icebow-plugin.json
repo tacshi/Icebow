@@ -1,7 +1,7 @@
 {
   "id": "ios-ota",
   "name": "iOS OTA Installer",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "One-click iOS .ipa build (if needed, zero-LLM via host job runner) and short-lived HTTPS OTA install links with QR codes and one-tap cards.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
@@ -28,24 +28,24 @@
   "config": [
     {
       "key": "build_command",
-      "label": "Debug iOS Build Command",
-      "description": "Host shell command executed inside the project folder to build a signed debug .ipa when missing or stale.",
+      "label": "Fallback Debug Build Command (optional)",
+      "description": "Optional fallback shell command when a project has no custom debug build script configured in the iOS OTA Installer panel.",
       "kind": "string",
-      "default_value": "scripts/run-ios.sh --ipa"
+      "default_value": ""
     },
     {
       "key": "release_build_command",
-      "label": "Release iOS Build Command",
-      "description": "Host shell command executed inside the project folder when Release mode is selected.",
+      "label": "Fallback Release Build Command (optional)",
+      "description": "Optional fallback shell command when Release mode is selected and a project has no custom release build script.",
       "kind": "string",
-      "default_value": "scripts/run-ios.sh --release --ipa"
+      "default_value": ""
     },
     {
       "key": "ipa_rel_path",
-      "label": "Built IPA Relative Path",
-      "description": "Expected .ipa path relative to the project folder (e.g. build/nsh/ios/Icebow.ipa).",
+      "label": "Fallback IPA Relative Path (optional)",
+      "description": "Optional fallback .ipa path relative to the project folder (leave blank to auto-detect common build output folders).",
       "kind": "string",
-      "default_value": "build/nsh/ios/Icebow.ipa"
+      "default_value": ""
     },
     {
       "key": "default_ttl",
@@ -76,11 +76,12 @@
         "shares": [],
         "recent": [],
         "config": {
-          "build_command": "scripts/run-ios.sh --ipa",
-          "release_build_command": "scripts/run-ios.sh --release --ipa",
-          "ipa_rel_path": "build/nsh/ios/Icebow.ipa",
+          "build_command": "",
+          "release_build_command": "",
+          "ipa_rel_path": "",
           "default_ttl": "30"
-        }
+        },
+        "projectConfigs": {}
       }
     }
   ],

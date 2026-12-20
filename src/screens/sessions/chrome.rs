@@ -384,15 +384,26 @@ pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>,
         desk.set_glancing(false);
         rex_open.close();
         rex_open.set_sidebar_tab(rex::SidebarTab::Sessions);
-        if !desk.current().connected()
+        let before = desk.current();
+        let open_projects =
+            before.open_session().map(|session| before.session_project_ids(&session)).unwrap_or_default();
+        if !before.connected()
             && let Some(connected) = desk.hosts().into_iter().find(|host| host.has_host() && host.connected())
         {
-            desk.show(&connected);
+            desk.work_on(&connected);
+        }
+        let target = desk.current();
+        if target.chose_none() && !target.chose_none_explicit() {
+            if target == before && !open_projects.is_empty() {
+                target.work_in_projects(open_projects);
+            } else if let Some((latest, _)) = target.projects_by_recent().into_iter().next() {
+                target.work_in(&latest.id);
+            }
         }
         if !panes() && !is_desktop() {
             composing.set(true);
         }
-        desk.current().close_session();
+        target.close_session();
     });
     field.focus();
 }

@@ -308,3 +308,15 @@ fn mcp_app_message_quote_attributes_and_ignores_blank_input() {
         Some(icebow_proto::Quote::from("[App `Open Artifacts`]: Export slide 2"))
     );
 }
+
+#[test]
+fn bridge_script_wires_clipboard_write_permission_and_project_config() {
+    let script = bridge_script(&json!({}), &json!({ "dark": false }));
+    assert!(script.contains("type: 'clipboard_write'"));
+    assert!(script.contains("window.__icebowResolveClipboard = function(callId, ok, errMsg)"));
+    assert!(script.contains("Object.defineProperty(navigator, 'clipboard'"));
+    assert!(script.contains("desc.name === 'clipboard-write'"));
+    assert!(script.contains("copyText(text)"));
+    assert!(script.contains("setProjectConfig(project, values)"));
+    assert!(script.contains("type: 'set_project_config'"));
+}

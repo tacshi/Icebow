@@ -483,20 +483,25 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             return;
         }
         let here = desk.current();
-        if !here.chose_none() && !here.chosen_used() {
+        if !here.chose_none() || here.chose_none_explicit() {
             return looked.set(true);
         }
-        let list = recent.get();
         if here.connected() {
             if !here.sessions_heard() {
                 return;
             }
-            if let Some((_, latest, _)) = list.iter().find(|(there, ..)| *there == here) {
+            if let Some((latest, _)) = here.projects_by_recent().into_iter().next() {
                 looked.set(true);
-                let id = latest.id.clone();
+                let id = latest.id;
                 untracked(|| here.work_in(&id));
             }
-        } else if let Some((there, latest, _)) = list.into_iter().find(|(there, ..)| there.connected()) {
+        } else if let Some((latest, _)) = here.projects_by_recent().into_iter().next() {
+            looked.set(true);
+            let id = latest.id;
+            untracked(|| here.work_in(&id));
+        } else if let Some((there, latest, _)) =
+            desk.recent_projects().into_iter().find(|(there, ..)| there.connected())
+        {
             if !there.sessions_heard() {
                 return;
             }

@@ -525,6 +525,76 @@ pub(crate) fn bridge_script_full(
   const themeListeners = new Set();
   let nextCallId = 0;
   const pendingCalls = new Map();
+  let nextClipboardId = 0;
+  const pendingClipboard = new Map();
+  const MAX_CLIPBOARD_CHARS = 1048576;
+  function writeClipboardText(text) {{
+    return new Promise((resolve, reject) => {{
+      if (!post) {{
+        reject(new Error('Clipboard unavailable'));
+        return;
+      }}
+      const str = text === undefined || text === null ? '' : String(text);
+      if (str.length > MAX_CLIPBOARD_CHARS) {{
+        reject(new Error('Clipboard text exceeds 1 MB limit'));
+        return;
+      }}
+      const callId = 'cb' + (++nextClipboardId);
+      const timer = setTimeout(() => {{
+        if (pendingClipboard.delete(callId)) {{
+          reject(new Error('Clipboard write timed out'));
+        }}
+      }}, 5000);
+      pendingClipboard.set(callId, {{ resolve, reject, timer }});
+      post(JSON.stringify({{ type: 'clipboard_write', callId, text: str }}));
+    }});
+  }}
+  window.__icebowResolveClipboard = function(callId, ok, errMsg) {{
+    const entry = pendingClipboard.get(callId);
+    if (!entry) return;
+    pendingClipboard.delete(callId);
+    clearTimeout(entry.timer);
+    if (ok) entry.resolve();
+    else entry.reject(new Error(typeof errMsg === 'string' && errMsg ? errMsg : 'Clipboard write failed'));
+  }};
+  (function installClipboardBridge() {{
+    if (typeof navigator === 'undefined') return;
+    const orig = navigator.clipboard || null;
+    const bridged = {{
+      writeText(text) {{
+        return writeClipboardText(text);
+      }},
+    }};
+    if (orig) {{
+      for (const fnName of ['read', 'readText', 'write']) {{
+        if (typeof orig[fnName] === 'function') {{
+          bridged[fnName] = orig[fnName].bind(orig);
+        }}
+      }}
+    }}
+    try {{
+      Object.defineProperty(navigator, 'clipboard', {{
+        value: bridged,
+        configurable: true,
+        enumerable: true,
+      }});
+    }} catch (_) {{
+      try {{
+        if (navigator.clipboard) navigator.clipboard.writeText = writeClipboardText;
+      }} catch (_) {{}}
+    }}
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {{
+      const origQuery = navigator.permissions.query.bind(navigator.permissions);
+      try {{
+        navigator.permissions.query = function(desc) {{
+          if (desc && desc.name === 'clipboard-write') {{
+            return Promise.resolve({{ state: 'granted', onchange: null }});
+          }}
+          return origQuery(desc);
+        }};
+      }} catch (_) {{}}
+    }}
+  }})();
   function applyThemeVars(t) {{
     if (!t || typeof t !== 'object') return;
     const root = document.documentElement;
@@ -596,6 +666,30 @@ pub(crate) fn bridge_script_full(
           callId,
           method: String(method || ''),
           params: params === undefined ? null : params,
+        }}));
+      }});
+    }},
+    copyText(text) {{
+      return writeClipboardText(text);
+    }},
+    setProjectConfig(project, values) {{
+      return new Promise((resolve, reject) => {{
+        if (!post) {{
+          reject(new Error('Icebow bridge is unavailable'));
+          return;
+        }}
+        const callId = 'c' + (++nextCallId);
+        const timer = setTimeout(() => {{
+          if (pendingCalls.delete(callId)) {{
+            reject(new Error('Project config update timed out'));
+          }}
+        }}, 15000);
+        pendingCalls.set(callId, {{ resolve, reject, timer }});
+        post(JSON.stringify({{
+          type: 'set_project_config',
+          callId,
+          project: String(project || ''),
+          values: values && typeof values === 'object' && !Array.isArray(values) ? values : {{}},
         }}));
       }});
     }},
@@ -952,6 +1046,86 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                                 js_json(&Value::String("Not connected to the Icebow host.".to_owned())),
                             );
                             web_ref.inject_java_script(js);
+                        }
+                    }
+                }
+                Some("set_project_config") => {
+                    let call_id = parsed["callId"].as_str().unwrap_or_default().to_owned();
+                    let project = parsed["project"].as_str().unwrap_or_default().trim().to_owned();
+                    if !call_id.is_empty() {
+                        let is_built_in = untracked(|| {
+                            host.settings()
+                                .is_some_and(|s| s.plugins.iter().any(|p| p.id == msg_producer && p.built_in))
+                        });
+                        if !is_built_in {
+                            let js = format!(
+                                "window.__icebowResolveCall && window.__icebowResolveCall({}, false, {});",
+                                js_json(&Value::String(call_id)),
+                                js_json(&Value::String(
+                                    "Project config updates from Canvas are only allowed for built-in plugins."
+                                        .to_owned(),
+                                )),
+                            );
+                            web_ref.inject_java_script(js);
+                        } else if project.is_empty() {
+                            let js = format!(
+                                "window.__icebowResolveCall && window.__icebowResolveCall({}, false, {});",
+                                js_json(&Value::String(call_id)),
+                                js_json(&Value::String("Project path is required.".to_owned())),
+                            );
+                            web_ref.inject_java_script(js);
+                        } else {
+                            let values: std::collections::BTreeMap<String, Value> = parsed
+                                .get("values")
+                                .and_then(Value::as_object)
+                                .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                                .unwrap_or_default();
+                            let sent = host.ask(Call::SetPluginProjectConfig {
+                                plugin: msg_producer.clone(),
+                                project,
+                                values,
+                                session,
+                                canvas: Some(msg_id.clone()),
+                                call_id: call_id.clone(),
+                            });
+                            if !sent {
+                                let js = format!(
+                                    "window.__icebowResolveCall && window.__icebowResolveCall({}, false, {});",
+                                    js_json(&Value::String(call_id)),
+                                    js_json(&Value::String("Not connected to the Icebow host.".to_owned())),
+                                );
+                                web_ref.inject_java_script(js);
+                            }
+                        }
+                    }
+                }
+                Some("clipboard_write") => {
+                    let call_id = parsed["callId"].as_str().unwrap_or_default().to_owned();
+                    let text = parsed["text"].as_str().unwrap_or_default().to_owned();
+                    if !call_id.is_empty() {
+                        const MAX_CLIPBOARD_BYTES: usize = 1_048_576;
+                        if text.len() > MAX_CLIPBOARD_BYTES {
+                            let js = format!(
+                                "window.__icebowResolveClipboard && window.__icebowResolveClipboard({}, false, {});",
+                                js_json(&Value::String(call_id)),
+                                js_json(&Value::String("Clipboard text exceeds 1 MB limit.".to_owned())),
+                            );
+                            web_ref.inject_java_script(js);
+                        } else {
+                            let answer = set_clipboard_text(text);
+                            spawn(async move {
+                                let (ok, err) = match answer.await {
+                                    ClipboardWrite::Failed => (false, "System clipboard write failed."),
+                                    ClipboardWrite::Written | ClipboardWrite::Requested => (true, ""),
+                                };
+                                let js = format!(
+                                    "window.__icebowResolveClipboard && window.__icebowResolveClipboard({}, {}, {});",
+                                    js_json(&Value::String(call_id)),
+                                    if ok { "true" } else { "false" },
+                                    js_json(&Value::String(err.to_owned())),
+                                );
+                                web_ref.inject_java_script(js);
+                            });
                         }
                     }
                 }

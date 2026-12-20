@@ -10,7 +10,85 @@ export function firstCommandToken(cmd) {
   return (match && (match[1] || match[2] || match[3])) || '';
 }
 
-export function findIpaInProject(projectDir, { ipaRelPath = 'build/nsh/ios/Icebow.ipa', overridePath = '' } = {}) {
+const AUTO_IPA_SEARCH_DIRS = ['build/nsh/ios', 'build/ios/ipa', 'build/ipa', 'build/export', 'build', 'dist', 'output'];
+
+export function resolveWorktreeMainRepo(projectDir) {
+  try {
+    const dotGit = path.join(projectDir, '.git');
+    const st = fs.statSync(dotGit);
+    if (!st.isFile() || st.size > 4096) return '';
+    const raw = fs.readFileSync(dotGit, 'utf8');
+    const line = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('gitdir:'));
+    if (!line) return '';
+    const rawGitDir = line.slice('gitdir:'.length).trim();
+    if (!rawGitDir) return '';
+    const resolvedGitDir = fs.realpathSync(path.isAbsolute(rawGitDir) ? rawGitDir : path.join(projectDir, rawGitDir));
+    const worktreesDir = path.dirname(resolvedGitDir);
+    if (path.basename(worktreesDir) !== 'worktrees') return '';
+    const commonGitDir = path.dirname(worktreesDir);
+    if (path.basename(commonGitDir) !== '.git') return '';
+    return fs.realpathSync(path.dirname(commonGitDir));
+  } catch {
+    return '';
+  }
+}
+
+function cleanStr(val) {
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+export function resolveProjectSettings(projectDir, { config = {}, projectConfigs = {} } = {}) {
+  const map = projectConfigs && typeof projectConfigs === 'object' ? projectConfigs : {};
+  const ownRaw = map[projectDir] && typeof map[projectDir] === 'object' ? map[projectDir] : {};
+  const own = {
+    build_command: cleanStr(ownRaw.build_command),
+    release_build_command: cleanStr(ownRaw.release_build_command),
+    ipa_rel_path: cleanStr(ownRaw.ipa_rel_path),
+  };
+
+  const mainRepo = resolveWorktreeMainRepo(projectDir);
+  const inheritedRaw =
+    mainRepo && mainRepo !== projectDir && map[mainRepo] && typeof map[mainRepo] === 'object' ? map[mainRepo] : {};
+  const inherited = {
+    build_command: cleanStr(inheritedRaw.build_command),
+    release_build_command: cleanStr(inheritedRaw.release_build_command),
+    ipa_rel_path: cleanStr(inheritedRaw.ipa_rel_path),
+  };
+
+  const globalCfg = {
+    build_command: cleanStr(config?.build_command),
+    release_build_command: cleanStr(config?.release_build_command),
+    ipa_rel_path: cleanStr(config?.ipa_rel_path),
+  };
+
+  const pick = (key) => own[key] || inherited[key] || globalCfg[key] || '';
+  const buildCommand = pick('build_command');
+  const releaseBuildCommand = pick('release_build_command');
+  const ipaRelPath = pick('ipa_rel_path');
+
+  const hasOwn = Boolean(own.build_command || own.release_build_command || own.ipa_rel_path);
+  const hasInherited = Boolean(inherited.build_command || inherited.release_build_command || inherited.ipa_rel_path);
+  const hasGlobal = Boolean(globalCfg.build_command || globalCfg.release_build_command || globalCfg.ipa_rel_path);
+
+  let source = 'none';
+  if (hasOwn) source = 'project';
+  else if (hasInherited) source = 'worktree';
+  else if (hasGlobal) source = 'global';
+
+  return {
+    buildCommand,
+    releaseBuildCommand,
+    ipaRelPath,
+    source,
+    inheritedFrom: hasInherited ? mainRepo : '',
+    own,
+  };
+}
+
+export function findIpaInProject(projectDir, { ipaRelPath = '', overridePath = '' } = {}) {
   const candidates = [];
   const tryCandidate = (p) => {
     if (!p) return;
@@ -20,6 +98,19 @@ export function findIpaInProject(projectDir, { ipaRelPath = 'build/nsh/ios/Icebo
       const stat = fs.statSync(resolved);
       if (stat.isFile() && resolved.toLowerCase().endsWith('.ipa')) {
         candidates.push({ ipaPath: resolved, mtimeMs: stat.mtimeMs, sizeBytes: stat.size });
+      } else if (stat.isDirectory()) {
+        for (const name of fs.readdirSync(resolved)) {
+          if (name.toLowerCase().endsWith('.ipa')) {
+            const full = path.join(resolved, name);
+            try {
+              const r = fs.realpathSync(full);
+              const s = fs.statSync(r);
+              if (s.isFile()) candidates.push({ ipaPath: r, mtimeMs: s.mtimeMs, sizeBytes: s.size });
+            } catch {
+              // Ignore unreadable entry.
+            }
+          }
+        }
       }
     } catch {
       // Missing candidate.
@@ -27,20 +118,11 @@ export function findIpaInProject(projectDir, { ipaRelPath = 'build/nsh/ios/Icebo
   };
 
   if (overridePath) tryCandidate(overridePath);
-  tryCandidate(ipaRelPath);
+  if (ipaRelPath) tryCandidate(ipaRelPath);
 
   if (candidates.length === 0) {
-    for (const relDir of ['build/nsh/ios', 'build/ios/ipa']) {
-      const fullDir = path.join(projectDir, relDir);
-      try {
-        for (const name of fs.readdirSync(fullDir)) {
-          if (name.toLowerCase().endsWith('.ipa')) {
-            tryCandidate(path.join(fullDir, name));
-          }
-        }
-      } catch {
-        // Dir missing.
-      }
+    for (const relDir of AUTO_IPA_SEARCH_DIRS) {
+      tryCandidate(relDir);
     }
   }
 
@@ -166,24 +248,8 @@ export function computeFreshness({ ipaPath, ipaMtimeMs, git, receipt, mode = 'de
   return { needsBuild: false, reason: 'Existing .ipa ready' };
 }
 
-export function projectHasBuildSupport(projectDir, buildCommand = '') {
-  const token = firstCommandToken(buildCommand);
-  if (token && (token.includes('/') || token.includes('\\'))) {
-    const abs = path.isAbsolute(token) ? token : path.join(projectDir, token);
-    try {
-      if (fs.statSync(abs).isFile()) return true;
-    } catch {
-      // Missing configured script.
-    }
-  }
-  for (const probe of ['scripts/run-ios.sh', 'ios/Runner.xcodeproj', 'ios/Runner.xcworkspace', 'nsh.json']) {
-    try {
-      if (fs.existsSync(path.join(projectDir, probe))) return true;
-    } catch {
-      // Ignore.
-    }
-  }
-  return false;
+export function projectHasBuildSupport(_projectDir, buildCommand = '', releaseBuildCommand = '') {
+  return Boolean(cleanStr(buildCommand) || cleanStr(releaseBuildCommand));
 }
 
 export function scanProjects({
@@ -192,6 +258,7 @@ export function scanProjects({
   allowedRoots = [],
   pluginDataDir = '',
   config = {},
+  projectConfigs = {},
   buildReceipts = {},
   inspectIpa,
 }) {
@@ -239,8 +306,9 @@ export function scanProjects({
 
   const summaries = [];
   for (const cand of candidates) {
-    const hasBuildScript = projectHasBuildSupport(cand.path, config.build_command);
-    const foundIpa = findIpaInProject(cand.path, { ipaRelPath: config.ipa_rel_path });
+    const settings = resolveProjectSettings(cand.path, { config, projectConfigs });
+    const hasBuildScript = projectHasBuildSupport(cand.path, settings.buildCommand, settings.releaseBuildCommand);
+    const foundIpa = findIpaInProject(cand.path, { ipaRelPath: settings.ipaRelPath });
     let ipaMeta = null;
     if (foundIpa && typeof inspectIpa === 'function') {
       try {
@@ -270,6 +338,14 @@ export function scanProjects({
       name: cand.name,
       path: cand.path,
       hasBuildScript,
+      hasDebugCommand: Boolean(settings.buildCommand),
+      hasReleaseCommand: Boolean(settings.releaseBuildCommand),
+      buildCommand: settings.buildCommand,
+      releaseBuildCommand: settings.releaseBuildCommand,
+      ipaRelPath: settings.ipaRelPath,
+      configSource: settings.source,
+      configInheritedFrom: settings.inheritedFrom,
+      ownConfig: settings.own,
       ipaPath: foundIpa?.ipaPath || '',
       ipaMtimeMs: foundIpa?.mtimeMs || 0,
       ipaSizeBytes: foundIpa?.sizeBytes || 0,
@@ -299,16 +375,25 @@ export function scanProjects({
   return summaries;
 }
 
-export function resolveTargetProject(rawProject, rawIpa, projects, config = {}) {
+export function resolveTargetProject(rawProject, rawIpa, projects, config = {}, projectConfigs = {}) {
   if (rawProject && String(rawProject).trim()) {
     const resolved = fs.realpathSync(String(rawProject).trim());
     const matched = projects.find((p) => p.path === resolved);
     if (matched) return matched;
+    const settings = resolveProjectSettings(resolved, { config, projectConfigs });
     return {
       name: path.basename(resolved),
       path: resolved,
-      hasBuildScript: projectHasBuildSupport(resolved, config.build_command),
-      ipaPath: findIpaInProject(resolved, { ipaRelPath: config.ipa_rel_path, overridePath: rawIpa })?.ipaPath || '',
+      hasBuildScript: projectHasBuildSupport(resolved, settings.buildCommand, settings.releaseBuildCommand),
+      hasDebugCommand: Boolean(settings.buildCommand),
+      hasReleaseCommand: Boolean(settings.releaseBuildCommand),
+      buildCommand: settings.buildCommand,
+      releaseBuildCommand: settings.releaseBuildCommand,
+      ipaRelPath: settings.ipaRelPath,
+      configSource: settings.source,
+      configInheritedFrom: settings.inheritedFrom,
+      ownConfig: settings.own,
+      ipaPath: findIpaInProject(resolved, { ipaRelPath: settings.ipaRelPath, overridePath: rawIpa })?.ipaPath || '',
     };
   }
   if (rawIpa && String(rawIpa).trim()) {

@@ -1236,6 +1236,7 @@ impl Connection {
                 | Call::ApplyPluginUpdate { .. }
                 | Call::SetPluginEnabled { .. }
                 | Call::SetPluginConfig { .. }
+                | Call::SetPluginProjectConfig { .. }
                 | Call::ExportPluginBundle { .. }
                 | Call::ImportPluginBundle { .. }
                 | Call::SharePlugin { .. }

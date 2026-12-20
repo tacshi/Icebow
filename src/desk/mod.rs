@@ -1062,8 +1062,9 @@ impl Desk {
         }
     }
 
-    /// Switches the active computer to `host` for composing a new session, preserving any chosen
-    /// projects that also exist on `host` and falling back to No project otherwise.
+    /// Switches the active computer to `host` for composing a new session, preserving matching
+    /// projects on `host`, else keeping `host`'s last active or most recent project selection
+    /// rather than jumping to `No project` (unless `before` was explicitly in `No project`).
     pub(crate) fn work_on(&self, host: &Host) {
         if untracked(|| !host.connected()) {
             self.pinned_offline.replace(Some(host.place().home().clone()));
@@ -1072,14 +1073,22 @@ impl Desk {
         }
         let before = untracked(|| self.current());
         if before != *host {
-            let matched = untracked(|| {
+            let (was_explicit_none, next_projects) = untracked(|| {
                 let chosen = before.chosen_projects();
+                let explicit_none = chosen.is_empty() && before.chose_none_explicit();
                 let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
-                matching_projects(&chosen, &target)
+                let existing = host.chosen_ids();
+                let next =
+                    if explicit_none { Vec::new() } else { resolve_switched_projects(&chosen, &existing, &target) };
+                (explicit_none, next)
             });
             batch(|| {
                 host.close_session();
-                host.work_in_projects(matched);
+                if was_explicit_none {
+                    host.work_in_no_folder();
+                } else {
+                    host.work_in_projects(next_projects);
+                }
                 self.show(host);
             });
         }
@@ -1571,6 +1580,29 @@ fn matching_projects(chosen: &[Project], target: &[Project]) -> Vec<ProjectId> {
         }
     }
     matched
+}
+
+/// Resolves the project selection when switching from one computer to another:
+/// 1. Matches the previously chosen project(s) onto the target computer when present;
+/// 2. Otherwise preserves the target computer's own existing active selection;
+/// 3. Otherwise picks the target computer's most recent project instead of jumping to `No project`.
+fn resolve_switched_projects(
+    from_chosen: &[Project],
+    target_existing: &[ProjectId],
+    target_recent: &[Project],
+) -> Vec<ProjectId> {
+    if !from_chosen.is_empty() {
+        let matched = matching_projects(from_chosen, target_recent);
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+    let kept: Vec<ProjectId> =
+        target_existing.iter().filter(|id| target_recent.iter().any(|project| &project.id == *id)).cloned().collect();
+    if !kept.is_empty() {
+        return kept;
+    }
+    target_recent.first().map(|project| vec![project.id.clone()]).unwrap_or_default()
 }
 
 #[cfg(test)]

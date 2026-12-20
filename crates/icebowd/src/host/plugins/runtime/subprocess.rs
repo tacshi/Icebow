@@ -554,6 +554,7 @@ impl PluginProcess {
             "dataDir": ctx.storage.dir().to_string_lossy(),
             "sandboxed": sandboxed,
             "config": ctx.storage.resolved_config(&ctx.config_schema),
+            "project_config": ctx.storage.project_configs(),
         });
         if let Err(why) = proc.request("plugin.initialize", init_params, INIT_TIMEOUT).await {
             proc.terminate();
@@ -793,30 +794,8 @@ async fn dispatch_request_approval(ctx: &HostContext, params: &Value) -> Result<
 }
 
 fn resolve_plugin_job_folder(ctx: &HostContext, raw_folder: &str) -> Result<PathBuf> {
-    let trimmed = raw_folder.trim();
-    if trimmed.is_empty() {
-        bail!("`jobs.start` requires a non-empty `folder`.");
-    }
-    let canon = std::fs::canonicalize(trimmed)
-        .with_context(|| format!("Workspace folder `{trimmed}` does not exist or cannot be resolved."))?;
-    if !canon.is_dir() {
-        bail!("Job folder `{}` is not a directory.", canon.display());
-    }
     let roots = ctx.bridge.workspace_roots();
-    let allowed = roots.iter().enumerate().any(|(idx, root)| {
-        let Ok(canon_root) = std::fs::canonicalize(root) else {
-            return false;
-        };
-        if idx == 0 && canon == canon_root {
-            // Index 0 is the shared `<ICEBOW_HOME>/worktrees` container; require a worktree inside it.
-            return false;
-        }
-        canon == canon_root || canon.starts_with(&canon_root)
-    });
-    if !allowed {
-        bail!("Access denied: `{}` is outside permitted workspace roots.", canon.display());
-    }
-    Ok(canon)
+    super::super::scope::resolve_permitted_workspace_folder(&roots, raw_folder, "`jobs.start`")
 }
 
 fn serialize_plugin_job_status(status: &JobStatus) -> Value {
@@ -848,17 +827,17 @@ async fn dispatch_jobs_start(ctx: &HostContext, params: &Value) -> Result<Value>
     if field.kind != PluginConfigKind::String {
         bail!("Config key `{command_key}` must have kind `string` to be run via `jobs.start`.");
     }
-    let resolved = ctx.storage.resolved_config(&ctx.config_schema);
-    let command = resolved
-        .get(command_key)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .with_context(|| format!("Configured command `{command_key}` is empty."))?
-        .to_owned();
-
     let raw_folder = params["folder"].as_str().context("`jobs.start` requires `folder`")?;
     let folder = resolve_plugin_job_folder(ctx, raw_folder)?;
+    let command = ctx
+        .storage
+        .resolve_project_command(&ctx.config_schema, &folder, command_key)
+        .with_context(|| {
+            format!(
+                "No command configured for `{command_key}` in `{}`. Configure a custom build script for this project first.",
+                folder.display()
+            )
+        })?;
     let timeout_secs = params["timeout_secs"].as_u64().unwrap_or(1800).clamp(1, 3600);
 
     {
@@ -1089,7 +1068,10 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             Ok(json!({ "deleted": ctx.storage.delete(key)? }))
         }
         "storage.list" => Ok(json!({ "entries": ctx.storage.list() })),
-        "config.get" => Ok(json!({ "config": ctx.storage.resolved_config(&ctx.config_schema) })),
+        "config.get" => Ok(json!({
+            "config": ctx.storage.resolved_config(&ctx.config_schema),
+            "project_config": ctx.storage.project_configs(),
+        })),
         "secrets.get" => {
             let key = params["key"].as_str().context("`secrets.get` requires `key`")?.trim();
             if !ctx.allowed_secrets.contains(key) {

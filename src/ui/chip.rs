@@ -523,13 +523,12 @@ pub fn check_option(
 }
 
 /// Quiet single-line subtitle for the phone session navigation bar showing where the session
-/// runs (host, project, and branch, with the branch yielding first when space is tight).
+/// runs (project and branch, with the branch yielding first when space is tight).
 pub fn place_subtitle(
-    computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     names: impl Fn() -> Vec<SharedString> + Copy + 'static,
     branch: impl Fn() -> Option<SharedString> + Copy + 'static,
 ) -> View {
-    let says = move || place_mark_spoken(computer(), &names(), branch());
+    let says = move || place_mark_spoken(None, &names(), branch());
     let checked_out = when(
         move || branch().is_some(),
         move || {
@@ -560,7 +559,7 @@ pub fn place_subtitle(
         .accessible(true)
         .label(says)
         .child(
-            label(move || on(computer(), chosen(&names())), Type::Micro)
+            label(move || chosen(&names()), Type::Micro)
                 .number_of_lines(1)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))

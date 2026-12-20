@@ -16,6 +16,7 @@ import {
   findIpaInProject,
   formatBytes,
   inspectProjectGit,
+  resolveProjectSettings,
   resolveTargetProject,
   scanProjects,
 } from './projects.mjs';
@@ -42,9 +43,9 @@ const PROJECT_SCAN_CACHE_MS = 3000;
 const SHARE_HEADER = 'x-icebow-ota';
 
 const DEFAULT_CONFIG = {
-  build_command: 'scripts/run-ios.sh --ipa',
-  release_build_command: 'scripts/run-ios.sh --release --ipa',
-  ipa_rel_path: 'build/nsh/ios/Icebow.ipa',
+  build_command: '',
+  release_build_command: '',
+  ipa_rel_path: '',
   default_ttl: '30',
 };
 
@@ -55,6 +56,7 @@ const rememberedShares = new Map(); // share id -> { ipa, provider, appName, ver
 const authNsCache = new Map(); // zone -> { ips: string[], expiresAt: number }
 
 let cachedConfig = { ...DEFAULT_CONFIG };
+let cachedProjectConfigs = {};
 let storageLoaded = false;
 let buildReceipts = {}; // projectPath -> receipt
 let recentIpas = []; // [{ ipa, project, appName, bundleId, shortVersion, buildNumber, sizeBytes, lastServedAt, lastProvider, lastTtl }]
@@ -380,8 +382,31 @@ function normalizeConfig(raw) {
   };
 }
 
+function normalizeProjectConfigs(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [projectPath, entry] of Object.entries(raw)) {
+    if (!projectPath || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const cleaned = {};
+    for (const key of ['build_command', 'release_build_command', 'ipa_rel_path']) {
+      if (typeof entry[key] === 'string' && entry[key].trim()) {
+        cleaned[key] = entry[key].trim();
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      out[projectPath] = cleaned;
+    }
+  }
+  return out;
+}
+
 function setCachedConfig(raw) {
   cachedConfig = normalizeConfig(raw);
+  cachedProjectScanAt = 0;
+}
+
+function setCachedProjectConfigs(raw) {
+  cachedProjectConfigs = normalizeProjectConfigs(raw);
   cachedProjectScanAt = 0;
 }
 
@@ -488,6 +513,7 @@ function discoverProjects(ctxProjects = [], ctxFolders = [], { force = false } =
     allowedRoots: allowedIpaRoots(),
     pluginDataDir: process.env.ICEBOW_PLUGIN_DATA_DIR || '',
     config: cachedConfig,
+    projectConfigs: cachedProjectConfigs,
     buildReceipts,
     inspectIpa,
   });
@@ -533,6 +559,7 @@ function serializeState() {
     shares: Array.from(shares.values()).map(serializeShare),
     recent: existingRecent,
     config: { ...cachedConfig },
+    projectConfigs: cachedProjectConfigs,
   };
 }
 
@@ -1350,13 +1377,16 @@ async function pollActiveBuild(build) {
       build.exitCode = typeof st?.exit_code === 'number' ? st.exit_code : null;
       if (st?.state === 'done' && (build.exitCode === null || build.exitCode === 0)) {
         const found = findIpaInProject(build.projectDir, {
-          ipaRelPath: cachedConfig.ipa_rel_path,
+          ipaRelPath: build.ipaRelPath || '',
           overridePath: build.requestedIpaOverride,
         });
         if (!found) {
           build.status = 'failed';
           build.finishedAt = Date.now();
-          build.error = `Build finished (exit 0), but no .ipa was found at ${path.join(build.projectDir, build.requestedIpaOverride || cachedConfig.ipa_rel_path)}.`;
+          const expectedHint = build.requestedIpaOverride || build.ipaRelPath;
+          build.error = expectedHint
+            ? `Build finished (exit 0), but no .ipa was found at ${path.join(build.projectDir, expectedHint)}.`
+            : `Build finished (exit 0), but no .ipa was found in ${build.projectDir}. Set the project's IPA output path in Build Config.`;
           await pushCanvasState();
           await syncDockBadge();
           await postBuildProgressCard(build, {
@@ -1484,9 +1514,13 @@ async function buildAndServe({
     folders.length ? folders : lastKnownContext.folders,
     { force: true },
   );
-  const target = resolveTargetProject(project, ipa, projects, cachedConfig);
+  const target = resolveTargetProject(project, ipa, projects, cachedConfig, cachedProjectConfigs);
+  const projectSettings = resolveProjectSettings(target.path, {
+    config: cachedConfig,
+    projectConfigs: cachedProjectConfigs,
+  });
   const found = findIpaInProject(target.path, {
-    ipaRelPath: cachedConfig.ipa_rel_path,
+    ipaRelPath: projectSettings.ipaRelPath,
     overridePath: ipa,
   });
   const git = inspectProjectGit(target.path);
@@ -1519,6 +1553,13 @@ async function buildAndServe({
   }
 
   const commandKey = normalizedMode === 'release' ? 'release_build_command' : 'build_command';
+  const configuredCommand =
+    normalizedMode === 'release' ? projectSettings.releaseBuildCommand : projectSettings.buildCommand;
+  if (!configuredCommand) {
+    throw new Error(
+      `No ${normalizedMode} build command configured for ${target.name}. Configure a custom build script for this project in the iOS OTA Installer panel.`,
+    );
+  }
   const started = await hostCall('jobs.start', {
     command_key: commandKey,
     folder: target.path,
@@ -1530,14 +1571,15 @@ async function buildAndServe({
     projectDir: target.path,
     projectName: target.name,
     mode: normalizedMode,
-    command: started.command || cachedConfig[commandKey],
+    command: started.command || configuredCommand,
     status: 'building',
     startedAt: Date.now(),
     finishedAt: null,
     exitCode: null,
     error: null,
     tail: '',
-    ipaPath: found?.ipaPath || path.join(target.path, ipa || cachedConfig.ipa_rel_path),
+    ipaRelPath: projectSettings.ipaRelPath,
+    ipaPath: found?.ipaPath || (ipa || projectSettings.ipaRelPath ? path.join(target.path, ipa || projectSettings.ipaRelPath) : ''),
     requestedIpaOverride: ipa || '',
     shareId: null,
     serveOptions: {
@@ -1808,6 +1850,9 @@ function startStdioServer() {
         if (frame.params?.config) {
           setCachedConfig(frame.params.config);
         }
+        if (frame.params?.project_config) {
+          setCachedProjectConfigs(frame.params.project_config);
+        }
         reply({
           protocol: 'icebow-plugin/1',
           ready: true,
@@ -1820,7 +1865,12 @@ function startStdioServer() {
           await syncDockBadge();
         });
       } else if (frame.method === 'plugin.config_changed') {
-        setCachedConfig(frame.params?.config);
+        if (frame.params && 'config' in frame.params) {
+          setCachedConfig(frame.params.config);
+        }
+        if (frame.params && 'project_config' in frame.params) {
+          setCachedProjectConfigs(frame.params.project_config);
+        }
         discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
         await pushCanvasState();
         reply({ ok: true });
@@ -1887,6 +1937,7 @@ export {
   probeShareReady,
   serializeShare,
   setCachedConfig,
+  setCachedProjectConfigs,
   setHostCall,
   shares,
   startLocalHttpServer,

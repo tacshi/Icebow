@@ -996,9 +996,40 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
     // Multi-project selection keeps all matching projects in order and drops unmatched ones.
     let mac_missing = make("p5", "OnlyOnMac", None);
     assert_eq!(
-        super::matching_projects(&[mac_icebow, mac_missing, mac_notes], &[pc_other, pc_notes_exact, pc_icebow]),
+        super::matching_projects(
+            &[mac_icebow.clone(), mac_missing.clone(), mac_notes],
+            &[pc_other.clone(), pc_notes_exact, pc_icebow.clone()]
+        ),
         vec![ProjectId("p9".into()), ProjectId("p13".into())]
     );
+
+    // Switching computers without a matching project preserves the target computer's own last
+    // active selection (or falls back to its most recent project) instead of jumping to No project.
+    assert_eq!(
+        super::resolve_switched_projects(
+            std::slice::from_ref(&mac_missing),
+            &[ProjectId("p2".into())],
+            &[pc_icebow.clone(), pc_other.clone()],
+        ),
+        vec![ProjectId("p2".into())]
+    );
+    assert_eq!(
+        super::resolve_switched_projects(
+            std::slice::from_ref(&mac_missing),
+            &[],
+            &[pc_icebow.clone(), pc_other.clone()],
+        ),
+        vec![ProjectId("p9".into())]
+    );
+    assert_eq!(
+        super::resolve_switched_projects(
+            std::slice::from_ref(&mac_icebow),
+            &[ProjectId("p2".into())],
+            &[pc_other, pc_icebow],
+        ),
+        vec![ProjectId("p9".into())]
+    );
+    assert!(super::resolve_switched_projects(std::slice::from_ref(&mac_missing), &[], &[]).is_empty());
 }
 
 #[test]

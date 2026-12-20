@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 const MAX_STORAGE_BYTES: usize = 256 * 1024;
 const KV_FILE: &str = "kv.json";
 const CONFIG_FILE: &str = "config.json";
+const PROJECT_CONFIG_FILE: &str = "project-config.json";
+const MAX_PROJECT_CONFIG_ENTRIES: usize = 128;
 const LATENCY_WINDOW: usize = 32;
 const MAX_WAKES_PER_MINUTE: usize = 6;
 const WAKE_WINDOW: Duration = Duration::from_secs(60);
@@ -388,6 +390,7 @@ pub(super) struct PluginStorage {
     dir: PathBuf,
     entries: Mutex<BTreeMap<String, Value>>,
     config: Mutex<BTreeMap<String, Value>>,
+    project_config: Mutex<BTreeMap<String, BTreeMap<String, Value>>>,
 }
 
 impl PluginStorage {
@@ -400,7 +403,17 @@ impl PluginStorage {
         let cfg_path = dir.join(CONFIG_FILE);
         let config =
             std::fs::read_to_string(&cfg_path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
-        Ok(Self { dir, entries: Mutex::new(entries), config: Mutex::new(config) })
+        let proj_cfg_path = dir.join(PROJECT_CONFIG_FILE);
+        let project_config = std::fs::read_to_string(&proj_cfg_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        Ok(Self {
+            dir,
+            entries: Mutex::new(entries),
+            config: Mutex::new(config),
+            project_config: Mutex::new(project_config),
+        })
     }
 
     pub(super) fn dir(&self) -> &Path {
@@ -490,6 +503,146 @@ impl PluginStorage {
         *guard = next;
         Ok(())
     }
+
+    pub(super) fn project_configs(&self) -> BTreeMap<String, BTreeMap<String, Value>> {
+        self.project_config.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(super) fn set_project_config_values(
+        &self,
+        schema: &[PluginConfigField],
+        project_key: &str,
+        values: BTreeMap<String, Value>,
+    ) -> Result<BTreeMap<String, BTreeMap<String, Value>>> {
+        let project_key = project_key.trim();
+        if project_key.is_empty() {
+            bail!("Project path must be non-empty.");
+        }
+        let mut normalized_entries = BTreeMap::new();
+        for (raw_key, raw_val) in values {
+            let key = raw_key.trim();
+            let Some(field) = schema.iter().find(|f| f.key == key) else {
+                bail!("Unknown config key `{key}`.");
+            };
+            let normalized = validate_config_value(field, raw_val)?;
+            let cleared = normalized.is_null()
+                || (field.kind == PluginConfigKind::String && normalized.as_str().is_some_and(|s| s.trim().is_empty()));
+            if !cleared {
+                let stored_val = match normalized {
+                    Value::String(s) if field.kind == PluginConfigKind::String => Value::String(s.trim().to_owned()),
+                    other => other,
+                };
+                normalized_entries.insert(key.to_owned(), stored_val);
+            }
+        }
+
+        let mut guard = self.project_config.lock().unwrap_or_else(|p| p.into_inner());
+        let mut next = guard.clone();
+        if normalized_entries.is_empty() {
+            next.remove(project_key);
+        } else {
+            if !next.contains_key(project_key) && next.len() >= MAX_PROJECT_CONFIG_ENTRIES {
+                bail!("Too many configured projects (max {MAX_PROJECT_CONFIG_ENTRIES}).");
+            }
+            next.insert(project_key.to_owned(), normalized_entries);
+        }
+        let body = serde_json::to_string_pretty(&next)?;
+        let dst = self.dir.join(PROJECT_CONFIG_FILE);
+        let tmp = self.dir.join(format!("project-config.json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, format!("{body}\n")).with_context(|| format!("could not write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &dst).with_context(|| format!("could not replace {}", dst.display()))?;
+        *guard = next.clone();
+        Ok(next)
+    }
+
+    pub(super) fn resolve_project_command(
+        &self,
+        schema: &[PluginConfigField],
+        folder: &Path,
+        command_key: &str,
+    ) -> Option<String> {
+        let project_map = self.project_config.lock().unwrap_or_else(|p| p.into_inner());
+        let lookup = |dir: &Path| -> Option<String> {
+            let key = dir.to_string_lossy();
+            project_map
+                .get(key.as_ref())
+                .and_then(|entry| entry.get(command_key))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        if let Some(cmd) = lookup(folder) {
+            return Some(cmd);
+        }
+        if let Some(main_repo) = worktree_main_repo_root(folder)
+            && let Some(cmd) = lookup(&main_repo)
+        {
+            return Some(cmd);
+        }
+        drop(project_map);
+        self.resolved_config(schema)
+            .get(command_key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+pub(super) fn resolve_permitted_workspace_folder(roots: &[PathBuf], raw_folder: &str, label: &str) -> Result<PathBuf> {
+    let trimmed = raw_folder.trim();
+    if trimmed.is_empty() {
+        bail!("{label} requires a non-empty folder.");
+    }
+    let canon = std::fs::canonicalize(trimmed)
+        .with_context(|| format!("Workspace folder `{trimmed}` does not exist or cannot be resolved."))?;
+    if !canon.is_dir() {
+        bail!("Folder `{}` is not a directory.", canon.display());
+    }
+    let allowed = roots.iter().enumerate().any(|(idx, root)| {
+        let Ok(canon_root) = std::fs::canonicalize(root) else {
+            return false;
+        };
+        if idx == 0 && canon == canon_root {
+            // Index 0 is the shared `<ICEBOW_HOME>/worktrees` container; require a worktree inside it.
+            return false;
+        }
+        canon == canon_root || canon.starts_with(&canon_root)
+    });
+    if !allowed {
+        bail!("Access denied: `{}` is outside permitted workspace roots.", canon.display());
+    }
+    Ok(canon)
+}
+
+pub(super) fn worktree_main_repo_root(folder: &Path) -> Option<PathBuf> {
+    let dot_git = folder.join(".git");
+    let meta = std::fs::metadata(&dot_git).ok()?;
+    if !meta.is_file() || meta.len() > 4096 {
+        return None;
+    }
+    let raw = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir_line = raw.lines().find_map(|line| line.trim().strip_prefix("gitdir:"))?.trim();
+    if gitdir_line.is_empty() {
+        return None;
+    }
+    let gitdir_path = Path::new(gitdir_line);
+    let resolved_gitdir = if gitdir_path.is_absolute() {
+        std::fs::canonicalize(gitdir_path).ok()?
+    } else {
+        std::fs::canonicalize(folder.join(gitdir_path)).ok()?
+    };
+    let worktrees_dir = resolved_gitdir.parent()?;
+    if worktrees_dir.file_name().and_then(|n| n.to_str()) != Some("worktrees") {
+        return None;
+    }
+    let common_git_dir = worktrees_dir.parent()?;
+    if common_git_dir.file_name().and_then(|n| n.to_str()) != Some(".git") {
+        return None;
+    }
+    let main_repo = common_git_dir.parent()?;
+    std::fs::canonicalize(main_repo).ok()
 }
 
 fn default_for_field(field: &PluginConfigField) -> Value {
