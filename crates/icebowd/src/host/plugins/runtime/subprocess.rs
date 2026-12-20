@@ -13,10 +13,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    AgentQuota, Canvas, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasPatch, CanvasScope, Item, MAX_CANVAS_HTML,
-    MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginAuthSpec, PluginCardAction,
-    PluginCardTone, PluginConfigField, PluginDockBadge, PluginDockBadgeTone, PluginLink, PluginToolApproval,
-    PluginToolSpec, RequestDetail, SessionId, SessionSummary, clamp_canvas_height, valid_canvas_slug,
+    AgentQuota, Canvas, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasPatch, CanvasScope, Item, JobId, JobState,
+    JobStatus, MAX_CANVAS_HTML, MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginAuthSpec,
+    PluginCardAction, PluginCardTone, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockBadgeTone,
+    PluginLink, PluginToolApproval, PluginToolSpec, RequestDetail, SessionId, SessionSummary, clamp_canvas_height,
+    valid_canvas_slug,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -28,7 +29,7 @@ use super::super::{
     connectors::HostConnectors,
     manifest::PermissionsSpec,
     sandbox::{self, SandboxPaths, SpawnConfig},
-    scope::{EffectScope, PluginStorage},
+    scope::{EffectScope, MAX_CONCURRENT_PLUGIN_JOBS, PluginStorage},
     triggers::{ScheduleSpec, Schedules, min_interval_secs, now_unix_ms},
 };
 use crate::machine::{terminals::job::Tree, vault::SecretVault};
@@ -302,6 +303,24 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
 
     fn request_approval<'a>(&'a self, _prompt: PluginApprovalPrompt) -> BridgeFuture<'a, Result<bool>> {
         Box::pin(async { bail!("Interactive approval cards are unavailable on this bridge.") })
+    }
+
+    fn job_start<'a>(
+        &'a self,
+        _plugin: &'a str,
+        _command: &'a str,
+        _folder: &'a Path,
+        _timeout_secs: u64,
+    ) -> BridgeFuture<'a, Result<JobId>> {
+        Box::pin(async { bail!("Host command jobs are unavailable on this bridge.") })
+    }
+
+    fn job_status<'a>(&'a self, _job: &'a JobId, _wait_secs: u64) -> BridgeFuture<'a, Result<JobStatus>> {
+        Box::pin(async { bail!("Host command jobs are unavailable on this bridge.") })
+    }
+
+    fn job_stop<'a>(&'a self, _job: &'a JobId) -> BridgeFuture<'a, Result<JobStatus>> {
+        Box::pin(async { bail!("Host command jobs are unavailable on this bridge.") })
     }
 }
 
@@ -628,7 +647,7 @@ impl Drop for PluginProcess {
 }
 
 fn is_async_host_method(method: &str) -> bool {
-    matches!(method, "auth.get_token" | "sessions.request_approval")
+    matches!(method, "auth.get_token" | "sessions.request_approval" | "jobs.start" | "jobs.status" | "jobs.stop")
 }
 
 fn required_capability(method: &str) -> Option<&'static str> {
@@ -641,6 +660,7 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "tools.register" => Some("tools"),
         "sessions.list" | "sessions.get" => Some("sessions.read"),
         "sessions.post_card" | "sessions.link_item" | "sessions.create" | "sessions.send" => Some("sessions.wake"),
+        "jobs.start" | "jobs.status" | "jobs.stop" => Some("jobs"),
         "triggers.schedule" | "triggers.cancel" | "triggers.list" => Some("triggers"),
         "providers.report_quota" => Some("providers"),
         "storage.get" | "storage.set" | "storage.delete" | "storage.list" => Some("storage"),
@@ -668,6 +688,9 @@ pub(in crate::host::plugins) async fn handle_host_request_async(ctx: &HostContex
     let outcome = match method {
         "auth.get_token" => dispatch_auth_get_token(ctx, params).await,
         "sessions.request_approval" => dispatch_request_approval(ctx, params).await,
+        "jobs.start" => dispatch_jobs_start(ctx, params).await,
+        "jobs.status" => dispatch_jobs_status(ctx, params).await,
+        "jobs.stop" => dispatch_jobs_stop(ctx, params).await,
         _ => dispatch_host_method(ctx, method, params),
     };
     match outcome {
@@ -767,6 +790,124 @@ async fn dispatch_request_approval(ctx: &HostContext, params: &Value) -> Result<
         })
         .await?;
     Ok(json!({ "approved": approved }))
+}
+
+fn resolve_plugin_job_folder(ctx: &HostContext, raw_folder: &str) -> Result<PathBuf> {
+    let trimmed = raw_folder.trim();
+    if trimmed.is_empty() {
+        bail!("`jobs.start` requires a non-empty `folder`.");
+    }
+    let canon = std::fs::canonicalize(trimmed)
+        .with_context(|| format!("Workspace folder `{trimmed}` does not exist or cannot be resolved."))?;
+    if !canon.is_dir() {
+        bail!("Job folder `{}` is not a directory.", canon.display());
+    }
+    let roots = ctx.bridge.workspace_roots();
+    let allowed = roots.iter().enumerate().any(|(idx, root)| {
+        let Ok(canon_root) = std::fs::canonicalize(root) else {
+            return false;
+        };
+        if idx == 0 && canon == canon_root {
+            // Index 0 is the shared `<ICEBOW_HOME>/worktrees` container; require a worktree inside it.
+            return false;
+        }
+        canon == canon_root || canon.starts_with(&canon_root)
+    });
+    if !allowed {
+        bail!("Access denied: `{}` is outside permitted workspace roots.", canon.display());
+    }
+    Ok(canon)
+}
+
+fn serialize_plugin_job_status(status: &JobStatus) -> Value {
+    let state = match status.state {
+        JobState::Running => "running",
+        JobState::Done => "done",
+        JobState::Failed => "failed",
+        JobState::Stopped => "stopped",
+        JobState::Unknown => "unknown",
+    };
+    json!({
+        "job_id": status.id.0,
+        "state": state,
+        "exit_code": status.exit_code,
+        "tail": status.tail,
+        "cut": status.cut,
+        "error": status.error,
+    })
+}
+
+async fn dispatch_jobs_start(ctx: &HostContext, params: &Value) -> Result<Value> {
+    let command_key = params["command_key"].as_str().context("`jobs.start` requires `command_key`")?.trim();
+    if command_key.is_empty() {
+        bail!("`jobs.start` requires a non-empty `command_key`.");
+    }
+    let field = ctx.config_schema.iter().find(|f| f.key == command_key).with_context(|| {
+        format!("Config key `{command_key}` is not declared in `config` for plugin `{}`.", ctx.plugin_id)
+    })?;
+    if field.kind != PluginConfigKind::String {
+        bail!("Config key `{command_key}` must have kind `string` to be run via `jobs.start`.");
+    }
+    let resolved = ctx.storage.resolved_config(&ctx.config_schema);
+    let command = resolved
+        .get(command_key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .with_context(|| format!("Configured command `{command_key}` is empty."))?
+        .to_owned();
+
+    let raw_folder = params["folder"].as_str().context("`jobs.start` requires `folder`")?;
+    let folder = resolve_plugin_job_folder(ctx, raw_folder)?;
+    let timeout_secs = params["timeout_secs"].as_u64().unwrap_or(1800).clamp(1, 3600);
+
+    {
+        let scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+        if scope.running_job_count() >= MAX_CONCURRENT_PLUGIN_JOBS {
+            bail!(
+                "Plugin `{}` already has {MAX_CONCURRENT_PLUGIN_JOBS} running host jobs. Wait or stop one first.",
+                ctx.plugin_id
+            );
+        }
+    }
+
+    let job_id = ctx.bridge.job_start(&ctx.plugin_id, &command, &folder, timeout_secs).await?;
+    ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).track_job(job_id.0.clone());
+    Ok(json!({
+        "job_id": job_id.0,
+        "state": "running",
+        "folder": folder.to_string_lossy(),
+        "command": command,
+    }))
+}
+
+async fn dispatch_jobs_status(ctx: &HostContext, params: &Value) -> Result<Value> {
+    let raw_id = params["job_id"].as_str().context("`jobs.status` requires `job_id`")?.trim();
+    if raw_id.is_empty() {
+        bail!("`jobs.status` requires a non-empty `job_id`.");
+    }
+    if !ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).owns_job(raw_id) {
+        bail!("Job `{raw_id}` was not started by plugin `{}`.", ctx.plugin_id);
+    }
+    let wait_secs = params["wait_secs"].as_u64().unwrap_or(0).min(10);
+    let status = ctx.bridge.job_status(&JobId(raw_id.to_owned()), wait_secs).await?;
+    if !matches!(status.state, JobState::Running) {
+        ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).finish_job(raw_id);
+    }
+    Ok(serialize_plugin_job_status(&status))
+}
+
+async fn dispatch_jobs_stop(ctx: &HostContext, params: &Value) -> Result<Value> {
+    let raw_id = params["job_id"].as_str().context("`jobs.stop` requires `job_id`")?.trim();
+    if raw_id.is_empty() {
+        bail!("`jobs.stop` requires a non-empty `job_id`.");
+    }
+    if !ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).owns_job(raw_id) {
+        bail!("Job `{raw_id}` was not started by plugin `{}`.", ctx.plugin_id);
+    }
+    let status = ctx.bridge.job_stop(&JobId(raw_id.to_owned())).await?;
+    ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).finish_job(raw_id);
+    Ok(serialize_plugin_job_status(&status))
 }
 
 pub(in crate::host::plugins) fn handle_host_request(ctx: &HostContext, frame: &Value) -> Option<Value> {

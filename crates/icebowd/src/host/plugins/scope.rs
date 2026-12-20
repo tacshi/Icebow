@@ -18,6 +18,8 @@ const CONFIG_FILE: &str = "config.json";
 const LATENCY_WINDOW: usize = 32;
 const MAX_WAKES_PER_MINUTE: usize = 6;
 const WAKE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_OWNED_JOBS_RETAINED: usize = 32;
+pub(super) const MAX_CONCURRENT_PLUGIN_JOBS: usize = 2;
 pub(super) const BREAKER_THRESHOLD: u64 = 5;
 pub(super) const BREAKER_COOLDOWN: Duration = Duration::from_secs(60);
 
@@ -37,6 +39,8 @@ pub(super) struct EffectScope {
     dock_badges: BTreeMap<String, PluginDockBadge>,
     hooks: BTreeSet<String>,
     interceptors: BTreeSet<String>,
+    owned_jobs: VecDeque<String>,
+    running_jobs: HashSet<String>,
     scorecard: PluginScorecard,
     latencies: VecDeque<u64>,
     wake_timestamps: VecDeque<Instant>,
@@ -49,6 +53,7 @@ pub(super) struct EffectScope {
 #[derive(Debug, Default)]
 pub(super) struct UnwoundEffects {
     pub(super) canvases: Vec<(CanvasScope, String)>,
+    pub(super) running_jobs: Vec<String>,
 }
 
 impl EffectScope {
@@ -329,6 +334,38 @@ impl EffectScope {
         Ok(())
     }
 
+    /// Records a newly started host job owned by this plugin.
+    pub(super) fn track_job(&mut self, job_id: String) {
+        self.running_jobs.insert(job_id.clone());
+        if !self.owned_jobs.iter().any(|existing| existing == &job_id) {
+            self.owned_jobs.push_back(job_id);
+            while self.owned_jobs.len() > MAX_OWNED_JOBS_RETAINED {
+                if let Some(evicted) = self.owned_jobs.pop_front()
+                    && self.running_jobs.contains(&evicted)
+                {
+                    self.owned_jobs.push_back(evicted);
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(super) fn owns_job(&self, job_id: &str) -> bool {
+        self.owned_jobs.iter().any(|existing| existing == job_id) || self.running_jobs.contains(job_id)
+    }
+
+    pub(super) fn running_job_count(&self) -> usize {
+        self.running_jobs.len()
+    }
+
+    pub(super) fn finish_job(&mut self, job_id: &str) {
+        self.running_jobs.remove(job_id);
+    }
+
+    pub(super) fn drain_running_jobs(&mut self) -> Vec<String> {
+        self.running_jobs.drain().collect()
+    }
+
     /// Atomically clears all tools, hooks, interceptors, and tracked canvases for clean disable/reload.
     pub(super) fn unwind(&mut self) -> UnwoundEffects {
         self.declared_tools.clear();
@@ -337,9 +374,11 @@ impl EffectScope {
         self.interceptors.clear();
         self.dock_badges.clear();
         self.wake_timestamps.clear();
+        self.owned_jobs.clear();
+        let running_jobs = self.running_jobs.drain().collect();
         self.reset_breaker();
         let canvases = std::mem::take(&mut self.canvases).into_iter().collect();
-        UnwoundEffects { canvases }
+        UnwoundEffects { canvases, running_jobs }
     }
 }
 

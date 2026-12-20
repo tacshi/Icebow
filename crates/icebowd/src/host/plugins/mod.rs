@@ -797,12 +797,18 @@ impl PluginManager {
         let prev = self.slots.write().unwrap_or_else(|p| p.into_inner()).insert(plugin_id.clone(), fresh.clone());
         if let Some(old) = &prev {
             old.decommissioned.store(true, Ordering::SeqCst);
-            let old_canvases = old.scope.lock().unwrap_or_else(|p| p.into_inner()).tracked_canvases();
+            let (old_canvases, old_jobs) = {
+                let mut g = old.scope.lock().unwrap_or_else(|p| p.into_inner());
+                let canvases = g.tracked_canvases();
+                let jobs = if !fresh.enabled { g.drain_running_jobs() } else { Vec::new() };
+                (canvases, jobs)
+            };
             for (scope, cid) in old_canvases {
                 if !new_canvases.contains(&(scope.clone(), cid.clone())) {
                     let _ = self.bridge.canvas_close(&scope, &plugin_id, &cid);
                 }
             }
+            self.stop_plugin_jobs(old_jobs);
         }
         if !fresh.enabled {
             let _ = self.bridge.remove_plugin_links(&plugin_id);
@@ -828,7 +834,22 @@ impl PluginManager {
         }
         let _ = self.bridge.remove_plugin_links(&slot.manifest.id);
         self.quotas.clear_plugin(&slot.manifest.id);
+        self.stop_plugin_jobs(unwound.running_jobs);
         crate::agent::sync_plugin_tool_policies(&self.tools());
+    }
+
+    fn stop_plugin_jobs(&self, job_ids: Vec<String>) {
+        if job_ids.is_empty() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let bridge = self.bridge.clone();
+            rt.spawn(async move {
+                for id in job_ids {
+                    let _ = bridge.job_stop(&icebow_proto::JobId(id)).await;
+                }
+            });
+        }
     }
 
     fn schedule_summaries_for(&self, plugin_id: &str) -> Vec<PluginScheduleSummary> {

@@ -213,6 +213,7 @@ impl PluginManager {
         }
         let folders_str = self.resolved_folders_for(Some(session));
         let projects = self.resolved_projects_for(Some(session));
+        let all_projects = self.bridge.all_projects();
         slot.call_subprocess_bounded(
             &self.icebow_home,
             &self.bridge,
@@ -224,6 +225,7 @@ impl PluginManager {
                 "session": session.0,
                 "folders": folders_str,
                 "projects": projects,
+                "all_projects": all_projects,
             }),
             CALL_TIMEOUT,
         )

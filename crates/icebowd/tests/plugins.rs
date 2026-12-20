@@ -1174,3 +1174,178 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&ext_dir);
 }
+
+#[test]
+fn ios_ota_one_click_build_and_serve_builds_when_missing_and_skips_when_fresh() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    unsafe {
+        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
+    }
+
+    let tmp = std::env::temp_dir().join(format!("icebowd-ios-ota-build-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    let proj_dir = home.join("worktrees").join("w1").join("app-repo");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    // Seed a tiny cross-platform build script that creates a valid signed-structure .ipa
+    // and counts how many times it has run.
+    let info_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>dev.icebow.app</string>
+  <key>CFBundleDisplayName</key><string>Icebow</string>
+  <key>CFBundleShortVersionString</key><string>2.0.0</string>
+  <key>CFBundleVersion</key><string>7</string>
+</dict></plist>"#;
+    let ipa_bytes = build_stored_zip(&[("Payload/Icebow.app/Info.plist", info_plist.as_bytes())]);
+    std::fs::write(proj_dir.join("seed-ipa.bin"), &ipa_bytes).unwrap();
+    std::fs::write(
+        proj_dir.join("make-ipa.mjs"),
+        r#"import fs from 'node:fs';
+import path from 'node:path';
+const countFile = path.resolve('build-count.txt');
+const next = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, 'utf8').trim()) || 0 : 0) + 1;
+fs.writeFileSync(countFile, String(next));
+fs.mkdirSync(path.resolve('build/nsh/ios'), { recursive: true });
+fs.copyFileSync(path.resolve('seed-ipa.bin'), path.resolve('build/nsh/ios/Icebow.ipa'));
+console.log('Built fake Icebow.ipa #' + next);
+"#,
+    )
+    .unwrap();
+
+    let running = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::from_millis(50),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: None,
+    })
+    .unwrap();
+
+    // Install built-in `ios-ota` and configure its build_command to our workspace script.
+    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    let summary: PluginSummary = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert!(summary.tools.contains(&"plugin_ios-ota__build_and_serve".to_owned()));
+    assert_eq!(summary.dock.len(), 1);
+    assert_eq!(summary.dock[0].id, "ota");
+
+    icebow_client::ask_once(
+        &home,
+        Call::SetPluginConfig {
+            plugin: "ios-ota".into(),
+            key: "build_command".into(),
+            value: json!("node make-ipa.mjs"),
+        },
+    )
+    .unwrap();
+
+    // 1. First one-click `build_and_serve`: no .ipa exists yet -> starts native host build job.
+    let first = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-build-1".into(),
+            method: "build_and_serve".into(),
+            params: json!({
+                "project": proj_dir.to_string_lossy(),
+                "mode": "debug",
+                "provider": "loopback",
+                "ttl_minutes": 60,
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!(first["result"]["built"], true, "missing IPA must trigger build: {first}");
+    assert_eq!(first["result"]["skippedBuild"], false);
+
+    // Poll `status` until the build finishes and automatically starts serving the .ipa.
+    let mut live_share_id = String::new();
+    for i in 0..40 {
+        let st = icebow_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "ios-ota".into(),
+                session: None,
+                canvas: Some("installer".into()),
+                call_id: format!("ota-status-{i}"),
+                method: "status".into(),
+                params: json!({}),
+            },
+        )
+        .unwrap();
+        let result = &st["result"];
+        if result["activeBuild"]["status"] == "done" {
+            let shares = result["shares"].as_array().unwrap();
+            assert_eq!(shares.len(), 1, "completed build must auto-serve IPA: {result}");
+            assert_eq!(shares[0]["appName"], "Icebow");
+            assert_eq!(shares[0]["shortVersion"], "2.0.0");
+            live_share_id = shares[0]["id"].as_str().unwrap().to_owned();
+            break;
+        }
+        assert_ne!(result["activeBuild"]["status"], "failed", "build unexpectedly failed: {result}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(!live_share_id.is_empty(), "timed out waiting for ios-ota build_and_serve to go live");
+    assert_eq!(std::fs::read_to_string(proj_dir.join("build-count.txt")).unwrap().trim(), "1");
+
+    // Stop the first share before triggering again.
+    icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-stop-1".into(),
+            method: "stop".into(),
+            params: json!({ "id": live_share_id }),
+        },
+    )
+    .unwrap();
+
+    // 2. Second `build_and_serve` with no changes -> skips rebuild and serves immediately!
+    let second = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-build-2".into(),
+            method: "build_and_serve".into(),
+            params: json!({
+                "project": proj_dir.to_string_lossy(),
+                "mode": "debug",
+                "provider": "loopback",
+                "ttl_minutes": 60,
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!(second["result"]["skippedBuild"], true, "fresh IPA should skip rebuild: {second}");
+    assert_eq!(second["result"]["built"], false);
+    assert!(second["result"]["installUrl"].as_str().unwrap().contains("/install.html"));
+    assert_eq!(std::fs::read_to_string(proj_dir.join("build-count.txt")).unwrap().trim(), "1");
+
+    // Clean up active shares.
+    icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-stop-all".into(),
+            method: "stop".into(),
+            params: json!({}),
+        },
+    )
+    .unwrap();
+
+    drop(running);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

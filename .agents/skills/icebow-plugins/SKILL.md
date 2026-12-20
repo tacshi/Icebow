@@ -32,7 +32,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
     "env": { "LOG_LEVEL": "info" },
     "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
   },
-  "inject": ["canvas", "dock", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "storage", "secrets"],
+  "inject": ["canvas", "dock", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "jobs", "storage", "secrets"],
   "permissions": {
     "network": ["*"],
     "filesystem": "none",
@@ -115,6 +115,7 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `"tools"`: `tools.register`
 - `"sessions.read"`: `sessions.list`, `sessions.get`
 - `"sessions.wake"`: `sessions.post_card` (set `open_canvas: "<slug>"` on an action to open Stage directly on client), `sessions.link_item`, `sessions.create`, `sessions.send` (rate-limited to 6 wakes/min with turn-bound `origin_plugin` loop suppression)
+- `"jobs"`: `jobs.start` (`{ command_key, folder, timeout_secs? }` — runs a manifest-declared `string` config command unsandboxed on the host inside a permitted workspace root; never accepts arbitrary runtime commands), `jobs.status` (`{ job_id, wait_secs? }`), `jobs.stop` (`{ job_id }`) — strictly scoped to jobs started by this plugin (max 2 concurrent)
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
 
