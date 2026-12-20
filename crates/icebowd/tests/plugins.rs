@@ -1580,3 +1580,238 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
     drop(running);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    unsafe {
+        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
+    }
+
+    let tmp = std::env::temp_dir().join(format!("icebowd-ios-ota-suggest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    let proj = home.join("worktrees").join("w1").join("Icebow");
+    let outside = tmp.join("outside");
+    let custom_plugin_dir = tmp.join("custom-plugin");
+    std::fs::create_dir_all(proj.join("scripts")).unwrap();
+    std::fs::create_dir_all(proj.join("build/nsh/ios")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&custom_plugin_dir).unwrap();
+
+    std::fs::write(proj.join("scripts/run-ios.sh"), "#!/bin/sh\necho build\n").unwrap();
+    std::fs::write(proj.join("scripts/common.sh"), "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(proj.join("scripts/run-ios.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>dev.icebow.app</string>
+  <key>CFBundleDisplayName</key><string>Icebow</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+</dict></plist>"#;
+    std::fs::write(
+        proj.join("build/nsh/ios/Icebow.ipa"),
+        build_stored_zip(&[("Payload/Icebow.app/Info.plist", plist.as_bytes())]),
+    )
+    .unwrap();
+    std::fs::write(outside.join("Secret.ipa"), b"not-in-workspace").unwrap();
+
+    // Non-built-in plugin to verify __icebow.setProjectConfig enforces built-in restriction.
+    std::fs::write(
+        custom_plugin_dir.join("icebow-plugin.json"),
+        r#"{
+  "id": "third-party-demo",
+  "name": "Third Party Demo",
+  "version": "0.1.0",
+  "tier": "declarative",
+  "config": [{ "key": "build_command", "label": "Cmd", "kind": "string", "default_value": "" }]
+}"#,
+    )
+    .unwrap();
+
+    let running = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::from_millis(50),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: None,
+    })
+    .unwrap();
+
+    icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    icebow_client::ask_once(&home, Call::AddPlugin { path: custom_plugin_dir.to_string_lossy().into_owned() }).unwrap();
+
+    // 1. Command path suggestions: partial `scrip` suggests `scripts/run-ios.sh` and `scripts/`.
+    let cmd_res = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-suggest-cmd".into(),
+            method: "suggest_paths".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "query": "scrip",
+                "kind": "command",
+            }),
+        },
+    )
+    .unwrap();
+    let cmd_items = cmd_res["result"]["items"].as_array().unwrap();
+    assert_eq!(cmd_items[0]["value"], "scripts/run-ios.sh", "expected scripts/run-ios.sh ranked first: {cmd_res}");
+    assert!(cmd_items.iter().any(|i| i["value"] == "scripts/" && i["isDir"] == true), "missing scripts/: {cmd_res}");
+
+    // Path traversal is rejected.
+    let trav_res = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-suggest-trav".into(),
+            method: "suggest_paths".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "query": "../",
+                "kind": "command",
+            }),
+        },
+    )
+    .unwrap();
+    assert!(trav_res["result"]["items"].as_array().unwrap().is_empty());
+
+    // 2. Relative IPA path suggestion discovers build/nsh/ios/Icebow.ipa.
+    let ipa_rel_res = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-suggest-ipa-rel".into(),
+            method: "suggest_paths".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "query": "",
+                "kind": "ipa_relative",
+            }),
+        },
+    )
+    .unwrap();
+    let ipa_rel_items = ipa_rel_res["result"]["items"].as_array().unwrap();
+    assert!(
+        ipa_rel_items.iter().any(|i| i["value"] == "build/nsh/ios/Icebow.ipa" && i["kind"] == "ipa"),
+        "expected discovered IPA in relative suggestions: {ipa_rel_res}"
+    );
+
+    // 3. Absolute IPA suggestion stays strictly inside workspace roots and never leaks outside paths.
+    let ipa_abs_res = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-suggest-ipa-abs".into(),
+            method: "suggest_paths".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "query": format!("{}/", outside.to_string_lossy()),
+                "kind": "ipa_absolute",
+            }),
+        },
+    )
+    .unwrap();
+    assert!(
+        ipa_abs_res["result"]["items"].as_array().unwrap().is_empty(),
+        "must not leak files outside permitted workspace roots: {ipa_abs_res}"
+    );
+
+    // 4. Fallback config save via Call::PluginCall("__icebow.setProjectConfig") works from built-in Canvas.
+    let saved = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-fallback-save".into(),
+            method: "__icebow.setProjectConfig".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "values": {
+                    "build_command": "scripts/run-ios.sh --ipa",
+                    "release_build_command": null,
+                    "ipa_rel_path": "build/nsh/ios/Icebow.ipa",
+                }
+            }),
+        },
+    )
+    .unwrap();
+    assert!(saved["result"]["project"].as_str().is_some(), "expected saved project key: {saved}");
+
+    let status = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-status-after-save".into(),
+            method: "status".into(),
+            params: json!({}),
+        },
+    )
+    .unwrap();
+    let canonical_proj = std::fs::canonicalize(&proj).unwrap().to_string_lossy().into_owned();
+    let saved_cfg = &status["result"]["projectConfigs"][&canonical_proj];
+    assert_eq!(
+        saved_cfg["build_command"], "scripts/run-ios.sh --ipa",
+        "expected saved build_command in status: {status}"
+    );
+    assert_eq!(
+        saved_cfg["ipa_rel_path"], "build/nsh/ios/Icebow.ipa",
+        "expected saved ipa_rel_path in status: {status}"
+    );
+
+    // 5. Fallback config save rejects missing canvas and non-built-in plugins.
+    let no_canvas_err = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: None,
+            call_id: "ota-no-canvas".into(),
+            method: "__icebow.setProjectConfig".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "values": { "build_command": "echo nope" }
+            }),
+        },
+    );
+    assert!(no_canvas_err.is_err(), "fallback save without canvas must be rejected");
+
+    let third_party_err = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "third-party-demo".into(),
+            session: None,
+            canvas: Some("panel".into()),
+            call_id: "tp-fallback".into(),
+            method: "__icebow.setProjectConfig".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "values": { "build_command": "echo nope" }
+            }),
+        },
+    );
+    assert!(third_party_err.is_err(), "fallback save for non-built-in plugin must be rejected");
+
+    drop(running);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

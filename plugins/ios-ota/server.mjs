@@ -19,6 +19,7 @@ import {
   resolveProjectSettings,
   resolveTargetProject,
   scanProjects,
+  suggestPaths,
 } from './projects.mjs';
 
 const TAILSCALE_HTTPS_PORTS = [8443, 10000, 443];
@@ -1674,6 +1675,28 @@ async function handleAction(method, args, session, ctx = {}) {
   if (method === 'serve') {
     return serveIpa({ ...(args || {}), session: session || null });
   }
+  if (method === 'suggest_paths') {
+    let dataDir = '';
+    if (process.env.ICEBOW_PLUGIN_DATA_DIR) {
+      try {
+        dataDir = fs.realpathSync(process.env.ICEBOW_PLUGIN_DATA_DIR);
+      } catch {
+        dataDir = '';
+      }
+    }
+    const workspaceRoots = allowedIpaRoots().filter((r) => !dataDir || r !== dataDir);
+    const projects = discoverProjects(lastKnownContext.projects, lastKnownContext.folders);
+    const items = suggestPaths({
+      projectDir: typeof args?.project === 'string' ? args.project : '',
+      query: typeof args?.query === 'string' ? args.query : '',
+      kind: typeof args?.kind === 'string' ? args.kind : 'command',
+      allowedRoots: workspaceRoots,
+      recentIpas,
+      projects,
+      limit: args?.limit,
+    });
+    return { items };
+  }
   if (method === 'list' || method === 'status') {
     cachedProviders = detectProviders();
     discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
@@ -1943,4 +1966,5 @@ export {
   startLocalHttpServer,
   startVerification,
   stopShare,
+  suggestPaths,
 };

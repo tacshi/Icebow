@@ -1361,6 +1361,10 @@ impl PluginManager {
         Ok(self.slot_summary(&slot))
     }
 
+    pub(crate) fn is_built_in(&self, id: &str) -> bool {
+        builtin::is_built_in(id)
+    }
+
     pub(crate) async fn set_project_config(
         &self,
         id: &str,
