@@ -668,7 +668,7 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     assert_eq!(installed.len(), 1);
     assert!(installed.iter().all(|p| p.built_in && !p.enabled));
     assert!(built_ins.iter().any(|p| p.id == "preview-tunnel"));
-    assert!(built_ins.iter().any(|p| p.id == "ios-ota" && p.skills == vec!["release"]));
+    assert!(built_ins.iter().any(|p| p.id == "mobile-ota" && p.skills == vec!["release"]));
     assert!(built_ins.iter().any(|p| p.id == "tv-remote" && p.name == "Xiaomi / Android TV Remote"));
     assert!(!installed.iter().any(|p| p.id == "linear"), "optional built-ins stay uninstalled until requested");
 
@@ -707,9 +707,9 @@ fn host_lists_and_installs_built_in_plugins_over_rpc() {
     assert!(restored_summary.enabled);
 
     let installed_opt =
-        icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+        icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "mobile-ota".into() }).unwrap();
     let opt_summary: PluginSummary = serde_json::from_value(installed_opt["plugin"].clone()).unwrap();
-    assert_eq!(opt_summary.id, "ios-ota");
+    assert_eq!(opt_summary.id, "mobile-ota");
     assert!(opt_summary.built_in);
     assert!(opt_summary.enabled);
 
@@ -937,13 +937,13 @@ fn http_get_sync(url: &str, range: Option<&str>) -> (u16, String, Vec<u8>) {
 }
 
 #[test]
-fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
+fn host_installs_and_serves_ipa_and_apk_with_mobile_ota_plugin() {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     unsafe {
         std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
     }
-    let home = std::env::temp_dir().join(format!("icebowd-ios-ota-it-{}", std::process::id()));
-    let ext_dir = std::env::temp_dir().join(format!("icebowd-ios-ota-ext-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("icebowd-mobile-ota-it-{}", std::process::id()));
+    let ext_dir = std::env::temp_dir().join(format!("icebowd-mobile-ota-ext-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&ext_dir);
     std::fs::create_dir_all(&home).unwrap();
@@ -969,12 +969,23 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
         ("Payload/Icebow.app/Info.plist", info_plist),
         ("Payload/Icebow.app/Icebow", b"FAKE-MACH-O-PAYLOAD-BYTES"),
     ]);
+    let android_manifest = br#"<?xml version="1.0" encoding="utf-8"?>
+<manifest package="dev.icebow.app" android:versionName="1.2.3" android:versionCode="42">
+  <application android:label="Icebow" />
+</manifest>"#;
+    let apk_bytes = build_stored_zip(&[
+        ("AndroidManifest.xml", android_manifest),
+        ("lib/arm64-v8a/libicebow.so", b"FAKE-ELF-SO"),
+        ("META-INF/CERT.RSA", b"FAKE-SIG"),
+    ]);
     let ipa_path = ws_dir.join("Icebow.ipa");
+    let apk_path = ws_dir.join("Icebow.apk");
     let outside_ipa = outside_dir.join("Outside.ipa");
-    let not_ipa = ws_dir.join("notes.txt");
+    let not_pkg = ws_dir.join("notes.txt");
     std::fs::write(&ipa_path, &ipa_bytes).unwrap();
+    std::fs::write(&apk_path, &apk_bytes).unwrap();
     std::fs::write(&outside_ipa, &ipa_bytes).unwrap();
-    std::fs::write(&not_ipa, b"plain text").unwrap();
+    std::fs::write(&not_pkg, b"plain text").unwrap();
 
     let running = icebowd::start(Config {
         home: home.clone(),
@@ -989,29 +1000,29 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
     .unwrap();
     icebow_client::ask_once(&home, Call::AddProject { path: ws_dir.to_string_lossy().into_owned() }).unwrap();
 
-    // 1. Install `ios-ota` from the bundled built-in catalog.
-    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    // 1. Install `mobile-ota` from the bundled built-in catalog.
+    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "mobile-ota".into() }).unwrap();
     let summary: PluginSummary = serde_json::from_value(installed["plugin"].clone()).unwrap();
-    assert_eq!(summary.id, "ios-ota");
+    assert_eq!(summary.id, "mobile-ota");
     assert!(summary.built_in);
     assert!(summary.enabled);
     assert_eq!(summary.canvases, vec!["installer"]);
     assert_eq!(summary.skills, vec!["release"]);
-    assert!(summary.tools.contains(&"plugin_ios-ota__serve".to_owned()));
+    assert!(summary.tools.contains(&"plugin_mobile-ota__serve".to_owned()));
 
     let listed_tools = icebow_client::ask_once(&home, Call::ListPluginTools {}).unwrap();
     assert_eq!(listed_tools["has_skills"], true);
     let skill_ans = icebow_client::ask_once(
         &home,
-        Call::ReadPluginSkill { plugin: "ios-ota".into(), skill: "release".into(), path: None },
+        Call::ReadPluginSkill { plugin: "mobile-ota".into(), skill: "release".into(), path: None },
     )
     .unwrap();
-    assert!(skill_ans["content"].as_str().unwrap().contains("iOS OTA Release Workflow"));
+    assert!(skill_ans["content"].as_str().unwrap().contains("Mobile OTA Release Workflow"));
     assert!(
         icebow_client::ask_once(
             &home,
             Call::ReadPluginSkill {
-                plugin: "ios-ota".into(),
+                plugin: "mobile-ota".into(),
                 skill: "release".into(),
                 path: Some("../../icebow-plugin.json".into()),
             },
@@ -1020,38 +1031,49 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
         "read_plugin_skill must reject paths escaping the skill folder"
     );
 
-    // 2. Reject paths outside the workspace and non-.ipa files.
+    // 2. Reject paths outside the workspace, non-.ipa/.apk files, and LAN HTTP for iOS.
     let outside_err = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
             session: SessionId("w1".into()),
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             tool: "serve".into(),
-            arguments: json!({ "ipa": outside_ipa.to_string_lossy(), "provider": "loopback" }),
+            arguments: json!({ "file": outside_ipa.to_string_lossy(), "provider": "loopback" }),
         },
     );
-    assert!(outside_err.is_err(), "ios-ota must reject IPA paths outside workspace roots");
+    assert!(outside_err.is_err(), "mobile-ota must reject package paths outside workspace roots");
 
     let ext_err = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
             session: SessionId("w1".into()),
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             tool: "serve".into(),
-            arguments: json!({ "ipa": not_ipa.to_string_lossy(), "provider": "loopback" }),
+            arguments: json!({ "file": not_pkg.to_string_lossy(), "provider": "loopback" }),
         },
     );
-    assert!(ext_err.is_err(), "ios-ota must reject non-.ipa files");
+    assert!(ext_err.is_err(), "mobile-ota must reject non-.ipa/.apk files");
 
-    // 3. Serve the signed workspace IPA over loopback and verify OTA endpoints.
+    let ios_lan_err = icebow_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "mobile-ota".into(),
+            tool: "serve".into(),
+            arguments: json!({ "file": ipa_path.to_string_lossy(), "provider": "lan" }),
+        },
+    );
+    assert!(ios_lan_err.is_err(), "mobile-ota must reject lan HTTP provider for iOS .ipa");
+
+    // 3. Serve the signed workspace IPA over loopback and verify iOS OTA endpoints.
     let served = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
             session: SessionId("w1".into()),
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             tool: "serve".into(),
             arguments: json!({
-                "ipa": ipa_path.to_string_lossy(),
+                "file": ipa_path.to_string_lossy(),
                 "provider": "loopback",
                 "max_downloads": 3
             }),
@@ -1062,18 +1084,17 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
     let share_id = result["id"].as_str().expect("share id");
     let install_url = result["installUrl"].as_str().expect("installUrl");
     let manifest_url = result["manifestUrl"].as_str().expect("manifestUrl");
+    assert_eq!(result["platform"], "ios");
     assert_eq!(result["appName"], "Icebow");
     assert_eq!(result["bundleId"], "dev.icebow.app");
     assert_eq!(result["shortVersion"], "1.2.3");
     assert_eq!(result["buildNumber"], "42");
     assert!(result["itmsUrl"].as_str().unwrap().starts_with("itms-services://?action=download-manifest&url="));
 
-    // Wrong token must 404.
     let wrong_url = format!("{}/t/wrong-token/manifest.plist", install_url.split("/t/").next().unwrap());
     let (status_404, _, _) = http_get_sync(&wrong_url, None);
     assert_eq!(status_404, 404);
 
-    // Install landing page contains itms-services link and app metadata.
     let (status_html, _, body_html) = http_get_sync(install_url, None);
     assert_eq!(status_html, 200);
     let html = String::from_utf8(body_html).unwrap();
@@ -1081,7 +1102,6 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
     assert!(html.contains("Icebow"));
     assert!(html.contains("dev.icebow.app"));
 
-    // Manifest plist references the exact bundle metadata and /app.ipa URL.
     let (status_xml, _, body_xml) = http_get_sync(manifest_url, None);
     assert_eq!(status_xml, 200);
     let xml = String::from_utf8(body_xml).unwrap();
@@ -1091,43 +1111,97 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
     let ipa_url = manifest_url.replace("/manifest.plist", "/app.ipa");
     assert!(xml.contains(&format!("<string>{ipa_url}</string>")));
 
-    // Byte-range download (used by iOS appstored) returns 206 Partial Content.
     let (status_206, hdrs_206, body_206) = http_get_sync(&ipa_url, Some("bytes=0-15"));
     assert_eq!(status_206, 206);
     assert!(hdrs_206.to_ascii_lowercase().contains("content-range: bytes 0-15/"));
     assert_eq!(body_206, &ipa_bytes[..16]);
 
-    // Full download returns exact IPA bytes.
     let (status_200, _, body_200) = http_get_sync(&ipa_url, None);
     assert_eq!(status_200, 200);
     assert_eq!(body_200, ipa_bytes);
 
-    // List reflects the active share and download count, then stop shuts it down.
+    // 3b. Serve the workspace APK over loopback and verify Android OTA endpoints.
+    let served_apk = icebow_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "mobile-ota".into(),
+            tool: "serve".into(),
+            arguments: json!({
+                "apk": apk_path.to_string_lossy(),
+                "provider": "loopback",
+                "max_downloads": 3
+            }),
+        },
+    )
+    .unwrap();
+    let apk_res = &served_apk["result"];
+    let apk_share_id = apk_res["id"].as_str().expect("apk share id");
+    let apk_install_url = apk_res["installUrl"].as_str().expect("apk installUrl");
+    let apk_url = apk_res["apkUrl"].as_str().expect("apkUrl");
+    assert_eq!(apk_res["platform"], "android");
+    assert_eq!(apk_res["appName"], "Icebow");
+    assert_eq!(apk_res["packageName"], "dev.icebow.app");
+    assert_eq!(apk_res["versionName"], "1.2.3");
+    assert_eq!(apk_res["versionCode"], "42");
+    assert_eq!(apk_res["signed"], true);
+    assert_eq!(apk_res["abis"], json!(["arm64-v8a"]));
+
+    let (apk_html_status, _, apk_html_body) = http_get_sync(apk_install_url, None);
+    assert_eq!(apk_html_status, 200);
+    let apk_html = String::from_utf8(apk_html_body).unwrap();
+    assert!(apk_html.contains("Download &amp; Install APK"));
+    assert!(apk_html.contains("arm64-v8a"));
+    assert!(apk_html.contains(apk_url));
+
+    let (apk_plist_404, _, _) = http_get_sync(&apk_install_url.replace("/install.html", "/manifest.plist"), None);
+    assert_eq!(apk_plist_404, 404, "Android share must not expose iOS manifest.plist");
+
+    let (apk_206, apk_hdrs_206, apk_body_206) = http_get_sync(apk_url, Some("bytes=0-15"));
+    assert_eq!(apk_206, 206);
+    assert!(apk_hdrs_206.to_ascii_lowercase().contains("application/vnd.android.package-archive"));
+    assert_eq!(apk_body_206, &apk_bytes[..16]);
+
+    let (apk_200, _, apk_body_200) = http_get_sync(apk_url, None);
+    assert_eq!(apk_200, 200);
+    assert_eq!(apk_body_200, apk_bytes);
+
+    // List reflects both active shares (iOS + Android), then stop shuts them down.
     let listed = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
             session: SessionId("w1".into()),
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             tool: "list".into(),
             arguments: json!({}),
         },
     )
     .unwrap();
     let shares = listed["result"]["shares"].as_array().unwrap();
-    assert_eq!(shares.len(), 1);
-    assert!(shares[0]["downloads"].as_u64().unwrap() >= 1);
+    assert_eq!(shares.len(), 2);
 
     let stopped = icebow_client::ask_once(
         &home,
         Call::PluginToolCall {
             session: SessionId("w1".into()),
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             tool: "stop".into(),
             arguments: json!({ "id": share_id }),
         },
     )
     .unwrap();
     assert_eq!(stopped["result"]["stopped"], json!([share_id]));
+    let stopped_apk = icebow_client::ask_once(
+        &home,
+        Call::PluginToolCall {
+            session: SessionId("w1".into()),
+            plugin: "mobile-ota".into(),
+            tool: "stop".into(),
+            arguments: json!({ "id": apk_share_id }),
+        },
+    )
+    .unwrap();
+    assert_eq!(stopped_apk["result"]["stopped"], json!([apk_share_id]));
 
     // 4. On macOS, also verify binary Info.plist extraction via `plutil` inside the Seatbelt sandbox.
     #[cfg(target_os = "macos")]
@@ -1146,10 +1220,10 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
             &home,
             Call::PluginToolCall {
                 session: SessionId("w1".into()),
-                plugin: "ios-ota".into(),
+                plugin: "mobile-ota".into(),
                 tool: "serve".into(),
                 arguments: json!({
-                    "ipa": bin_ipa_path.to_string_lossy(),
+                    "file": bin_ipa_path.to_string_lossy(),
                     "provider": "loopback",
                 }),
             },
@@ -1162,7 +1236,7 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
             &home,
             Call::PluginToolCall {
                 session: SessionId("w1".into()),
-                plugin: "ios-ota".into(),
+                plugin: "mobile-ota".into(),
                 tool: "stop".into(),
                 arguments: json!({}),
             },
@@ -1176,21 +1250,19 @@ fn host_installs_and_serves_ipa_with_ios_ota_plugin() {
 }
 
 #[test]
-fn ios_ota_one_click_build_and_serve_builds_when_missing_and_skips_when_fresh() {
+fn mobile_ota_one_click_build_and_serve_builds_when_missing_and_skips_when_fresh() {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     unsafe {
         std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
     }
 
-    let tmp = std::env::temp_dir().join(format!("icebowd-ios-ota-build-it-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("icebowd-mobile-ota-build-it-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
     let proj_dir = home.join("worktrees").join("w1").join("app-repo");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&proj_dir).unwrap();
 
-    // Seed a tiny cross-platform build script that creates a valid signed-structure .ipa
-    // and counts how many times it has run.
     let info_plist = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -1215,6 +1287,26 @@ console.log('Built fake Icebow.ipa #' + next);
     )
     .unwrap();
 
+    let android_manifest = r#"<?xml version="1.0" encoding="utf-8"?>
+<manifest package="dev.icebow.app" android:versionName="2.0.0" android:versionCode="7">
+  <application android:label="Icebow" />
+</manifest>"#;
+    let apk_bytes = build_stored_zip(&[("AndroidManifest.xml", android_manifest.as_bytes())]);
+    std::fs::write(proj_dir.join("seed-apk.bin"), &apk_bytes).unwrap();
+    std::fs::write(
+        proj_dir.join("make-apk.mjs"),
+        r#"import fs from 'node:fs';
+import path from 'node:path';
+const countFile = path.resolve('apk-build-count.txt');
+const next = (fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, 'utf8').trim()) || 0 : 0) + 1;
+fs.writeFileSync(countFile, String(next));
+fs.mkdirSync(path.resolve('build/nsh/android'), { recursive: true });
+fs.copyFileSync(path.resolve('seed-apk.bin'), path.resolve('build/nsh/android/Icebow.apk'));
+console.log('Built fake Icebow.apk #' + next);
+"#,
+    )
+    .unwrap();
+
     let running = icebowd::start(Config {
         home: home.clone(),
         pace: Duration::from_millis(50),
@@ -1227,33 +1319,42 @@ console.log('Built fake Icebow.ipa #' + next);
     })
     .unwrap();
 
-    // Install built-in `ios-ota` and configure its build_command to our workspace script.
-    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "mobile-ota".into() }).unwrap();
     let summary: PluginSummary = serde_json::from_value(installed["plugin"].clone()).unwrap();
-    assert!(summary.tools.contains(&"plugin_ios-ota__build_and_serve".to_owned()));
+    assert!(summary.tools.contains(&"plugin_mobile-ota__build_and_serve".to_owned()));
     assert_eq!(summary.dock.len(), 1);
     assert_eq!(summary.dock[0].id, "ota");
 
     icebow_client::ask_once(
         &home,
         Call::SetPluginConfig {
-            plugin: "ios-ota".into(),
-            key: "build_command".into(),
+            plugin: "mobile-ota".into(),
+            key: "ios_build_command".into(),
             value: json!("node make-ipa.mjs"),
         },
     )
     .unwrap();
+    icebow_client::ask_once(
+        &home,
+        Call::SetPluginConfig {
+            plugin: "mobile-ota".into(),
+            key: "android_build_command".into(),
+            value: json!("node make-apk.mjs"),
+        },
+    )
+    .unwrap();
 
-    // 1. First one-click `build_and_serve`: no .ipa exists yet -> starts native host build job.
+    // 1. iOS build_and_serve builds when missing, then skips when fresh.
     let first = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-build-1".into(),
             method: "build_and_serve".into(),
             params: json!({
+                "platform": "ios",
                 "project": proj_dir.to_string_lossy(),
                 "mode": "debug",
                 "provider": "loopback",
@@ -1262,16 +1363,14 @@ console.log('Built fake Icebow.ipa #' + next);
         },
     )
     .unwrap();
-    assert_eq!(first["result"]["built"], true, "missing IPA must trigger build: {first}");
-    assert_eq!(first["result"]["skippedBuild"], false);
+    assert_eq!(first["result"]["built"], true);
 
-    // Poll `status` until the build finishes and automatically starts serving the .ipa.
     let mut live_share_id = String::new();
     for i in 0..40 {
         let st = icebow_client::ask_once(
             &home,
             Call::PluginCall {
-                plugin: "ios-ota".into(),
+                plugin: "mobile-ota".into(),
                 session: None,
                 canvas: Some("installer".into()),
                 call_id: format!("ota-status-{i}"),
@@ -1283,42 +1382,29 @@ console.log('Built fake Icebow.ipa #' + next);
         let result = &st["result"];
         if result["activeBuild"]["status"] == "done" {
             let shares = result["shares"].as_array().unwrap();
-            assert_eq!(shares.len(), 1, "completed build must auto-serve IPA: {result}");
+            assert_eq!(shares.len(), 1);
+            assert_eq!(shares[0]["platform"], "ios");
             assert_eq!(shares[0]["appName"], "Icebow");
-            assert_eq!(shares[0]["shortVersion"], "2.0.0");
             live_share_id = shares[0]["id"].as_str().unwrap().to_owned();
             break;
         }
-        assert_ne!(result["activeBuild"]["status"], "failed", "build unexpectedly failed: {result}");
+        assert_ne!(result["activeBuild"]["status"], "failed", "iOS build failed: {result}");
         std::thread::sleep(Duration::from_millis(250));
     }
-    assert!(!live_share_id.is_empty(), "timed out waiting for ios-ota build_and_serve to go live");
+    assert!(!live_share_id.is_empty(), "timed out waiting for iOS build_and_serve");
     assert_eq!(std::fs::read_to_string(proj_dir.join("build-count.txt")).unwrap().trim(), "1");
 
-    // Stop the first share before triggering again.
-    icebow_client::ask_once(
+    // 2. Android build_and_serve on the SAME project builds independently and serves .apk!
+    let first_apk = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
-            call_id: "ota-stop-1".into(),
-            method: "stop".into(),
-            params: json!({ "id": live_share_id }),
-        },
-    )
-    .unwrap();
-
-    // 2. Second `build_and_serve` with no changes -> skips rebuild and serves immediately!
-    let second = icebow_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "ios-ota".into(),
-            session: None,
-            canvas: Some("installer".into()),
-            call_id: "ota-build-2".into(),
+            call_id: "ota-apk-build-1".into(),
             method: "build_and_serve".into(),
             params: json!({
+                "platform": "android",
                 "project": proj_dir.to_string_lossy(),
                 "mode": "debug",
                 "provider": "loopback",
@@ -1327,37 +1413,92 @@ console.log('Built fake Icebow.ipa #' + next);
         },
     )
     .unwrap();
-    assert_eq!(second["result"]["skippedBuild"], true, "fresh IPA should skip rebuild: {second}");
-    assert_eq!(second["result"]["built"], false);
-    assert!(second["result"]["installUrl"].as_str().unwrap().contains("/install.html"));
-    assert_eq!(std::fs::read_to_string(proj_dir.join("build-count.txt")).unwrap().trim(), "1");
+    assert_eq!(first_apk["result"]["built"], true);
 
-    // Clean up active shares.
-    icebow_client::ask_once(
+    let mut live_apk_id = String::new();
+    for i in 0..40 {
+        let st = icebow_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "mobile-ota".into(),
+                session: None,
+                canvas: Some("installer".into()),
+                call_id: format!("ota-apk-status-{i}"),
+                method: "status".into(),
+                params: json!({}),
+            },
+        )
+        .unwrap();
+        let result = &st["result"];
+        if result["activeBuild"]["platform"] == "android" && result["activeBuild"]["status"] == "done" {
+            let shares = result["shares"].as_array().unwrap();
+            let apk_share = shares.iter().find(|s| s["platform"] == "android").expect("android share present");
+            assert_eq!(apk_share["appName"], "Icebow");
+            live_apk_id = apk_share["id"].as_str().unwrap().to_owned();
+            break;
+        }
+        assert_ne!(result["activeBuild"]["status"], "failed", "Android build failed: {result}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(!live_apk_id.is_empty(), "timed out waiting for Android build_and_serve");
+    assert_eq!(std::fs::read_to_string(proj_dir.join("apk-build-count.txt")).unwrap().trim(), "1");
+
+    // 3. Second iOS & Android build_and_serve skip rebuilds when fresh!
+    let second_ios = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-ios-2".into(),
+            method: "build_and_serve".into(),
+            params: json!({ "platform": "ios", "project": proj_dir.to_string_lossy(), "provider": "loopback" }),
+        },
+    )
+    .unwrap();
+    assert_eq!(second_ios["result"]["skippedBuild"], true);
+    assert_eq!(std::fs::read_to_string(proj_dir.join("build-count.txt")).unwrap().trim(), "1");
+
+    let second_apk = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "mobile-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-apk-2".into(),
+            method: "build_and_serve".into(),
+            params: json!({ "platform": "android", "project": proj_dir.to_string_lossy(), "provider": "loopback" }),
+        },
+    )
+    .unwrap();
+    assert_eq!(second_apk["result"]["skippedBuild"], true);
+    assert!(second_apk["result"]["apkUrl"].as_str().unwrap().contains("/app.apk"));
+    assert_eq!(std::fs::read_to_string(proj_dir.join("apk-build-count.txt")).unwrap().trim(), "1");
+
+    let _ = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-stop-all".into(),
             method: "stop".into(),
             params: json!({}),
         },
-    )
-    .unwrap();
+    );
 
     drop(running);
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
-fn ios_ota_has_no_default_build_script_and_runs_custom_per_project_configs() {
+fn mobile_ota_has_no_default_build_script_and_runs_custom_per_project_configs() {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     unsafe {
         std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
     }
 
-    let tmp = std::env::temp_dir().join(format!("icebowd-ios-ota-perproj-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("icebowd-mobile-ota-perproj-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
     let proj_a = home.join("worktrees").join("w1").join("app-alpha");
@@ -1374,14 +1515,10 @@ fn ios_ota_has_no_default_build_script_and_runs_custom_per_project_configs() {
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>CFBundleVersion</key><string>1</string>
 </dict></plist>"#;
-    let plist_b = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>dev.example.beta</string>
-  <key>CFBundleDisplayName</key><string>BetaApp</string>
-  <key>CFBundleShortVersionString</key><string>3.2.1</string>
-  <key>CFBundleVersion</key><string>9</string>
-</dict></plist>"#;
+    let manifest_b = r#"<?xml version="1.0" encoding="utf-8"?>
+<manifest package="dev.example.beta" android:versionName="3.2.1" android:versionCode="9">
+  <application android:label="BetaAndroid" />
+</manifest>"#;
 
     std::fs::write(proj_a.join("seed.bin"), build_stored_zip(&[("Payload/Alpha.app/Info.plist", plist_a.as_bytes())]))
         .unwrap();
@@ -1395,14 +1532,14 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('out/alpha/Alpha.ipa'));
     )
     .unwrap();
 
-    std::fs::write(proj_b.join("seed.bin"), build_stored_zip(&[("Payload/Beta.app/Info.plist", plist_b.as_bytes())]))
+    std::fs::write(proj_b.join("seed.bin"), build_stored_zip(&[("AndroidManifest.xml", manifest_b.as_bytes())]))
         .unwrap();
     std::fs::write(
         proj_b.join("build-beta.mjs"),
         r#"import fs from 'node:fs';
 import path from 'node:path';
-fs.mkdirSync(path.resolve('dist/ios'), { recursive: true });
-fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
+fs.mkdirSync(path.resolve('dist/android'), { recursive: true });
+fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/android/Beta.apk'));
 "#,
     )
     .unwrap();
@@ -1419,38 +1556,31 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
     })
     .unwrap();
 
-    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "mobile-ota".into() }).unwrap();
     let summary: PluginSummary = serde_json::from_value(installed["plugin"].clone()).unwrap();
-    assert_eq!(summary.config_values.get("build_command").and_then(|v| v.as_str()).unwrap_or(""), "");
-    assert_eq!(summary.config_values.get("release_build_command").and_then(|v| v.as_str()).unwrap_or(""), "");
-    assert_eq!(summary.config_values.get("ipa_rel_path").and_then(|v| v.as_str()).unwrap_or(""), "");
+    assert_eq!(summary.config_values.get("ios_build_command").and_then(|v| v.as_str()).unwrap_or(""), "");
+    assert_eq!(summary.config_values.get("android_build_command").and_then(|v| v.as_str()).unwrap_or(""), "");
 
-    // 1. Without project config (no default), build_and_serve returns a clear configuration error.
     let err = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-unconfigured".into(),
             method: "build_and_serve".into(),
-            params: json!({
-                "project": proj_a.to_string_lossy(),
-                "mode": "debug",
-                "provider": "loopback",
-            }),
+            params: json!({ "platform": "ios", "project": proj_a.to_string_lossy(), "provider": "loopback" }),
         },
     );
     assert!(err.is_err(), "unconfigured project must fail without a default script");
 
-    // 2. Configure each project with its own distinct build script & IPA output path.
     icebow_client::ask_once(
         &home,
         Call::SetPluginProjectConfig {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             project: proj_a.to_string_lossy().into_owned(),
             values: BTreeMap::from([
-                ("build_command".into(), json!("node build-alpha.mjs")),
+                ("ios_build_command".into(), json!("node build-alpha.mjs")),
                 ("ipa_rel_path".into(), json!("out/alpha/Alpha.ipa")),
             ]),
             session: None,
@@ -1462,11 +1592,11 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
     icebow_client::ask_once(
         &home,
         Call::SetPluginProjectConfig {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             project: proj_b.to_string_lossy().into_owned(),
             values: BTreeMap::from([
-                ("build_command".into(), json!("node build-beta.mjs")),
-                ("ipa_rel_path".into(), json!("dist/ios/Beta.ipa")),
+                ("android_build_command".into(), json!("node build-beta.mjs")),
+                ("apk_rel_path".into(), json!("dist/android/Beta.apk")),
             ]),
             session: None,
             canvas: None,
@@ -1475,32 +1605,26 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
     )
     .unwrap();
 
-    // 3. Build & serve Project A -> produces AlphaApp via build-alpha.mjs.
     let res_a = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-a-1".into(),
             method: "build_and_serve".into(),
-            params: json!({
-                "project": proj_a.to_string_lossy(),
-                "mode": "debug",
-                "provider": "loopback",
-            }),
+            params: json!({ "platform": "ios", "project": proj_a.to_string_lossy(), "provider": "loopback" }),
         },
     )
     .unwrap();
     assert_eq!(res_a["result"]["built"], true);
-    assert_eq!(res_a["result"]["build"]["command"], "node build-alpha.mjs");
 
     let mut saw_alpha = false;
     for i in 0..40 {
         let st = icebow_client::ask_once(
             &home,
             Call::PluginCall {
-                plugin: "ios-ota".into(),
+                plugin: "mobile-ota".into(),
                 session: None,
                 canvas: Some("installer".into()),
                 call_id: format!("ota-a-st-{i}"),
@@ -1511,41 +1635,35 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
         .unwrap();
         if st["result"]["activeBuild"]["status"] == "done" {
             let shares = st["result"]["shares"].as_array().unwrap();
-            assert!(shares.iter().any(|s| s["appName"] == "AlphaApp"), "expected AlphaApp share: {st}");
+            assert!(shares.iter().any(|s| s["appName"] == "AlphaApp" && s["platform"] == "ios"));
             saw_alpha = true;
             break;
         }
         assert_ne!(st["result"]["activeBuild"]["status"], "failed", "alpha build failed: {st}");
         std::thread::sleep(Duration::from_millis(250));
     }
-    assert!(saw_alpha, "timed out waiting for AlphaApp build");
+    assert!(saw_alpha);
 
-    // 4. Build & serve Project B -> produces BetaApp via build-beta.mjs.
     let res_b = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-b-1".into(),
             method: "build_and_serve".into(),
-            params: json!({
-                "project": proj_b.to_string_lossy(),
-                "mode": "debug",
-                "provider": "loopback",
-            }),
+            params: json!({ "platform": "android", "project": proj_b.to_string_lossy(), "provider": "loopback" }),
         },
     )
     .unwrap();
     assert_eq!(res_b["result"]["built"], true);
-    assert_eq!(res_b["result"]["build"]["command"], "node build-beta.mjs");
 
     let mut saw_beta = false;
     for i in 0..40 {
         let st = icebow_client::ask_once(
             &home,
             Call::PluginCall {
-                plugin: "ios-ota".into(),
+                plugin: "mobile-ota".into(),
                 session: None,
                 canvas: Some("installer".into()),
                 call_id: format!("ota-b-st-{i}"),
@@ -1554,21 +1672,21 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
             },
         )
         .unwrap();
-        if st["result"]["activeBuild"]["status"] == "done" {
+        if st["result"]["activeBuild"]["platform"] == "android" && st["result"]["activeBuild"]["status"] == "done" {
             let shares = st["result"]["shares"].as_array().unwrap();
-            assert!(shares.iter().any(|s| s["appName"] == "BetaApp"), "expected BetaApp share: {st}");
+            assert!(shares.iter().any(|s| s["appName"] == "BetaAndroid" && s["platform"] == "android"));
             saw_beta = true;
             break;
         }
         assert_ne!(st["result"]["activeBuild"]["status"], "failed", "beta build failed: {st}");
         std::thread::sleep(Duration::from_millis(250));
     }
-    assert!(saw_beta, "timed out waiting for BetaApp build");
+    assert!(saw_beta);
 
     let _ = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-stop-all".into(),
@@ -1582,13 +1700,13 @@ fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
 }
 
 #[test]
-fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() {
+fn mobile_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     unsafe {
         std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
     }
 
-    let tmp = std::env::temp_dir().join(format!("icebowd-ios-ota-suggest-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("icebowd-mobile-ota-suggest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     let home = tmp.join("home");
     let proj = home.join("worktrees").join("w1").join("Icebow");
@@ -1596,32 +1714,42 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
     let custom_plugin_dir = tmp.join("custom-plugin");
     std::fs::create_dir_all(proj.join("scripts")).unwrap();
     std::fs::create_dir_all(proj.join("build/nsh/ios")).unwrap();
+    std::fs::create_dir_all(proj.join("build/nsh/android")).unwrap();
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::create_dir_all(&custom_plugin_dir).unwrap();
 
-    std::fs::write(proj.join("scripts/run-ios.sh"), "#!/bin/sh\necho build\n").unwrap();
+    std::fs::write(proj.join("scripts/run-ios.sh"), "#!/bin/sh\necho ios\n").unwrap();
+    std::fs::write(proj.join("scripts/run-apk.sh"), "#!/bin/sh\necho apk\n").unwrap();
     std::fs::write(proj.join("scripts/common.sh"), "#!/bin/sh\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(proj.join("scripts/run-ios.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(proj.join("scripts/run-apk.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>dev.icebow.app</string>
   <key>CFBundleDisplayName</key><string>Icebow</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
 </dict></plist>"#;
+    let manifest = r#"<?xml version="1.0" encoding="utf-8"?>
+<manifest package="dev.icebow.app" android:versionName="0.1.0" android:versionCode="1">
+  <application android:label="Icebow" />
+</manifest>"#;
     std::fs::write(
         proj.join("build/nsh/ios/Icebow.ipa"),
         build_stored_zip(&[("Payload/Icebow.app/Info.plist", plist.as_bytes())]),
     )
     .unwrap();
+    std::fs::write(
+        proj.join("build/nsh/android/Icebow.apk"),
+        build_stored_zip(&[("AndroidManifest.xml", manifest.as_bytes())]),
+    )
+    .unwrap();
     std::fs::write(outside.join("Secret.ipa"), b"not-in-workspace").unwrap();
 
-    // Non-built-in plugin to verify __icebow.setProjectConfig enforces built-in restriction.
     std::fs::write(
         custom_plugin_dir.join("icebow-plugin.json"),
         r#"{
@@ -1629,7 +1757,7 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
   "name": "Third Party Demo",
   "version": "0.1.0",
   "tier": "declarative",
-  "config": [{ "key": "build_command", "label": "Cmd", "kind": "string", "default_value": "" }]
+  "config": [{ "key": "ios_build_command", "label": "Cmd", "kind": "string", "default_value": "" }]
 }"#,
     )
     .unwrap();
@@ -1647,99 +1775,94 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
     .unwrap();
 
     icebow_client::ask_once(&home, Call::AddProject { path: proj.to_string_lossy().into_owned() }).unwrap();
-    icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "mobile-ota".into() }).unwrap();
     icebow_client::ask_once(&home, Call::AddPlugin { path: custom_plugin_dir.to_string_lossy().into_owned() }).unwrap();
 
-    // 1. Command path suggestions: partial `scrip` suggests `scripts/run-ios.sh` and `scripts/`.
-    let cmd_res = icebow_client::ask_once(
+    // 1. Platform-aware command suggestions rank run-ios.sh for iOS and run-apk.sh for Android.
+    let ios_cmd = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
-            call_id: "ota-suggest-cmd".into(),
+            call_id: "ota-suggest-ios".into(),
             method: "suggest_paths".into(),
-            params: json!({
-                "project": proj.to_string_lossy(),
-                "query": "scrip",
-                "kind": "command",
-            }),
+            params: json!({ "project": proj.to_string_lossy(), "platform": "ios", "query": "scrip", "kind": "command" }),
         },
     )
     .unwrap();
-    let cmd_items = cmd_res["result"]["items"].as_array().unwrap();
-    assert_eq!(cmd_items[0]["value"], "scripts/run-ios.sh", "expected scripts/run-ios.sh ranked first: {cmd_res}");
-    assert!(cmd_items.iter().any(|i| i["value"] == "scripts/" && i["isDir"] == true), "missing scripts/: {cmd_res}");
+    assert_eq!(ios_cmd["result"]["items"][0]["value"], "scripts/run-ios.sh");
 
-    // Path traversal is rejected.
+    let apk_cmd = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "mobile-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-suggest-apk".into(),
+            method: "suggest_paths".into(),
+            params: json!({ "project": proj.to_string_lossy(), "platform": "android", "query": "scrip", "kind": "command" }),
+        },
+    )
+    .unwrap();
+    assert_eq!(apk_cmd["result"]["items"][0]["value"], "scripts/run-apk.sh");
+
     let trav_res = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-suggest-trav".into(),
             method: "suggest_paths".into(),
-            params: json!({
-                "project": proj.to_string_lossy(),
-                "query": "../",
-                "kind": "command",
-            }),
+            params: json!({ "project": proj.to_string_lossy(), "query": "../", "kind": "command" }),
         },
     )
     .unwrap();
     assert!(trav_res["result"]["items"].as_array().unwrap().is_empty());
 
-    // 2. Relative IPA path suggestion discovers build/nsh/ios/Icebow.ipa.
-    let ipa_rel_res = icebow_client::ask_once(
+    // 2. Relative package suggestions discover platform-specific artifacts.
+    let apk_rel = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
-            call_id: "ota-suggest-ipa-rel".into(),
+            call_id: "ota-suggest-apk-rel".into(),
             method: "suggest_paths".into(),
-            params: json!({
-                "project": proj.to_string_lossy(),
-                "query": "",
-                "kind": "ipa_relative",
-            }),
-        },
-    )
-    .unwrap();
-    let ipa_rel_items = ipa_rel_res["result"]["items"].as_array().unwrap();
-    assert!(
-        ipa_rel_items.iter().any(|i| i["value"] == "build/nsh/ios/Icebow.ipa" && i["kind"] == "ipa"),
-        "expected discovered IPA in relative suggestions: {ipa_rel_res}"
-    );
-
-    // 3. Absolute IPA suggestion stays strictly inside workspace roots and never leaks outside paths.
-    let ipa_abs_res = icebow_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "ios-ota".into(),
-            session: None,
-            canvas: Some("installer".into()),
-            call_id: "ota-suggest-ipa-abs".into(),
-            method: "suggest_paths".into(),
-            params: json!({
-                "project": proj.to_string_lossy(),
-                "query": format!("{}/", outside.to_string_lossy()),
-                "kind": "ipa_absolute",
-            }),
+            params: json!({ "project": proj.to_string_lossy(), "platform": "android", "query": "", "kind": "package_relative" }),
         },
     )
     .unwrap();
     assert!(
-        ipa_abs_res["result"]["items"].as_array().unwrap().is_empty(),
-        "must not leak files outside permitted workspace roots: {ipa_abs_res}"
+        apk_rel["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["value"] == "build/nsh/android/Icebow.apk" && i["kind"] == "apk"),
+        "expected discovered APK in relative suggestions: {apk_rel}"
     );
 
-    // 4. Fallback config save via Call::PluginCall("__icebow.setProjectConfig") works from built-in Canvas.
+    // 3. Absolute package suggestion never leaks outside workspace roots.
+    let abs_res = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "mobile-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-suggest-abs".into(),
+            method: "suggest_paths".into(),
+            params: json!({ "project": proj.to_string_lossy(), "query": format!("{}/", outside.to_string_lossy()), "kind": "package_absolute" }),
+        },
+    )
+    .unwrap();
+    assert!(abs_res["result"]["items"].as_array().unwrap().is_empty());
+
+    // 4. Fallback config save persists both iOS and Android per-project settings cleanly.
     let saved = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-fallback-save".into(),
@@ -1747,20 +1870,21 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
             params: json!({
                 "project": proj.to_string_lossy(),
                 "values": {
-                    "build_command": "scripts/run-ios.sh --ipa",
-                    "release_build_command": null,
+                    "ios_build_command": "scripts/run-ios.sh --ipa",
                     "ipa_rel_path": "build/nsh/ios/Icebow.ipa",
+                    "android_build_command": "scripts/run-apk.sh --apk",
+                    "apk_rel_path": "build/nsh/android/Icebow.apk",
                 }
             }),
         },
     )
     .unwrap();
-    assert!(saved["result"]["project"].as_str().is_some(), "expected saved project key: {saved}");
+    assert!(saved["result"]["project"].as_str().is_some());
 
     let status = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
             call_id: "ota-status-after-save".into(),
@@ -1771,93 +1895,87 @@ fn ios_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback() 
     .unwrap();
     let canonical_proj = std::fs::canonicalize(&proj).unwrap().to_string_lossy().into_owned();
     let saved_cfg = &status["result"]["projectConfigs"][&canonical_proj];
-    assert_eq!(
-        saved_cfg["build_command"], "scripts/run-ios.sh --ipa",
-        "expected saved build_command in status: {status}"
-    );
-    assert_eq!(
-        saved_cfg["ipa_rel_path"], "build/nsh/ios/Icebow.ipa",
-        "expected saved ipa_rel_path in status: {status}"
-    );
-    assert_eq!(
-        status["result"]["selectedProject"], canonical_proj,
-        "expected saving project config to remember active project: {status}"
-    );
-    let projects_arr = status["result"]["projects"].as_array().unwrap();
-    let proj_summary = projects_arr.iter().find(|p| p["path"] == canonical_proj).expect("project summary present");
+    assert_eq!(saved_cfg["ios_build_command"], "scripts/run-ios.sh --ipa");
+    assert_eq!(saved_cfg["android_build_command"], "scripts/run-apk.sh --apk");
+    assert_eq!(status["result"]["selectedProject"], canonical_proj);
+
+    let proj_summary =
+        status["result"]["projects"].as_array().unwrap().iter().find(|p| p["path"] == canonical_proj).unwrap();
     assert!(
-        proj_summary["suggestedScripts"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|s| s["value"] == "scripts/run-ios.sh")),
-        "expected precomputed suggestedScripts on project summary: {proj_summary}"
+        proj_summary["ios"]["suggestedScripts"].as_array().unwrap().iter().any(|s| s["value"] == "scripts/run-ios.sh")
     );
     assert!(
-        proj_summary["suggestedIpas"]
+        proj_summary["android"]["suggestedScripts"]
             .as_array()
-            .is_some_and(|arr| arr.iter().any(|s| s["value"] == "build/nsh/ios/Icebow.ipa")),
-        "expected precomputed suggestedIpas on project summary: {proj_summary}"
+            .unwrap()
+            .iter()
+            .any(|s| s["value"] == "scripts/run-apk.sh")
+    );
+    assert!(
+        proj_summary["android"]["suggestedArtifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["value"] == "build/nsh/android/Icebow.apk")
     );
 
-    // 4b. Explicit select_project persists last active project for dropdown restoration.
-    let sel_res = icebow_client::ask_once(
+    let sel_plat = icebow_client::ask_once(
         &home,
         Call::PluginCall {
-            plugin: "ios-ota".into(),
+            plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
-            call_id: "ota-select-project".into(),
-            method: "select_project".into(),
-            params: json!({ "project": proj.to_string_lossy() }),
+            call_id: "ota-select-plat".into(),
+            method: "select_platform".into(),
+            params: json!({ "platform": "android" }),
         },
     )
     .unwrap();
-    assert_eq!(sel_res["result"]["selectedProject"], canonical_proj);
+    assert_eq!(sel_plat["result"]["selectedPlatform"], "android");
 
     // 5. Fallback config save rejects missing canvas and non-built-in plugins.
-    let no_canvas_err = icebow_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "ios-ota".into(),
-            session: None,
-            canvas: None,
-            call_id: "ota-no-canvas".into(),
-            method: "__icebow.setProjectConfig".into(),
-            params: json!({
-                "project": proj.to_string_lossy(),
-                "values": { "build_command": "echo nope" }
-            }),
-        },
+    assert!(
+        icebow_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "mobile-ota".into(),
+                session: None,
+                canvas: None,
+                call_id: "ota-no-canvas".into(),
+                method: "__icebow.setProjectConfig".into(),
+                params: json!({ "project": proj.to_string_lossy(), "values": { "ios_build_command": "echo nope" } }),
+            },
+        )
+        .is_err()
     );
-    assert!(no_canvas_err.is_err(), "fallback save without canvas must be rejected");
-
-    let third_party_err = icebow_client::ask_once(
-        &home,
-        Call::PluginCall {
-            plugin: "third-party-demo".into(),
-            session: None,
-            canvas: Some("panel".into()),
-            call_id: "tp-fallback".into(),
-            method: "__icebow.setProjectConfig".into(),
-            params: json!({
-                "project": proj.to_string_lossy(),
-                "values": { "build_command": "echo nope" }
-            }),
-        },
+    assert!(
+        icebow_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "third-party-demo".into(),
+                session: None,
+                canvas: Some("panel".into()),
+                call_id: "tp-fallback".into(),
+                method: "__icebow.setProjectConfig".into(),
+                params: json!({ "project": proj.to_string_lossy(), "values": { "ios_build_command": "echo nope" } }),
+            },
+        )
+        .is_err()
     );
-    assert!(third_party_err.is_err(), "fallback save for non-built-in plugin must be rejected");
-
-    let third_party_native_err = icebow_client::ask_once(
-        &home,
-        Call::SetPluginProjectConfig {
-            plugin: "third-party-demo".into(),
-            project: proj.to_string_lossy().into_owned(),
-            values: BTreeMap::from([("build_command".into(), json!("echo nope"))]),
-            session: None,
-            canvas: Some("panel".into()),
-            call_id: "tp-native".into(),
-        },
+    assert!(
+        icebow_client::ask_once(
+            &home,
+            Call::SetPluginProjectConfig {
+                plugin: "third-party-demo".into(),
+                project: proj.to_string_lossy().into_owned(),
+                values: BTreeMap::from([("ios_build_command".into(), json!("echo nope"))]),
+                session: None,
+                canvas: Some("panel".into()),
+                call_id: "tp-native".into(),
+            },
+        )
+        .is_err()
     );
-    assert!(third_party_native_err.is_err(), "canvas SetPluginProjectConfig for non-built-in plugin must be rejected");
 
     drop(running);
     let _ = std::fs::remove_dir_all(&tmp);

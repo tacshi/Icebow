@@ -1,7 +1,7 @@
 <!doctype html>
 <html>
 <head>
-  <title>iOS OTA Installer</title>
+  <title>Mobile OTA Installer</title>
   <style>
     [hidden] { display: none !important; }
     * { box-sizing: border-box; }
@@ -71,6 +71,30 @@
       border-color: rgba(239, 68, 68, 0.35);
       background: rgba(239, 68, 68, 0.08);
       font-weight: 500;
+    }
+    .plat-tag {
+      display: inline-flex;
+      align-items: center;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--icebow-border);
+      background: var(--icebow-muted);
+      color: var(--icebow-fg);
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    .plat-tag.ios {
+      color: #3b82f6;
+      border-color: rgba(59, 130, 246, 0.35);
+      background: rgba(59, 130, 246, 0.1);
+    }
+    .plat-tag.android {
+      color: #22c55e;
+      border-color: rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.1);
     }
     .dot {
       width: 6px;
@@ -198,7 +222,7 @@
       min-width: 0;
     }
     .select-wrap.grow {
-      flex: 1 1 200px;
+      flex: 1 1 180px;
     }
     .select-wrap.grow select {
       width: 100%;
@@ -549,6 +573,11 @@
       white-space: nowrap;
     }
     .ac-badge.ipa {
+      color: #3b82f6;
+      border-color: rgba(59, 130, 246, 0.35);
+      background: rgba(59, 130, 246, 0.08);
+    }
+    .ac-badge.apk {
       color: #22c55e;
       border-color: rgba(34, 197, 94, 0.35);
       background: rgba(34, 197, 94, 0.08);
@@ -573,12 +602,17 @@
 </head>
 <body>
   <div class="header">
-    <div class="title">iOS OTA Installer</div>
+    <div class="title">Mobile OTA Installer</div>
     <div class="badges" id="providers"></div>
   </div>
 
   <div class="card">
     <div class="row">
+      <div class="seg" role="group" aria-label="Target platform">
+        <button type="button" id="platIos" class="active">iOS<span id="dotIos" class="cfg-dot" hidden></span></button>
+        <button type="button" id="platAndroid">Android<span id="dotAndroid" class="cfg-dot" hidden></span></button>
+      </div>
+
       <div class="select-wrap grow">
         <select id="projectSelect" aria-label="Workspace project"></select>
         <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
@@ -587,6 +621,8 @@
       </div>
       <button id="refreshBtn" class="ghost" type="button" title="Refresh project freshness">Refresh</button>
     </div>
+
+    <div id="hostHint" class="meta" hidden></div>
 
     <div class="row-between" id="freshnessRow" hidden>
       <span id="freshnessPill" class="pill"></span>
@@ -600,11 +636,12 @@
       </div>
 
       <div class="select-wrap">
-        <select id="provider" aria-label="HTTPS provider">
+        <select id="provider" aria-label="Transport provider">
           <option value="auto">Auto</option>
           <option value="tailscale-serve">Tailscale Serve (private)</option>
           <option value="tailscale-funnel">Tailscale Funnel (public)</option>
           <option value="cloudflared">Cloudflare Quick Tunnel</option>
+          <option value="lan" id="optLan">Local Wi-Fi (LAN HTTP)</option>
         </select>
         <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
           <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -629,7 +666,7 @@
       </div>
       <div id="configCmdPreview" class="config-cmd" hidden></div>
       <div id="configMissingNotice" class="meta" hidden></div>
-      <div id="configIpaMeta" class="meta" hidden></div>
+      <div id="configOutputMeta" class="meta" hidden></div>
     </div>
 
     <div id="configEditorBox" class="config-box editing" hidden>
@@ -641,7 +678,7 @@
       <div class="config-fields">
         <div class="field">
           <div class="field-head">
-            <label for="cfgDebugCmd">Debug build command</label>
+            <label id="lblDebugCmd" for="cfgDebugCmd">Debug build command</label>
             <span id="tagDebugActive" class="field-tag active" hidden>Active</span>
           </div>
           <div class="ac-wrap">
@@ -651,7 +688,7 @@
         </div>
         <div class="field">
           <div class="field-head">
-            <label for="cfgReleaseCmd">Release build command (optional)</label>
+            <label id="lblReleaseCmd" for="cfgReleaseCmd">Release build command (optional)</label>
             <span id="tagReleaseActive" class="field-tag active" hidden>Active</span>
           </div>
           <div class="ac-wrap">
@@ -661,11 +698,11 @@
         </div>
         <div class="field">
           <div class="field-head">
-            <label for="cfgIpaPath">IPA output path (optional)</label>
+            <label id="lblOutputPath" for="cfgOutputPath">IPA output path (optional)</label>
             <span class="field-tag">Relative</span>
           </div>
           <div class="ac-wrap">
-            <input id="cfgIpaPath" type="text" placeholder="e.g. build/ios/MyApp.ipa (auto-detect if blank)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
+            <input id="cfgOutputPath" type="text" placeholder="e.g. build/nsh/ios/Icebow.ipa (auto-detect if blank)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
             <div class="ac-menu" role="listbox" hidden></div>
           </div>
         </div>
@@ -674,7 +711,7 @@
         <div class="row">
           <button id="saveConfigBtn" type="button">Save Config</button>
         </div>
-        <button id="clearConfigBtn" class="link-danger" type="button" hidden>Clear Project Config</button>
+        <button id="clearConfigBtn" class="link-danger" type="button" hidden>Clear Config</button>
       </div>
     </div>
 
@@ -686,13 +723,13 @@
     <div id="statusMsg" class="error" hidden></div>
 
     <details id="manualDetails">
-      <summary>Serve a custom .ipa path directly</summary>
+      <summary>Serve a custom .ipa or .apk path directly</summary>
       <div class="row">
         <div class="ac-wrap">
-          <input id="ipaPath" type="text" placeholder="/path/to/MyApp.ipa" aria-label="Signed IPA path" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
+          <input id="pkgPath" type="text" placeholder="/path/to/App.ipa or /path/to/app-debug.apk" aria-label="Package path" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-expanded="false">
           <div class="ac-menu" role="listbox" hidden></div>
         </div>
-        <button id="serveBtn" class="ghost" type="button">Serve IPA</button>
+        <button id="serveBtn" class="ghost" type="button">Serve File</button>
       </div>
     </details>
   </div>
@@ -729,9 +766,7 @@
         [10, 346, 18, 4, [6, 28, 50]],
       ];
 
-      function gfMul(a, b) {
-        return a && b ? EXP[LOG[a] + LOG[b]] : 0;
-      }
+      function gfMul(a, b) { return a && b ? EXP[LOG[a] + LOG[b]] : 0; }
 
       function rsPoly(deg) {
         let poly = [1];
@@ -767,19 +802,14 @@
           const [, total, ecPer, blocks] = VERSIONS[v];
           const dataCap = total - ecPer * blocks;
           const countBits = v <= 9 ? 8 : 16;
-          if (4 + countBits + bytes.length * 8 <= dataCap * 8) {
-            verInfo = VERSIONS[v];
-            break;
-          }
+          if (4 + countBits + bytes.length * 8 <= dataCap * 8) { verInfo = VERSIONS[v]; break; }
         }
         if (!verInfo) return null;
 
         const [ver, total, ecPer, blocks, aligns] = verInfo;
         const dataCap = total - ecPer * blocks;
         const bits = [];
-        const pushBits = (val, len) => {
-          for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
-        };
+        const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1); };
         pushBits(0b0100, 4);
         pushBits(bytes.length, ver <= 9 ? 8 : 16);
         for (const b of bytes) pushBits(b, 8);
@@ -788,10 +818,7 @@
         while (bits.length % 8 !== 0) bits.push(0);
         const pads = [0xec, 0x11];
         let padIdx = 0;
-        while (bits.length < capBits) {
-          pushBits(pads[padIdx & 1], 8);
-          padIdx++;
-        }
+        while (bits.length < capBits) { pushBits(pads[padIdx & 1], 8); padIdx++; }
 
         const dataBytes = new Uint8Array(dataCap);
         for (let i = 0; i < dataCap; i++) {
@@ -816,9 +843,7 @@
         const codewords = [];
         const maxDataLen = shortLen + (numLong > 0 ? 1 : 0);
         for (let i = 0; i < maxDataLen; i++) {
-          for (let b = 0; b < blocks; b++) {
-            if (i < dataBlocks[b].length) codewords.push(dataBlocks[b][i]);
-          }
+          for (let b = 0; b < blocks; b++) { if (i < dataBlocks[b].length) codewords.push(dataBlocks[b][i]); }
         }
         for (let i = 0; i < ecPer; i++) {
           for (let b = 0; b < blocks; b++) codewords.push(ecBlocks[b][i]);
@@ -836,8 +861,7 @@
         const placeFinder = (r0, c0) => {
           for (let dr = -1; dr <= 7; dr++) {
             for (let dc = -1; dc <= 7; dc++) {
-              const r = r0 + dr;
-              const c = c0 + dc;
+              const r = r0 + dr, c = c0 + dc;
               if (r < 0 || c < 0 || r >= size || c >= size) continue;
               const d = Math.max(Math.abs(dr - 3), Math.abs(dc - 3));
               setFunc(r, c, d !== 2 && d !== 4);
@@ -852,7 +876,6 @@
           setFunc(6, i, (i & 1) === 0);
           setFunc(i, 6, (i & 1) === 0);
         }
-
         for (const r0 of aligns) {
           for (const c0 of aligns) {
             if (func[r0][c0]) continue;
@@ -863,17 +886,8 @@
             }
           }
         }
-
-        for (let i = 0; i <= 8; i++) {
-          if (i !== 6) {
-            setFunc(8, i, false);
-            setFunc(i, 8, false);
-          }
-        }
-        for (let i = 0; i < 8; i++) {
-          setFunc(8, size - 1 - i, false);
-          setFunc(size - 1 - i, 8, false);
-        }
+        for (let i = 0; i <= 8; i++) { if (i !== 6) { setFunc(8, i, false); setFunc(i, 8, false); } }
+        for (let i = 0; i < 8; i++) { setFunc(8, size - 1 - i, false); setFunc(size - 1 - i, 8, false); }
         setFunc(size - 8, 8, true);
 
         if (ver >= 7) {
@@ -882,10 +896,8 @@
           const vbits = (ver << 12) | rem;
           for (let i = 0; i < 18; i++) {
             const bit = ((vbits >> i) & 1) === 1;
-            const a = size - 11 + (i % 3);
-            const b = Math.floor(i / 3);
-            setFunc(a, b, bit);
-            setFunc(b, a, bit);
+            const a = size - 11 + (i % 3), b = Math.floor(i / 3);
+            setFunc(a, b, bit); setFunc(b, a, bit);
           }
         }
 
@@ -940,7 +952,7 @@
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', `0 0 ${dim} ${dim}`);
         svg.setAttribute('shape-rendering', 'crispEdges');
-        svg.setAttribute('aria-label', 'QR code for iOS OTA install URL');
+        svg.setAttribute('aria-label', 'QR code for Mobile OTA install URL');
         const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
         bg.setAttribute('width', String(dim));
         bg.setAttribute('height', String(dim));
@@ -956,7 +968,37 @@
       return { toSvg };
     })();
 
+    const PLAT_SPEC = {
+      ios: {
+        label: 'iOS',
+        ext: '.ipa',
+        debugKey: 'ios_build_command',
+        releaseKey: 'ios_release_build_command',
+        pathKey: 'ipa_rel_path',
+        debugPlaceholder: 'e.g. scripts/run-ios.sh --ipa',
+        releasePlaceholder: 'e.g. scripts/run-ios.sh --release --ipa',
+        outputLabel: 'IPA output path (optional)',
+        outputPlaceholder: 'e.g. build/nsh/ios/Icebow.ipa (auto-detect if blank)',
+      },
+      android: {
+        label: 'Android',
+        ext: '.apk',
+        debugKey: 'android_build_command',
+        releaseKey: 'android_release_build_command',
+        pathKey: 'apk_rel_path',
+        debugPlaceholder: 'e.g. scripts/run-apk.sh --apk or ./gradlew assembleDebug',
+        releasePlaceholder: 'e.g. ./gradlew assembleRelease',
+        outputLabel: 'APK output path (optional)',
+        outputPlaceholder: 'e.g. build/nsh/android/Icebow.apk (auto-detect if blank)',
+      },
+    };
+
     const statusMsg = document.getElementById('statusMsg');
+    const platIosBtn = document.getElementById('platIos');
+    const platAndroidBtn = document.getElementById('platAndroid');
+    const dotIos = document.getElementById('dotIos');
+    const dotAndroid = document.getElementById('dotAndroid');
+    const hostHint = document.getElementById('hostHint');
     const projectSelect = document.getElementById('projectSelect');
     const freshnessRow = document.getElementById('freshnessRow');
     const freshnessPill = document.getElementById('freshnessPill');
@@ -966,6 +1008,7 @@
     const dotDebug = document.getElementById('dotDebug');
     const dotRelease = document.getElementById('dotRelease');
     const providerSelect = document.getElementById('provider');
+    const optLan = document.getElementById('optLan');
     const primaryActionRow = document.getElementById('primaryActionRow');
     const primaryActionBtn = document.getElementById('primaryActionBtn');
     const forceRebuildBtn = document.getElementById('forceRebuildBtn');
@@ -980,23 +1023,29 @@
     const editConfigBtn = document.getElementById('editConfigBtn');
     const configCmdPreview = document.getElementById('configCmdPreview');
     const configMissingNotice = document.getElementById('configMissingNotice');
-    const configIpaMeta = document.getElementById('configIpaMeta');
+    const configOutputMeta = document.getElementById('configOutputMeta');
 
     const configEditorBox = document.getElementById('configEditorBox');
     const configEditorTitle = document.getElementById('configEditorTitle');
     const configEditorHint = document.getElementById('configEditorHint');
     const closeConfigBtn = document.getElementById('closeConfigBtn');
+    const lblDebugCmd = document.getElementById('lblDebugCmd');
+    const lblReleaseCmd = document.getElementById('lblReleaseCmd');
+    const lblOutputPath = document.getElementById('lblOutputPath');
     const cfgDebugCmd = document.getElementById('cfgDebugCmd');
     const cfgReleaseCmd = document.getElementById('cfgReleaseCmd');
-    const cfgIpaPath = document.getElementById('cfgIpaPath');
-    const ipaPathInput = document.getElementById('ipaPath');
+    const cfgOutputPath = document.getElementById('cfgOutputPath');
+    const pkgPathInput = document.getElementById('pkgPath');
     const tagDebugActive = document.getElementById('tagDebugActive');
     const tagReleaseActive = document.getElementById('tagReleaseActive');
     const saveConfigBtn = document.getElementById('saveConfigBtn');
     const clearConfigBtn = document.getElementById('clearConfigBtn');
 
-    const LAST_PROJECT_STORAGE_KEY = 'icebow_ios_ota_last_project';
+    const LAST_PROJECT_STORAGE_KEY = 'icebow_mobile_ota_last_project';
+    const LAST_PLATFORM_STORAGE_KEY = 'icebow_mobile_ota_last_platform';
     let currentState = window.icebow.state || {};
+    let selectedPlatform = 'ios';
+    let userSelectedPlatform = false;
     let selectedMode = 'debug';
     let selectedTtl = 30;
     let userSetTtl = false;
@@ -1004,25 +1053,16 @@
     let userSelectedProject = false;
     let busy = false;
     let savingConfig = false;
-    let editingProjectPath = '';
-    let editorDismissedForProject = '';
+    let editingKey = ''; // `${projectPath}::${platform}`
+    let editorDismissedKey = '';
     let editorDirty = false;
     let savedFlashTimer = 0;
 
-    function readLocalLastProject() {
-      try {
-        return localStorage.getItem(LAST_PROJECT_STORAGE_KEY) || '';
-      } catch {
-        return '';
-      }
+    function readLocal(key) {
+      try { return localStorage.getItem(key) || ''; } catch { return ''; }
     }
-
-    function writeLocalLastProject(projectPath) {
-      try {
-        if (projectPath) localStorage.setItem(LAST_PROJECT_STORAGE_KEY, projectPath);
-      } catch {
-        // Ignore storage restrictions inside incognito WebViews.
-      }
+    function writeLocal(key, val) {
+      try { if (val) localStorage.setItem(key, val); } catch {}
     }
 
     function normalizeShellInput(raw) {
@@ -1042,11 +1082,7 @@
       inputEl.value = after;
       if (start != null) {
         const pos = Math.max(0, Math.min(after.length, start + delta));
-        try {
-          inputEl.setSelectionRange(pos, pos);
-        } catch {
-          // Ignore selection errors.
-        }
+        try { inputEl.setSelectionRange(pos, pos); } catch {}
       }
     }
 
@@ -1098,6 +1134,33 @@
       }
     }
 
+    function setPlatform(plat, fromUser = true) {
+      const next = plat === 'android' ? 'android' : 'ios';
+      const changed = next !== selectedPlatform;
+      selectedPlatform = next;
+      if (fromUser) {
+        userSelectedPlatform = true;
+        writeLocal(LAST_PLATFORM_STORAGE_KEY, next);
+      }
+      platIosBtn.classList.toggle('active', selectedPlatform === 'ios');
+      platAndroidBtn.classList.toggle('active', selectedPlatform === 'android');
+      optLan.disabled = selectedPlatform !== 'android';
+      optLan.hidden = selectedPlatform !== 'android';
+      if (selectedPlatform !== 'android' && providerSelect.value === 'lan') {
+        providerSelect.value = 'auto';
+      }
+      if (changed) {
+        closeAllAutocompletes();
+        editingKey = '';
+        editorDirty = false;
+        showError('');
+        if (fromUser && window.icebow && typeof window.icebow.call === 'function') {
+          window.icebow.call('select_platform', { platform: selectedPlatform }).catch(() => {});
+        }
+      }
+      updateProjectControls();
+    }
+
     function setMode(mode) {
       selectedMode = mode === 'release' ? 'release' : 'debug';
       modeDebugBtn.classList.toggle('active', selectedMode === 'debug');
@@ -1110,95 +1173,106 @@
       return projects.find((p) => p.path === selectedProjectPath) || projects[0] || null;
     }
 
-    function activeCommandFor(proj) {
-      if (!proj) return '';
-      return selectedMode === 'release' ? (proj.releaseBuildCommand || '') : (proj.buildCommand || '');
+    function platData(proj, plat = selectedPlatform) {
+      if (!proj) return null;
+      return (proj[plat] && typeof proj[plat] === 'object') ? proj[plat] : null;
     }
 
-    function projHasOwnConfig(proj) {
-      const own = proj && proj.ownConfig;
-      return Boolean(own && (own.build_command || own.release_build_command || own.ipa_rel_path));
+    function activeCommandFor(sub) {
+      if (!sub) return '';
+      return selectedMode === 'release' ? (sub.releaseBuildCommand || '') : (sub.buildCommand || '');
     }
 
-    function seedEditorFromProject(proj) {
-      if (!proj) return;
-      const own = proj.ownConfig || {};
-      cfgDebugCmd.value = own.build_command || proj.buildCommand || '';
-      cfgReleaseCmd.value = own.release_build_command || proj.releaseBuildCommand || '';
-      cfgIpaPath.value = own.ipa_rel_path || proj.ipaRelPath || '';
+    function subHasOwnConfig(sub) {
+      const own = sub && sub.ownConfig;
+      return Boolean(own && (own.build_command || own.release_build_command || own.output_rel_path));
+    }
+
+    function seedEditorFromSub(sub) {
+      if (!sub) return;
+      const own = sub.ownConfig || {};
+      cfgDebugCmd.value = own.build_command || sub.buildCommand || '';
+      cfgReleaseCmd.value = own.release_build_command || sub.releaseBuildCommand || '';
+      cfgOutputPath.value = own.output_rel_path || sub.outputRelPath || '';
       editorDirty = false;
+    }
+
+    function currentEditKey(proj) {
+      return proj ? `${proj.path}::${selectedPlatform}` : '';
     }
 
     function openConfigEditor(proj, focusField = null) {
       if (!proj) return;
       showError('');
-      const switching = editingProjectPath !== proj.path;
-      editingProjectPath = proj.path;
-      editorDismissedForProject = '';
-      if (switching || !editorDirty) {
-        seedEditorFromProject(proj);
-      }
+      const key = currentEditKey(proj);
+      const switching = editingKey !== key;
+      editingKey = key;
+      editorDismissedKey = '';
+      if (switching || !editorDirty) seedEditorFromSub(platData(proj));
       updateProjectControls();
       const target =
         focusField === 'release'
           ? cfgReleaseCmd
-          : focusField === 'ipa'
-            ? cfgIpaPath
+          : focusField === 'output'
+            ? cfgOutputPath
             : selectedMode === 'release'
               ? cfgReleaseCmd
               : cfgDebugCmd;
       try {
         target.focus();
         if (target.value) target.select();
-      } catch {
-        // Ignore focus errors if WebView defers keyboard activation.
-      }
+      } catch {}
     }
 
     function closeConfigEditor(proj) {
       closeAllAutocompletes();
-      editingProjectPath = '';
+      const sub = platData(proj);
+      const key = currentEditKey(proj);
+      editingKey = '';
       editorDirty = false;
-      if (proj && !proj.hasBuildScript) {
-        editorDismissedForProject = proj.path;
-      }
+      if (proj && (!sub || !sub.hasBuildScript)) editorDismissedKey = key;
       updateProjectControls();
     }
 
     function updateEditorButtons(proj) {
-      if (!proj) return;
+      const sub = platData(proj);
+      if (!proj || !sub) return;
+      const spec = PLAT_SPEC[selectedPlatform];
       const d = cfgDebugCmd.value.trim();
       const r = cfgReleaseCmd.value.trim();
-      const p = cfgIpaPath.value.trim();
-      const own = proj.ownConfig || {};
+      const p = cfgOutputPath.value.trim();
+      const own = sub.ownConfig || {};
       const ownChanged =
         d !== (own.build_command || '') ||
         r !== (own.release_build_command || '') ||
-        p !== (own.ipa_rel_path || '');
+        p !== (own.output_rel_path || '');
       const hasAnyInput = Boolean(d || r || p);
-      saveConfigBtn.textContent = savingConfig ? 'Saving…' : 'Save Config';
-      saveConfigBtn.disabled = savingConfig || busy || (!hasAnyInput && !projHasOwnConfig(proj)) || (projHasOwnConfig(proj) && !ownChanged);
-      clearConfigBtn.hidden = !projHasOwnConfig(proj);
+      saveConfigBtn.textContent = savingConfig ? 'Saving…' : `Save ${spec.label} Config`;
+      saveConfigBtn.disabled = savingConfig || busy || (!hasAnyInput && !subHasOwnConfig(sub)) || (subHasOwnConfig(sub) && !ownChanged);
+      clearConfigBtn.textContent = `Clear ${spec.label} Config`;
+      clearConfigBtn.hidden = !subHasOwnConfig(sub);
       clearConfigBtn.disabled = savingConfig || busy;
     }
 
-    function applySavedConfigLocally(proj, values, savedResult) {
-      if (!proj) return;
+    function applySavedConfigLocally(proj, plat, values, savedResult) {
+      const sub = platData(proj, plat);
+      if (!proj || !sub) return;
+      const spec = PLAT_SPEC[plat];
       const nextOwn = {
-        build_command: values.build_command || '',
-        release_build_command: values.release_build_command || '',
-        ipa_rel_path: values.ipa_rel_path || '',
+        build_command: values[spec.debugKey] || '',
+        release_build_command: values[spec.releaseKey] || '',
+        output_rel_path: values[spec.pathKey] || '',
       };
       const globalCfg = (currentState && currentState.config) || {};
-      const hasOwn = Boolean(nextOwn.build_command || nextOwn.release_build_command || nextOwn.ipa_rel_path);
-      proj.ownConfig = nextOwn;
-      proj.buildCommand = nextOwn.build_command || globalCfg.build_command || '';
-      proj.releaseBuildCommand = nextOwn.release_build_command || globalCfg.release_build_command || '';
-      proj.ipaRelPath = nextOwn.ipa_rel_path || globalCfg.ipa_rel_path || '';
-      proj.hasDebugCommand = Boolean(proj.buildCommand);
-      proj.hasReleaseCommand = Boolean(proj.releaseBuildCommand);
-      proj.hasBuildScript = proj.hasDebugCommand || proj.hasReleaseCommand;
-      proj.configSource = hasOwn ? 'project' : (proj.buildCommand || proj.releaseBuildCommand || proj.ipaRelPath ? 'global' : 'none');
+      const hasOwn = Boolean(nextOwn.build_command || nextOwn.release_build_command || nextOwn.output_rel_path);
+      sub.ownConfig = nextOwn;
+      sub.buildCommand = nextOwn.build_command || globalCfg[spec.debugKey] || '';
+      sub.releaseBuildCommand = nextOwn.release_build_command || globalCfg[spec.releaseKey] || '';
+      sub.outputRelPath = nextOwn.output_rel_path || globalCfg[spec.pathKey] || '';
+      sub.hasDebugCommand = Boolean(sub.buildCommand);
+      sub.hasReleaseCommand = Boolean(sub.releaseBuildCommand);
+      sub.hasBuildScript = sub.hasDebugCommand || sub.hasReleaseCommand;
+      sub.configSource = hasOwn ? 'project' : (sub.buildCommand || sub.releaseBuildCommand || sub.outputRelPath ? 'global' : 'none');
       if (savedResult && savedResult.project_config && typeof savedResult.project_config === 'object') {
         currentState.projectConfigs = savedResult.project_config;
       }
@@ -1218,27 +1292,26 @@
         showError('Project config requires a newer Icebow app.');
         return;
       }
+      const plat = selectedPlatform;
+      const spec = PLAT_SPEC[plat];
       const values = clearAll
-        ? { build_command: null, release_build_command: null, ipa_rel_path: null }
+        ? { [spec.debugKey]: null, [spec.releaseKey]: null, [spec.pathKey]: null }
         : {
-            build_command: normalizeShellInput(cfgDebugCmd.value).trim() || null,
-            release_build_command: normalizeShellInput(cfgReleaseCmd.value).trim() || null,
-            ipa_rel_path: cfgIpaPath.value.trim() || null,
+            [spec.debugKey]: normalizeShellInput(cfgDebugCmd.value).trim() || null,
+            [spec.releaseKey]: normalizeShellInput(cfgReleaseCmd.value).trim() || null,
+            [spec.pathKey]: cfgOutputPath.value.trim() || null,
           };
       savingConfig = true;
       updateEditorButtons(proj);
       try {
         const savedResult = canNativeSave
           ? await window.icebow.setProjectConfig(proj.path, values)
-          : await window.icebow.call('__icebow.setProjectConfig', {
-              project: proj.path,
-              values,
-            });
-        editingProjectPath = '';
+          : await window.icebow.call('__icebow.setProjectConfig', { project: proj.path, values });
+        editingKey = '';
         editorDirty = false;
-        editorDismissedForProject = clearAll ? proj.path : '';
-        applySavedConfigLocally(proj, values, savedResult);
-        writeLocalLastProject(proj.path);
+        editorDismissedKey = clearAll ? currentEditKey(proj) : '';
+        applySavedConfigLocally(proj, plat, values, savedResult);
+        writeLocal(LAST_PROJECT_STORAGE_KEY, proj.path);
         render(currentState);
         if (!clearAll) flashSavedBadge();
       } catch (err) {
@@ -1251,10 +1324,24 @@
 
     function updateProjectControls() {
       const proj = selectedProject();
+      const sub = platData(proj);
+      const spec = PLAT_SPEC[selectedPlatform];
       const activeBuild = currentState.activeBuild;
       const isBuilding = activeBuild && (activeBuild.status === 'building' || activeBuild.status === 'serving');
 
-      if (!proj) {
+      const hostPlat = currentState.hostPlatform || 'darwin';
+      if (selectedPlatform === 'ios' && hostPlat !== 'darwin') {
+        hostHint.hidden = false;
+        hostHint.textContent = 'Native iOS builds require macOS. You can switch to Android above or serve an existing .ipa file below.';
+      } else {
+        hostHint.hidden = true;
+        hostHint.textContent = '';
+      }
+
+      dotIos.hidden = !Boolean(proj && proj.ios && proj.ios.hasBuildScript);
+      dotAndroid.hidden = !Boolean(proj && proj.android && proj.android.hasBuildScript);
+
+      if (!proj || !sub) {
         freshnessRow.hidden = true;
         dotDebug.hidden = true;
         dotRelease.hidden = true;
@@ -1267,25 +1354,25 @@
         return;
       }
 
-      dotDebug.hidden = !proj.hasDebugCommand;
-      dotRelease.hidden = !proj.hasReleaseCommand;
+      dotDebug.hidden = !sub.hasDebugCommand;
+      dotRelease.hidden = !sub.hasReleaseCommand;
 
-      const activeCmd = activeCommandFor(proj);
-      const hasAnyCmd = Boolean(proj.hasBuildScript);
-      const needsBuild = selectedMode === 'release' ? Boolean(proj.needsBuildRelease) : Boolean(proj.needsBuild);
+      const activeCmd = activeCommandFor(sub);
+      const hasAnyCmd = Boolean(sub.hasBuildScript);
+      const needsBuild = selectedMode === 'release' ? Boolean(sub.needsBuildRelease) : Boolean(sub.needsBuild);
       const reason = selectedMode === 'release'
-        ? (proj.freshnessReasonRelease || '')
-        : (proj.freshnessReason || '');
+        ? (sub.freshnessReasonRelease || '')
+        : (sub.freshnessReason || '');
 
       freshnessRow.hidden = false;
-      if (!needsBuild && proj.ipaPath) {
+      if (!needsBuild && sub.artifactPath) {
         freshnessPill.className = 'pill fresh';
         freshnessPill.textContent = reason || 'Up to date';
       } else if (!activeCmd) {
         freshnessPill.className = 'pill';
-        freshnessPill.textContent = proj.ipaPath
-          ? `Stale .ipa · No ${selectedMode} script`
-          : `Not configured · Set a ${selectedMode} build script`;
+        freshnessPill.textContent = sub.artifactPath
+          ? `Stale ${spec.ext} · No ${spec.label} ${selectedMode} script`
+          : `Not configured · Set a ${spec.label} ${selectedMode} script`;
       } else {
         freshnessPill.className = 'pill stale';
         freshnessPill.textContent = `Needs build · ${reason}`;
@@ -1296,36 +1383,45 @@
         const ref = proj.branch ? `${proj.branch}@${proj.shortHead}` : proj.shortHead;
         metaParts.push(proj.dirty ? `${ref} (${proj.dirtyCount} edited)` : ref);
       }
-      if (proj.ipaSizeBytes) {
-        metaParts.push(formatBytes(proj.ipaSizeBytes));
+      if (sub.artifactSizeBytes) metaParts.push(formatBytes(sub.artifactSizeBytes));
+      if (selectedPlatform === 'android' && Array.isArray(sub.abis) && sub.abis.length > 0) {
+        metaParts.push(sub.abis.join(', '));
       }
       projectMeta.textContent = metaParts.join(' · ');
 
-      const autoOpenSetup = !hasAnyCmd && !proj.ipaPath && editorDismissedForProject !== proj.path && !isBuilding;
-      const isEditing = !isBuilding && (editingProjectPath === proj.path || autoOpenSetup);
-      const canServeNow = !needsBuild && Boolean(proj.ipaPath);
+      const key = currentEditKey(proj);
+      const autoOpenSetup = !hasAnyCmd && !sub.artifactPath && editorDismissedKey !== key && !isBuilding && !(selectedPlatform === 'ios' && hostPlat !== 'darwin');
+      const isEditing = !isBuilding && (editingKey === key || autoOpenSetup);
+      const canServeNow = !needsBuild && Boolean(sub.artifactPath);
       const primaryIsConfigure = !isBuilding && !canServeNow && !activeCmd && !isEditing;
 
+      lblDebugCmd.textContent = `${spec.label} debug build command`;
+      lblReleaseCmd.textContent = `${spec.label} release build command (optional)`;
+      lblOutputPath.textContent = spec.outputLabel;
+      cfgDebugCmd.placeholder = spec.debugPlaceholder;
+      cfgReleaseCmd.placeholder = spec.releasePlaceholder;
+      cfgOutputPath.placeholder = spec.outputPlaceholder;
+
       if (isEditing) {
-        if (editingProjectPath !== proj.path) {
-          editingProjectPath = proj.path;
-          seedEditorFromProject(proj);
+        if (editingKey !== key) {
+          editingKey = key;
+          seedEditorFromSub(sub);
         }
         configSummaryBox.hidden = true;
         configEditorBox.hidden = false;
         configEditorTitle.textContent = hasAnyCmd
-          ? `Build config · ${proj.name}`
-          : `Configure build script · ${proj.name}`;
-        if (proj.configSource === 'worktree' && proj.configInheritedFrom) {
-          const parentName = proj.configInheritedFrom.split('/').filter(Boolean).pop() || proj.configInheritedFrom;
-          configEditorHint.textContent = `Inheriting from ${parentName}. Saving here overrides this worktree.`;
+          ? `${spec.label} build config · ${proj.name}`
+          : `Configure ${spec.label} build script · ${proj.name}`;
+        if (sub.configSource === 'worktree' && sub.configInheritedFrom) {
+          const parentName = sub.configInheritedFrom.split('/').filter(Boolean).pop() || sub.configInheritedFrom;
+          configEditorHint.textContent = `Inheriting ${spec.label} config from ${parentName}. Saving here overrides this worktree.`;
         } else if (!hasAnyCmd) {
-          configEditorHint.textContent = 'No default script is set. Enter the shell command this project uses to build a signed .ipa.';
+          configEditorHint.textContent = `No default ${spec.label} script is set. Enter the shell command this project uses to build a ${spec.ext}.`;
         } else {
-          configEditorHint.textContent = 'Saved per project on this Mac. Leave Release or IPA path blank if not needed.';
+          configEditorHint.textContent = `Saved per project for ${spec.label}. Leave Release or output path blank if not needed.`;
         }
         closeConfigBtn.hidden = false;
-        closeConfigBtn.textContent = hasAnyCmd || proj.ipaPath ? 'Cancel' : 'Hide';
+        closeConfigBtn.textContent = hasAnyCmd || sub.artifactPath ? 'Cancel' : 'Hide';
         tagDebugActive.hidden = selectedMode !== 'debug';
         tagReleaseActive.hidden = selectedMode !== 'release';
         updateEditorButtons(proj);
@@ -1333,19 +1429,18 @@
         configEditorBox.hidden = true;
         configSummaryBox.hidden = false;
         configSummaryBox.classList.toggle('needs-setup', !activeCmd);
-        configSummaryTitle.textContent = selectedMode === 'release' ? 'Release Script' : 'Debug Script';
-        // Avoid duplicate Configure buttons when the primary CTA below already says Configure Script.
+        configSummaryTitle.textContent = `${spec.label} ${selectedMode === 'release' ? 'Release' : 'Debug'} Script`;
         editConfigBtn.hidden = primaryIsConfigure;
         editConfigBtn.textContent = hasAnyCmd ? 'Edit' : 'Configure';
         editConfigBtn.disabled = isBuilding || busy;
 
-        if (proj.configSource === 'project') {
+        if (sub.configSource === 'project') {
           configSourceTag.textContent = 'Custom';
           configSourceTag.hidden = false;
-        } else if (proj.configSource === 'worktree') {
+        } else if (sub.configSource === 'worktree') {
           configSourceTag.textContent = 'Inherited';
           configSourceTag.hidden = false;
-        } else if (proj.configSource === 'global') {
+        } else if (sub.configSource === 'global') {
           configSourceTag.textContent = 'Fallback';
           configSourceTag.hidden = false;
         } else {
@@ -1356,17 +1451,17 @@
           configCmdPreview.hidden = false;
           configCmdPreview.textContent = `$ ${activeCmd}`;
           configMissingNotice.hidden = true;
-          configIpaMeta.hidden = false;
-          configIpaMeta.textContent = proj.ipaRelPath
-            ? `Output: ${proj.ipaRelPath}`
-            : 'Output: auto-detect .ipa in build folder';
+          configOutputMeta.hidden = false;
+          configOutputMeta.textContent = sub.outputRelPath
+            ? `Output: ${sub.outputRelPath}`
+            : `Output: auto-detect ${spec.ext} in build folder`;
         } else {
           configCmdPreview.hidden = true;
-          configIpaMeta.hidden = true;
+          configOutputMeta.hidden = true;
           configMissingNotice.hidden = false;
           configMissingNotice.textContent = hasAnyCmd
-            ? `No ${selectedMode} build command configured for ${proj.name}.`
-            : `No build script configured for ${proj.name} yet.`;
+            ? `No ${spec.label} ${selectedMode} build command configured for ${proj.name}.`
+            : `No ${spec.label} build script configured for ${proj.name} yet.`;
         }
       }
 
@@ -1377,7 +1472,7 @@
         forceRebuildBtn.hidden = true;
       } else if (canServeNow) {
         primaryActionRow.hidden = false;
-        primaryActionBtn.textContent = `Serve Now (${selectedTtl}m)`;
+        primaryActionBtn.textContent = `Serve ${spec.label} (${selectedTtl}m)`;
         primaryActionBtn.disabled = busy;
         if (activeCmd) {
           forceRebuildBtn.textContent = 'Force Rebuild & Serve';
@@ -1388,16 +1483,15 @@
         }
       } else if (activeCmd) {
         primaryActionRow.hidden = false;
-        primaryActionBtn.textContent = `Build & Serve (${selectedTtl}m)`;
+        primaryActionBtn.textContent = `Build & Serve ${spec.label} (${selectedTtl}m)`;
         primaryActionBtn.disabled = busy;
         forceRebuildBtn.hidden = true;
       } else if (isEditing) {
-        // Avoid two competing primary buttons while the inline setup form is open.
         primaryActionRow.hidden = true;
         forceRebuildBtn.hidden = true;
       } else {
         primaryActionRow.hidden = false;
-        primaryActionBtn.textContent = `Configure ${selectedMode === 'release' ? 'Release' : 'Build'} Script`;
+        primaryActionBtn.textContent = `Configure ${spec.label} ${selectedMode === 'release' ? 'Release' : 'Build'} Script`;
         primaryActionBtn.disabled = busy;
         forceRebuildBtn.hidden = true;
       }
@@ -1406,13 +1500,14 @@
     async function triggerBuildAndServe(forceRebuild = false) {
       showError('');
       const proj = selectedProject();
-      if (!proj) {
-        showError('No workspace project found. Add a project to Icebow or serve a custom .ipa path below.');
+      const sub = platData(proj);
+      if (!proj || !sub) {
+        showError('No workspace project found. Add a project to Icebow or serve a custom .ipa/.apk path below.');
         return;
       }
-      const activeCmd = activeCommandFor(proj);
-      const needsBuild = selectedMode === 'release' ? Boolean(proj.needsBuildRelease) : Boolean(proj.needsBuild);
-      if ((forceRebuild || needsBuild || !proj.ipaPath) && !activeCmd) {
+      const activeCmd = activeCommandFor(sub);
+      const needsBuild = selectedMode === 'release' ? Boolean(sub.needsBuildRelease) : Boolean(sub.needsBuild);
+      if ((forceRebuild || needsBuild || !sub.artifactPath) && !activeCmd) {
         openConfigEditor(proj, selectedMode);
         return;
       }
@@ -1420,6 +1515,7 @@
       updateProjectControls();
       try {
         await window.icebow.call('build_and_serve', {
+          platform: selectedPlatform,
           project: proj.path,
           mode: selectedMode,
           force_rebuild: forceRebuild,
@@ -1434,20 +1530,23 @@
       }
     }
 
-    async function serveIpa(ipaOverride, ttlOverride) {
+    async function serveFile(fileOverride, ttlOverride) {
       showError('');
-      const ipa = (ipaOverride || document.getElementById('ipaPath').value || '').trim();
-      const provider = providerSelect.value;
+      const file = (fileOverride || pkgPathInput.value || '').trim();
+      let provider = providerSelect.value;
       const ttl_minutes = Number(ttlOverride) || selectedTtl;
-      if (!ipa) {
-        showError('Enter the path to a signed .ipa file in your workspace.');
+      if (!file) {
+        showError('Enter the path to a .ipa or .apk file in your workspace.');
         return;
+      }
+      if (file.toLowerCase().endsWith('.ipa') && provider === 'lan') {
+        provider = 'auto';
       }
       busy = true;
       serveBtn.disabled = true;
       updateProjectControls();
       try {
-        await window.icebow.call('serve', { ipa, provider, ttl_minutes });
+        await window.icebow.call('serve', { file, provider, ttl_minutes });
       } catch (err) {
         showError(err.message || String(err));
       } finally {
@@ -1459,29 +1558,17 @@
 
     async function stopShare(id) {
       showError('');
-      try {
-        await window.icebow.call('stop', { id });
-      } catch (err) {
-        showError(err.message || String(err));
-      }
+      try { await window.icebow.call('stop', { id }); } catch (err) { showError(err.message || String(err)); }
     }
 
     async function cancelBuild(jobId) {
       showError('');
-      try {
-        await window.icebow.call('cancel_build', { job_id: jobId });
-      } catch (err) {
-        showError(err.message || String(err));
-      }
+      try { await window.icebow.call('cancel_build', { job_id: jobId }); } catch (err) { showError(err.message || String(err)); }
     }
 
     async function dismissBuild() {
       showError('');
-      try {
-        await window.icebow.call('dismiss_build', {});
-      } catch (err) {
-        showError(err.message || String(err));
-      }
+      try { await window.icebow.call('dismiss_build', {}); } catch (err) { showError(err.message || String(err)); }
     }
 
     async function refreshStatus() {
@@ -1498,10 +1585,7 @@
     }
 
     const autocompleteClosers = [];
-
-    function closeAllAutocompletes() {
-      for (const close of autocompleteClosers) close();
-    }
+    function closeAllAutocompletes() { for (const close of autocompleteClosers) close(); }
 
     function extractCommandToken(text, caretPos) {
       const value = String(text || '');
@@ -1517,36 +1601,23 @@
         while (i < value.length) {
           const ch = value[i];
           if (quote) {
-            if (ch === quote) {
-              quote = '';
-              i++;
-            } else {
-              unquoted += ch;
-              i++;
-            }
+            if (ch === quote) { quote = ''; i++; } else { unquoted += ch; i++; }
           } else if (ch === '"' || ch === "'") {
-            quote = ch;
-            i++;
+            quote = ch; i++;
           } else if (/\s/.test(ch)) {
             break;
           } else {
-            unquoted += ch;
-            i++;
+            unquoted += ch; i++;
           }
         }
         tokens.push({ start, end: i, raw: value.slice(start, i), token: unquoted });
       }
-      if (tokens.length === 0) {
-        return { token: '', start: pos, end: pos, isFirstToken: true };
-      }
+      if (tokens.length === 0) return { token: '', start: pos, end: pos, isFirstToken: true };
       for (let idx = 0; idx < tokens.length; idx++) {
         const t = tokens[idx];
-        if (pos >= t.start && pos <= t.end) {
-          return { token: t.token, start: t.start, end: t.end, isFirstToken: idx === 0 };
-        }
+        if (pos >= t.start && pos <= t.end) return { token: t.token, start: t.start, end: t.end, isFirstToken: idx === 0 };
       }
-      const isBeforeFirst = pos < tokens[0].start;
-      return { token: '', start: pos, end: pos, isFirstToken: isBeforeFirst };
+      return { token: '', start: pos, end: pos, isFirstToken: pos < tokens[0].start };
     }
 
     function shellQuoteIfNeeded(p) {
@@ -1554,30 +1625,23 @@
     }
 
     function getLocalSuggestions(proj, query, kind) {
+      const sub = platData(proj);
       const raw = String(query || '').trim();
       const dotSlash = raw.startsWith('./');
       const clean = (dotSlash ? raw.slice(2) : raw).replace(/\\/g, '/').toLowerCase();
       const formatRel = (val) => (dotSlash && !val.startsWith('./') && !val.startsWith('/') ? `./${val}` : val);
 
       if (kind === 'command') {
-        const source = Array.isArray(proj?.suggestedScripts) ? proj.suggestedScripts : [];
+        const source = Array.isArray(sub?.suggestedScripts) ? sub.suggestedScripts : [];
         return source
           .filter((item) => item && item.value && (!clean || item.value.toLowerCase().includes(clean)))
-          .map((item) => ({
-            ...item,
-            value: formatRel(item.value),
-            label: formatRel(item.label || item.value),
-          }));
+          .map((item) => ({ ...item, value: formatRel(item.value), label: formatRel(item.label || item.value) }));
       }
-      if (kind === 'ipa_relative') {
-        const source = Array.isArray(proj?.suggestedIpas) ? proj.suggestedIpas : [];
+      if (kind === 'package_relative') {
+        const source = Array.isArray(sub?.suggestedArtifacts) ? sub.suggestedArtifacts : [];
         return source
           .filter((item) => item && item.value && (!clean || item.value.toLowerCase().includes(clean)))
-          .map((item) => ({
-            ...item,
-            value: formatRel(item.value),
-            label: formatRel(item.label || item.value),
-          }));
+          .map((item) => ({ ...item, value: formatRel(item.value), label: formatRel(item.label || item.value) }));
       }
       const seen = new Set();
       const out = [];
@@ -1588,10 +1652,17 @@
         out.push({ value, label: value, kind: itemKind, isDir, detail });
       };
       for (const r of Array.isArray(currentState.recent) ? currentState.recent : []) {
-        if (r && r.ipa) add(r.ipa, 'ipa', false, r.sizeBytes ? formatBytes(r.sizeBytes) : undefined);
+        if (r && r.file) {
+          add(r.file, r.platform === 'android' ? 'apk' : 'ipa', false, r.sizeBytes ? formatBytes(r.sizeBytes) : undefined);
+        }
       }
       for (const p of Array.isArray(currentState.projects) ? currentState.projects : []) {
-        if (p && p.ipaPath) add(p.ipaPath, 'ipa', false, p.ipaSizeBytes ? formatBytes(p.ipaSizeBytes) : undefined);
+        for (const plat of ['ios', 'android']) {
+          const ps = p && p[plat];
+          if (ps && ps.artifactPath) {
+            add(ps.artifactPath, plat === 'android' ? 'apk' : 'ipa', false, ps.artifactSizeBytes ? formatBytes(ps.artifactSizeBytes) : undefined);
+          }
+        }
         if (p && p.path) add(p.path.endsWith('/') ? p.path : `${p.path}/`, 'dir', true);
       }
       return out.slice(0, 12);
@@ -1612,14 +1683,8 @@
       let lastReqAt = 0;
 
       function close() {
-        if (debounceTimer) {
-          clearTimeout(debounceTimer);
-          debounceTimer = 0;
-        }
-        if (blurTimer) {
-          clearTimeout(blurTimer);
-          blurTimer = 0;
-        }
+        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0; }
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = 0; }
         interactingMenu = false;
         items = [];
         activeIndex = -1;
@@ -1631,27 +1696,12 @@
 
       menuEl.addEventListener('pointerdown', () => {
         interactingMenu = true;
-        if (blurTimer) {
-          clearTimeout(blurTimer);
-          blurTimer = 0;
-        }
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = 0; }
       });
-      menuEl.addEventListener('pointerup', () => {
-        setTimeout(() => { interactingMenu = false; }, 120);
-      });
-      menuEl.addEventListener('pointercancel', () => {
-        interactingMenu = false;
-      });
-      document.addEventListener('pointerdown', (ev) => {
-        if (!menuEl.hidden && !wrap.contains(ev.target)) {
-          close();
-        }
-      });
-      document.addEventListener('focusin', (ev) => {
-        if (!menuEl.hidden && !wrap.contains(ev.target)) {
-          close();
-        }
-      });
+      menuEl.addEventListener('pointerup', () => setTimeout(() => { interactingMenu = false; }, 120));
+      menuEl.addEventListener('pointercancel', () => { interactingMenu = false; });
+      document.addEventListener('pointerdown', (ev) => { if (!menuEl.hidden && !wrap.contains(ev.target)) close(); });
+      document.addEventListener('focusin', (ev) => { if (!menuEl.hidden && !wrap.contains(ev.target)) close(); });
 
       function updateActiveHighlight() {
         const btns = menuEl.querySelectorAll('.ac-item');
@@ -1666,10 +1716,7 @@
       function applySuggestion(item) {
         if (!item) return;
         interactingMenu = false;
-        if (blurTimer) {
-          clearTimeout(blurTimer);
-          blurTimer = 0;
-        }
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = 0; }
         if (kind === 'command') {
           const caret = inputEl.selectionStart != null ? inputEl.selectionStart : inputEl.value.length;
           const tok = extractCommandToken(inputEl.value, caret);
@@ -1678,30 +1725,15 @@
           const after = inputEl.value.slice(tok.end);
           inputEl.value = before + inserted + after;
           const nextPos = before.length + inserted.length;
-          try {
-            inputEl.setSelectionRange(nextPos, nextPos);
-          } catch {
-            // Ignore selection errors on unsupported inputs.
-          }
+          try { inputEl.setSelectionRange(nextPos, nextPos); } catch {}
         } else {
           inputEl.value = item.value;
-          try {
-            inputEl.setSelectionRange(item.value.length, item.value.length);
-          } catch {
-            // Ignore selection errors.
-          }
+          try { inputEl.setSelectionRange(item.value.length, item.value.length); } catch {}
         }
         if (typeof onChange === 'function') onChange();
-        try {
-          inputEl.focus();
-        } catch {
-          // Ignore focus errors on mobile WebViews.
-        }
-        if (item.isDir) {
-          requestSuggestions(true, { allowUnfocused: true });
-        } else {
-          close();
-        }
+        try { inputEl.focus(); } catch {}
+        if (item.isDir) requestSuggestions(true, { allowUnfocused: true });
+        else close();
       }
 
       function renderMenu(nextItems) {
@@ -1742,13 +1774,8 @@
           }
           btn.appendChild(metaSpan);
 
-          btn.addEventListener('mousedown', (ev) => {
-            ev.preventDefault();
-          });
-          btn.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            applySuggestion(item);
-          });
+          btn.addEventListener('mousedown', (ev) => ev.preventDefault());
+          btn.addEventListener('click', (ev) => { ev.preventDefault(); applySuggestion(item); });
           menuEl.appendChild(btn);
         }
         menuEl.hidden = false;
@@ -1761,39 +1788,26 @@
 
       async function fetchSuggestions({ allowUnfocused = false } = {}) {
         const proj = selectedProject();
-        if (kind !== 'ipa_absolute' && !proj) {
-          close();
-          return;
-        }
+        if (kind !== 'package_absolute' && !proj) { close(); return; }
         let query = inputEl.value;
         if (kind === 'command') {
           const caret = inputEl.selectionStart != null ? inputEl.selectionStart : inputEl.value.length;
           const tok = extractCommandToken(inputEl.value, caret);
-          if (!tok.isFirstToken) {
-            if (!tok.token || tok.token.startsWith('-')) {
-              close();
-              return;
-            }
-          }
+          if (!tok.isFirstToken && (!tok.token || tok.token.startsWith('-'))) { close(); return; }
           query = tok.token;
         }
 
-        // Show precomputed workspace suggestions immediately (0ms) before the live RPC returns.
         const localItems = getLocalSuggestions(proj, query, kind);
-        if (localItems.length > 0 && !shouldHideExactMatch(localItems, query)) {
-          renderMenu(localItems);
-        }
+        if (localItems.length > 0 && !shouldHideExactMatch(localItems, query)) renderMenu(localItems);
 
         if (!window.icebow || typeof window.icebow.call !== 'function') {
           if (localItems.length === 0 || shouldHideExactMatch(localItems, query)) close();
           return;
         }
 
-        const reqKey = `${proj ? proj.path : ''}\0${kind}\0${query}`;
+        const reqKey = `${proj ? proj.path : ''}\0${selectedPlatform}\0${kind}\0${query}`;
         const now = Date.now();
-        if (reqKey === lastReqKey && now - lastReqAt < 150 && !menuEl.hidden) {
-          return;
-        }
+        if (reqKey === lastReqKey && now - lastReqAt < 150 && !menuEl.hidden) return;
         lastReqKey = reqKey;
         lastReqAt = now;
 
@@ -1801,6 +1815,7 @@
         try {
           const res = await window.icebow.call('suggest_paths', {
             project: proj ? proj.path : '',
+            platform: selectedPlatform,
             query,
             kind,
             limit: 12,
@@ -1808,50 +1823,27 @@
           if (seq !== reqSeq) return;
           if (!allowUnfocused && !interactingMenu && document.activeElement !== inputEl) return;
           const next = res && Array.isArray(res.items) ? res.items : [];
-          if (shouldHideExactMatch(next, query)) {
-            close();
-            return;
-          }
-          if (next.length > 0) {
-            renderMenu(next);
-          } else if (localItems.length === 0) {
-            close();
-          }
+          if (shouldHideExactMatch(next, query)) { close(); return; }
+          if (next.length > 0) renderMenu(next);
+          else if (localItems.length === 0) close();
         } catch {
-          // Keep precomputed local suggestions visible if live RPC is unavailable or slow.
           if (seq === reqSeq && localItems.length === 0) close();
         }
       }
 
       function requestSuggestions(immediate = false, opts = {}) {
-        if (debounceTimer) {
-          clearTimeout(debounceTimer);
-          debounceTimer = 0;
-        }
-        if (immediate) {
-          void fetchSuggestions(opts);
-        } else {
-          debounceTimer = setTimeout(() => {
-            debounceTimer = 0;
-            void fetchSuggestions(opts);
-          }, 80);
-        }
+        if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = 0; }
+        if (immediate) void fetchSuggestions(opts);
+        else debounceTimer = setTimeout(() => { debounceTimer = 0; void fetchSuggestions(opts); }, 80);
       }
 
       inputEl.addEventListener('focus', () => {
         interactingMenu = false;
-        if (blurTimer) {
-          clearTimeout(blurTimer);
-          blurTimer = 0;
-        }
+        if (blurTimer) { clearTimeout(blurTimer); blurTimer = 0; }
         requestSuggestions(true);
       });
-      inputEl.addEventListener('input', () => {
-        requestSuggestions(false);
-      });
-      inputEl.addEventListener('click', () => {
-        requestSuggestions(true);
-      });
+      inputEl.addEventListener('input', () => requestSuggestions(false));
+      inputEl.addEventListener('click', () => requestSuggestions(true));
       inputEl.addEventListener('blur', () => {
         if (interactingMenu) return;
         blurTimer = setTimeout(() => {
@@ -1862,28 +1854,21 @@
       inputEl.addEventListener('keydown', (ev) => {
         if (menuEl.hidden || items.length === 0) return;
         if (ev.key === 'ArrowDown') {
-          ev.preventDefault();
-          activeIndex = (activeIndex + 1) % items.length;
-          updateActiveHighlight();
+          ev.preventDefault(); activeIndex = (activeIndex + 1) % items.length; updateActiveHighlight();
         } else if (ev.key === 'ArrowUp') {
-          ev.preventDefault();
-          activeIndex = activeIndex <= 0 ? items.length - 1 : activeIndex - 1;
-          updateActiveHighlight();
+          ev.preventDefault(); activeIndex = activeIndex <= 0 ? items.length - 1 : activeIndex - 1; updateActiveHighlight();
         } else if (ev.key === 'Tab') {
-          ev.preventDefault();
-          applySuggestion(items[activeIndex >= 0 ? activeIndex : 0]);
+          ev.preventDefault(); applySuggestion(items[activeIndex >= 0 ? activeIndex : 0]);
         } else if (ev.key === 'Enter' && activeIndex >= 0) {
-          ev.preventDefault();
-          ev.stopImmediatePropagation();
-          applySuggestion(items[activeIndex]);
+          ev.preventDefault(); ev.stopImmediatePropagation(); applySuggestion(items[activeIndex]);
         } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          ev.stopImmediatePropagation();
-          close();
+          ev.preventDefault(); ev.stopImmediatePropagation(); close();
         }
       });
     }
 
+    platIosBtn.addEventListener('click', () => setPlatform('ios', true));
+    platAndroidBtn.addEventListener('click', () => setPlatform('android', true));
     modeDebugBtn.addEventListener('click', () => setMode('debug'));
     modeReleaseBtn.addEventListener('click', () => setMode('release'));
     for (const btn of ttlButtons) {
@@ -1897,8 +1882,8 @@
       closeAllAutocompletes();
       userSelectedProject = true;
       selectedProjectPath = projectSelect.value;
-      writeLocalLastProject(selectedProjectPath);
-      editingProjectPath = '';
+      writeLocal(LAST_PROJECT_STORAGE_KEY, selectedProjectPath);
+      editingKey = '';
       editorDirty = false;
       updateProjectControls();
       if (selectedProjectPath && window.icebow && typeof window.icebow.call === 'function') {
@@ -1915,13 +1900,11 @@
     };
     attachPathAutocomplete(cfgDebugCmd, { kind: 'command', onChange: markEditorDirty });
     attachPathAutocomplete(cfgReleaseCmd, { kind: 'command', onChange: markEditorDirty });
-    attachPathAutocomplete(cfgIpaPath, { kind: 'ipa_relative', onChange: markEditorDirty });
-    attachPathAutocomplete(ipaPathInput, { kind: 'ipa_absolute' });
-    for (const inputEl of [cfgDebugCmd, cfgReleaseCmd, cfgIpaPath]) {
+    attachPathAutocomplete(cfgOutputPath, { kind: 'package_relative', onChange: markEditorDirty });
+    attachPathAutocomplete(pkgPathInput, { kind: 'package_absolute' });
+    for (const inputEl of [cfgDebugCmd, cfgReleaseCmd, cfgOutputPath]) {
       inputEl.addEventListener('input', () => {
-        if (inputEl === cfgDebugCmd || inputEl === cfgReleaseCmd) {
-          sanitizeCommandInputEl(inputEl);
-        }
+        if (inputEl === cfgDebugCmd || inputEl === cfgReleaseCmd) sanitizeCommandInputEl(inputEl);
         markEditorDirty();
       });
       inputEl.addEventListener('keydown', (ev) => {
@@ -1937,14 +1920,20 @@
     primaryActionBtn.addEventListener('click', () => triggerBuildAndServe(false));
     forceRebuildBtn.addEventListener('click', () => {
       const proj = selectedProject();
-      if (proj && !activeCommandFor(proj)) {
-        openConfigEditor(proj, selectedMode);
-      } else {
-        triggerBuildAndServe(true);
-      }
+      const sub = platData(proj);
+      if (proj && (!sub || !activeCommandFor(sub))) openConfigEditor(proj, selectedMode);
+      else triggerBuildAndServe(true);
     });
     refreshBtn.addEventListener('click', refreshStatus);
-    serveBtn.addEventListener('click', () => serveIpa());
+    serveBtn.addEventListener('click', () => serveFile());
+
+    function makePlatTag(platform) {
+      const tag = document.createElement('span');
+      const isAndroid = platform === 'android';
+      tag.className = `plat-tag ${isAndroid ? 'android' : 'ios'}`;
+      tag.textContent = isAndroid ? 'Android' : 'iOS';
+      return tag;
+    }
 
     function renderBuild(build) {
       const section = document.getElementById('buildSection');
@@ -1967,22 +1956,20 @@
       const badge = document.createElement('span');
       const isRunning = build.status === 'building' || build.status === 'serving';
       badge.className = 'pill ' + (
-        isRunning ? 'stale'
-          : build.status === 'done' ? 'fresh'
-            : build.status === 'failed' ? 'danger'
-              : ''
+        isRunning ? 'stale' : build.status === 'done' ? 'fresh' : build.status === 'failed' ? 'danger' : ''
       );
       if (isRunning) {
         const dot = document.createElement('span');
         dot.className = 'dot pulse';
         badge.appendChild(dot);
       }
+      const platLabel = build.platform === 'android' ? 'Android' : 'iOS';
       const labelText = build.status === 'building'
-        ? `Building ${build.projectName} (${build.mode})`
+        ? `Building ${build.projectName} (${platLabel} ${build.mode})`
         : build.status === 'serving'
           ? `Starting OTA (${build.projectName})`
           : build.status === 'done'
-            ? `Built ${build.projectName} (${build.mode})`
+            ? `Built ${build.projectName} (${platLabel} ${build.mode})`
             : build.status === 'stopped'
               ? `Canceled (${build.projectName})`
               : `Build failed (${build.projectName})`;
@@ -1992,9 +1979,7 @@
       const elapsed = document.createElement('span');
       elapsed.className = 'meta';
       elapsed.textContent = formatElapsed(build.startedAt, build.finishedAt);
-      if (isRunning && build.startedAt) {
-        elapsed.dataset.startedAt = String(build.startedAt);
-      }
+      if (isRunning && build.startedAt) elapsed.dataset.startedAt = String(build.startedAt);
       left.appendChild(elapsed);
       top.appendChild(left);
 
@@ -2032,14 +2017,12 @@
         cmdMeta.textContent = `$ ${build.command}`;
         card.appendChild(cmdMeta);
       }
-
       if (build.error) {
         const errEl = document.createElement('div');
         errEl.className = 'error';
         errEl.textContent = build.error;
         card.appendChild(errEl);
       }
-
       if (build.tail) {
         const pre = document.createElement('pre');
         pre.className = 'logs build-logs';
@@ -2047,7 +2030,6 @@
         card.appendChild(pre);
         requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
       }
-
       section.appendChild(card);
     }
 
@@ -2060,10 +2042,17 @@
         if ([15, 30, 60].includes(cfgTtl)) setTtl(cfgTtl, false);
       }
 
+      if (!userSelectedPlatform) {
+        const hostSavedPlat = s.selectedPlatform === 'android' || s.selectedPlatform === 'ios' ? s.selectedPlatform : '';
+        const localSavedPlat = readLocal(LAST_PLATFORM_STORAGE_KEY);
+        const defaultPlat = s.hostPlatform && s.hostPlatform !== 'darwin' ? 'android' : 'ios';
+        setPlatform(hostSavedPlat || localSavedPlat || defaultPlat, false);
+      }
+
       const prov = s.providers || {};
       const provEl = document.getElementById('providers');
       provEl.innerHTML = '';
-      for (const [name, ok] of [['tailscale', prov.tailscale], ['cloudflared', prov.cloudflared]]) {
+      for (const [name, ok] of [['tailscale', prov.tailscale], ['cloudflared', prov.cloudflared], ['lan', prov.lan]]) {
         const span = document.createElement('span');
         span.className = 'pill' + (ok ? ' ready' : '');
         span.textContent = name + (ok ? ' ready' : ' missing');
@@ -2081,36 +2070,32 @@
       } else {
         const hasPath = (p) => Boolean(p && projects.some((item) => item.path === p));
         const hostSaved = typeof s.selectedProject === 'string' ? s.selectedProject : '';
-        const localSaved = readLocalLastProject();
+        const localSaved = readLocal(LAST_PROJECT_STORAGE_KEY);
         if (!userSelectedProject) {
-          if (hasPath(hostSaved)) {
-            selectedProjectPath = hostSaved;
-          } else if (!hasPath(selectedProjectPath)) {
-            selectedProjectPath = hasPath(localSaved) ? localSaved : projects[0].path;
-          }
+          if (hasPath(hostSaved)) selectedProjectPath = hostSaved;
+          else if (!hasPath(selectedProjectPath)) selectedProjectPath = hasPath(localSaved) ? localSaved : projects[0].path;
         } else if (!hasPath(selectedProjectPath)) {
           selectedProjectPath = hasPath(hostSaved) ? hostSaved : projects[0].path;
         }
-        writeLocalLastProject(selectedProjectPath);
+        writeLocal(LAST_PROJECT_STORAGE_KEY, selectedProjectPath);
         for (const p of projects) {
           const opt = document.createElement('option');
           opt.value = p.path;
-          const suffix = p.ipaPath
-            ? (p.needsBuild ? ' (stale)' : ' (ready)')
-            : (p.hasBuildScript ? ' (configured)' : ' (not configured)');
+          const sub = p[selectedPlatform] || {};
+          const suffix = sub.artifactPath
+            ? (sub.needsBuild ? ' (stale)' : ' (ready)')
+            : (sub.hasBuildScript ? ' (configured)' : ' (not configured)');
           opt.textContent = `${p.name}${suffix}`;
           projectSelect.appendChild(opt);
         }
         projectSelect.value = selectedProjectPath;
       }
       updateProjectControls();
-
       renderBuild(s.activeBuild || null);
 
       const listEl = document.getElementById('list');
       listEl.innerHTML = '';
       const shares = Array.isArray(s.shares) ? s.shares : [];
-      const activeIpas = new Set(shares.map((item) => item.ipa));
 
       if (shares.length === 0 && !s.activeBuild) {
         const empty = document.createElement('div');
@@ -2120,6 +2105,7 @@
       }
 
       for (const item of shares) {
+        const isAndroid = item.platform === 'android';
         const card = document.createElement('div');
         card.className = 'card';
 
@@ -2129,13 +2115,15 @@
         info.className = 'share-info';
         const name = document.createElement('div');
         name.className = 'share-name';
-        const ver = item.buildNumber && item.buildNumber !== item.shortVersion
-          ? `${item.shortVersion} (${item.buildNumber})`
-          : item.shortVersion;
-        name.textContent = `${item.appName} ${ver}`;
+        name.appendChild(makePlatTag(item.platform));
+        const ver = item.versionCode && item.versionCode !== item.versionName
+          ? `${item.versionName} (${item.versionCode})`
+          : item.versionName;
+        name.appendChild(document.createTextNode(`${item.appName} ${ver}`));
         const meta = document.createElement('div');
         meta.className = 'meta';
-        const prefix = `${item.bundleId} · ${formatBytes(item.sizeBytes)} · ${item.provider} · ${item.downloads}/${item.maxDownloads} downloads · `;
+        const abiSuffix = isAndroid && Array.isArray(item.abis) && item.abis.length > 0 ? ` · ${item.abis.join(', ')}` : '';
+        const prefix = `${item.identifier || item.bundleId}${abiSuffix} · ${formatBytes(item.sizeBytes)} · ${item.provider} · ${item.downloads}/${item.maxDownloads} downloads · `;
         meta.appendChild(document.createTextNode(prefix));
         const statusSpan = document.createElement('span');
         if (item.status === 'live' && item.expiresAt) {
@@ -2156,6 +2144,13 @@
         top.appendChild(info);
         top.appendChild(stopBtn);
         card.appendChild(top);
+
+        if (isAndroid && item.signed === false) {
+          const warnPill = document.createElement('span');
+          warnPill.className = 'pill stale';
+          warnPill.textContent = 'Unsigned APK — Android requires a signed APK to install';
+          card.appendChild(warnPill);
+        }
 
         if (item.installUrl) {
           const body = document.createElement('div');
@@ -2194,13 +2189,39 @@
             }
           };
           actions.appendChild(copyBtn);
+
+          if (isAndroid && item.apkUrl) {
+            const copyApkBtn = document.createElement('button');
+            copyApkBtn.className = 'ghost';
+            copyApkBtn.type = 'button';
+            copyApkBtn.textContent = 'Copy APK URL';
+            copyApkBtn.onclick = async () => {
+              showError('');
+              try {
+                await navigator.clipboard.writeText(item.apkUrl);
+                copyApkBtn.textContent = 'Copied';
+                setTimeout(() => { copyApkBtn.textContent = 'Copy APK URL'; }, 1500);
+              } catch {
+                showError('Clipboard unavailable.');
+              }
+            };
+            actions.appendChild(copyApkBtn);
+          }
           details.appendChild(actions);
 
           const hint = document.createElement('div');
           hint.className = 'meta';
-          hint.textContent = item.provider === 'tailscale-serve'
-            ? 'Scan on iPhone/iPad (requires system Tailscale VPN app active) or open the install card in Icebow.'
-            : 'Scan with the iPhone/iPad Camera app or tap the install card in Icebow.';
+          if (isAndroid) {
+            hint.textContent = item.provider === 'tailscale-serve'
+              ? 'Scan on Android (requires Tailscale app active) or open the install card in Icebow.'
+              : item.provider === 'lan'
+                ? 'Scan on Android (must be on the same Wi-Fi network) or tap the install card in Icebow.'
+                : 'Scan with your Android camera or tap the install card in Icebow to download and install.';
+          } else {
+            hint.textContent = item.provider === 'tailscale-serve'
+              ? 'Scan on iPhone/iPad (requires system Tailscale VPN app active) or open the install card in Icebow.'
+              : 'Scan with the iPhone/iPad Camera app or tap the install card in Icebow.';
+          }
           details.appendChild(hint);
 
           body.appendChild(details);
@@ -2230,30 +2251,31 @@
     function renderRecent(s) {
       const state = s || {};
       const shares = Array.isArray(state.shares) ? state.shares : [];
-      const activeIpas = new Set(shares.map((item) => item.ipa));
+      const activeFiles = new Set(shares.map((item) => item.file));
       const recentSection = document.getElementById('recentSection');
-      const recent = (Array.isArray(state.recent) ? state.recent : []).filter((r) => r && r.ipa && !activeIpas.has(r.ipa));
+      const recent = (Array.isArray(state.recent) ? state.recent : []).filter((r) => r && r.file && !activeFiles.has(r.file));
       recentSection.innerHTML = '';
       if (recent.length > 0) {
         recentSection.hidden = false;
         const label = document.createElement('div');
         label.className = 'section-label';
-        label.textContent = 'Recent IPAs (One-Tap Re-serve)';
+        label.textContent = 'Recent Packages (One-Tap Re-serve)';
         recentSection.appendChild(label);
-        for (const item of recent.slice(0, 4)) {
+        for (const item of recent.slice(0, 5)) {
           const row = document.createElement('div');
           row.className = 'recent-row';
           const info = document.createElement('div');
           info.className = 'share-info';
           const title = document.createElement('div');
           title.className = 'share-name';
-          const ver = item.buildNumber && item.buildNumber !== item.shortVersion
-            ? `${item.shortVersion} (${item.buildNumber})`
-            : item.shortVersion;
-          title.textContent = `${item.appName} ${ver}`;
+          title.appendChild(makePlatTag(item.platform));
+          const ver = item.versionCode && item.versionCode !== item.versionName
+            ? `${item.versionName} (${item.versionCode})`
+            : item.versionName;
+          title.appendChild(document.createTextNode(`${item.appName} ${ver}`));
           const meta = document.createElement('div');
           meta.className = 'meta';
-          meta.textContent = `${item.bundleId} · ${formatBytes(item.sizeBytes)}`;
+          meta.textContent = `${item.identifier} · ${formatBytes(item.sizeBytes)}`;
           info.appendChild(title);
           info.appendChild(meta);
           row.appendChild(info);
@@ -2264,7 +2286,7 @@
           reserveBtn.className = 'ghost';
           reserveBtn.type = 'button';
           reserveBtn.textContent = `Re-serve (${selectedTtl}m)`;
-          reserveBtn.onclick = () => serveIpa(item.ipa, selectedTtl);
+          reserveBtn.onclick = () => serveFile(item.file, selectedTtl);
           btns.appendChild(reserveBtn);
 
           if (selectedTtl !== 60) {
@@ -2272,7 +2294,7 @@
             oneHourBtn.className = 'ghost';
             oneHourBtn.type = 'button';
             oneHourBtn.textContent = '60m';
-            oneHourBtn.onclick = () => serveIpa(item.ipa, 60);
+            oneHourBtn.onclick = () => serveFile(item.file, 60);
             btns.appendChild(oneHourBtn);
           }
 
@@ -2284,7 +2306,6 @@
       }
     }
 
-    // Lightweight 1s ticker that only updates countdown/elapsed text nodes without touching focus or scroll.
     setInterval(() => {
       for (const el of document.querySelectorAll('[data-expires-at]')) {
         const ts = Number(el.dataset.expiresAt);

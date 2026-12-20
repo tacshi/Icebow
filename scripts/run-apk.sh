@@ -10,6 +10,8 @@ over USB or wireless debugging, and opens it.
   scripts/run-apk.sh                    lists the connected devices and asks which
   scripts/run-apk.sh --device <device>  a device by serial or model (repeat for several)
   scripts/run-apk.sh --all              every device ready now
+  scripts/run-apk.sh --apk [path]       package a signed .apk for OTA install (skips device install unless --device/--all is given)
+  scripts/run-apk.sh --abi <abis>       comma-separated ABIs (arm64-v8a, armeabi-v7a, x86_64, or all; default: arm64-v8a with --apk)
   scripts/run-apk.sh --no-launch        install without opening
   scripts/run-apk.sh --list             only list the devices
 
@@ -17,8 +19,8 @@ Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or En
 ready. A device that has not allowed this computer to debug it is listed as [unauthorized]:
 unlock it and accept the prompt, then run this again.
 
-Only the ABIs of the chosen devices are built. adb comes from the Android SDK (ANDROID_HOME,
-else ~/Library/Android/sdk), before any other on the PATH.
+Only the ABIs of the chosen devices are built (or --abi / arm64-v8a when packaging with --apk).
+adb comes from the Android SDK (ANDROID_HOME, else ~/Library/Android/sdk), before any other on the PATH.
 HELP
 }
 
@@ -26,16 +28,46 @@ REQUESTED=()
 ALL=false
 LAUNCH=true
 LIST=false
+APK_MODE=false
+APK_OUT=""
+REQUESTED_ABIS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --device) REQUESTED+=("${2:?--device needs a serial or model}"); shift 2 ;;
     --all) ALL=true; shift ;;
+    --apk=*)
+      APK_MODE=true
+      APK_OUT="${1#--apk=}"
+      shift
+      ;;
+    --apk)
+      APK_MODE=true
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        APK_OUT="$2"
+        shift 2
+      else
+        shift
+      fi
+      ;;
+    --abi=*)
+      REQUESTED_ABIS="${1#--abi=}"
+      shift
+      ;;
+    --abi)
+      REQUESTED_ABIS="${2:?--abi needs a comma-separated list of ABIs}"
+      shift 2
+      ;;
     --no-launch) LAUNCH=false; shift ;;
     --list) LIST=true; shift ;;
     -h|--help) show_help; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
 done
+
+INSTALL_DEVICES=true
+if [[ "$APK_MODE" == true && ${#REQUESTED[@]} -eq 0 && "$ALL" == false ]]; then
+  INSTALL_DEVICES=false
+fi
 
 find_sdk() {
   if [[ -z "${ANDROID_HOME:-}" ]]; then
@@ -50,7 +82,9 @@ find_sdk() {
   [[ -n "${ANDROID_HOME:-}" ]] || die "no Android SDK found. Name it in ANDROID_HOME."
   # The SDK's adb first: a Homebrew cask's copy can be quarantined, and macOS refuses to run it.
   export PATH="$ANDROID_HOME/platform-tools:$PATH"
-  command -v adb >/dev/null 2>&1 || die "no adb in $ANDROID_HOME/platform-tools."
+  if [[ "$LIST" == true || "$INSTALL_DEVICES" == true ]]; then
+    command -v adb >/dev/null 2>&1 || die "no adb in $ANDROID_HOME/platform-tools."
+  fi
   if [[ -z "${ANDROID_NDK_HOME:-}" && -d "$ANDROID_HOME/ndk" ]]; then
     local ndk
     ndk="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
@@ -178,17 +212,43 @@ device_abis() {
   echo "$abis"
 }
 
+normalize_abis() {
+  local raw="$1" out="" abi
+  [[ "$raw" == "all" ]] && { echo ""; return 0; }
+  IFS=',' read -ra _PARTS <<<"$raw"
+  for abi in "${_PARTS[@]}"; do
+    case "$abi" in
+      arm64-v8a|armeabi-v7a|x86_64)
+        [[ ",$out," == *",$abi,"* ]] || out="${out:+$out,}$abi"
+        ;;
+      "") ;;
+      *) die "unsupported ABI '$abi' (expected arm64-v8a, armeabi-v7a, x86_64, or all)" ;;
+    esac
+  done
+  [[ -n "$out" ]] || die "--abi requires at least one ABI (arm64-v8a, armeabi-v7a, x86_64, or all)"
+  echo "$out"
+}
+
 find_sdk
-discover
 if [[ "$LIST" == true ]]; then
+  discover
   echo "Devices:"
   listed
   exit 0
 fi
-select_devices
+if [[ "$INSTALL_DEVICES" == true ]]; then
+  discover
+  select_devices
+fi
 start_log android-run
 PACKAGE="$OUT/nsh/android"
-ABIS="$(device_abis)"
+if [[ -n "$REQUESTED_ABIS" ]]; then
+  ABIS="$(normalize_abis "$REQUESTED_ABIS")"
+elif [[ "$INSTALL_DEVICES" == true ]]; then
+  ABIS="$(device_abis)"
+else
+  ABIS="arm64-v8a"
+fi
 TSNET_TARGETS=()
 if [[ -z "$ABIS" ]]; then
   TSNET_TARGETS=(aarch64-linux-android armv7-linux-androideabi x86_64-linux-android)
@@ -288,20 +348,31 @@ APK="$(find "$PACKAGE" -name '*.apk' -type f | head -n 1)"
 [[ -n "$APK" ]] || die "nsh made no APK in $PACKAGE (log: $LOG)"
 embed_tsnet_so_in_apk "$APK"
 
-FAILED=()
-for i in "${CHOSEN[@]}"; do
-  echo "Installing on ${NAMES[$i]}"
-  if ! quiet with_timeout 300 adb -s "${SERIALS[$i]}" install -r "$APK"; then
-    FAILED+=("${NAMES[$i]}")
-    continue
+if [[ "$APK_MODE" == true ]]; then
+  if [[ -n "$APK_OUT" ]]; then
+    mkdir -p "$(dirname "$APK_OUT")"
+    cp "$APK" "$APK_OUT"
+    APK="$APK_OUT"
   fi
-  if [[ "$LAUNCH" == true ]]; then
-    quiet with_timeout 30 adb -s "${SERIALS[$i]}" shell am force-stop "$APP_ID" || true
-    quiet with_timeout 30 adb -s "${SERIALS[$i]}" shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 ||
-      FAILED+=("${NAMES[$i]} (opening it)")
+  echo "APK: $APK"
+fi
+
+if [[ "$INSTALL_DEVICES" == true ]]; then
+  FAILED=()
+  for i in "${CHOSEN[@]}"; do
+    echo "Installing on ${NAMES[$i]}"
+    if ! quiet with_timeout 300 adb -s "${SERIALS[$i]}" install -r "$APK"; then
+      FAILED+=("${NAMES[$i]}")
+      continue
+    fi
+    if [[ "$LAUNCH" == true ]]; then
+      quiet with_timeout 30 adb -s "${SERIALS[$i]}" shell am force-stop "$APP_ID" || true
+      quiet with_timeout 30 adb -s "${SERIALS[$i]}" shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 ||
+        FAILED+=("${NAMES[$i]} (opening it)")
+    fi
+  done
+  if ((${#FAILED[@]} > 0)); then
+    die "failed on ${#FAILED[@]} of ${#CHOSEN[@]} devices: $(printf '%s, ' "${FAILED[@]}" | sed 's/, $//')"
   fi
-done
-if ((${#FAILED[@]} > 0)); then
-  die "failed on ${#FAILED[@]} of ${#CHOSEN[@]} devices: $(printf '%s, ' "${FAILED[@]}" | sed 's/, $//')"
 fi
 echo "Done."
