@@ -972,7 +972,8 @@ impl Connection {
                 }
             });
         }
-        let mut in_flight: tokio::task::JoinSet<(u64, Result<Value>)> = tokio::task::JoinSet::new();
+        type AsyncAnswer = (Value, Option<TerminalId>);
+        let mut in_flight: tokio::task::JoinSet<(u64, Result<AsyncAnswer>)> = tokio::task::JoinSet::new();
         let mut in_flight_ids: std::collections::HashMap<tokio::task::Id, u64> = std::collections::HashMap::new();
         const MAX_IN_FLIGHT: usize = 64;
         let mut listing_open = true;
@@ -1012,7 +1013,12 @@ impl Connection {
                         Some(Ok((id, answered))) => {
                             in_flight_ids.retain(|_, req_id| *req_id != id);
                             let answer = match answered {
-                                Ok(value) => Answer::Ok(value),
+                                Ok((value, follow)) => {
+                                    if let Some(terminal) = follow {
+                                        let _ = self.follow(terminal);
+                                    }
+                                    Answer::Ok(value)
+                                }
                                 Err(why) => Answer::Error(why.to_string()),
                             };
                             self.send(&Frame::Res { id, answer }).await?;
@@ -1066,7 +1072,7 @@ impl Connection {
                                     let done = screen::enqueue_input(input);
                                     let handle = in_flight.spawn(async move {
                                         let outcome = match done.await {
-                                            Ok(Ok(())) => Ok(Value::Null),
+                                            Ok(Ok(())) => Ok((Value::Null, None)),
                                             Ok(Err(why)) => Err(why),
                                             Err(_) => Err(anyhow::anyhow!("Screen input worker stopped.")),
                                         };
@@ -1075,10 +1081,15 @@ impl Connection {
                                     in_flight_ids.insert(handle.id(), id);
                                 }
                             } else {
-                                let (host, device, errands, screen) =
-                                    (self.host.clone(), self.device.clone(), self.errands.clone(), self.screen());
+                                let (host, terminals, device, errands, screen) = (
+                                    self.host.clone(),
+                                    self.terminals.clone(),
+                                    self.device.clone(),
+                                    self.errands.clone(),
+                                    self.screen(),
+                                );
                                 let handle = in_flight.spawn(async move {
-                                    (id, Self::answer_async(host, device, errands, screen, *call).await)
+                                    (id, Self::answer_async(host, terminals, device, errands, screen, *call).await)
                                 });
                                 in_flight_ids.insert(handle.id(), id);
                             }
@@ -1200,6 +1211,19 @@ impl Connection {
                 | Call::GitHubReview { .. }
                 | Call::GitHubCiLogs { .. }
                 | Call::GitHubRequestApproval { .. }
+                | Call::ProbeForgeCli {}
+                | Call::VerifyForgeConnection { .. }
+                | Call::ImportForgeCli { .. }
+                | Call::StartForgeCliLogin { .. }
+                | Call::ForgeCliLogout { .. }
+                | Call::DiscoverOAuth { .. }
+                | Call::StartConnectorAuth { .. }
+                | Call::AddConnectorKey { .. }
+                | Call::FinishConnectorAuth { .. }
+                | Call::WatchBackground { .. }
+                | Call::OpenTerminal { .. }
+                | Call::Run { .. }
+                | Call::SignIn { .. }
                 | Call::StartDevServer { .. }
                 | Call::ProposePlugin { .. }
                 | Call::AddPlugin { .. }
@@ -1257,11 +1281,12 @@ impl Connection {
 
     async fn answer_async(
         host: Arc<Host>,
+        terminals: Arc<Terminals>,
         device: Option<DeviceId>,
         errands: Option<Arc<Errands>>,
         screen: Screen,
         call: Call,
-    ) -> Result<Value> {
+    ) -> Result<(Value, Option<TerminalId>)> {
         let errands_only = || match &errands {
             Some(errands) => Ok(errands.clone()),
             None => bail!("An agent passes work to another session from the machine its host is on."),
@@ -1277,7 +1302,30 @@ impl Connection {
                 }
             }
         };
-        match call {
+        let value = match call {
+            Call::OpenTerminal { session, projects, size, tag } => {
+                let folder = host.shell_folder(session.as_ref(), &projects)?;
+                let opened = tokio::task::spawn_blocking({
+                    let terminals = terminals.clone();
+                    move || terminals.open(&folder, session, size)
+                })
+                .await??;
+                terminals.opened_from(&opened.id, device.as_ref())?;
+                let id = opened.id.clone();
+                return Ok((json!({ "terminal": opened, "tag": tag }), Some(id)));
+            }
+            Call::Run { session, command, size, tag } => {
+                let opened = host.run(&session, &command, size, screen).await?;
+                terminals.opened_from(&opened.id, device.as_ref())?;
+                let id = opened.id.clone();
+                return Ok((json!({ "terminal": opened, "tag": tag }), Some(id)));
+            }
+            Call::SignIn { agent, way, size, tag } => {
+                let opened = host.sign_in(&agent, &way, size).await?;
+                terminals.opened_from(&opened.id, device.as_ref())?;
+                let id = opened.id.clone();
+                return Ok((json!({ "terminal": opened, "tag": tag }), Some(id)));
+            }
             Call::Need { session, permission, why, wait } => {
                 errands_only()?;
                 Ok(json!({ "told": permit::need(&host, &session, &permission, &why, wait).await? }))
@@ -1373,7 +1421,8 @@ impl Connection {
                 host.answer_on(call, device.as_ref(), screen).await
             }
             call => host.answer_on(call, device.as_ref(), screen).await,
-        }
+        }?;
+        Ok((value, None))
     }
 
     async fn answer(&mut self, call: Call) -> Result<Value> {
@@ -1443,23 +1492,6 @@ impl Connection {
                 }
                 let told = self.terminals.read(session.as_ref(), terminal.as_ref(), tail_lines)?;
                 Ok(json!({ "told": told }))
-            }
-            Call::OpenTerminal { session, projects, size, tag } => {
-                let folder = self.host.shell_folder(session.as_ref(), &projects)?;
-                let terminals = self.terminals.clone();
-                let opened = tokio::task::spawn_blocking(move || terminals.open(&folder, session, size)).await??;
-                self.opened(&opened)?;
-                Ok(json!({ "terminal": opened, "tag": tag }))
-            }
-            Call::Run { session, command, size, tag } => {
-                let opened = self.host.run(&session, &command, size, self.screen()).await?;
-                self.opened(&opened)?;
-                Ok(json!({ "terminal": opened, "tag": tag }))
-            }
-            Call::SignIn { agent, way, size, tag } => {
-                let opened = self.host.sign_in(&agent, &way, size).await?;
-                self.opened(&opened)?;
-                Ok(json!({ "terminal": opened, "tag": tag }))
             }
             Call::AttachTerminal { terminal } => {
                 self.follow(terminal)?;
@@ -1532,13 +1564,6 @@ impl Connection {
     /// Follows terminal `id`: its output, and what its programs copy for this connection's device.
     fn follow(&mut self, id: TerminalId) -> Result<()> {
         self.following.follow(self.terminals.clone(), id, self.device.clone())
-    }
-
-    /// A terminal this connection opened: what its programs copy comes here until someone types
-    /// into it, and it is followed.
-    fn opened(&mut self, shell: &Shell) -> Result<()> {
-        self.terminals.opened_from(&shell.id, self.device.as_ref())?;
-        self.follow(shell.id.clone())
     }
 
     async fn listed(&mut self, terminals: Vec<Shell>) -> Result<()> {
@@ -1764,6 +1789,25 @@ mod tests {
         assert!(Connection::call_spawns(&Call::Send(icebow_proto::Saying::default())));
         assert!(Connection::call_spawns(&Call::OpenPr { session: SessionId("w1".into()), open: true }));
         assert!(Connection::call_spawns(&Call::ProbeAgents {}));
+        assert!(Connection::call_spawns(&Call::ProbeForgeCli {}));
+        assert!(Connection::call_spawns(&Call::OpenTerminal {
+            session: None,
+            projects: Vec::new(),
+            size: icebow_proto::Cells { cols: 80, rows: 24 },
+            tag: Some("pane-1".into()),
+        }));
+        assert!(Connection::call_spawns(&Call::Run {
+            session: SessionId("w1".into()),
+            command: "echo hi".into(),
+            size: icebow_proto::Cells { cols: 80, rows: 24 },
+            tag: Some("pane-2".into()),
+        }));
+        assert!(Connection::call_spawns(&Call::SignIn {
+            agent: "codex".into(),
+            way: "login".into(),
+            size: icebow_proto::Cells { cols: 80, rows: 24 },
+            tag: Some("pane-3".into()),
+        }));
         assert!(Connection::call_spawns(&Call::Kept { since_ms: 0 }));
         assert!(Connection::call_spawns(&Call::Find { session: None, projects: Vec::new(), query: "q".into() }));
         assert!(Connection::call_spawns(&Call::Fork { session: SessionId("w1".into()), before: Some(1) }));

@@ -264,6 +264,10 @@ pub enum Update {
         shell: Shell,
         tag: Option<String>,
     },
+    TerminalFailed {
+        tag: Option<String>,
+        why: String,
+    },
     Output {
         terminal: TerminalId,
         data: Vec<u8>,
