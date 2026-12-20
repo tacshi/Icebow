@@ -627,9 +627,16 @@ impl Host {
 
     pub(crate) fn work_in_projects(&self, projects: Vec<ProjectId>) {
         batch(|| {
+            let empty = projects.is_empty();
             self.chosen.set(projects);
-            self.chosen_used.set(false);
+            if !empty {
+                self.chose_none_explicit.set(false);
+            }
         });
+    }
+
+    pub(crate) fn chosen_ids(&self) -> Vec<ProjectId> {
+        self.chosen.get()
     }
 
     /// Whether the next session's work goes in `project`, among those chosen.
@@ -642,17 +649,57 @@ impl Host {
         self.chosen.with(Vec::is_empty)
     }
 
+    /// Whether the person explicitly selected `No project` on this host.
+    pub(crate) fn chose_none_explicit(&self) -> bool {
+        self.chose_none_explicit.get()
+    }
+
     pub(crate) fn work_in_no_folder(&self) {
-        self.work_in_projects(Vec::new());
+        batch(|| {
+            self.chosen.set(Vec::new());
+            self.chose_none_explicit.set(true);
+        });
+    }
+
+    /// Resolves `session`'s project(s) against this host's known projects.
+    pub(crate) fn session_project_ids(&self, session: &SessionSummary) -> Vec<ProjectId> {
+        let projects = self.projects.get_untracked();
+        if !session.project_paths.is_empty() {
+            let mut ids = Vec::new();
+            for raw in &session.project_paths {
+                let norm = raw.trim_end_matches(['/', '\\']);
+                if let Some(proj) = projects.iter().find(|p| p.path.trim_end_matches(['/', '\\']) == norm)
+                    && !ids.contains(&proj.id)
+                {
+                    ids.push(proj.id.clone());
+                }
+            }
+            if !ids.is_empty() {
+                return ids;
+            }
+        }
+        let mut ids = Vec::new();
+        for name in &session.projects {
+            if let Some(proj) = projects.iter().find(|p| &p.name == name)
+                && !ids.contains(&proj.id)
+            {
+                ids.push(proj.id.clone());
+            }
+        }
+        ids
     }
 
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
         batch(|| {
-            self.chosen.update(|chosen| match chosen.iter().position(|id| id == project) {
-                Some(at) => drop(chosen.remove(at)),
-                None => chosen.push(project.clone()),
+            let mut became_empty = false;
+            self.chosen.update(|chosen| {
+                match chosen.iter().position(|id| id == project) {
+                    Some(at) => drop(chosen.remove(at)),
+                    None => chosen.push(project.clone()),
+                }
+                became_empty = chosen.is_empty();
             });
-            self.chosen_used.set(false);
+            self.chose_none_explicit.set(became_empty);
         });
     }
 

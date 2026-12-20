@@ -13,8 +13,7 @@ use super::super::{
 };
 use super::chrome::{
     Showing, any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
-    list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, other_computer, quota_entries, showing,
-    start_new_rex,
+    list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, quota_entries, showing, start_new_rex,
 };
 use super::{dock, files};
 use crate::{
@@ -505,7 +504,7 @@ impl Bars {
                     .unwrap_or_default()
             };
             let branch = move || host.session_branch(&id());
-            place_subtitle(move || other_computer(desk, host), names, branch)
+            place_subtitle(names, branch)
         });
         let results = tray::bar_button(move || Some((host, id())));
         PageBar::titled_with_subtitle(title, subtitle).trail([files::bar_button(desk), results, self.session_more()])

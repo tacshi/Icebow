@@ -245,3 +245,181 @@ async fn plugin_jobs_capability_enforces_config_commands_workspace_bounds_and_ow
     mgr.shutdown().await;
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn plugin_jobs_supports_per_project_config_without_defaults_and_worktree_inheritance() {
+    let tmp = std::env::temp_dir().join(format!("icebow-plug-proj-jobs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    let wt_root = home.join("worktrees");
+    let proj_a = tmp.join("alpha-app");
+    let proj_b = tmp.join("beta-app");
+    let proj_c = tmp.join("unconfigured-app");
+    let outside = tmp.join("outside");
+    let wt_alpha = wt_root.join("w1").join("alpha-app");
+    let src = tmp.join("src");
+    std::fs::create_dir_all(proj_a.join(".git").join("worktrees").join("w1")).unwrap();
+    std::fs::create_dir_all(&proj_b).unwrap();
+    std::fs::create_dir_all(&proj_c).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&wt_alpha).unwrap();
+    std::fs::create_dir_all(&src).unwrap();
+    let gitdir_target = std::fs::canonicalize(proj_a.join(".git").join("worktrees").join("w1")).unwrap();
+    std::fs::write(wt_alpha.join(".git"), format!("gitdir: {}\n", gitdir_target.display())).unwrap();
+
+    std::fs::write(
+        src.join(MANIFEST_FILE),
+        r#"{
+  "id": "multi-builder",
+  "name": "Multi Builder",
+  "version": "0.1.0",
+  "tier": "declarative",
+  "inject": ["jobs"],
+  "config": [
+    { "key": "build_command", "label": "Debug Build", "kind": "string", "default_value": "" },
+    { "key": "release_build_command", "label": "Release Build", "kind": "string", "default_value": "" },
+    { "key": "ipa_rel_path", "label": "IPA Path", "kind": "string", "default_value": "" }
+  ]
+}"#,
+    )
+    .unwrap();
+
+    let shared = Shared::open(&home).unwrap();
+    let bridge = Arc::new(JobsBridge::default());
+    *bridge.roots.lock().unwrap() = vec![wt_root.clone(), proj_a.clone(), proj_b.clone(), proj_c.clone()];
+    let mgr = PluginManager::open(&home, bridge.clone(), shared, HostConnectors::open(&home).unwrap()).unwrap();
+    mgr.add_from_dir(&src).await.unwrap();
+
+    let slot = mgr.slots.read().unwrap().get("multi-builder").unwrap().clone();
+    let ctx = slot.build_host_context(&mgr.bridge, &mgr.triggers);
+
+    // 1. With no defaults and no project config, jobs.start fails cleanly.
+    let unconfigured = super::subprocess::handle_host_request_async(
+        &ctx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "jobs.start",
+            "params": { "command_key": "build_command", "folder": proj_c.to_string_lossy() }
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(unconfigured.get("error").is_some(), "unconfigured project must fail when no default is set");
+
+    // 2. Reject setting project config outside workspace roots or for unknown keys.
+    assert!(
+        mgr.set_project_config(
+            "multi-builder",
+            &outside.to_string_lossy(),
+            BTreeMap::from([("build_command".into(), json!("echo hi"))]),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        mgr.set_project_config(
+            "multi-builder",
+            &proj_a.to_string_lossy(),
+            BTreeMap::from([("not_a_key".into(), json!("echo hi"))]),
+        )
+        .await
+        .is_err()
+    );
+
+    // 3. Configure different custom build commands for Project A and Project B.
+    mgr.set_project_config(
+        "multi-builder",
+        &proj_a.to_string_lossy(),
+        BTreeMap::from([
+            ("build_command".into(), json!("fastlane ios dev")),
+            ("release_build_command".into(), json!("fastlane ios adhoc")),
+        ]),
+    )
+    .await
+    .unwrap();
+    mgr.set_project_config(
+        "multi-builder",
+        &proj_b.to_string_lossy(),
+        BTreeMap::from([("build_command".into(), json!("flutter build ipa --debug"))]),
+    )
+    .await
+    .unwrap();
+
+    // 4. Project A runs its command; Project B runs its distinct command.
+    let start_a = super::subprocess::handle_host_request_async(
+        &ctx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "jobs.start",
+            "params": { "command_key": "build_command", "folder": proj_a.to_string_lossy() }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(start_a["result"]["command"], "fastlane ios dev");
+    let job_a = start_a["result"]["job_id"].as_str().unwrap().to_owned();
+
+    let start_b = super::subprocess::handle_host_request_async(
+        &ctx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "jobs.start",
+            "params": { "command_key": "build_command", "folder": proj_b.to_string_lossy() }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(start_b["result"]["command"], "flutter build ipa --debug");
+    let job_b = start_b["result"]["job_id"].as_str().unwrap().to_owned();
+
+    // Stop running jobs before launching worktree job (max 2 concurrent).
+    for (idx, jid) in [job_a, job_b].into_iter().enumerate() {
+        let _ = super::subprocess::handle_host_request_async(
+            &ctx,
+            &json!({ "jsonrpc": "2.0", "id": 10 + idx, "method": "jobs.stop", "params": { "job_id": jid } }),
+        )
+        .await
+        .unwrap();
+    }
+
+    // 5. Git worktree of Project A inherits Project A's custom release command.
+    let start_wt = super::subprocess::handle_host_request_async(
+        &ctx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "jobs.start",
+            "params": { "command_key": "release_build_command", "folder": wt_alpha.to_string_lossy() }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(start_wt["result"]["command"], "fastlane ios adhoc");
+
+    // 6. Clearing Project B's config removes its override so jobs.start fails again.
+    mgr.set_project_config(
+        "multi-builder",
+        &proj_b.to_string_lossy(),
+        BTreeMap::from([("build_command".into(), Value::Null)]),
+    )
+    .await
+    .unwrap();
+    let after_clear = super::subprocess::handle_host_request_async(
+        &ctx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "jobs.start",
+            "params": { "command_key": "build_command", "folder": proj_b.to_string_lossy() }
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(after_clear.get("error").is_some(), "cleared project config must fail");
+
+    mgr.shutdown().await;
+    let _ = std::fs::remove_dir_all(&tmp);
+}

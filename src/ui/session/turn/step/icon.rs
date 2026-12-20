@@ -183,6 +183,18 @@ fn is_guardian_review_step(text: &str, detail: Option<&StepDetail>) -> bool {
     detail.is_some_and(|d| d.id.starts_with("guardian_assessment")) || is_guardian_review_text(text)
 }
 
+fn is_claim_text(text: &str) -> bool {
+    text.starts_with("Claiming ")
+        || text.starts_with("Claimed ")
+        || text.starts_with("Released ")
+        || text.starts_with("Letting it go")
+        || (text.starts_with("Waiting for ") && text.contains(", held by "))
+        || text == "MCP Tool claim"
+        || text == "MCP Tool release_claim"
+        || text == "mcp__icebow__claim"
+        || text == "mcp__icebow__release_claim"
+}
+
 /// Resolves the semantic visual kind for a Glance tile's live activity line using an optional
 /// pre-inferred [`StepKind`] and falling back to text heuristics.
 pub(in crate::ui::session) fn classify_doing(text: &str, kind: Option<StepKind>) -> StepGlyphKind {
@@ -193,6 +205,9 @@ pub(in crate::ui::session) fn classify_doing(text: &str, kind: Option<StepKind>)
     {
         if kind == StepKind::Think && is_guardian_review_text(subject) {
             return StepGlyphKind::Guardian;
+        }
+        if kind == StepKind::Tool && is_claim_text(subject) {
+            return StepGlyphKind::Lock;
         }
         return kind.into();
     }
@@ -213,6 +228,9 @@ pub(in crate::ui::session) fn classify_step(text: &str, detail: Option<&StepDeta
         // Reclassify persisted or legacy-daemon Guardian Review steps so they render the shield.
         if kind == StepKind::Think && is_guardian_review_step(subject, detail) {
             return StepGlyphKind::Guardian;
+        }
+        if kind == StepKind::Tool && is_claim_text(subject) {
+            return StepGlyphKind::Lock;
         }
         return kind.into();
     }
@@ -264,10 +282,7 @@ fn classify_text(text: &str) -> StepGlyphKind {
     }
 
     // Resource claim / lock (A3; checked before generic "Waiting for " -> Command)
-    if text.starts_with("Claiming it")
-        || text.starts_with("Letting it go")
-        || (text.starts_with("Waiting for ") && text.contains(", held by "))
-    {
+    if is_claim_text(text) {
         return StepGlyphKind::Lock;
     }
 
@@ -1065,7 +1080,18 @@ mod tests {
         assert_eq!(classify_step("Syncing repository to StudioMac\u{2026}", None, false), StepGlyphKind::Remote);
         // A3: Claim / lock
         assert_eq!(classify_step("Claiming it\u{2026}", None, false), StepGlyphKind::Lock);
+        assert_eq!(classify_step("Claimed Icebow iOS build folder", None, false), StepGlyphKind::Lock);
+        assert_eq!(classify_step("Released Icebow iOS build folder", None, false), StepGlyphKind::Lock);
         assert_eq!(classify_step("Letting it go\u{2026}", None, false), StepGlyphKind::Lock);
+        assert_eq!(
+            classify_step(
+                "MCP Tool claim",
+                Some(&StepDetail { kind: Some(StepKind::Tool), ..StepDetail::default() }),
+                false,
+            ),
+            StepGlyphKind::Lock
+        );
+        assert_eq!(classify_doing("Claiming it\u{2026}", Some(StepKind::Tool)), StepGlyphKind::Lock);
         assert_eq!(
             classify_step("Waiting for the screen, held by \u{201c}Build\u{201d}", None, false),
             StepGlyphKind::Lock

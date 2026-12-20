@@ -801,6 +801,19 @@ pub enum Call {
         #[serde(default)]
         value: Value,
     },
+    #[serde(rename = "plugins.setProjectConfig")]
+    SetPluginProjectConfig {
+        plugin: String,
+        project: String,
+        #[serde(default)]
+        values: std::collections::BTreeMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        canvas: Option<String>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        call_id: String,
+    },
     #[serde(rename = "plugins.setSecret")]
     SetPluginSecret {
         plugin: String,

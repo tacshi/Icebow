@@ -334,7 +334,10 @@ impl Shared {
             Call::RexClosePane { .. } => Asking::RexClosePane,
             Call::RexRenameSession { .. } => Asking::RexRenameSession,
             Call::RexDeleteSession { .. } => Asking::RexDeleteSession,
-            Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. } if !call_id.is_empty() => {
+            Call::PluginCall { plugin, session, canvas: Some(canvas), call_id, .. }
+            | Call::SetPluginProjectConfig { plugin, session, canvas: Some(canvas), call_id, .. }
+                if !call_id.is_empty() =>
+            {
                 Asking::PluginCall {
                     scope: match session {
                         Some(s) => CanvasScope::session(s.clone()),

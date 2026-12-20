@@ -1349,9 +1349,49 @@ impl PluginManager {
         };
         if let Some(proc) = maybe_proc {
             let resolved = slot.storage.resolved_config(&slot.manifest.config);
-            let _ = proc.request("plugin.config_changed", json!({ "config": resolved }), HOOK_TIMEOUT).await;
+            let project_config = slot.storage.project_configs();
+            let _ = proc
+                .request(
+                    "plugin.config_changed",
+                    json!({ "config": resolved, "project_config": project_config }),
+                    HOOK_TIMEOUT,
+                )
+                .await;
         }
         Ok(self.slot_summary(&slot))
+    }
+
+    pub(crate) async fn set_project_config(
+        &self,
+        id: &str,
+        project: &str,
+        values: BTreeMap<String, Value>,
+    ) -> Result<Value> {
+        let slot = self.get_slot(id)?;
+        let roots = self.bridge.workspace_roots();
+        let canon = scope::resolve_permitted_workspace_folder(&roots, project, "`plugins.setProjectConfig`")?;
+        let project_key = canon.to_string_lossy().into_owned();
+        let all_project_configs =
+            slot.storage.set_project_config_values(&slot.manifest.config, &project_key, values)?;
+
+        let maybe_proc = match &*slot.backend.lock().await {
+            SlotBackend::Subprocess { proc: p, .. } if p.is_alive() => Some(p.clone()),
+            _ => None,
+        };
+        if let Some(proc) = maybe_proc {
+            let resolved = slot.storage.resolved_config(&slot.manifest.config);
+            let _ = proc
+                .request(
+                    "plugin.config_changed",
+                    json!({ "config": resolved, "project_config": all_project_configs }),
+                    HOOK_TIMEOUT,
+                )
+                .await;
+        }
+        Ok(json!({
+            "project": project_key,
+            "project_config": all_project_configs,
+        }))
     }
 
     pub(crate) fn set_secret(&self, id: &str, key: &str, value: Option<&str>) -> Result<PluginSummary> {

@@ -8,8 +8,9 @@ description: 'Build (if needed) and share a signed iOS .ipa for over-the-air ins
 ## 1. Prefer one-step `build_and_serve` when building from a project
 - Call `plugin_ios-ota__build_and_serve` to automatically check whether the project's signed `.ipa` is missing or stale relative to git `HEAD` and uncommitted edits.
   - If the `.ipa` is already up to date (and `force_rebuild` is false), it skips the build and serves immediately.
-  - If missing or stale, it runs the configured host build command (e.g., `scripts/run-ios.sh --ipa`) natively on the Mac host, streams progress into the **iOS OTA Installer** canvas, and automatically serves the `.ipa` when done.
-- When you already have a specific `.ipa` path ready inside the workspace (for example `build/nsh/ios/<App>.ipa`), call `plugin_ios-ota__serve` directly. `serve` rejects paths outside the workspace and non-`.ipa` files.
+  - If missing or stale, it runs that project's custom build command natively on the Mac host, streams progress into the **iOS OTA Installer** canvas, and automatically serves the `.ipa` when done.
+  - There is no default build script — each project configures its own debug/release build commands and optional `.ipa` output path in the **iOS OTA Installer** panel. If a project is not configured yet, guide the person to set its build script in the panel (or pass an already-built `.ipa` to `plugin_ios-ota__serve`).
+- When you already have a specific `.ipa` path ready inside the workspace, call `plugin_ios-ota__serve` directly. `serve` rejects paths outside the workspace and non-`.ipa` files.
 - Never claim a link is ready before `serve` (or `list` after a background build) confirms it is live.
 
 ## 2. Check active shares and tunnel providers

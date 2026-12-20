@@ -366,7 +366,6 @@ impl Host {
         batch(|| {
             if started_known {
                 self.starting.set(None);
-                self.chosen_used.set(true);
             }
             if self.pending_sends.with_untracked(|pending| has_settled_pending_sends(pending, &sessions)) {
                 self.pending_sends.update(|pending| reconcile_pending_sends(pending, &sessions));
@@ -492,9 +491,6 @@ impl Host {
                     }
                 });
                 self.started_view.set(Some((session.clone(), seq)));
-                if known {
-                    self.chosen_used.set(true);
-                }
             }
             if follow && self.is_shown_host_untracked() {
                 self.open_as(Some(session));

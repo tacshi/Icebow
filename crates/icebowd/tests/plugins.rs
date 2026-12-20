@@ -1349,3 +1349,234 @@ console.log('Built fake Icebow.ipa #' + next);
     drop(running);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn ios_ota_has_no_default_build_script_and_runs_custom_per_project_configs() {
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    unsafe {
+        std::env::set_var("ICEBOW_PLUGIN_SANDBOX", "off");
+    }
+
+    let tmp = std::env::temp_dir().join(format!("icebowd-ios-ota-perproj-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let home = tmp.join("home");
+    let proj_a = home.join("worktrees").join("w1").join("app-alpha");
+    let proj_b = home.join("worktrees").join("w2").join("app-beta");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&proj_a).unwrap();
+    std::fs::create_dir_all(&proj_b).unwrap();
+
+    let plist_a = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>dev.example.alpha</string>
+  <key>CFBundleDisplayName</key><string>AlphaApp</string>
+  <key>CFBundleShortVersionString</key><string>1.0.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+</dict></plist>"#;
+    let plist_b = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>dev.example.beta</string>
+  <key>CFBundleDisplayName</key><string>BetaApp</string>
+  <key>CFBundleShortVersionString</key><string>3.2.1</string>
+  <key>CFBundleVersion</key><string>9</string>
+</dict></plist>"#;
+
+    std::fs::write(proj_a.join("seed.bin"), build_stored_zip(&[("Payload/Alpha.app/Info.plist", plist_a.as_bytes())]))
+        .unwrap();
+    std::fs::write(
+        proj_a.join("build-alpha.mjs"),
+        r#"import fs from 'node:fs';
+import path from 'node:path';
+fs.mkdirSync(path.resolve('out/alpha'), { recursive: true });
+fs.copyFileSync(path.resolve('seed.bin'), path.resolve('out/alpha/Alpha.ipa'));
+"#,
+    )
+    .unwrap();
+
+    std::fs::write(proj_b.join("seed.bin"), build_stored_zip(&[("Payload/Beta.app/Info.plist", plist_b.as_bytes())]))
+        .unwrap();
+    std::fs::write(
+        proj_b.join("build-beta.mjs"),
+        r#"import fs from 'node:fs';
+import path from 'node:path';
+fs.mkdirSync(path.resolve('dist/ios'), { recursive: true });
+fs.copyFileSync(path.resolve('seed.bin'), path.resolve('dist/ios/Beta.ipa'));
+"#,
+    )
+    .unwrap();
+
+    let running = icebowd::start(Config {
+        home: home.clone(),
+        pace: Duration::from_millis(50),
+        agent: None,
+        agents: Vec::new(),
+        editors: Vec::new(),
+        tool: None,
+        link: false,
+        relays: None,
+    })
+    .unwrap();
+
+    let installed = icebow_client::ask_once(&home, Call::InstallBuiltInPlugin { plugin: "ios-ota".into() }).unwrap();
+    let summary: PluginSummary = serde_json::from_value(installed["plugin"].clone()).unwrap();
+    assert_eq!(summary.config_values.get("build_command").and_then(|v| v.as_str()).unwrap_or(""), "");
+    assert_eq!(summary.config_values.get("release_build_command").and_then(|v| v.as_str()).unwrap_or(""), "");
+    assert_eq!(summary.config_values.get("ipa_rel_path").and_then(|v| v.as_str()).unwrap_or(""), "");
+
+    // 1. Without project config (no default), build_and_serve returns a clear configuration error.
+    let err = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-unconfigured".into(),
+            method: "build_and_serve".into(),
+            params: json!({
+                "project": proj_a.to_string_lossy(),
+                "mode": "debug",
+                "provider": "loopback",
+            }),
+        },
+    );
+    assert!(err.is_err(), "unconfigured project must fail without a default script");
+
+    // 2. Configure each project with its own distinct build script & IPA output path.
+    icebow_client::ask_once(
+        &home,
+        Call::SetPluginProjectConfig {
+            plugin: "ios-ota".into(),
+            project: proj_a.to_string_lossy().into_owned(),
+            values: BTreeMap::from([
+                ("build_command".into(), json!("node build-alpha.mjs")),
+                ("ipa_rel_path".into(), json!("out/alpha/Alpha.ipa")),
+            ]),
+            session: None,
+            canvas: None,
+            call_id: String::new(),
+        },
+    )
+    .unwrap();
+    icebow_client::ask_once(
+        &home,
+        Call::SetPluginProjectConfig {
+            plugin: "ios-ota".into(),
+            project: proj_b.to_string_lossy().into_owned(),
+            values: BTreeMap::from([
+                ("build_command".into(), json!("node build-beta.mjs")),
+                ("ipa_rel_path".into(), json!("dist/ios/Beta.ipa")),
+            ]),
+            session: None,
+            canvas: None,
+            call_id: String::new(),
+        },
+    )
+    .unwrap();
+
+    // 3. Build & serve Project A -> produces AlphaApp via build-alpha.mjs.
+    let res_a = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-a-1".into(),
+            method: "build_and_serve".into(),
+            params: json!({
+                "project": proj_a.to_string_lossy(),
+                "mode": "debug",
+                "provider": "loopback",
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!(res_a["result"]["built"], true);
+    assert_eq!(res_a["result"]["build"]["command"], "node build-alpha.mjs");
+
+    let mut saw_alpha = false;
+    for i in 0..40 {
+        let st = icebow_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "ios-ota".into(),
+                session: None,
+                canvas: Some("installer".into()),
+                call_id: format!("ota-a-st-{i}"),
+                method: "status".into(),
+                params: json!({}),
+            },
+        )
+        .unwrap();
+        if st["result"]["activeBuild"]["status"] == "done" {
+            let shares = st["result"]["shares"].as_array().unwrap();
+            assert!(shares.iter().any(|s| s["appName"] == "AlphaApp"), "expected AlphaApp share: {st}");
+            saw_alpha = true;
+            break;
+        }
+        assert_ne!(st["result"]["activeBuild"]["status"], "failed", "alpha build failed: {st}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(saw_alpha, "timed out waiting for AlphaApp build");
+
+    // 4. Build & serve Project B -> produces BetaApp via build-beta.mjs.
+    let res_b = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-b-1".into(),
+            method: "build_and_serve".into(),
+            params: json!({
+                "project": proj_b.to_string_lossy(),
+                "mode": "debug",
+                "provider": "loopback",
+            }),
+        },
+    )
+    .unwrap();
+    assert_eq!(res_b["result"]["built"], true);
+    assert_eq!(res_b["result"]["build"]["command"], "node build-beta.mjs");
+
+    let mut saw_beta = false;
+    for i in 0..40 {
+        let st = icebow_client::ask_once(
+            &home,
+            Call::PluginCall {
+                plugin: "ios-ota".into(),
+                session: None,
+                canvas: Some("installer".into()),
+                call_id: format!("ota-b-st-{i}"),
+                method: "status".into(),
+                params: json!({}),
+            },
+        )
+        .unwrap();
+        if st["result"]["activeBuild"]["status"] == "done" {
+            let shares = st["result"]["shares"].as_array().unwrap();
+            assert!(shares.iter().any(|s| s["appName"] == "BetaApp"), "expected BetaApp share: {st}");
+            saw_beta = true;
+            break;
+        }
+        assert_ne!(st["result"]["activeBuild"]["status"], "failed", "beta build failed: {st}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(saw_beta, "timed out waiting for BetaApp build");
+
+    let _ = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "ios-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-stop-all".into(),
+            method: "stop".into(),
+            params: json!({}),
+        },
+    );
+
+    drop(running);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

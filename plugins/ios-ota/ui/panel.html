@@ -344,6 +344,124 @@
       border: 1px solid var(--icebow-border);
       min-width: 0;
     }
+    .config-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 11px;
+      border-radius: 8px;
+      background: var(--icebow-bg);
+      border: 1px solid var(--icebow-border);
+      min-width: 0;
+    }
+    .config-box.needs-setup {
+      border-style: dashed;
+    }
+    .config-box.editing {
+      border-color: var(--icebow-accent);
+    }
+    .config-cmd {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--icebow-fg);
+      background: var(--icebow-muted);
+      border: 1px solid var(--icebow-border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      user-select: text;
+    }
+    .config-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .field-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .field label {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--icebow-fg);
+    }
+    .field-tag {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      padding: 1px 6px;
+      border-radius: 999px;
+      color: var(--icebow-muted-fg);
+      background: var(--icebow-muted);
+      border: 1px solid var(--icebow-border);
+    }
+    .field-tag.active {
+      color: var(--icebow-accent-fg);
+      background: var(--icebow-accent);
+      border-color: transparent;
+    }
+    .field input[type="text"] {
+      flex: none;
+      width: 100%;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+    }
+    .config-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding-top: 2px;
+    }
+    .saved-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #22c55e;
+    }
+    button.xs {
+      height: 26px;
+      padding: 0 8px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+    button.link-danger {
+      background: transparent;
+      color: #ef4444;
+      border-color: transparent;
+      height: 28px;
+      padding: 0 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    button.link-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.1);
+      opacity: 1;
+    }
+    .seg button .cfg-dot {
+      display: inline-block;
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: #22c55e;
+      margin-left: 5px;
+      vertical-align: middle;
+    }
   </style>
 </head>
 <body>
@@ -370,8 +488,8 @@
 
     <div class="row">
       <div class="seg" role="group" aria-label="Build mode">
-        <button type="button" id="modeDebug" class="active">Debug</button>
-        <button type="button" id="modeRelease">Release</button>
+        <button type="button" id="modeDebug" class="active">Debug<span id="dotDebug" class="cfg-dot" hidden></span></button>
+        <button type="button" id="modeRelease">Release<span id="dotRelease" class="cfg-dot" hidden></span></button>
       </div>
 
       <div class="select-wrap">
@@ -393,7 +511,61 @@
       </div>
     </div>
 
-    <div class="row">
+    <div id="configSummaryBox" class="config-box" hidden>
+      <div class="row-between">
+        <div class="row" style="gap: 6px;">
+          <span id="configSummaryTitle" class="section-label">Build Script</span>
+          <span id="configSourceTag" class="field-tag" hidden></span>
+          <span id="configSavedBadge" class="saved-badge" hidden>Saved</span>
+        </div>
+        <button id="editConfigBtn" class="ghost xs" type="button">Edit</button>
+      </div>
+      <div id="configCmdPreview" class="config-cmd" hidden></div>
+      <div id="configMissingNotice" class="row-between" hidden>
+        <span id="configMissingText" class="meta"></span>
+        <button id="quickSetModeBtn" class="ghost xs" type="button">Set Script</button>
+      </div>
+      <div id="configIpaMeta" class="meta" hidden></div>
+    </div>
+
+    <div id="configEditorBox" class="config-box editing" hidden>
+      <div class="row-between">
+        <span id="configEditorTitle" class="section-label">Configure Build Script</span>
+        <button id="closeConfigBtn" class="ghost xs" type="button" hidden>Cancel</button>
+      </div>
+      <div id="configEditorHint" class="meta"></div>
+      <div class="config-fields">
+        <div class="field">
+          <div class="field-head">
+            <label for="cfgDebugCmd">Debug build command</label>
+            <span id="tagDebugActive" class="field-tag active" hidden>Active</span>
+          </div>
+          <input id="cfgDebugCmd" type="text" placeholder="e.g. scripts/run-ios.sh --ipa" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <div class="field-head">
+            <label for="cfgReleaseCmd">Release build command (optional)</label>
+            <span id="tagReleaseActive" class="field-tag active" hidden>Active</span>
+          </div>
+          <input id="cfgReleaseCmd" type="text" placeholder="e.g. scripts/run-ios.sh --release --ipa" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <div class="field-head">
+            <label for="cfgIpaPath">IPA output path (optional)</label>
+            <span class="field-tag">Relative</span>
+          </div>
+          <input id="cfgIpaPath" type="text" placeholder="e.g. build/ios/MyApp.ipa (auto-detect if blank)" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+        </div>
+      </div>
+      <div class="config-actions">
+        <div class="row">
+          <button id="saveConfigBtn" type="button">Save Config</button>
+        </div>
+        <button id="clearConfigBtn" class="link-danger" type="button" hidden>Clear Project Config</button>
+      </div>
+    </div>
+
+    <div class="row" id="primaryActionRow">
       <button id="primaryActionBtn" type="button">Build &amp; Serve</button>
       <button id="forceRebuildBtn" class="ghost" type="button" hidden>Force Rebuild &amp; Serve</button>
     </div>
@@ -403,7 +575,7 @@
     <details id="manualDetails">
       <summary>Serve a custom .ipa path directly</summary>
       <div class="row">
-        <input id="ipaPath" type="text" placeholder="/path/to/build/nsh/ios/Icebow.ipa" aria-label="Signed IPA path">
+        <input id="ipaPath" type="text" placeholder="/path/to/MyApp.ipa" aria-label="Signed IPA path">
         <button id="serveBtn" class="ghost" type="button">Serve IPA</button>
       </div>
     </details>
@@ -675,12 +847,38 @@
     const projectMeta = document.getElementById('projectMeta');
     const modeDebugBtn = document.getElementById('modeDebug');
     const modeReleaseBtn = document.getElementById('modeRelease');
+    const dotDebug = document.getElementById('dotDebug');
+    const dotRelease = document.getElementById('dotRelease');
     const providerSelect = document.getElementById('provider');
+    const primaryActionRow = document.getElementById('primaryActionRow');
     const primaryActionBtn = document.getElementById('primaryActionBtn');
     const forceRebuildBtn = document.getElementById('forceRebuildBtn');
     const refreshBtn = document.getElementById('refreshBtn');
     const serveBtn = document.getElementById('serveBtn');
     const ttlButtons = Array.from(document.querySelectorAll('[data-ttl]'));
+
+    const configSummaryBox = document.getElementById('configSummaryBox');
+    const configSummaryTitle = document.getElementById('configSummaryTitle');
+    const configSourceTag = document.getElementById('configSourceTag');
+    const configSavedBadge = document.getElementById('configSavedBadge');
+    const editConfigBtn = document.getElementById('editConfigBtn');
+    const configCmdPreview = document.getElementById('configCmdPreview');
+    const configMissingNotice = document.getElementById('configMissingNotice');
+    const configMissingText = document.getElementById('configMissingText');
+    const quickSetModeBtn = document.getElementById('quickSetModeBtn');
+    const configIpaMeta = document.getElementById('configIpaMeta');
+
+    const configEditorBox = document.getElementById('configEditorBox');
+    const configEditorTitle = document.getElementById('configEditorTitle');
+    const configEditorHint = document.getElementById('configEditorHint');
+    const closeConfigBtn = document.getElementById('closeConfigBtn');
+    const cfgDebugCmd = document.getElementById('cfgDebugCmd');
+    const cfgReleaseCmd = document.getElementById('cfgReleaseCmd');
+    const cfgIpaPath = document.getElementById('cfgIpaPath');
+    const tagDebugActive = document.getElementById('tagDebugActive');
+    const tagReleaseActive = document.getElementById('tagReleaseActive');
+    const saveConfigBtn = document.getElementById('saveConfigBtn');
+    const clearConfigBtn = document.getElementById('clearConfigBtn');
 
     let currentState = window.icebow.state || {};
     let selectedMode = 'debug';
@@ -688,6 +886,11 @@
     let userSetTtl = false;
     let selectedProjectPath = '';
     let busy = false;
+    let savingConfig = false;
+    let editingProjectPath = '';
+    let editorDismissedForProject = '';
+    let editorDirty = false;
+    let savedFlashTimer = 0;
 
     function showError(msg) {
       if (!msg) {
@@ -697,6 +900,15 @@
       }
       statusMsg.hidden = false;
       statusMsg.textContent = msg;
+    }
+
+    function flashSavedBadge() {
+      configSavedBadge.hidden = false;
+      if (savedFlashTimer) clearTimeout(savedFlashTimer);
+      savedFlashTimer = setTimeout(() => {
+        configSavedBadge.hidden = true;
+        savedFlashTimer = 0;
+      }, 2200);
     }
 
     function formatBytes(bytes) {
@@ -740,6 +952,108 @@
       return projects.find((p) => p.path === selectedProjectPath) || projects[0] || null;
     }
 
+    function activeCommandFor(proj) {
+      if (!proj) return '';
+      return selectedMode === 'release' ? (proj.releaseBuildCommand || '') : (proj.buildCommand || '');
+    }
+
+    function projHasOwnConfig(proj) {
+      const own = proj && proj.ownConfig;
+      return Boolean(own && (own.build_command || own.release_build_command || own.ipa_rel_path));
+    }
+
+    function seedEditorFromProject(proj) {
+      if (!proj) return;
+      const own = proj.ownConfig || {};
+      cfgDebugCmd.value = own.build_command || proj.buildCommand || '';
+      cfgReleaseCmd.value = own.release_build_command || proj.releaseBuildCommand || '';
+      cfgIpaPath.value = own.ipa_rel_path || proj.ipaRelPath || '';
+      editorDirty = false;
+    }
+
+    function openConfigEditor(proj, focusField = null) {
+      if (!proj) return;
+      showError('');
+      const switching = editingProjectPath !== proj.path;
+      editingProjectPath = proj.path;
+      editorDismissedForProject = '';
+      if (switching || !editorDirty) {
+        seedEditorFromProject(proj);
+      }
+      updateProjectControls();
+      requestAnimationFrame(() => {
+        const target =
+          focusField === 'release'
+            ? cfgReleaseCmd
+            : focusField === 'ipa'
+              ? cfgIpaPath
+              : selectedMode === 'release'
+                ? cfgReleaseCmd
+                : cfgDebugCmd;
+        target.focus();
+        target.select();
+      });
+    }
+
+    function closeConfigEditor(proj) {
+      editingProjectPath = '';
+      editorDirty = false;
+      if (proj && !proj.hasBuildScript) {
+        editorDismissedForProject = proj.path;
+      }
+      updateProjectControls();
+    }
+
+    function updateEditorButtons(proj) {
+      if (!proj) return;
+      const d = cfgDebugCmd.value.trim();
+      const r = cfgReleaseCmd.value.trim();
+      const p = cfgIpaPath.value.trim();
+      const own = proj.ownConfig || {};
+      const ownChanged =
+        d !== (own.build_command || '') ||
+        r !== (own.release_build_command || '') ||
+        p !== (own.ipa_rel_path || '');
+      const hasAnyInput = Boolean(d || r || p);
+      saveConfigBtn.textContent = savingConfig ? 'Saving…' : 'Save Config';
+      saveConfigBtn.disabled = savingConfig || busy || (!hasAnyInput && !projHasOwnConfig(proj)) || (projHasOwnConfig(proj) && !ownChanged);
+      clearConfigBtn.hidden = !projHasOwnConfig(proj);
+      clearConfigBtn.disabled = savingConfig || busy;
+    }
+
+    async function saveProjectConfig(clearAll = false) {
+      const proj = selectedProject();
+      if (!proj) return;
+      showError('');
+      if (!window.icebow || typeof window.icebow.setProjectConfig !== 'function') {
+        showError('Project config requires a newer Icebow app.');
+        return;
+      }
+      const values = clearAll
+        ? { build_command: null, release_build_command: null, ipa_rel_path: null }
+        : {
+            build_command: cfgDebugCmd.value.trim() || null,
+            release_build_command: cfgReleaseCmd.value.trim() || null,
+            ipa_rel_path: cfgIpaPath.value.trim() || null,
+          };
+      savingConfig = true;
+      updateEditorButtons(proj);
+      try {
+        await window.icebow.setProjectConfig(proj.path, values);
+        editingProjectPath = '';
+        editorDirty = false;
+        editorDismissedForProject = clearAll ? proj.path : '';
+        const res = await window.icebow.call('status', {});
+        if (res && (res.providers || res.shares || res.projects)) render(res);
+        if (!clearAll) flashSavedBadge();
+      } catch (err) {
+        showError(err && err.message ? err.message : String(err));
+      } finally {
+        savingConfig = false;
+        updateProjectControls();
+      }
+    }
+
     function updateProjectControls() {
       const proj = selectedProject();
       const activeBuild = currentState.activeBuild;
@@ -747,20 +1061,40 @@
 
       if (!proj) {
         freshnessRow.hidden = true;
+        dotDebug.hidden = true;
+        dotRelease.hidden = true;
+        configSummaryBox.hidden = true;
+        configEditorBox.hidden = true;
+        primaryActionRow.hidden = false;
         primaryActionBtn.textContent = 'Build & Serve';
         primaryActionBtn.disabled = true;
         forceRebuildBtn.hidden = true;
         return;
       }
 
+      dotDebug.hidden = !proj.hasDebugCommand;
+      dotRelease.hidden = !proj.hasReleaseCommand;
+
+      const activeCmd = activeCommandFor(proj);
+      const hasAnyCmd = Boolean(proj.hasBuildScript);
       const needsBuild = selectedMode === 'release' ? Boolean(proj.needsBuildRelease) : Boolean(proj.needsBuild);
       const reason = selectedMode === 'release'
         ? (proj.freshnessReasonRelease || '')
         : (proj.freshnessReason || '');
 
       freshnessRow.hidden = false;
-      freshnessPill.className = 'pill ' + (needsBuild ? 'stale' : 'fresh');
-      freshnessPill.textContent = needsBuild ? `Needs build · ${reason}` : reason || 'Up to date';
+      if (!needsBuild && proj.ipaPath) {
+        freshnessPill.className = 'pill fresh';
+        freshnessPill.textContent = reason || 'Up to date';
+      } else if (!activeCmd) {
+        freshnessPill.className = 'pill';
+        freshnessPill.textContent = proj.ipaPath
+          ? `Stale .ipa · No ${selectedMode} script`
+          : `Not configured · Set a ${selectedMode} build script`;
+      } else {
+        freshnessPill.className = 'pill stale';
+        freshnessPill.textContent = `Needs build · ${reason}`;
+      }
 
       const metaParts = [];
       if (proj.branch || proj.shortHead) {
@@ -772,17 +1106,103 @@
       }
       projectMeta.textContent = metaParts.join(' · ');
 
+      const autoOpenSetup = !hasAnyCmd && !proj.ipaPath && editorDismissedForProject !== proj.path && !isBuilding;
+      const isEditing = !isBuilding && (editingProjectPath === proj.path || autoOpenSetup);
+
+      if (isEditing) {
+        if (editingProjectPath !== proj.path) {
+          editingProjectPath = proj.path;
+          seedEditorFromProject(proj);
+        }
+        configSummaryBox.hidden = true;
+        configEditorBox.hidden = false;
+        configEditorTitle.textContent = hasAnyCmd
+          ? `Build config · ${proj.name}`
+          : `Configure build script · ${proj.name}`;
+        if (proj.configSource === 'worktree' && proj.configInheritedFrom) {
+          const parentName = proj.configInheritedFrom.split('/').filter(Boolean).pop() || proj.configInheritedFrom;
+          configEditorHint.textContent = `Inheriting from ${parentName}. Saving here overrides this worktree.`;
+        } else if (!hasAnyCmd) {
+          configEditorHint.textContent = 'No default script is set. Enter the shell command this project uses to build a signed .ipa.';
+        } else {
+          configEditorHint.textContent = 'Saved per project on this Mac. Leave Release or IPA path blank if not needed.';
+        }
+        closeConfigBtn.hidden = false;
+        closeConfigBtn.textContent = hasAnyCmd || proj.ipaPath ? 'Cancel' : 'Hide';
+        tagDebugActive.hidden = selectedMode !== 'debug';
+        tagReleaseActive.hidden = selectedMode !== 'release';
+        updateEditorButtons(proj);
+      } else {
+        configEditorBox.hidden = true;
+        configSummaryBox.hidden = false;
+        configSummaryBox.classList.toggle('needs-setup', !activeCmd);
+        configSummaryTitle.textContent = selectedMode === 'release' ? 'Release Script' : 'Debug Script';
+        editConfigBtn.textContent = hasAnyCmd ? 'Edit' : 'Configure';
+        editConfigBtn.disabled = isBuilding || busy;
+
+        if (proj.configSource === 'project') {
+          configSourceTag.textContent = 'Custom';
+          configSourceTag.hidden = false;
+        } else if (proj.configSource === 'worktree') {
+          configSourceTag.textContent = 'Inherited';
+          configSourceTag.hidden = false;
+        } else if (proj.configSource === 'global') {
+          configSourceTag.textContent = 'Fallback';
+          configSourceTag.hidden = false;
+        } else {
+          configSourceTag.hidden = true;
+        }
+
+        if (activeCmd) {
+          configCmdPreview.hidden = false;
+          configCmdPreview.textContent = `$ ${activeCmd}`;
+          configMissingNotice.hidden = true;
+          configIpaMeta.hidden = false;
+          configIpaMeta.textContent = proj.ipaRelPath
+            ? `Output: ${proj.ipaRelPath}`
+            : 'Output: auto-detect .ipa in build folder';
+        } else {
+          configCmdPreview.hidden = true;
+          configIpaMeta.hidden = true;
+          configMissingNotice.hidden = false;
+          configMissingText.textContent = hasAnyCmd
+            ? `No ${selectedMode} build command configured for ${proj.name}.`
+            : `No build script configured for ${proj.name} yet.`;
+          quickSetModeBtn.textContent = selectedMode === 'release' ? 'Set Release Script' : 'Set Build Script';
+          quickSetModeBtn.disabled = isBuilding || busy;
+        }
+      }
+
       if (isBuilding) {
+        primaryActionRow.hidden = false;
         primaryActionBtn.textContent = activeBuild.status === 'serving' ? 'Starting OTA…' : 'Building…';
         primaryActionBtn.disabled = true;
         forceRebuildBtn.hidden = true;
       } else if (!needsBuild && proj.ipaPath) {
+        primaryActionRow.hidden = false;
         primaryActionBtn.textContent = `Serve Now (${selectedTtl}m)`;
         primaryActionBtn.disabled = busy;
-        forceRebuildBtn.hidden = false;
-        forceRebuildBtn.disabled = busy;
-      } else {
+        if (activeCmd) {
+          forceRebuildBtn.textContent = 'Force Rebuild & Serve';
+          forceRebuildBtn.hidden = false;
+          forceRebuildBtn.disabled = busy;
+        } else {
+          forceRebuildBtn.textContent = 'Configure Script';
+          forceRebuildBtn.hidden = isEditing;
+          forceRebuildBtn.disabled = busy;
+        }
+      } else if (activeCmd) {
+        primaryActionRow.hidden = false;
         primaryActionBtn.textContent = `Build & Serve (${selectedTtl}m)`;
+        primaryActionBtn.disabled = busy;
+        forceRebuildBtn.hidden = true;
+      } else if (isEditing) {
+        // Avoid two competing primary buttons while the inline setup form is open.
+        primaryActionRow.hidden = true;
+        forceRebuildBtn.hidden = true;
+      } else {
+        primaryActionRow.hidden = false;
+        primaryActionBtn.textContent = `Configure ${selectedMode === 'release' ? 'Release' : 'Build'} Script`;
         primaryActionBtn.disabled = busy;
         forceRebuildBtn.hidden = true;
       }
@@ -793,6 +1213,12 @@
       const proj = selectedProject();
       if (!proj) {
         showError('No workspace project found. Add a project to Icebow or serve a custom .ipa path below.');
+        return;
+      }
+      const activeCmd = activeCommandFor(proj);
+      const needsBuild = selectedMode === 'release' ? Boolean(proj.needsBuildRelease) : Boolean(proj.needsBuild);
+      if ((forceRebuild || needsBuild || !proj.ipaPath) && !activeCmd) {
+        openConfigEditor(proj, selectedMode);
         return;
       }
       busy = true;
@@ -886,10 +1312,39 @@
     }
     projectSelect.addEventListener('change', () => {
       selectedProjectPath = projectSelect.value;
+      editingProjectPath = '';
+      editorDirty = false;
       updateProjectControls();
     });
+    editConfigBtn.addEventListener('click', () => openConfigEditor(selectedProject()));
+    quickSetModeBtn.addEventListener('click', () => openConfigEditor(selectedProject(), selectedMode));
+    closeConfigBtn.addEventListener('click', () => closeConfigEditor(selectedProject()));
+    saveConfigBtn.addEventListener('click', () => saveProjectConfig(false));
+    clearConfigBtn.addEventListener('click', () => saveProjectConfig(true));
+    for (const inputEl of [cfgDebugCmd, cfgReleaseCmd, cfgIpaPath]) {
+      inputEl.addEventListener('input', () => {
+        editorDirty = true;
+        updateEditorButtons(selectedProject());
+      });
+      inputEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          if (!saveConfigBtn.disabled) saveProjectConfig(false);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeConfigEditor(selectedProject());
+        }
+      });
+    }
     primaryActionBtn.addEventListener('click', () => triggerBuildAndServe(false));
-    forceRebuildBtn.addEventListener('click', () => triggerBuildAndServe(true));
+    forceRebuildBtn.addEventListener('click', () => {
+      const proj = selectedProject();
+      if (proj && !activeCommandFor(proj)) {
+        openConfigEditor(proj, selectedMode);
+      } else {
+        triggerBuildAndServe(true);
+      }
+    });
     refreshBtn.addEventListener('click', refreshStatus);
     serveBtn.addEventListener('click', () => serveIpa());
 
@@ -1032,7 +1487,9 @@
         for (const p of projects) {
           const opt = document.createElement('option');
           opt.value = p.path;
-          const suffix = p.ipaPath ? (p.needsBuild ? ' (stale)' : ' (ready)') : (p.hasBuildScript ? ' (buildable)' : '');
+          const suffix = p.ipaPath
+            ? (p.needsBuild ? ' (stale)' : ' (ready)')
+            : (p.hasBuildScript ? ' (configured)' : ' (not configured)');
           opt.textContent = `${p.name}${suffix}`;
           projectSelect.appendChild(opt);
         }
@@ -1119,6 +1576,7 @@
           copyBtn.type = 'button';
           copyBtn.textContent = 'Copy Install URL';
           copyBtn.onclick = async () => {
+            showError('');
             try {
               await navigator.clipboard.writeText(item.installUrl);
               copyBtn.textContent = 'Copied';

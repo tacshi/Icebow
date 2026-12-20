@@ -369,7 +369,7 @@ pub(crate) struct Host {
     flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
-    chosen_used: Signal<bool>,
+    chose_none_explicit: Signal<bool>,
     agent: Signal<Option<String>>,
     branching: Signal<Option<Branching>>,
     branches: Signal<Option<Branches>>,
@@ -543,6 +543,17 @@ impl Host {
             let initial_session_ids: HashSet<SessionId> = initial_sessions.iter().map(|s| s.id.clone()).collect();
             let initial_steps: HashMap<SessionId, Signal<Option<Vec<Step>>>> =
                 initial_steps_map.into_iter().map(|(id, steps)| (id, signal(Some(steps)))).collect();
+            let initial_chosen: Vec<ProjectId> = initial_projects
+                .iter()
+                .max_by_key(|project| {
+                    initial_sessions
+                        .iter()
+                        .filter(|session| session.projects.contains(&project.name))
+                        .map(|session| session.updated_ms)
+                        .fold(project.added_ms, u64::max)
+                })
+                .map(|project| vec![project.id.clone()])
+                .unwrap_or_default();
             let client = Client::connect(place.host(), move |update| {
                 let _ = heard.send(update);
             });
@@ -574,8 +585,8 @@ impl Host {
                 sessions_heard: signal(false),
                 flush_drafts_after_snapshot: stored(false),
                 projects: signal(initial_projects),
-                chosen: signal(Vec::new()),
-                chosen_used: signal(false),
+                chosen: signal(initial_chosen),
+                chose_none_explicit: signal(false),
                 agent: signal(None),
                 branching: signal(None),
                 branches: signal(None),
@@ -818,7 +829,7 @@ impl Host {
         self.sessions_heard.set(false);
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
-        self.chosen_used.set(false);
+        self.chose_none_explicit.set(false);
         self.agent.set(None);
         self.branching.set(None);
         self.branches.set(None);
@@ -918,7 +929,7 @@ impl Host {
             if let Some(new) = new {
                 batch(|| {
                     self.chosen.update(|chosen| chosen.push(new.id.clone()));
-                    self.chosen_used.set(false);
+                    self.chose_none_explicit.set(false);
                     self.adding.set(false);
                 });
             }
@@ -1026,12 +1037,6 @@ impl Host {
     /// Whether this host has delivered its initial sessions snapshot.
     pub(crate) fn sessions_heard(&self) -> bool {
         self.sessions_heard.get()
-    }
-
-    /// Whether the chosen folder(s) were already used to start a session, so a fresh start page
-    /// should refresh to the latest used project.
-    pub(crate) fn chosen_used(&self) -> bool {
-        self.chosen_used.get()
     }
 
     pub(crate) fn has_host(&self) -> bool {

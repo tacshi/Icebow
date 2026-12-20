@@ -711,6 +711,11 @@ impl Host {
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
+            Call::SetPluginProjectConfig { plugin, project, values, .. } => {
+                let result = self.plugins.set_project_config(&plugin, &project, values).await?;
+                self.shared.tell(Change::Settings);
+                Ok(json!({ "result": result, "plugins": self.plugins.list() }))
+            }
             Call::SetPluginSecret { plugin, key, value } => {
                 own_screen(screen, "Plugin secrets are changed")?;
                 let summary = self.plugins.set_secret(&plugin, &key, value.as_deref())?;
@@ -1098,7 +1103,6 @@ impl Host {
                 Ok(Value::Null)
             }
             Call::RexSetEnabled { id, enabled } => {
-                own_screen(screen, "Rex hosts are configured")?;
                 let status = self.rex.set_enabled(&id, enabled)?;
                 Ok(json!({ "rex_host": status }))
             }
@@ -1809,10 +1813,18 @@ mod tests {
             .unwrap_err();
         assert!(add_remote_err.to_string().contains("host's own screen"), "{add_remote_err}");
 
+        let rex_toggle_err = host
+            .answer_on(Call::RexSetEnabled { id: "rex".into(), enabled: false }, None, Screen::Elsewhere)
+            .await
+            .unwrap_err();
+        assert!(
+            !rex_toggle_err.to_string().contains("host's own screen"),
+            "paired devices should be allowed to connect/disconnect existing Rex hosts: {rex_toggle_err}"
+        );
+
         for blocked_call in [
             Call::RexAddHost { label: Some("Box".into()), host: "rex.tail1234.ts.net".into(), port: None },
             Call::RexRemoveHost { id: "rex".into() },
-            Call::RexSetEnabled { id: "rex".into(), enabled: false },
             Call::Set { key: "guardian".into(), value: "true".into() },
             Call::Set { key: "tailscale_embedded".into(), value: "on".into() },
             Call::Set { key: "tailscale_login".into(), value: String::new() },
