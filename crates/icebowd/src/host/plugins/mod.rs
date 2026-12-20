@@ -1387,7 +1387,11 @@ impl PluginManager {
             let _ = proc
                 .request(
                     "plugin.config_changed",
-                    json!({ "config": resolved, "project_config": all_project_configs }),
+                    json!({
+                        "config": resolved,
+                        "project_config": all_project_configs,
+                        "updated_project": project_key,
+                    }),
                     HOOK_TIMEOUT,
                 )
                 .await;

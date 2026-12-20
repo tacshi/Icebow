@@ -16,6 +16,7 @@ import {
   findIpaInProject,
   formatBytes,
   inspectProjectGit,
+  refreshProjectSummariesConfig,
   resolveProjectSettings,
   resolveTargetProject,
   scanProjects,
@@ -41,6 +42,7 @@ const BUILD_POLL_WAIT_SECS = 2;
 const MAX_RECENT_IPAS = 6;
 const MAX_REMEMBERED_SHARES = 24;
 const PROJECT_SCAN_CACHE_MS = 3000;
+const PROVIDER_CACHE_MS = 15000;
 const SHARE_HEADER = 'x-icebow-ota';
 
 const DEFAULT_CONFIG = {
@@ -61,6 +63,7 @@ let cachedProjectConfigs = {};
 let storageLoaded = false;
 let buildReceipts = {}; // projectPath -> receipt
 let recentIpas = []; // [{ ipa, project, appName, bundleId, shortVersion, buildNumber, sizeBytes, lastServedAt, lastProvider, lastTtl }]
+let lastSelectedProject = '';
 let lastKnownContext = { projects: [], folders: [] };
 let cachedProjectSummaries = [];
 let cachedProjectScanAt = 0;
@@ -105,16 +108,23 @@ function probeTailscale() {
   }
 }
 
-function detectProviders() {
+let cachedProviders = { tailscale: false, tailscaleDnsName: '', cloudflared: false };
+let cachedProvidersAt = 0;
+
+function detectProviders({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cachedProvidersAt > 0 && now - cachedProvidersAt < PROVIDER_CACHE_MS) {
+    return cachedProviders;
+  }
   const ts = probeTailscale();
-  return {
+  cachedProviders = {
     tailscale: ts.ready,
     tailscaleDnsName: ts.dnsName,
     cloudflared: hasBinary('cloudflared'),
   };
+  cachedProvidersAt = now;
+  return cachedProviders;
 }
-
-let cachedProviders = detectProviders();
 
 function allowedIpaRoots() {
   const roots = [];
@@ -403,12 +413,30 @@ function normalizeProjectConfigs(raw) {
 
 function setCachedConfig(raw) {
   cachedConfig = normalizeConfig(raw);
-  cachedProjectScanAt = 0;
+  if (cachedProjectSummaries.length > 0) {
+    cachedProjectSummaries = refreshProjectSummariesConfig(cachedProjectSummaries, {
+      config: cachedConfig,
+      projectConfigs: cachedProjectConfigs,
+      buildReceipts,
+      inspectIpa,
+    });
+  } else {
+    cachedProjectScanAt = 0;
+  }
 }
 
 function setCachedProjectConfigs(raw) {
   cachedProjectConfigs = normalizeProjectConfigs(raw);
-  cachedProjectScanAt = 0;
+  if (cachedProjectSummaries.length > 0) {
+    cachedProjectSummaries = refreshProjectSummariesConfig(cachedProjectSummaries, {
+      config: cachedConfig,
+      projectConfigs: cachedProjectConfigs,
+      buildReceipts,
+      inspectIpa,
+    });
+  } else {
+    cachedProjectScanAt = 0;
+  }
 }
 
 function defaultTtlMinutes() {
@@ -438,6 +466,37 @@ async function ensureStorageLoaded() {
   } catch {
     // Ignore storage read failures.
   }
+  try {
+    const selRes = await hostCall('storage.get', { key: 'last_project' });
+    const rawSel = selRes?.value ?? selRes;
+    if (typeof rawSel === 'string' && rawSel.trim()) {
+      lastSelectedProject = rawSel.trim();
+    }
+  } catch {
+    // Ignore storage read failures.
+  }
+}
+
+function canonicalProjectKey(rawProject) {
+  const trimmed = String(rawProject || '').trim();
+  if (!trimmed) return '';
+  try {
+    return fs.realpathSync(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+async function saveSelectedProject(rawProject) {
+  const next = canonicalProjectKey(rawProject);
+  if (!next || next === lastSelectedProject) return lastSelectedProject;
+  lastSelectedProject = next;
+  try {
+    await hostCall('storage.set', { key: 'last_project', value: lastSelectedProject });
+  } catch {
+    // Best-effort persistence.
+  }
+  return lastSelectedProject;
 }
 
 async function saveBuildReceipts() {
@@ -556,6 +615,7 @@ function serializeState() {
       cloudflared: cachedProviders.cloudflared,
     },
     projects: cachedProjectSummaries,
+    selectedProject: lastSelectedProject,
     activeBuild: serializeBuild(activeBuild),
     shares: Array.from(shares.values()).map(serializeShare),
     recent: existingRecent,
@@ -1515,7 +1575,15 @@ async function buildAndServe({
     folders.length ? folders : lastKnownContext.folders,
     { force: true },
   );
-  const target = resolveTargetProject(project, ipa, projects, cachedConfig, cachedProjectConfigs);
+  const target = resolveTargetProject(
+    project,
+    ipa,
+    projects,
+    cachedConfig,
+    cachedProjectConfigs,
+    lastSelectedProject,
+  );
+  await saveSelectedProject(target.path);
   const projectSettings = resolveProjectSettings(target.path, {
     config: cachedConfig,
     projectConfigs: cachedProjectConfigs,
@@ -1675,6 +1743,12 @@ async function handleAction(method, args, session, ctx = {}) {
   if (method === 'serve') {
     return serveIpa({ ...(args || {}), session: session || null });
   }
+  if (method === 'select_project') {
+    const raw = typeof args?.project === 'string' ? args.project : '';
+    const saved = await saveSelectedProject(raw);
+    await pushCanvasState();
+    return { ok: true, selectedProject: saved };
+  }
   if (method === 'suggest_paths') {
     let dataDir = '';
     if (process.env.ICEBOW_PLUGIN_DATA_DIR) {
@@ -1685,21 +1759,24 @@ async function handleAction(method, args, session, ctx = {}) {
       }
     }
     const workspaceRoots = allowedIpaRoots().filter((r) => !dataDir || r !== dataDir);
-    const projects = discoverProjects(lastKnownContext.projects, lastKnownContext.folders);
+    const kind = typeof args?.kind === 'string' ? args.kind : 'command';
     const items = suggestPaths({
       projectDir: typeof args?.project === 'string' ? args.project : '',
       query: typeof args?.query === 'string' ? args.query : '',
-      kind: typeof args?.kind === 'string' ? args.kind : 'command',
+      kind,
       allowedRoots: workspaceRoots,
       recentIpas,
-      projects,
+      projects: kind === 'ipa_absolute' ? cachedProjectSummaries : [],
       limit: args?.limit,
     });
     return { items };
   }
   if (method === 'list' || method === 'status') {
-    cachedProviders = detectProviders();
-    discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
+    const forceRefresh = Boolean(args?.force);
+    detectProviders({ force: forceRefresh });
+    discoverProjects(lastKnownContext.projects, lastKnownContext.folders, {
+      force: forceRefresh || cachedProjectSummaries.length === 0,
+    });
     const state = serializeState();
     await pushCanvasState();
     await syncDockBadge();
@@ -1869,7 +1946,7 @@ function startStdioServer() {
 
     try {
       if (frame.method === 'plugin.initialize') {
-        cachedProviders = detectProviders();
+        detectProviders({ force: true });
         if (frame.params?.config) {
           setCachedConfig(frame.params.config);
         }
@@ -1894,9 +1971,14 @@ function startStdioServer() {
         if (frame.params && 'project_config' in frame.params) {
           setCachedProjectConfigs(frame.params.project_config);
         }
-        discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
-        await pushCanvasState();
+        if (typeof frame.params?.updated_project === 'string' && frame.params.updated_project.trim()) {
+          void saveSelectedProject(frame.params.updated_project.trim());
+        }
+        if (cachedProjectSummaries.length === 0) {
+          discoverProjects(lastKnownContext.projects, lastKnownContext.folders, { force: true });
+        }
         reply({ ok: true });
+        void pushCanvasState();
       } else if (frame.method === 'plugin.call') {
         reply(
           await handleAction(frame.params?.method, frame.params?.params, frame.params?.session, {

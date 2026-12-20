@@ -767,8 +767,11 @@ impl Host {
         call_id: String,
         result: Result<serde_json::Value, String>,
     ) {
+        let seq = self.plugin_answer_seq.with(|s| {
+            *s = s.wrapping_add(1).max(1);
+            *s
+        });
         self.plugin_answers.update(|list| {
-            let seq = list.last().map_or(1, |item| item.seq + 1);
             if list.len() >= 64 {
                 list.drain(..list.len() - 63);
             }

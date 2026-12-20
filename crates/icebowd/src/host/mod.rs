@@ -711,7 +711,10 @@ impl Host {
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
-            Call::SetPluginProjectConfig { plugin, project, values, .. } => {
+            Call::SetPluginProjectConfig { plugin, project, values, canvas, .. } => {
+                if canvas.as_deref().is_some_and(|c| !c.trim().is_empty()) && !self.plugins.is_built_in(&plugin) {
+                    bail!("Project config updates from Canvas are only allowed for built-in plugins.");
+                }
                 let result = self.plugins.set_project_config(&plugin, &project, values).await?;
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "result": result, "plugins": self.plugins.list() }))
@@ -822,7 +825,7 @@ impl Host {
                         .unwrap_or_default();
                     let result = self.plugins.set_project_config(&plugin, project, values).await?;
                     self.shared.tell(Change::Settings);
-                    return Ok(json!({ "result": result, "plugins": self.plugins.list() }));
+                    return Ok(json!({ "result": result }));
                 }
                 let result =
                     self.plugins.call_plugin(&plugin, session.as_ref(), canvas.as_deref(), &method, params).await?;
