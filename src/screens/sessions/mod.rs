@@ -523,14 +523,15 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     let field = LineField::default();
     effect(move || desk.set_asked(field.asked()));
     let finder = element_ref();
+    let right_stage = desk.stage();
+    let toast_in_cover = move || ways.over() || right_stage.is_full() || ways.stage_sheet();
     let trouble = when(
-        move || !ways.over() && desk.trouble().is_some(),
+        move || !toast_in_cover() && desk.trouble().is_some(),
         move || toast(move || desk.trouble().unwrap_or_default()),
     );
     let speaks_to = computed(move || desk.current());
     let terminal_host: Signal<Option<Host>> = signal(None);
     let active_terminal = computed(move || terminal_host.get().unwrap_or_else(|| desk.current()));
-    let right_stage = desk.stage();
     effect(move || {
         let _ = speaks_to.get();
         untracked(|| {
@@ -706,7 +707,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .child(quick_bind_overlay(desk.keybindings()))
         .child(plugins.cover_overlays(move || ways.over()))
         .child(when(
-            move || ways.over() && desk.trouble().is_some(),
+            move || toast_in_cover() && desk.trouble().is_some(),
             move || {
                 view()
                     .absolute()

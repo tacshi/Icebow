@@ -258,6 +258,23 @@ Inside an open session (or a host-exclusive project), invoking a remote `@provid
 | `SidecarRouteBar` peer label & read-only Access popover | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native system menu on mobile | Instant / platform reduced-motion |
 | Inline cross-host `Item::Role` card status & Right Stage open | Existing `automated_card` press feedback (`INSTANT`, ease-out) & Right Stage dock/sheet reveal | Instant, no scale |
 
+# Canvas Send-to-Chat Feedback
+
+Clicking any Canvas choice or action button that calls `window.icebow.emit("send", ...)` now confirms delivery immediately in two coordinated layers—without mutating author button text or relying on the chat pane being visible:
+
+- **At the click site (WebView bridge):** `window.__icebowNotifySent` triggers only after Icebow dispatches the event to the host, pulsing the activated control with a non-destructive `2px` confirmation outline (`--icebow-success` from `Ink::Success`, or `--icebow-danger` from `theme().destructive` on disconnect) and floating a `position: fixed`, non-interactive `"Sent to chat"` pill with a drawn SVG checkmark above the clicked button (clamped inside the viewport so corner buttons never clip, and ignored by inline auto-height and mobile auto-fit).
+- **In Stage Canvas chrome (`canvas-sent-strip`):** A native flex-flow confirmation strip beneath the Canvas `WebView` (immune to OS WebView airspace across macOS, iOS, Android, Windows, and Linux) shows `Icon::Check` on a soft `Ink::Success` circle, `"Sent to chat"` with a tabular repeat-send counter (`×2`, `×3`, …) whenever consecutive sends occur while visible, a single-line preview of the sent message, a `Back to chat` button (`Icon::Chat`, calling `stage.reveal_main_composer()`) whenever chat is hidden (`Presentation::Full` or `Presentation::Sheet`), and a dismiss (`×`) button. On disconnect, the strip switches to `Icon::WifiOff` in `theme().destructive` (`"Couldn’t send to chat"` / `"Not connected to the host."`). On touch devices, successful sends also fire a light haptic (`HapticImpact::Light`).
+- **Global toasts over Fullscreen / Sheet Stage:** `toast_in_cover` routes `host.say(...)` toasts into the top cover layer whenever Stage is maximized (`stage.is_full()`) or presented as a sheet (`stage_sheet()`).
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Clicked Canvas control confirmation pulse (`[data-icebow-sent]`) | CSS keyframe (`520ms`, `cubic-bezier(0.2, 0.8, 0.2, 1)`) scale `0.97` → `1.0` + `2px` `--icebow-success` / `--icebow-danger` ring | Static `2px` outline, no scale/pulse |
+| Floating in-canvas `"Sent to chat"` pill (`#__icebow-send-pill`) | CSS transition (`180ms` ease-out enter rising `6px` from `0.96` scale; `220ms` fade exit after `1.5s`) | Instant show/hide, no slide or scale |
+| Native Stage confirmation strip (`canvas-sent-strip`) enter | Shared `words_rise()` (`BASE`, ease-out, `4pt` rise + opacity fade); updates preview and `×N` count in place on repeat sends | Instant appear and in-place updates |
+| `Back to chat` & `Dismiss` strip buttons | Shared `icon_text_button` / `small_icon_button` hover wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
+
 
 
 

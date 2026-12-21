@@ -29,6 +29,7 @@ use nsh_core::{
 use serde_json::{Value, json};
 
 mod print;
+mod send_feedback;
 mod share;
 
 use crate::{
@@ -38,8 +39,8 @@ use crate::{
     stage::{Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     timeline::CanvasCard,
     ui::{
-        Corner, Icon, LineField, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, icon_text_button,
-        label, mono, small_icon_button, small_icon_button_of, tool_button,
+        Corner, Icon, Ink, LineField, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon,
+        icon_text_button, ink, label, mono, small_icon_button, small_icon_button_of, tool_button,
     },
 };
 
@@ -47,6 +48,7 @@ use crate::{
 #[cfg(test)]
 pub(crate) const OFFLINE_CSP: &str = icebow_proto::CANVAS_OFFLINE_CSP;
 
+use send_feedback::*;
 use share::*;
 
 fn hex_of(value: impl Into<Rgba>) -> String {
@@ -69,6 +71,8 @@ fn current_theme_json() -> Value {
         "accent": hex_of(color(tokens.primary)),
         "accentFg": hex_of(color(tokens.primary_foreground)),
         "border": hex_of(color(tokens.border)),
+        "success": hex_of(color(ink(Ink::Success))),
+        "danger": hex_of(color(tokens.destructive)),
     })
 }
 
@@ -607,6 +611,8 @@ pub(crate) fn bridge_script_full(
     root.style.setProperty('--icebow-accent', t.accent || '');
     root.style.setProperty('--icebow-accent-fg', t.accentFg || '');
     root.style.setProperty('--icebow-border', t.border || '');
+    root.style.setProperty('--icebow-success', t.success || '');
+    root.style.setProperty('--icebow-danger', t.danger || '');
     root.style.setProperty('--color-background-primary', t.bg || '');
     root.style.setProperty('--color-background-secondary', t.card || '');
     root.style.setProperty('--color-background-tertiary', t.muted || '');
@@ -721,6 +727,192 @@ pub(crate) fn bridge_script_full(
     themeListeners.forEach((fn) => {{ try {{ fn(next); }} catch (e) {{ console.error(e); }} }});
     notifyMcpHostContext();
     if (window.__icebowRefit) window.__icebowRefit();
+  }};
+  let lastTriggerEl = null;
+  let lastTriggerAt = 0;
+  let lastTriggerPoint = null;
+  let activeSentEl = null;
+  let activeSentTimer = 0;
+  let activePillTimer = 0;
+  let activePillFadeTimer = 0;
+  const TRIGGER_SELECTOR = 'button, [role="button"], a, input[type="button"], input[type="submit"], [onclick], [data-action]';
+  function captureTrigger(ev) {{
+    const raw = ev && ev.target;
+    if (!raw || typeof raw.closest !== 'function') return;
+    const hit = raw.closest(TRIGGER_SELECTOR) || (raw.nodeType === 1 ? raw : null);
+    if (!hit || hit === document.body || hit === document.documentElement) return;
+    lastTriggerEl = hit;
+    lastTriggerAt = Date.now();
+    if (typeof ev.clientX === 'number' && typeof ev.clientY === 'number' && (ev.clientX !== 0 || ev.clientY !== 0)) {{
+      lastTriggerPoint = {{ x: ev.clientX, y: ev.clientY }};
+    }} else {{
+      lastTriggerPoint = null;
+    }}
+  }}
+  document.addEventListener('pointerdown', captureTrigger, true);
+  document.addEventListener('click', captureTrigger, true);
+  document.addEventListener('keydown', (ev) => {{
+    if (ev && (ev.key === 'Enter' || ev.key === ' ')) captureTrigger(ev);
+  }}, true);
+  function ensureSendFeedbackStyle() {{
+    if (!document.head || document.getElementById('__icebow-send-feedback-style')) return;
+    const style = document.createElement('style');
+    style.id = '__icebow-send-feedback-style';
+    style.textContent = `
+      @keyframes __icebowSendPulseOk {{
+        0% {{ transform: scale(0.97); box-shadow: 0 0 0 0 var(--icebow-success, var(--icebow-accent)); }}
+        35% {{ transform: scale(1); box-shadow: 0 0 0 3px var(--icebow-success, var(--icebow-accent)); }}
+        100% {{ transform: scale(1); box-shadow: 0 0 0 0 transparent; }}
+      }}
+      @keyframes __icebowSendPulseErr {{
+        0% {{ transform: scale(0.97); box-shadow: 0 0 0 0 var(--icebow-danger, #b4281e); }}
+        35% {{ transform: scale(1); box-shadow: 0 0 0 3px var(--icebow-danger, #b4281e); }}
+        100% {{ transform: scale(1); box-shadow: 0 0 0 0 transparent; }}
+      }}
+      [data-icebow-sent="ok"] {{
+        outline: 2px solid var(--icebow-success, var(--icebow-accent)) !important;
+        outline-offset: 2px !important;
+        animation: __icebowSendPulseOk 520ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }}
+      [data-icebow-sent="err"] {{
+        outline: 2px solid var(--icebow-danger, #b4281e) !important;
+        outline-offset: 2px !important;
+        animation: __icebowSendPulseErr 520ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }}
+      #__icebow-send-pill {{
+        position: fixed;
+        z-index: 2147483647;
+        pointer-events: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        background: var(--icebow-card, #1f211f);
+        color: var(--icebow-fg, #ecebe6);
+        border: 1px solid var(--icebow-border, #383b37);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+        font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        white-space: nowrap;
+        opacity: 0;
+        transform: translateY(6px) scale(0.96);
+        transition: opacity 180ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      }}
+      #__icebow-send-pill[data-visible="1"] {{
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }}
+      #__icebow-send-pill[data-kind="err"] {{
+        border-color: var(--icebow-danger, #b4281e);
+      }}
+      @media (prefers-reduced-motion: reduce) {{
+        [data-icebow-sent="ok"], [data-icebow-sent="err"] {{ animation: none !important; }}
+        #__icebow-send-pill {{ transform: none !important; transition: none !important; }}
+      }}
+    `;
+    document.head.appendChild(style);
+  }}
+  function createSendPillIcon(ok) {{
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '13');
+    svg.setAttribute('height', '13');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', ok ? 'var(--icebow-success, currentColor)' : 'var(--icebow-danger, currentColor)');
+    svg.setAttribute('stroke-width', '2.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    if (ok) {{
+      const p = document.createElementNS(svgNS, 'path');
+      p.setAttribute('d', 'M20 6 9 17l-5-5');
+      svg.appendChild(p);
+    }} else {{
+      const l1 = document.createElementNS(svgNS, 'path');
+      l1.setAttribute('d', 'M18 6 6 18');
+      const l2 = document.createElementNS(svgNS, 'path');
+      l2.setAttribute('d', 'm6 6 12 12');
+      svg.appendChild(l1);
+      svg.appendChild(l2);
+    }}
+    return svg;
+  }}
+  window.__icebowNotifySent = function(ok, labelText) {{
+    if (!document.body) return;
+    ensureSendFeedbackStyle();
+    const freshEl = lastTriggerEl && lastTriggerEl.isConnected && (Date.now() - lastTriggerAt) < 1500
+      ? lastTriggerEl
+      : null;
+    if (activeSentEl && activeSentEl !== freshEl) {{
+      activeSentEl.removeAttribute('data-icebow-sent');
+    }}
+    if (activeSentTimer) {{
+      clearTimeout(activeSentTimer);
+      activeSentTimer = 0;
+    }}
+    if (freshEl) {{
+      freshEl.removeAttribute('data-icebow-sent');
+      void freshEl.offsetWidth;
+      freshEl.setAttribute('data-icebow-sent', ok ? 'ok' : 'err');
+      activeSentEl = freshEl;
+      activeSentTimer = setTimeout(() => {{
+        if (activeSentEl) {{
+          activeSentEl.removeAttribute('data-icebow-sent');
+          activeSentEl = null;
+        }}
+        activeSentTimer = 0;
+      }}, 1400);
+    }}
+    const existing = document.getElementById('__icebow-send-pill');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    if (activePillTimer) {{ clearTimeout(activePillTimer); activePillTimer = 0; }}
+    if (activePillFadeTimer) {{ clearTimeout(activePillFadeTimer); activePillFadeTimer = 0; }}
+    const pill = document.createElement('div');
+    pill.id = '__icebow-send-pill';
+    pill.setAttribute('role', 'status');
+    pill.setAttribute('aria-live', 'polite');
+    pill.setAttribute('data-kind', ok ? 'ok' : 'err');
+    pill.appendChild(createSendPillIcon(!!ok));
+    const span = document.createElement('span');
+    span.textContent = (typeof labelText === 'string' && labelText.trim()) ? labelText.trim() : (ok ? 'Sent to chat' : 'Not sent');
+    pill.appendChild(span);
+    document.body.appendChild(pill);
+    const pr = pill.getBoundingClientRect();
+    const vw = window.innerWidth || document.documentElement.clientWidth || 320;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 240;
+    const pad = 12;
+    let cx = vw / 2;
+    let top = vh - pr.height - 16;
+    if (freshEl) {{
+      const r = freshEl.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {{
+        cx = r.left + r.width / 2;
+        const above = r.top - pr.height - 8;
+        const below = r.bottom + 8;
+        top = above >= pad ? above : Math.min(below, vh - pr.height - pad);
+      }}
+    }} else if (lastTriggerPoint && (Date.now() - lastTriggerAt) < 1500) {{
+      cx = lastTriggerPoint.x;
+      top = Math.max(pad, lastTriggerPoint.y - pr.height - 14);
+    }}
+    const left = Math.max(pad, Math.min(vw - pr.width - pad, cx - pr.width / 2));
+    const clampedTop = Math.max(pad, Math.min(vh - pr.height - pad, top));
+    pill.style.left = Math.round(left) + 'px';
+    pill.style.top = Math.round(clampedTop) + 'px';
+    if (typeof requestAnimationFrame === 'function') {{
+      requestAnimationFrame(() => pill.setAttribute('data-visible', '1'));
+    }} else {{
+      pill.setAttribute('data-visible', '1');
+    }}
+    activePillTimer = setTimeout(() => {{
+      pill.removeAttribute('data-visible');
+      activePillFadeTimer = setTimeout(() => {{
+        if (pill.parentNode) pill.parentNode.removeChild(pill);
+        activePillFadeTimer = 0;
+      }}, 220);
+      activePillTimer = 0;
+    }}, 1500);
   }};{print_js}{resize_js}{mcp_js}
   applyThemeVars(icebow.theme);
   document.addEventListener('DOMContentLoaded', () => applyThemeVars(icebow.theme), {{ once: true }});
@@ -739,6 +931,7 @@ struct CanvasWebViewOpts {
     field: LineField,
     inline_height: Option<Signal<u32>>,
     stage_active: Option<Memo<bool>>,
+    sent_notice: Option<(Owner, Signal<Option<SentNotice>>)>,
 }
 
 /// Mounts the sandboxed Canvas / MCP App OS `WebView` with unified `window.icebow` and
@@ -756,6 +949,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
         field,
         inline_height,
         stage_active,
+        sent_notice,
     } = opts;
     let web_ref = element_ref();
     let is_inline = inline_height.is_some();
@@ -1010,23 +1204,49 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                     let action = parsed["action"].as_str().unwrap_or_default().to_owned();
                     if !action.is_empty() {
                         let payload = parsed.get("payload").cloned().unwrap_or(Value::Null);
-                        let send_to_active = session.is_none() && action == "send";
-                        let send_payload = send_to_active.then(|| payload.clone());
-                        host.ask(Call::CanvasEvent {
+                        let is_send = action == "send";
+                        let send_to_active = session.is_none() && is_send;
+                        let send_payload = is_send.then(|| payload.clone());
+                        let dispatched = host.ask(Call::CanvasEvent {
                             session,
                             producer: msg_producer.clone(),
                             id: msg_id.clone(),
                             action,
                             payload,
                         });
-                        if let Some(send_payload) = send_payload
-                            && let Some(quote) = format_canvas_send_quote(&msg_id, &send_payload)
-                            && let Some(active) = untracked(|| host.open_session())
-                        {
-                            desk.ask_about(&host, &active.id, quote);
-                            desk.stage().reveal_main_composer();
-                            if is_desktop() {
-                                field.focus();
+                        if let Some(send_payload) = send_payload {
+                            if send_to_active {
+                                if let Some(quote) = format_canvas_send_quote(&msg_id, &send_payload)
+                                    && let Some(active) = untracked(|| host.open_session())
+                                {
+                                    desk.ask_about(&host, &active.id, quote);
+                                    desk.stage().reveal_main_composer();
+                                    if is_desktop() {
+                                        field.focus();
+                                    }
+                                    let js = format!(
+                                        "window.__icebowNotifySent && window.__icebowNotifySent(true, {});",
+                                        js_json(&Value::String("Added to composer".to_owned())),
+                                    );
+                                    web_ref.inject_java_script(js);
+                                }
+                            } else {
+                                let preview = format_canvas_sent_preview(&send_payload);
+                                if let Some((owner, notice_sig)) = sent_notice {
+                                    record_canvas_send(owner, notice_sig, preview, !dispatched, SENT_NOTICE_DURATION);
+                                } else if !dispatched {
+                                    host.say("Couldn\u{2019}t send to chat \u{2014} not connected to the host.");
+                                }
+                                if dispatched && !is_desktop() {
+                                    haptic(Haptic::Impact(HapticImpact::Light));
+                                }
+                                let pill_label = if dispatched { "Sent to chat" } else { "Not sent" };
+                                let js = format!(
+                                    "window.__icebowNotifySent && window.__icebowNotifySent({}, {});",
+                                    if dispatched { "true" } else { "false" },
+                                    js_json(&Value::String(pill_label.to_owned())),
+                                );
+                                web_ref.inject_java_script(js);
                             }
                         }
                     }
@@ -1245,6 +1465,7 @@ pub(crate) struct CanvasSurface {
     share_open: Signal<bool>,
     share_state: Signal<ShareState>,
     exported: Signal<Option<ExportedSnapshot>>,
+    sent_notice: Signal<Option<SentNotice>>,
 }
 
 impl CanvasSurface {
@@ -1260,6 +1481,7 @@ impl CanvasSurface {
             share_open: signal(false),
             share_state: signal(ShareState::Idle),
             exported: signal(None),
+            sent_notice: signal(None),
         }
     }
 
@@ -1335,6 +1557,8 @@ impl Surface for CanvasSurface {
         let web_scope = scope.clone();
         let web_producer = producer.clone();
         let web_id = id.clone();
+        let surface_owner = self.owner;
+        let sent_notice = self.sent_notice;
         let mounted_web = when(
             move || ever_active.get(),
             move || {
@@ -1349,11 +1573,11 @@ impl Surface for CanvasSurface {
                     field: ctx.field,
                     inline_height: None,
                     stage_active: Some(ctx.active),
+                    sent_notice: Some((surface_owner, sent_notice)),
                 })
             },
         );
 
-        let surface_owner = self.owner;
         let share_open = self.share_open;
         let share_state = self.share_state;
         let exported = self.exported;
@@ -1409,6 +1633,12 @@ impl Surface for CanvasSurface {
             export: export_work,
         });
 
+        let sent_strip = build_sent_strip(SentStripProps {
+            notice: sent_notice,
+            presentation: ctx.presentation,
+            on_back_to_chat: Rc::new(move || desk.stage().reveal_main_composer()),
+        });
+
         view()
             .flex_1()
             .min_w(px(0.0))
@@ -1451,6 +1681,7 @@ impl Surface for CanvasSurface {
                 },
             ))
             .child(mounted_web)
+            .child(sent_strip)
             .into_element()
     }
 
@@ -1821,6 +2052,7 @@ fn inline_canvas_card(
                     field,
                     inline_height: Some(card_height),
                     stage_active: None,
+                    sent_notice: None,
                 });
                 view()
                     .w_full()

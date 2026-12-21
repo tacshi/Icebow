@@ -320,3 +320,159 @@ fn bridge_script_wires_clipboard_write_permission_and_project_config() {
     assert!(script.contains("setProjectConfig(project, values)"));
     assert!(script.contains("type: 'set_project_config'"));
 }
+
+#[test]
+fn bridge_script_exposes_send_feedback_hook_theme_vars_and_reduced_motion() {
+    let script =
+        bridge_script(&json!({}), &json!({ "dark": true, "bg": "#151615", "success": "#7ccb9a", "danger": "#ff8a80" }));
+    assert!(script.contains("--icebow-success"));
+    assert!(script.contains("--icebow-danger"));
+    assert!(script.contains("window.__icebowNotifySent = function(ok, labelText)"));
+    assert!(script.contains("data-icebow-sent"));
+    assert!(script.contains("__icebow-send-pill"));
+    assert!(script.contains("position: fixed;"));
+    assert!(script.contains("prefers-reduced-motion: reduce"));
+    assert!(script.contains("createElementNS"));
+}
+
+#[test]
+fn canvas_sent_preview_collapses_whitespace_and_handles_json_and_null() {
+    assert_eq!(
+        format_canvas_sent_preview(&json!("  Looks great\n\n  implement   hybrid  ")),
+        "Looks great implement hybrid"
+    );
+    assert_eq!(format_canvas_sent_preview(&json!({ "choice": "rings" })), "{\"choice\":\"rings\"}");
+    assert_eq!(format_canvas_sent_preview(&json!("   ")), "");
+    assert_eq!(format_canvas_sent_preview(&Value::Null), "");
+}
+
+#[test]
+fn sent_strip_shows_preview_repeat_count_back_to_chat_in_fullscreen_and_failure_state() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::stage::Presentation;
+
+    static BACK_PRESSES: std::sync::OnceLock<Arc<AtomicUsize>> = std::sync::OnceLock::new();
+    let back_counter = BACK_PRESSES.get_or_init(|| Arc::new(AtomicUsize::new(0))).clone();
+    back_counter.store(0, Ordering::SeqCst);
+
+    #[component]
+    fn SentStripBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let owner = Owner::current();
+            let notice = signal(Option::<SentNotice>::None);
+            let pres = signal(Presentation::Full);
+            let presentation = computed(move || pres.get());
+            let counter = BACK_PRESSES.get().unwrap().clone();
+
+            view()
+                .w_full()
+                .p_4()
+                .gap_2()
+                .child(
+                    nsh_base::button()
+                        .test_id("send-choice-a")
+                        .on_press(move || {
+                            record_canvas_send(
+                                owner,
+                                notice,
+                                "Implement (Rings only for 3+)".to_owned(),
+                                false,
+                                Duration::from_secs(60),
+                            );
+                        })
+                        .child(text("Send A")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("send-choice-b")
+                        .on_press(move || {
+                            record_canvas_send(
+                                owner,
+                                notice,
+                                "Implement (Dual rings + % for 3+)".to_owned(),
+                                false,
+                                Duration::from_secs(60),
+                            );
+                        })
+                        .child(text("Send B")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("send-offline")
+                        .on_press(move || {
+                            record_canvas_send(owner, notice, "Offline msg".to_owned(), true, Duration::from_secs(60));
+                        })
+                        .child(text("Send offline")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("switch-docked")
+                        .on_press(move || pres.set(Presentation::Docked))
+                        .child(text("Dock")),
+                )
+                .child(
+                    nsh_base::button()
+                        .test_id("switch-sheet")
+                        .on_press(move || pres.set(Presentation::Sheet))
+                        .child(text("Sheet")),
+                )
+                .child(build_sent_strip(SentStripProps {
+                    notice,
+                    presentation,
+                    on_back_to_chat: Rc::new(move || {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                    }),
+                }))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<SentStripBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = nsh_core::geometry::Size::new(Points(800.0), Points(600.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // Wait for initial mount; strip is initially hidden.
+    app.wait_for("id:send-choice-a").unwrap();
+    assert!(app.screen().layout("id:canvas-sent-strip").unwrap().is_none());
+
+    // 1. First send in Fullscreen shows confirmation, preview, and Back to chat button (no count badge yet).
+    app.press("id:send-choice-a").unwrap();
+    app.wait_for("id:canvas-sent-strip").unwrap();
+    app.wait_for("text:Sent to chat").unwrap();
+    app.wait_for("text:Implement (Rings only for 3+)").unwrap();
+    app.wait_for("id:canvas-sent-back-to-chat").unwrap();
+    assert!(app.screen().layout("id:canvas-sent-count").unwrap().is_none());
+
+    // 2. Second consecutive send increments repeat counter and updates preview.
+    app.press("id:send-choice-b").unwrap();
+    app.wait_for("text:Implement (Dual rings + % for 3+)").unwrap();
+    app.wait_for("text:\u{00d7}2").unwrap();
+
+    // 3. Docked presentation hides Back to chat because chat is already visible beside Stage.
+    app.press("id:switch-docked").unwrap();
+    app.wait_for("text:Sent to chat").unwrap();
+    assert!(app.screen().layout("id:canvas-sent-back-to-chat").unwrap().is_none());
+
+    // 4. Sheet presentation (mobile/narrow) restores Back to chat and clicking it invokes callback & dismisses.
+    app.press("id:switch-sheet").unwrap();
+    app.wait_for("id:canvas-sent-back-to-chat").unwrap();
+    app.press("id:canvas-sent-back-to-chat").unwrap();
+    assert_eq!(back_counter.load(Ordering::SeqCst), 1);
+    assert!(app.screen().layout("id:canvas-sent-strip").unwrap().is_none());
+
+    // 5. Disconnected failure shows error copy without Back to chat and can be manually dismissed.
+    app.press("id:send-offline").unwrap();
+    app.wait_for("text:Couldn\u{2019}t send to chat").unwrap();
+    app.wait_for("text:Not connected to the host.").unwrap();
+    assert!(app.screen().layout("id:canvas-sent-back-to-chat").unwrap().is_none());
+    app.press("id:canvas-sent-dismiss").unwrap();
+    assert!(app.screen().layout("id:canvas-sent-strip").unwrap().is_none());
+}
