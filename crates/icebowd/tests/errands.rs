@@ -146,7 +146,16 @@ fn auto_failover_continues_after_retries_are_spent_and_retries_preserve_delegati
     let max_hop_worker = Saying {
         text: "delegate after crash".into(),
         agent: Some("Wren".into()),
-        from: Some(Asker { session: handed_over.id, title: "Hop 2".into(), on: "The Mac".into(), hops: 2 }),
+        from: Some(Asker {
+            session: handed_over.id,
+            title: "Hop 2".into(),
+            on: "The Mac".into(),
+            hops: 2,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
+        }),
         ..Saying::default()
     };
     assert!(own.does(Call::Send(max_hop_worker)));
@@ -291,7 +300,16 @@ fn an_agent_messages_a_session_that_is_there_and_hears_its_answer() {
         _ => None,
     });
     assert_eq!(second.says, "Asked. It is done, on The Mac.");
-    let far = Asker { session: second.id.clone(), title: "Far along".into(), on: "The Mac".into(), hops: 3 };
+    let far = Asker {
+        session: second.id.clone(),
+        title: "Far along".into(),
+        on: "The Mac".into(),
+        hops: 3,
+        team_root: None,
+        team_host: None,
+        team_computer: None,
+        report: true,
+    };
     assert!(own.does(Call::Send(Saying { text: "And more".into(), from: Some(far), ..Saying::default() })));
     let refused = until(&updates, |update| match update {
         Update::Refused(why) => Some(why.clone()),
@@ -557,6 +575,7 @@ fn withdrawing_a_delegated_message_ends_only_that_errand() {
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 1,
     });
     let sessions = sessions_when(&updates, |s| s.iter().any(|s| s.id == target && !s.held.is_empty()));
@@ -593,6 +612,7 @@ fn a_queued_delegation_collects_the_answer_from_its_assigned_turn() {
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 5,
     });
     assert_eq!(result["errand"]["state"], "done", "{result}");
@@ -909,6 +929,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 10,
     });
     assert_eq!(routed["errand"]["state"], "done", "{routed}");
@@ -945,6 +966,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 10,
     });
     assert_eq!(back_to_quill["errand"]["state"], "done", "{back_to_quill}");
@@ -966,6 +988,7 @@ fn start_session_balances_live_load_releases_route_guards_and_respects_local_cap
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 5,
     });
     assert_eq!(bad_cap["errand"]["state"], "failed", "{bad_cap}");
@@ -1021,6 +1044,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 20,
     });
     assert_eq!(retried["errand"]["state"], "done", "{retried}");
@@ -1045,6 +1069,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 25,
     });
     assert_eq!(failed_over["errand"]["state"], "done", "{failed_over}");
@@ -1074,6 +1099,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 0,
     });
     let normal_req_id = format!("errand-{}", normal["errand"]["id"].as_str().unwrap());
@@ -1095,6 +1121,7 @@ fn errand_survives_partial_crash_retry_and_auto_failover_and_always_does_not_byp
         effort: None,
         chosen: Vec::new(),
         branching: None,
+        report: true,
         wait: 1,
     });
     assert_eq!(guarded["errand"]["state"], "asking", "{guarded}");

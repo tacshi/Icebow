@@ -150,6 +150,19 @@ impl Following<'_> {
                         route_guard.take();
                         if self.aim.to.is_none() {
                             self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
+                            let child_title = super::brief(&self.aim.asked_text);
+                            self.host.register_team_child(
+                                &self.entry.session,
+                                &self.aim.rule(),
+                                &session,
+                                &self.aim.computer,
+                                &child_title,
+                                self.aim.agent.as_deref().unwrap_or_default(),
+                                &self.aim.resolved_agent_name(),
+                                (!self.aim.model_name.is_empty()).then_some(self.aim.model_name.as_str()),
+                                (!self.aim.effort_name.is_empty()).then_some(self.aim.effort_name.as_str()),
+                                None,
+                            );
                             self.host.record_spawned(
                                 &self.entry.session,
                                 Item::Spawned {
@@ -289,6 +302,19 @@ impl Following<'_> {
                     Update::Started(session) => {
                         if self.aim.to.is_none() {
                             self.host.record_child(&self.entry.session, &self.aim.rule(), &session);
+                            let child_title = super::brief(&self.aim.asked_text);
+                            self.host.register_team_child(
+                                &self.entry.session,
+                                &self.aim.rule(),
+                                &session,
+                                &self.aim.computer,
+                                &child_title,
+                                self.aim.agent.as_deref().unwrap_or_default(),
+                                &self.aim.resolved_agent_name(),
+                                (!self.aim.model_name.is_empty()).then_some(self.aim.model_name.as_str()),
+                                (!self.aim.effort_name.is_empty()).then_some(self.aim.effort_name.as_str()),
+                                None,
+                            );
                         }
                         theirs = Some(session);
                     }

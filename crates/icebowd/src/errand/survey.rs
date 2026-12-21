@@ -116,6 +116,7 @@ fn described(
         agents,
         agent_details,
         runs_jobs,
+        supports_board: here,
         usual: settings.taking.clone(),
         projects,
         sessions: sessions
@@ -691,6 +692,7 @@ mod tests {
                 paused: None,
                 from: None,
                 role: None,
+                team: None,
                 pinned: false,
                 context_usage: None,
                 draft: None,

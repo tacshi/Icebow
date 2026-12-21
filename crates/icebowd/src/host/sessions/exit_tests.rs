@@ -55,6 +55,10 @@ fn default_branching_isolates_human_sessions_from_trunk_and_keeps_agent_helpers_
             title: "Parent".into(),
             on: "Mac".into(),
             hops: 0,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
         }),
         ..Saying::default()
     };

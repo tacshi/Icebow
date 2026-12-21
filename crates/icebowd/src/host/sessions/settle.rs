@@ -296,8 +296,13 @@ mod tests {
                 title: "Parent".into(),
                 on: "Mac".into(),
                 hops: 1,
+                team_root: None,
+                team_host: None,
+                team_computer: None,
+                report: true,
             }),
             role: None,
+            team: None,
         }
     }
 

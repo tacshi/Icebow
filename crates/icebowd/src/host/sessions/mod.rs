@@ -213,6 +213,7 @@ struct PendingRewind {
 }
 
 pub(super) struct Sessions {
+    me: std::sync::Weak<Self>,
     shared: Arc<Shared>,
     forge: Arc<ForgeRegistry>,
     setup: Arc<Setup>,
@@ -242,6 +243,10 @@ pub(super) struct Sessions {
     quota_doubted: Mutex<HashSet<SessionId>>,
     /// Per-session `preview_act(eval)` approvals already granted through ACP `request_permission`.
     approved_preview_evals: Mutex<HashMap<SessionId, usize>>,
+    /// Highest completed turn number per team child session that has already emitted an auto-report.
+    team_auto_posted_turn: Mutex<HashMap<SessionId, u64>>,
+    /// Monotonic per-host sequence counter for ordered `Call::TeamRemoteSync` peer updates.
+    team_remote_sync_seq: AtomicU64,
     /// Host-managed background watches (GitHub Actions runs or workspace commands) per session.
     watches: watches::SessionWatches,
 }
@@ -261,7 +266,11 @@ impl Sessions {
         terminals: Arc<Terminals>,
     ) -> Result<Arc<Self>> {
         let interrupted = shared.store().interrupt(recover::INTERRUPTED)?;
-        let sessions = Arc::new(Self {
+        let sync_seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| (d.as_millis() as u64).saturating_mul(1024).max(1));
+        let sessions = Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             asking: Asking::new(shared.clone()),
             landings: Landings::new(shared.clone(), forge.clone()),
             stage: Stage::new(shared.clone()),
@@ -284,11 +293,14 @@ impl Sessions {
             failover_tried: Mutex::new(HashMap::new()),
             quota_doubted: Mutex::new(HashSet::new()),
             approved_preview_evals: Mutex::new(HashMap::new()),
+            team_auto_posted_turn: Mutex::new(HashMap::new()),
+            team_remote_sync_seq: AtomicU64::new(sync_seed),
             watches: watches::SessionWatches::default(),
         });
         sessions.sweep_empty_session_dirs();
         sessions.recover_interrupted(interrupted);
         sessions.start_health_monitor();
+        sessions.start_team_listener();
         Ok(sessions)
     }
 
@@ -552,6 +564,9 @@ impl Sessions {
         // Whatever is said to a session goes on in place of Icebow's retries of its turn.
         if let Some(session) = &said.session {
             self.forget_recovery(session);
+            if said.from.is_none() && origin_plugin.is_none() {
+                let _ = self.store().team_mutate(crate::store::TeamOp::ResetAutoWakes(session));
+            }
         }
         // What the person says while the agent waits on a card (a plan, permission, or question)
         // dismisses the card and goes to the agent as soon as that turn finishes.
@@ -692,6 +707,9 @@ impl Sessions {
                 }
                 if let Some(note) = &route_note {
                     self.moment(&session, note);
+                }
+                if let Some(ref from_asker) = said.from {
+                    self.bind_remote_child_team_if_needed(&session, from_asker);
                 }
                 if let Some(asker) = &asker {
                     let options = self.setup.options_of(&agent);

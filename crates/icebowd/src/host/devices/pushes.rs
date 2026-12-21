@@ -1098,7 +1098,16 @@ pub(in crate::host::devices) mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let shared = host(&home);
-        let asker = Asker { session: SessionId("w1".into()), title: "Parent".into(), on: String::new(), hops: 1 };
+        let asker = Asker {
+            session: SessionId("w1".into()),
+            title: "Parent".into(),
+            on: String::new(),
+            hops: 1,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
+        };
         let child_id = {
             let mut store = shared.store();
             let _ = store

@@ -469,6 +469,17 @@ impl Host {
         self.answer_on(call, from, screen).await
     }
 
+    pub(crate) async fn answer_team_on(
+        &self,
+        call: Call,
+        from: Option<&DeviceId>,
+        screen: Screen,
+        agent_peer: bool,
+        ui_client: bool,
+    ) -> Result<Value> {
+        self.sessions.answer_team_call(call, self.home(), from, screen, agent_peer, ui_client).await
+    }
+
     pub(crate) async fn answer_on(&self, call: Call, from: Option<&DeviceId>, screen: Screen) -> Result<Value> {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
@@ -1232,6 +1243,15 @@ impl Host {
                 let peers = self.rex.tailnet_peers().await?;
                 Ok(json!({ "peers": peers }))
             }
+            call @ (Call::TeamRead { .. }
+            | Call::BoardPost { .. }
+            | Call::TeamDeliverRemote { .. }
+            | Call::TeamRemoteSync { .. }
+            | Call::TeamRegisterRemote { .. }) => {
+                sessions
+                    .answer_team_call(call, self.home(), from, screen, false, from.is_none() && screen == Screen::Own)
+                    .await
+            }
             Call::Open { session } => {
                 results.ensure_changes(&session)?;
                 let (openers, opener) = (results.openers(screen), results.opener(screen));
@@ -1470,6 +1490,67 @@ impl Host {
             .into_iter()
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
+    }
+
+    /// Current checkout folders of `session` that are git repositories (including its own worktree
+    /// checkout when `session` runs in a worktree, so child worktrees branch from its current HEAD).
+    pub(crate) fn repository_folders(&self, session: &SessionId) -> Vec<String> {
+        self.shared
+            .store()
+            .folders(session)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| crate::files::is_repository(p))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    pub(crate) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
+        self.sessions.check_team_live_limit(session)
+    }
+
+    pub(crate) fn asker_team_context(
+        &self,
+        session: &SessionId,
+        target_here: bool,
+    ) -> (Option<SessionId>, Option<HostId>, Option<String>) {
+        self.sessions.asker_team_context(session, target_here)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn register_team_child(
+        &self,
+        parent: &SessionId,
+        target_host: &HostId,
+        child: &SessionId,
+        computer: &str,
+        title: &str,
+        agent_id: &str,
+        agent_name: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        branch: Option<&str>,
+    ) {
+        self.sessions.register_team_child(
+            parent,
+            target_host,
+            child,
+            computer,
+            title,
+            agent_id,
+            agent_name,
+            model,
+            effort,
+            branch,
+        );
+    }
+
+    pub(crate) fn active_teams(&self) -> Result<Vec<icebow_proto::TeamSnapshot>> {
+        self.sessions.active_teams()
+    }
+
+    pub(crate) fn team_snapshot_for(&self, session: &SessionId) -> Result<Option<icebow_proto::TeamSnapshot>> {
+        self.sessions.team_snapshot_for(session)
     }
 
     pub(crate) fn summary(&self, session: &SessionId) -> Result<Option<SessionSummary>> {

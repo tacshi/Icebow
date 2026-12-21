@@ -54,6 +54,7 @@ pub(crate) struct Asked {
     pub effort: Option<String>,
     pub chosen: Vec<Chosen>,
     pub branching: Option<Branching>,
+    pub report: bool,
     pub text: String,
 }
 
@@ -747,6 +748,7 @@ async fn run(
             }
         }
     }
+    let mut from = from;
     entry.stands(ErrandState::Reaching, format!("Reaching {}.", aim.computer));
     let (heard, mut updates) = mpsc::unbounded_channel();
     let there =
@@ -855,7 +857,10 @@ async fn run(
     }
     if aim.to.is_none() && matches!(aim.branching, Some(Branching::New { .. })) {
         if aim.folders.is_empty() && entry.here.load(Ordering::Acquire) {
-            aim.folders = host.origin_repositories(&entry.session);
+            aim.folders = host.repository_folders(&entry.session);
+            if aim.folders.is_empty() {
+                aim.folders = host.origin_repositories(&entry.session);
+            }
         }
         if aim.folders.is_empty() {
             return failed(anyhow::anyhow!(
@@ -863,6 +868,13 @@ async fn run(
                  on this computer."
             ));
         }
+    }
+    if aim.to.is_none() {
+        let (team_root, team_host, team_computer) =
+            host.asker_team_context(&entry.session, matches!(aim.place, Place::Here));
+        from.team_root = team_root;
+        from.team_host = team_host;
+        from.team_computer = team_computer;
     }
     host.step(&entry.session, &aim.asked(&text));
     let said = Saying {
@@ -923,6 +935,9 @@ impl Errands {
                 "A session goes on in its own folders, with its own agent and model: name those for a new session only."
             )
         }
+        if asked.to.is_none() {
+            host.check_team_live_limit(session)?;
+        }
         let hops = host.hops(session)?;
         if hops >= MOST_HOPS {
             bail!(
@@ -959,11 +974,17 @@ impl Errands {
             (p, name)
         };
         let asking = host.summary(session)?.context("The session that asks is not on this host.")?;
+        let (team_root, team_host, team_computer) =
+            host.asker_team_context(session, !auto_computer && !auto_locate_session && matches!(place, Place::Here));
         let from = Asker {
             session: session.clone(),
             title: asking.title,
             on: own.unwrap_or_else(|| "another computer".to_owned()),
             hops,
+            team_root,
+            team_host,
+            team_computer,
+            report: asked.report,
         };
         let id = format!("e{}", self.made.fetch_add(1, Ordering::Relaxed) + 1);
         let first = Errand {
