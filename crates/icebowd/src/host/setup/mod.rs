@@ -735,11 +735,7 @@ impl Setup {
         let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
         let listed: Vec<String> =
             handles.into_iter().map(|h| format!("{} (@{}, id: {})", h.name, h.handle, h.agent_id)).collect();
-        format!(
-            "{}. Call `list_agents` for models/effort/quotas, `consult` for a Right Stage sidecar, or \
-             `start_session` for an independent session.",
-            listed.join(", ")
-        )
+        format!("{}.", listed.join(", "))
     }
 
     /// Installed, enabled agent offers (built-in + custom profiles) with cached options, without
@@ -1168,12 +1164,7 @@ impl Setup {
         if enabled.is_empty() {
             return String::new();
         }
-        format!(
-            "{}. Call `list_rex`, `start_rex`, `message_rex`, or `read_rex` to inspect or collaborate with Rex panes \
-             (`message_rex`/`start_rex` wake this session automatically on completion; pass `include_reply_hint: true` \
-             when messaging a coding agent inside Rex).",
-            enabled.join(", ")
-        )
+        format!("{}.", enabled.join(", "))
     }
 
     fn rex_line(&self) -> String {

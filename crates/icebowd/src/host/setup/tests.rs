@@ -363,8 +363,7 @@ fn rex_line_lists_enabled_hosts_with_their_state() {
     assert_eq!(Setup::rex_line_of(&[host("Paused", false, icebow_proto::RexHostState::Connected, 2, 0)]), "");
     let disconnected_only =
         Setup::rex_line_of(&[host("Offline", true, icebow_proto::RexHostState::Disconnected, 0, 0)]);
-    assert!(disconnected_only.contains("Offline (disconnected)"), "{disconnected_only}");
-    assert!(disconnected_only.contains("list_rex"), "{disconnected_only}");
+    assert_eq!(disconnected_only, "Offline (disconnected).");
     let line = Setup::rex_line_of(&[
         host("Paused", false, icebow_proto::RexHostState::Connected, 2, 0),
         host("LinuxBox", true, icebow_proto::RexHostState::Connected, 3, 1),
@@ -372,14 +371,10 @@ fn rex_line_lists_enabled_hosts_with_their_state() {
         host("Booting", true, icebow_proto::RexHostState::Connecting, 0, 0),
         host("Broken", true, icebow_proto::RexHostState::Error, 0, 0),
     ]);
-    assert!(!line.contains("Paused"), "{line}");
-    assert!(line.contains("LinuxBox (3 sessions, 1 blocked)"), "{line}");
-    assert!(line.contains("IdleBox (no sessions)"), "{line}");
-    assert!(line.contains("Booting (connecting)"), "{line}");
-    assert!(line.contains("Broken (error)"), "{line}");
-    assert!(line.contains("list_rex"), "{line}");
-    assert!(line.contains("include_reply_hint: true"), "{line}");
-    assert!(line.contains("wake this session automatically"), "{line}");
+    assert_eq!(
+        line,
+        "LinuxBox (3 sessions, 1 blocked), IdleBox (no sessions), Booting (connecting), Broken (error)."
+    );
 }
 
 #[test]

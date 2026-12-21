@@ -84,13 +84,10 @@ const PIECES: [Piece; 8] = [
     theirs(
         "tools",
         "Icebow\u{2019}s tools",
-        "The `icebow` MCP server reaches other devices, sessions, and Icebow\u{2019}s UI; check its tools as needed. \
-         Use `canvas_*` for interactive inline cards and Right Stage UI, and `preview_*` or \
-         `http://localhost:<port>` links for live dev previews. To wait on a build, GitHub Actions run, or background \
-         command, call `watch_background` (PR CI: `watch_pull_request` with `auto_wake: true`) instead of ending \
-         idle; Icebow shows progress and wakes this session. Hold `claim` on exclusive host resources (screen, \
-         simulators, shared build folders, shared pushes) only during use, never while preparing, then \
-         `release_claim` immediately.",
+        "Check `icebow` MCP tools for sessions and team boards (`start_session`, `consult`, `board`), paired \
+         computers, live UI (`canvas_*`, `preview_*`), dev servers, Rex, and GitHub. Prefer `watch_background` / \
+         `watch_pull_request` over polling or ending idle, and bracket exclusive host resources (screen, simulators, \
+         shared builds) with `claim` / `release_claim`.",
         Goes::Tools,
     ),
     theirs(
