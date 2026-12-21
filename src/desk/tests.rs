@@ -638,6 +638,8 @@ fn provider_offer_rank_matches_handle_alias_and_cached_model_names() {
         is_main: true,
         only_provider: true,
         preset_model: None,
+        remote_host: None,
+        remote_computer: None,
     };
     let agy = ProviderOffer {
         agent: icebow_proto::AgentOffer {
@@ -651,6 +653,8 @@ fn provider_offer_rank_matches_handle_alias_and_cached_model_names() {
         is_main: false,
         only_provider: false,
         preset_model: None,
+        remote_host: None,
+        remote_computer: None,
     };
 
     assert_eq!(provider_offer_rank(&claude, ""), Some((1, None)));

@@ -7,7 +7,7 @@ use std::{
 };
 
 use icebow_proto::{
-    AgentCommand, AgentOffer, ArtifactFile, FoundFile, OptionKind, SessionId, SessionSummary, SidecarAccess,
+    AgentCommand, AgentOffer, ArtifactFile, FoundFile, HostId, OptionKind, SessionId, SessionSummary, SidecarAccess,
     SidecarContextMode, provider_handles,
 };
 #[cfg(not(target_os = "ios"))]
@@ -474,6 +474,10 @@ pub(crate) struct ProviderOffer {
     pub only_provider: bool,
     /// Set when the user matched a specific cached model choice (e.g. `@opus` -> `(value, name)`).
     pub preset_model: Option<(String, String)>,
+    /// Set when this provider lives on another paired computer rather than the active host.
+    pub remote_host: Option<HostId>,
+    /// Display name of the paired computer when `remote_host` is `Some`.
+    pub remote_computer: Option<String>,
 }
 
 /// Per-draft sidecar routing overrides selected via the inline route bar above the Line.
@@ -627,12 +631,44 @@ impl Desk {
         pointed
     }
 
-    /// Enabled providers on the active computer with derived `@handle`s, ranked with non-Main
-    /// providers first when more than one provider is available.
+    /// Enabled providers across the active computer and all online paired peers with derived
+    /// `@handle`s, ranked with local non-Main providers first, then remote-only providers.
     pub(crate) fn providers(&self) -> Vec<ProviderOffer> {
         let host = self.current();
-        let enabled: Vec<AgentOffer> = host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
-        if enabled.is_empty() {
+        let current_home = host.place().home().clone();
+        let local_enabled: Vec<AgentOffer> = host.agents().into_iter().filter(|a| a.found && !a.disabled).collect();
+        let mut combined: Vec<(AgentOffer, Option<HostId>, Option<String>)> =
+            local_enabled.into_iter().map(|agent| (agent, None, None)).collect();
+
+        // Merge providers from other connected computers: add providers not installed locally, or
+        // upgrade a locally unavailable (signed-out / spent) provider when an online peer is healthy.
+        let hosts = self.hosts();
+        for fleet in self.fleet_agents() {
+            if fleet.best_home == current_home {
+                continue;
+            }
+            let Some(peer) = hosts.iter().copied().find(|h| h.place().home() == &fleet.best_home && h.connected())
+            else {
+                continue;
+            };
+            let Some(peer_id) = peer.stable_host_id() else {
+                continue;
+            };
+            let peer_name = peer.computer_name().to_string();
+            let remote_tier = super::routing::health_tier(&fleet.offer);
+            if let Some(pos) = combined.iter().position(|(a, ..)| a.id.eq_ignore_ascii_case(&fleet.offer.id)) {
+                let local_tier = super::routing::health_tier(&combined[pos].0);
+                if local_tier == super::routing::HealthTier::Unavailable
+                    && remote_tier != super::routing::HealthTier::Unavailable
+                {
+                    combined[pos] = (fleet.offer, Some(peer_id), Some(peer_name));
+                }
+            } else {
+                combined.push((fleet.offer, Some(peer_id), Some(peer_name)));
+            }
+        }
+
+        if combined.is_empty() {
             return Vec::new();
         }
         let main_agent = host
@@ -642,13 +678,14 @@ impl Desk {
             .or_else(|| host.next_agent().filter(|a| !a.is_empty()))
             .or_else(|| host.settings().and_then(|s| s.taking))
             .unwrap_or_default();
-        let only_provider = enabled.len() == 1;
-        let handles = provider_handles(enabled.iter().map(|a| (a.id.as_str(), a.name.as_str())));
-        let mut offers: Vec<ProviderOffer> = enabled
+        let only_provider = combined.len() == 1;
+        let handles = provider_handles(combined.iter().map(|(a, ..)| (a.id.as_str(), a.name.as_str())));
+        let mut offers: Vec<ProviderOffer> = combined
             .into_iter()
             .zip(handles)
-            .map(|(agent, h)| {
-                let is_main = !main_agent.is_empty()
+            .map(|((agent, remote_host, remote_computer), h)| {
+                let is_main = remote_host.is_none()
+                    && !main_agent.is_empty()
                     && (agent.name.eq_ignore_ascii_case(&main_agent) || agent.id.eq_ignore_ascii_case(&main_agent));
                 ProviderOffer {
                     agent,
@@ -657,6 +694,8 @@ impl Desk {
                     is_main,
                     only_provider,
                     preset_model: None,
+                    remote_host,
+                    remote_computer,
                 }
             })
             .collect();
@@ -664,7 +703,8 @@ impl Desk {
             offers.sort_by_key(|p| {
                 let signed_out = usize::from(p.agent.signed_in == Some(false));
                 let same_as_main = usize::from(p.is_main);
-                (signed_out, same_as_main)
+                let is_remote = usize::from(p.remote_host.is_some());
+                (signed_out, same_as_main, is_remote)
             });
         }
         offers
@@ -724,6 +764,49 @@ impl Desk {
         {
             let draft = untracked(|| self.sidecar_draft_for(&offer.agent.id));
             self.sidecar_draft.set(None);
+            if let Some(target_host_id) = offer.remote_host.clone() {
+                // On a blank New Session, route directly onto the peer when it can host this
+                // session natively (`No project` or a matching checkout of the chosen project).
+                if untracked(|| host.open_session().is_none())
+                    && let Some(target) = untracked(|| self.host_by_id(&target_host_id))
+                {
+                    let can_host_natively = untracked(|| {
+                        if host.chose_none() {
+                            return true;
+                        }
+                        let chosen = host.chosen_projects();
+                        let target_projects: Vec<_> = target.projects().into_iter().map(|(p, _)| p).collect();
+                        !super::projects::matching_projects(&chosen, &target_projects).is_empty()
+                    });
+                    if can_host_natively {
+                        if untracked(|| host.chose_none()) {
+                            self.chat_on(&target);
+                        } else {
+                            self.work_on(&target);
+                        }
+                        target.consult_sidecar(
+                            &offer.agent.id,
+                            body.to_owned(),
+                            draft.model,
+                            draft.effort,
+                            draft.access,
+                            draft.context_mode,
+                            None,
+                        );
+                        return;
+                    }
+                }
+                host.consult_sidecar(
+                    &offer.agent.id,
+                    body.to_owned(),
+                    draft.model,
+                    draft.effort,
+                    SidecarAccess::ReadOnly,
+                    draft.context_mode,
+                    Some(target_host_id),
+                );
+                return;
+            }
             host.consult_sidecar(
                 &offer.agent.id,
                 body.to_owned(),
@@ -731,15 +814,20 @@ impl Desk {
                 draft.effort,
                 draft.access,
                 draft.context_mode,
+                None,
             );
             return;
         }
         let mut mentioned_ids: Vec<String> = Vec::new();
         for token in naming::inline_roles(&text, &tokens) {
-            if let Some(offer) = Self::match_provider(&token, &providers)
-                && !mentioned_ids.contains(&offer.agent.id)
-            {
-                mentioned_ids.push(offer.agent.id.clone());
+            if let Some(offer) = Self::match_provider(&token, &providers) {
+                let encoded = match &offer.remote_host {
+                    Some(host_id) => format!("{}@{}", offer.agent.id, host_id.0),
+                    None => offer.agent.id.clone(),
+                };
+                if !mentioned_ids.contains(&encoded) {
+                    mentioned_ids.push(encoded);
+                }
             }
         }
         let (text, pointed) = untracked(|| {

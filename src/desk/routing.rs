@@ -201,6 +201,75 @@ pub(crate) fn merge_fleet_agents(candidates: &[CandidateHost], prefer_home: Opti
     out
 }
 
+/// Merges enabled providers for a chosen project across connected hosts that share that repo.
+///
+/// Unlike [`merge_fleet_agents`], this never steers away from `current_home` due to host load:
+/// whenever the agent is installed, enabled, and not [`HealthTier::Unavailable`] on `current_home`,
+/// `current_home` wins unconditionally. A peer is chosen only for remote-only providers or when
+/// the local copy is [`HealthTier::Unavailable`] (signed out or spent quota) and a peer is better.
+pub(crate) fn merge_project_agents(candidates: &[CandidateHost], current_home: &Path) -> Vec<FleetAgent> {
+    let mut seen: Vec<String> = Vec::new();
+    let current = candidates.iter().find(|c| c.home == current_home);
+    if let Some(local) = current {
+        for agent in local.agents.iter().filter(|a| a.found && !a.disabled) {
+            if !seen.iter().any(|id| id == &agent.id) {
+                seen.push(agent.id.clone());
+            }
+        }
+    }
+    for host in candidates.iter().filter(|c| c.connected && c.home != current_home) {
+        for agent in host.agents.iter().filter(|a| a.found && !a.disabled) {
+            if !seen.iter().any(|id| id == &agent.id) {
+                seen.push(agent.id.clone());
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(seen.len());
+    for id in seen {
+        let local_offer = current.and_then(|c| c.agents.iter().find(|a| a.id == id && a.found && !a.disabled));
+        if let (Some(local), Some(offer)) = (current, local_offer)
+            && health_tier(offer) != HealthTier::Unavailable
+        {
+            out.push(FleetAgent { offer: offer.clone(), best_home: local.home.clone(), best_name: local.name.clone() });
+            continue;
+        }
+        let remote_pick = pick_host_for_agent(candidates, Some(&id), None, Some(current_home))
+            .map(|idx| &candidates[idx])
+            .and_then(|best| {
+                let offer = best.agents.iter().find(|a| a.id == id && a.found && !a.disabled)?;
+                Some((best, offer))
+            });
+        match (current, local_offer, remote_pick) {
+            (Some(local), Some(local_offer), Some((best, remote_offer)))
+                if health_tier(remote_offer) >= health_tier(local_offer) =>
+            {
+                let _ = best;
+                out.push(FleetAgent {
+                    offer: local_offer.clone(),
+                    best_home: local.home.clone(),
+                    best_name: local.name.clone(),
+                });
+            }
+            (_, _, Some((best, remote_offer))) => {
+                out.push(FleetAgent {
+                    offer: remote_offer.clone(),
+                    best_home: best.home.clone(),
+                    best_name: best.name.clone(),
+                });
+            }
+            (Some(local), Some(local_offer), None) => {
+                out.push(FleetAgent {
+                    offer: local_offer.clone(),
+                    best_home: local.home.clone(),
+                    best_name: local.name.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use icebow_proto::{AgentQuota, QuotaWindow};
@@ -326,5 +395,48 @@ mod tests {
         };
         assert_eq!(pick_host_for_agent(&[mac.clone(), pc.clone()], Some("agy"), Some(Path::new("/pc")), None), Some(1));
         assert_eq!(merge_fleet_agents(&[mac, pc], None).len(), 1);
+    }
+
+    #[test]
+    fn project_agent_merging_stays_on_current_host_even_when_busier_unless_unavailable() {
+        let mac_busy = CandidateHost {
+            home: PathBuf::from("/mac"),
+            name: "RockyMac".into(),
+            is_own: true,
+            connected: true,
+            agents: vec![
+                offer("claude", "Claude Code", Some(true), Some(60)),
+                offer("codex", "Codex", Some(true), Some(10)),
+                offer("gemini", "Gemini CLI", Some(false), Some(80)),
+            ],
+            sessions: vec![running_session("Claude Code"), running_session("Codex"), running_session("Claude Code")],
+            failover_order: vec![],
+        };
+        let pc_idle = CandidateHost {
+            home: PathBuf::from("/pc"),
+            name: "ROCKYPC".into(),
+            is_own: false,
+            connected: true,
+            agents: vec![
+                offer("claude", "Claude Code", Some(true), Some(95)),
+                offer("codex", "Codex", Some(true), Some(95)),
+                offer("gemini", "Gemini CLI", Some(true), Some(95)),
+                offer("opencode", "OpenCode", Some(true), Some(90)),
+            ],
+            sessions: vec![],
+            failover_order: vec![],
+        };
+
+        let merged = merge_project_agents(&[mac_busy, pc_idle], Path::new("/mac"));
+        let by_id = |id: &str| merged.iter().find(|e| e.offer.id == id).unwrap();
+
+        // Healthy local agent stays on current computer even though this computer is much busier.
+        assert_eq!(by_id("claude").best_home, Path::new("/mac"));
+        // Low-quota (still available) local agent also stays on current computer.
+        assert_eq!(by_id("codex").best_home, Path::new("/mac"));
+        // Locally Unavailable (signed out) upgrades to healthy peer.
+        assert_eq!(by_id("gemini").best_home, Path::new("/pc"));
+        // Remote-only provider routes to peer.
+        assert_eq!(by_id("opencode").best_home, Path::new("/pc"));
     }
 }

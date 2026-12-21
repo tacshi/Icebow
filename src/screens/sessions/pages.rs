@@ -21,7 +21,7 @@ use super::{
     inbox::inbox,
 };
 use crate::{
-    desk::Desk,
+    desk::{Desk, MergedProject, merged_subtitle},
     host::{Host, ShownPage, this_device},
     keybindings::{NavZone, PaneActive, focus_scope},
     prefs::LocalHost,
@@ -460,13 +460,14 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     set_timeout(SETTLES, move || {
         let _ = settling.try_set(false);
     });
+    let merged_all = computed(move || desk.merged_recent_projects());
     let recent = computed(move || {
-        let ranked = desk.recent_projects();
+        let ranked = merged_all.get();
         let unheard = desk.hosts().into_iter().any(|host| host.connected() && !host.sessions_heard());
         if settling.get() || unheard {
             kept.borrow_mut().clear();
         }
-        let shown = keep_order(&mut kept.borrow_mut(), ranked, |(host, project, _)| (host.key(), project.id.clone()));
+        let shown = keep_order(&mut kept.borrow_mut(), ranked, |entry| entry.key.clone());
         shown.into_iter().take(RECENT).collect::<Vec<_>>()
     });
     let pick = move |there: Host, project: &ProjectId| {
@@ -515,34 +516,66 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         on_key_with("mod+0", first, move |_| choose_chat());
         for at in 0..RECENT {
             on_key_with(&format!("mod+{}", at + 1), first, move |_| {
-                if let Some((there, project, _)) = recent.get_untracked().get(at) {
-                    pick(*there, &project.id);
+                if let Some(entry) = recent.get_untracked().get(at) {
+                    pick(entry.host, &entry.project.id);
                 }
             });
         }
     }
-    let project = move |known: ReadSignal<(Host, icebow_proto::Project, u64)>| {
-        let (there, project, _) = known.get_untracked();
-        let (id, name) = (project.id.clone(), SharedString::from(project.name.clone()));
-        let computer = on_computer(desk, there).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
-        let path = path_line(there.written(&project.path)).flex_shrink(1.0).min_w(px(0.0));
-        let under = view().flex_row().items_center().gap_1p5().min_w(px(0.0)).child(computer).child(path);
+    let project = move |known: ReadSignal<MergedProject>| {
+        let name = computed(move || known.with(|entry| SharedString::from(entry.project.name.clone())));
+        let lead = dynamic(move || project_mark(&name.get(), TILE));
+        let under = dynamic(move || {
+            known.with(|entry| {
+                let others = entry.other_count();
+                if others > 0 {
+                    note(merged_subtitle(&entry.host.computer_name(), others)).number_of_lines(1).into_element()
+                } else {
+                    let computer =
+                        on_computer(desk, entry.host).map(|computer| note(computer).number_of_lines(1).flex_shrink_0());
+                    let path = path_line(entry.host.written(&entry.project.path)).flex_shrink(1.0).min_w(px(0.0));
+                    view().flex_row().items_center().gap_1p5().min_w(px(0.0)).child(computer).child(path).into_element()
+                }
+            })
+        });
         let used = move || {
-            let at = known.with(|known| known.2);
-            if at == 0 { SharedString::from("") } else { SharedString::from(timeline::brief(there.now_ms(), at)) }
+            known.with(|entry| {
+                if entry.used_ms == 0 {
+                    SharedString::from("")
+                } else {
+                    SharedString::from(timeline::brief(entry.host.now_ms(), entry.used_ms))
+                }
+            })
         };
         let ago = note(used).number_of_lines(1).tabular_nums();
-        let picked = {
-            let id = id.clone();
-            move || desk.current() == there && there.works_in(&id)
+        let picked = computed(move || {
+            let current = desk.current();
+            known.with(|entry| {
+                entry.copies.iter().any(|copy| copy.host == current && copy.host.works_in(&copy.project.id))
+            })
+        });
+        let spoken = move || {
+            known.with(|entry| {
+                let title = &entry.project.name;
+                if entry.other_count() > 0 {
+                    let primary = entry.host.computer_name();
+                    let others: Vec<String> =
+                        entry.copies.iter().skip(1).map(|copy| copy.host.computer_name().to_string()).collect();
+                    SharedString::from(format!("Work in {title} on {primary}, also on {}", others.join(", ")))
+                } else {
+                    SharedString::from(format!("Work in {title}"))
+                }
+            })
         };
-        let picked = computed(picked);
-        let id_nav = id.clone();
-        picked_tile_row(project_mark(&name, TILE), name.clone(), under, ago, move || picked.get())
-            .accessibility_label(SharedString::from(format!("Work in {name}")))
-            .on_press(move || pick(there, &id))
+        let activate = move || {
+            let (there, id) = known.with_untracked(|entry| (entry.host, entry.project.id.clone()));
+            pick(there, &id);
+        };
+        picked_tile_row(lead, move || name.get(), under, ago, move || picked.get())
+            .accessibility_label(spoken)
+            .on_press(activate)
             .nav_focus_scoped(NavZone::Session, 1, 20, false, move || {
-                pick(there, &id_nav);
+                activate();
                 true
             })
     };
@@ -552,20 +585,16 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
             return None;
         }
         let active = here.projects().into_iter().find(|(_, ticked)| *ticked).map(|(p, _)| p)?;
-        let in_recent = recent.with(|list| list.iter().any(|(h, p, _)| *h == here && p.id == active.id));
+        let in_recent = recent.with(|list| list.iter().any(|entry| entry.contains_copy(&here, &active.id)));
         if in_recent {
             return None;
         }
-        let used = desk
-            .recent_projects()
-            .into_iter()
-            .find(|(h, p, _)| *h == here && p.id == active.id)
-            .map(|(_, _, at)| at)
-            .unwrap_or(0);
-        Some((here, active, used))
+        merged_all
+            .with(|list| list.iter().find(|entry| entry.contains_copy(&here, &active.id)).cloned())
+            .or_else(|| Some(MergedProject::single(here, &here.key(), active, 0)))
     });
-    let key = |(host, project, _): &(Host, icebow_proto::Project, u64)| (host.key(), project.id.clone());
-    let all = move || desk.projects().len();
+    let key = |entry: &MergedProject| entry.key.clone();
+    let all = move || merged_all.with(Vec::len);
     let more = move || SharedString::from(format!("All projects ({})", all()));
     let where_listed = use_context::<WhereListed>();
     let open_all = move || {

@@ -195,6 +195,10 @@ pub fn ask(host: &Host, call: Call) -> Result<Value, String> {
     Asking::open(host)?.ask(call)
 }
 
+pub fn ask_timeout(host: &Host, call: Call, timeout: Duration) -> Result<Value, String> {
+    Asking::open(host)?.ask_with_timeout(call, timeout)
+}
+
 /// Fetches a compact [`Described`] peer overview in a single round-trip when the remote host
 /// supports lightweight errands (`host.overview`). Returns `Ok(None)` when the remote host is an
 /// older build that does not advertise `light_errand`, so callers can fall back cleanly.

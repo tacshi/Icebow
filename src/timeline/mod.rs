@@ -476,6 +476,8 @@ pub(crate) struct RoleCard {
     pub agent: SharedString,
     pub child: SessionId,
     pub asked: SharedString,
+    pub host: Option<icebow_proto::HostId>,
+    pub computer: Option<SharedString>,
 }
 
 /// A child session started from this session via `start_session`.
@@ -1113,6 +1115,8 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                     agent: role.agent.clone().into(),
                     child: role.child.clone(),
                     asked: step.text.clone().into(),
+                    host: role.host.clone(),
+                    computer: role.computer.clone().map(SharedString::from),
                 }));
             }
             built.mark(step.at);

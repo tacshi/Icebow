@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     files::HandedFile,
     git::{Branching, GitHubLink},
-    id::{ProjectId, SessionId},
+    id::{HostId, ProjectId, SessionId},
     session::Asker,
     settings::Chosen,
     terminal::Ran,
@@ -220,6 +220,28 @@ pub struct ConsultSidecar {
     /// Chosen main agent for the newly created draft session when `session` is `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_agent: Option<String>,
+    /// Optional peer host to run this sidecar on (when the provider is on another paired computer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_host: Option<HostId>,
+    /// Parent session ID on `remote_parent_host` when this request is forwarded from a peer daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_parent: Option<SessionId>,
+    /// Host ID of the parent session when forwarded across paired computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_parent_host: Option<HostId>,
+    /// Friendly name of the parent computer when forwarded across paired computers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_parent_computer: Option<String>,
+    /// Existing child session ID on the target host for cross-host follow-up turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_child: Option<SessionId>,
+    /// Pre-built context pack (or incremental delta) forwarded from the parent host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_context: Option<String>,
+    /// Canonical git remote keys (`host/owner/repo`) of the parent session's folders so the remote
+    /// host can attach matching read-only checkouts when available.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_repos: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +546,12 @@ pub enum Item {
         child: SessionId,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         asked: String,
+        /// Peer host hosting this sidecar when it runs on another paired computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<HostId>,
+        /// Display name of the peer computer hosting this sidecar.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer: Option<String>,
     },
     /// Compact inline card in a parent session linking to a child session started via `start_session`.
     Spawned {

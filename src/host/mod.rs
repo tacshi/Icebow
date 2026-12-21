@@ -352,6 +352,8 @@ const OFFLINE_SETTLE_DELAY: Duration = Duration::from_secs(10);
 /// so a short drop goes unseen: what is said meanwhile waits in the client's outbox.
 const RECONNECT_QUIET: Duration = Duration::from_secs(4);
 
+pub(crate) type RoleInvocation = (SessionId, SessionId, Option<HostId>, String, u64);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
     link: Signal<Link>,
@@ -495,7 +497,7 @@ pub(crate) struct Host {
     preview_commands: Signal<Vec<IncomingPreviewCommand>>,
     source_items: Signal<Option<(String, String, Vec<PluginSourceItem>)>>,
     source_query_seq: Signal<u64>,
-    role_invoked: Signal<Option<(SessionId, SessionId, String, u64)>>,
+    role_invoked: Signal<Option<RoleInvocation>>,
     ended: Signal<bool>,
     owner: Owner,
     root_owner: Stored<Option<Owner>>,
@@ -1255,7 +1257,7 @@ impl Host {
         self.plugin_answers.get()
     }
 
-    pub(crate) fn role_invoked(&self) -> Option<(SessionId, SessionId, String, u64)> {
+    pub(crate) fn role_invoked(&self) -> Option<RoleInvocation> {
         self.role_invoked.get()
     }
 
@@ -1275,6 +1277,7 @@ impl Host {
 
     /// Invokes a `@provider` sidecar bound to the open session, or creates a new draft session
     /// with the sidecar when called from the blank New Session composer.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn consult_sidecar(
         &self,
         agent: &str,
@@ -1283,6 +1286,7 @@ impl Host {
         effort: Option<String>,
         access: SidecarAccess,
         context_mode: SidecarContextMode,
+        target_host: Option<HostId>,
     ) {
         let open = self.open.get_untracked();
         let starts = open.is_none();
@@ -1328,6 +1332,8 @@ impl Host {
                 folders: Vec::new(),
                 branching,
                 main_agent,
+                target_host,
+                ..ConsultSidecar::default()
             })
         };
         if !(self.elsewhere && !local_files.is_empty()) {

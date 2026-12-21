@@ -179,6 +179,10 @@ pub enum Call {
         agent: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_history: bool,
+        /// When set, reads that sidecar child session directly on this host (used by peer daemons
+        /// proxying `read_sidecar` / `list_sidecars` for a cross-host sidecar).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<SessionId>,
     },
     /// Reads the latest output (and optional history) of the parent Main session for a bound sidecar.
     #[serde(rename = "sessions.readMain")]
@@ -186,6 +190,14 @@ pub enum Call {
         session: SessionId,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_history: bool,
+        /// When true, `session` is the Main parent session ID directly on this host (used when a
+        /// cross-host sidecar calls `read_main` over `icebow/2`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
+        /// Remote sidecar child session ID calling `read_main` (when `direct` is true), so the
+        /// parent host can advance that remote binding's `parent_seen_seq` watermark.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_child: Option<SessionId>,
     },
     /// Merges portable cross-device config (instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]

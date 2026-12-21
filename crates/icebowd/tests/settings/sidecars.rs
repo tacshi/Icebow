@@ -96,7 +96,7 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
 
     let read = icebow_client::ask_once(
         &home,
-        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: true },
+        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: true, child: None },
     )
     .unwrap();
     assert_eq!(read["found"], true);
@@ -510,7 +510,7 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
     sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.turns == 2 && s.state == SessionState::Done));
     let read_after_right_stage = icebow_client::ask_once(
         &home,
-        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false },
+        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false, child: None },
     )
     .unwrap();
     let reply2 = read_after_right_stage["latest"].as_str().unwrap_or_default();
@@ -530,7 +530,7 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
     sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.turns == 3 && s.state == SessionState::Done));
     let read_no_delta = icebow_client::ask_once(
         &home,
-        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false },
+        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false, child: None },
     )
     .unwrap();
     let reply3 = read_no_delta["latest"].as_str().unwrap_or_default();
@@ -538,8 +538,11 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
     assert!(reply3.contains("Any edge cases?"), "{reply3}");
 
     // MCP read_main returns Main's latest reply and history for a sidecar, and found:false for Main itself.
-    let main_from_sidecar =
-        icebow_client::ask_once(&home, Call::ReadMain { session: child.clone(), include_history: true }).unwrap();
+    let main_from_sidecar = icebow_client::ask_once(
+        &home,
+        Call::ReadMain { session: child.clone(), include_history: true, direct: false, from_child: None },
+    )
+    .unwrap();
     assert_eq!(main_from_sidecar["found"], true);
     assert_eq!(main_from_sidecar["session"], parent.0);
     assert!(
@@ -548,8 +551,11 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
     );
     assert!(main_from_sidecar["history"].as_array().is_some_and(|h| h.len() >= 3), "{main_from_sidecar}");
 
-    let main_from_parent =
-        icebow_client::ask_once(&home, Call::ReadMain { session: parent.clone(), include_history: false }).unwrap();
+    let main_from_parent = icebow_client::ask_once(
+        &home,
+        Call::ReadMain { session: parent.clone(), include_history: false, direct: false, from_child: None },
+    )
+    .unwrap();
     assert_eq!(main_from_parent["found"], false);
 
     // Explicit RepoOnly sidecar does not auto-inject Main chat deltas on follow-up.
@@ -589,7 +595,7 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
     });
     let ro_reply = icebow_client::ask_once(
         &home,
-        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false },
+        Call::ReadSidecar { session: parent.clone(), agent: "second".into(), include_history: false, child: None },
     )
     .unwrap();
     assert!(
@@ -707,4 +713,143 @@ fn sidecar_attachments_are_recorded_and_served_on_first_and_followup_turns() {
     assert_eq!(listed2.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["first.png", "second.png"]);
     let served2 = super::common::send("GET", &from2, &url_path(&from2, &listed2[1]), &[]);
     assert!(served2.starts_with("HTTP/1.1 200") && served2.contains("Content-Type: image/png"), "{served2}");
+}
+
+#[test]
+fn stale_remote_child_signals_retry_instead_of_spawning_contextless_thread() {
+    let home = home("sidecars-stale-remote");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    let remote_parent = icebow_proto::SessionId("w-parent-remote".into());
+    let remote_parent_host = icebow_proto::HostId("a".repeat(64));
+
+    // Initial remote consult creates a read-only sidecar child on this peer.
+    let created = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            agent: "second".into(),
+            text: "Review this change".into(),
+            wait_seconds: Some(30),
+            remote_parent: Some(remote_parent.clone()),
+            remote_parent_host: Some(remote_parent_host.clone()),
+            remote_parent_computer: Some("RockyMac".into()),
+            remote_context: Some("Full goal and diff pack".into()),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    let child = icebow_proto::SessionId(created["sidecar_invoked"]["child"].as_str().unwrap().to_owned());
+    assert!(created["reply"].as_str().unwrap_or_default().contains("Full goal and diff pack"), "{created}");
+
+    // Archive the child on the peer to simulate a stale remote_child binding on the parent.
+    assert!(client.does(Call::Archive { session: child.clone(), archived: true }));
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == child && s.archived));
+
+    // Sending a follow-up referencing the archived remote_child must return stale_remote_child
+    // instead of silently spawning a context-less thread.
+    let stale_archived = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            agent: "second".into(),
+            text: "Follow-up".into(),
+            remote_parent: Some(remote_parent.clone()),
+            remote_parent_host: Some(remote_parent_host.clone()),
+            remote_child: Some(child.clone()),
+            remote_context: Some("Tiny delta only".into()),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(stale_archived["stale_remote_child"], true, "{stale_archived}");
+    assert!(stale_archived.get("sidecar_invoked").is_none(), "{stale_archived}");
+
+    // Same for a completely missing remote_child ID.
+    let stale_missing = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            agent: "second".into(),
+            text: "Follow-up".into(),
+            remote_parent: Some(remote_parent.clone()),
+            remote_parent_host: Some(remote_parent_host.clone()),
+            remote_child: Some(icebow_proto::SessionId("w-gone".into())),
+            remote_context: Some("Tiny delta only".into()),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(stale_missing["stale_remote_child"], true, "{stale_missing}");
+
+    // Retrying with remote_child: None and the rebuilt full context pack succeeds cleanly.
+    let fresh = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            agent: "second".into(),
+            text: "Follow-up".into(),
+            wait_seconds: Some(30),
+            remote_parent: Some(remote_parent),
+            remote_parent_host: Some(remote_parent_host),
+            remote_parent_computer: Some("RockyMac".into()),
+            remote_child: None,
+            remote_context: Some("Rebuilt full context pack".into()),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    let fresh_child = icebow_proto::SessionId(fresh["sidecar_invoked"]["child"].as_str().unwrap().to_owned());
+    assert_ne!(fresh_child, child);
+    assert!(fresh["reply"].as_str().unwrap_or_default().contains("Rebuilt full context pack"), "{fresh}");
+}
+
+#[test]
+fn swapping_sidecar_binding_archives_displaced_local_child() {
+    let home = home("sidecars-swap-retire");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    assert!(client.send("Main task", &[], None, None));
+    let parent = until(&updates, |u| match u {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+    // Start a local ReadOnly sidecar for `second`.
+    let first = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            session: Some(parent.clone()),
+            agent: "second".into(),
+            access: SidecarAccess::ReadOnly,
+            text: "First check".into(),
+            wait_seconds: Some(30),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    let child1 = icebow_proto::SessionId(first["child"].as_str().unwrap().to_owned());
+
+    // Simulate a Local -> Remote -> Local swap: overwrite the session_roles row with a Remote
+    // binding (keeping child1 alive as if another path left it), then swap with a new Local
+    // Workspace consult (and also verify Local -> Local access swap archives the displaced child).
+    let second = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            session: Some(parent.clone()),
+            agent: "second".into(),
+            access: SidecarAccess::Workspace,
+            text: "Now apply the fix".into(),
+            wait_seconds: Some(30),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    let child2 = icebow_proto::SessionId(second["child"].as_str().unwrap().to_owned());
+    assert_ne!(child2, child1);
+
+    // The displaced first child must be archived, not left alive alongside child2.
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.archived));
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == child2 && !s.archived && s.state == SessionState::Done));
 }

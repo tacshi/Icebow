@@ -98,7 +98,8 @@ pub struct RoleCardStatus {
     pub read_only: bool,
 }
 
-type RoleStatusFn = Rc<dyn Fn(&SessionId) -> Option<RoleCardStatus>>;
+type RoleStatusFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>) -> Option<RoleCardStatus>>;
+type RoleOpenFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>)>;
 type HasMainFn = Rc<dyn Fn() -> bool>;
 type SendToMainFn = Rc<dyn Fn(&str)>;
 
@@ -106,7 +107,7 @@ type SendToMainFn = Rc<dyn Fn(&str)>;
 #[derive(Clone)]
 pub struct RoleCards {
     pub status: RoleStatusFn,
-    pub open: Rc<dyn Fn(&SessionId)>,
+    pub open: RoleOpenFn,
     /// Whether the timeline currently belongs to a `@provider` sidecar whose replies can be
     /// handed back to the parent main session's composer. Evaluated reactively.
     pub has_main: HasMainFn,
@@ -118,17 +119,41 @@ pub struct RoleCards {
 /// state as the badge, "Read-only" as the tag, what it says now, and what it was asked as the
 /// prompt.
 pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> AutomatedNotice {
-    let (badge, tone) = match status.map(|status| status.state) {
-        Some(SessionState::Running) => (Some("Working"), Tone::Live),
-        Some(SessionState::Waiting) => (Some("Needs you"), Tone::Attention),
-        Some(SessionState::Stopped) => (Some("Stopped"), Tone::Destructive),
-        _ => (None, Tone::Quiet),
+    let remote_offline = card.host.is_some() && status.is_none();
+    let computer = card.computer.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let (badge, tone) = if remote_offline {
+        (Some("Offline"), Tone::Quiet)
+    } else {
+        match status.map(|status| status.state) {
+            Some(SessionState::Running) => (Some("Working"), Tone::Live),
+            Some(SessionState::Waiting) => (Some("Needs you"), Tone::Attention),
+            Some(SessionState::Stopped) => (Some("Stopped"), Tone::Destructive),
+            _ => (None, Tone::Quiet),
+        }
     };
-    let says = status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty());
+    let says = if remote_offline {
+        Some(SharedString::from(match computer {
+            Some(comp) => format!("{comp} is offline"),
+            None => "Computer is offline".to_owned(),
+        }))
+    } else {
+        status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty())
+    };
     let read_only = status.is_none_or(|status| status.read_only);
     let subject =
         (!card.agent.is_empty() && !card.agent.eq_ignore_ascii_case(&card.handle)).then(|| card.agent.clone());
     let icon = if card.agent.is_empty() { Icon::At } else { Icon::of_agent(&card.agent) };
+    let tag = match (read_only, computer) {
+        (true, Some(comp)) => SharedString::from(format!("Read-only \u{00b7} {comp}")),
+        (true, None) => SharedString::from("Read-only"),
+        (false, Some(comp)) => SharedString::from(comp.to_owned()),
+        (false, None) => SharedString::from(""),
+    };
+    let action = (!remote_offline).then_some(if status.is_some_and(|status| status.viewing) {
+        CardAction::Viewing
+    } else {
+        CardAction::Open
+    });
     AutomatedNotice {
         source: SharedString::from(format!("@{}", card.handle)),
         subject,
@@ -136,8 +161,8 @@ pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> A
         summary: says.unwrap_or_else(|| card.asked.clone()),
         prompt: card.asked.clone(),
         icon,
-        tag: SharedString::from(if read_only { "Read-only" } else { "" }),
-        action: Some(if status.is_some_and(|status| status.viewing) { CardAction::Viewing } else { CardAction::Open }),
+        tag,
+        action,
         ..AutomatedNotice::new(tone)
     }
 }
@@ -720,6 +745,8 @@ mod tests {
             agent: "Codex".into(),
             child: SessionId("w9".into()),
             asked: "Review the changes".into(),
+            host: None,
+            computer: None,
         };
         let status = |state, says: &str, viewing| RoleCardStatus {
             state,
@@ -733,6 +760,15 @@ mod tests {
         assert_eq!(working.badge.as_deref(), Some("Working"));
         assert_eq!(working.tone, Tone::Live);
         assert_eq!(working.summary.as_ref(), "Reading store.rs");
+        assert_eq!(working.tag.as_ref(), "Read-only");
+
+        let remote_card = RoleCard {
+            host: Some(icebow_proto::HostId("peer".into())),
+            computer: Some("ROCKYPC".into()),
+            ..card.clone()
+        };
+        let remote_notice = role_notice(&remote_card, Some(&status(SessionState::Running, "Reading diff", false)));
+        assert_eq!(remote_notice.tag.as_ref(), "Read-only \u{00b7} ROCKYPC");
         assert_eq!(working.prompt.as_ref(), "Review the changes");
         assert_eq!((working.tag.as_ref(), working.icon), ("Read-only", Icon::of_agent("Codex")));
         assert_eq!(working.action, Some(CardAction::Open));
@@ -741,6 +777,14 @@ mod tests {
         assert_eq!((done.badge, done.tone), (None, Tone::Quiet));
         assert_eq!(done.summary.as_ref(), "Review the changes");
         assert_eq!(done.action, Some(CardAction::Viewing));
+
+        let remote_card =
+            RoleCard { host: Some(icebow_proto::HostId("peer-1".into())), computer: Some("ROCKYPC".into()), ..card };
+        let offline = role_notice(&remote_card, None);
+        assert_eq!(offline.badge.as_deref(), Some("Offline"));
+        assert_eq!(offline.summary.as_ref(), "ROCKYPC is offline");
+        assert_eq!(offline.tag.as_ref(), "Read-only \u{00b7} ROCKYPC");
+        assert_eq!(offline.action, None);
     }
 
     #[test]

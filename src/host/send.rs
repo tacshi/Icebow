@@ -145,6 +145,15 @@ impl Host {
         icebow_link::host_of(self.place().home())
     }
 
+    /// Cryptographic [`HostId`] for both local (`Here`) and paired remote (`Elsewhere`) hosts.
+    pub(crate) fn stable_host_id(&self) -> Option<HostId> {
+        if self.elsewhere {
+            icebow_link::host_of(self.place().home())
+        } else {
+            icebow_link::own_host(self.place().home())
+        }
+    }
+
     pub(crate) fn computers(&self) -> Vec<Computer> {
         self.computers.get()
     }

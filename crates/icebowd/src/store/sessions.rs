@@ -1460,7 +1460,7 @@ fn query_role_children(db: &Connection, parent: i64) -> Result<Vec<SessionId>> {
         "SELECT COALESCE(s.public_id, 'w' || r.child_session_id)
          FROM session_roles r
          LEFT JOIN sessions s ON s.id = r.child_session_id
-         WHERE r.parent_session_id = ?1
+         WHERE r.parent_session_id = ?1 AND r.remote_host = ''
          ORDER BY r.role",
     )?;
     let found = of.query_map([parent], |r| Ok(SessionId(r.get(0)?)))?;

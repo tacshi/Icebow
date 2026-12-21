@@ -543,6 +543,7 @@ mod tests {
             handle: "codex".into(),
             label: "Codex".into(),
             parent: SessionId("w1".into()),
+            parent_host: None,
             access: SidecarAccess::ReadOnly,
             model: Some("o3".into()),
             effort: None,
