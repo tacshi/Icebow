@@ -43,6 +43,14 @@ use crate::{
     stage::{Stage, should_park_side},
 };
 
+/// A non-archived `@provider` sidecar bound to a parent session, along with the host running it.
+#[derive(Clone, PartialEq)]
+pub(crate) struct BoundSidecar {
+    pub host: Host,
+    pub session: SessionSummary,
+    pub sidecar: icebow_proto::SessionSidecar,
+}
+
 /// The link the quota widgets open (packaging/ios/widgets): Icebow shows the Quota sheet.
 const QUOTA_LINK: &str = "icebow1://quota";
 const SHARED_CONFIG_FILE: &str = "shared_config.json";
@@ -513,6 +521,34 @@ impl Desk {
             Some(id) => self.host_by_id(id),
             None => Some(child_host),
         }
+    }
+
+    /// All non-archived bound sidecars belonging to `(parent_host, parent_id)` across all hosts,
+    /// sorted deterministically by `@handle` then session id.
+    pub(crate) fn sidecars_for(&self, parent_host: Host, parent_id: &SessionId) -> Vec<BoundSidecar> {
+        let mut list = Vec::new();
+        for sib_host in self.hosts() {
+            for session in sib_host.sessions() {
+                if session.archived {
+                    continue;
+                }
+                let Some(sidecar) = session.role.clone() else {
+                    continue;
+                };
+                if sidecar.parent != *parent_id {
+                    continue;
+                }
+                let Some(resolved_parent) = self.resolve_sidecar_parent_host(sib_host, &sidecar) else {
+                    continue;
+                };
+                if resolved_parent != parent_host {
+                    continue;
+                }
+                list.push(BoundSidecar { host: sib_host, session, sidecar });
+            }
+        }
+        list.sort_by(|a, b| a.sidecar.handle.cmp(&b.sidecar.handle).then_with(|| a.session.id.0.cmp(&b.session.id.0)));
+        list
     }
 
     /// Cross-device LWW reconciliation for portable user config (instructions and connection

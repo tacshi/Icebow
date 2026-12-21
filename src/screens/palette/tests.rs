@@ -363,6 +363,7 @@ fn open_session_commands_reflect_pin_mute_and_results() {
         pull_request: Some("#112 Rex UX".into()),
         files: Some("2 files to save".into()),
         background: Some("1 background task".into()),
+        sidecars: Vec::new(),
     };
     let toggled = build_commands(true, Some(true), true, true, true, &with_results, desktop);
     assert!(toggled.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::OpenGitHub))));
@@ -682,5 +683,37 @@ fn palette_includes_enabled_plugin_dock_items_in_commands_and_all_search() {
     assert!(matches!(
         &searched.entries[0].kind,
         EntryKind::PluginDock { plugin, canvas, .. } if plugin == "google-workspace" && canvas == "inbox"
+    ));
+}
+
+#[test]
+fn palette_includes_open_session_sidecars_in_commands_and_all_search() {
+    let desktop = PalettePlatform::desktop_default();
+    let results = SessionResults {
+        sidecars: vec![SidecarPaletteRow {
+            host_idx: 1,
+            id: SessionId("w-side".into()),
+            handle: "claude".into(),
+            agent: "Claude Code".into(),
+            subtitle: "Working \u{b7} Claude Code \u{b7} Read-only \u{b7} ROCKYPC".into(),
+            state: SessionState::Running,
+            connected: true,
+        }],
+        ..SessionResults::default()
+    };
+
+    let cmds =
+        build_entries(Mode::Commands, "claude", &[], &[], &[], true, None, false, true, false, &results, desktop);
+    assert!(matches!(
+        cmds.entries.first().map(|e| &e.kind),
+        Some(EntryKind::Sidecar { host_idx: 1, id, state: SessionState::Running, connected: true })
+            if id.0 == "w-side"
+    ));
+
+    let searched =
+        build_entries(Mode::All, "@claude", &[], &[], &[], false, None, false, true, false, &results, desktop);
+    assert!(matches!(
+        searched.entries.first().map(|e| &e.kind),
+        Some(EntryKind::Sidecar { host_idx: 1, id, .. }) if id.0 == "w-side"
     ));
 }

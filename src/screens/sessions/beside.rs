@@ -327,31 +327,14 @@ fn sidecar_switcher(
     let active = stored(active);
     let siblings = computed(move || {
         let parent_id = parent.get();
-        let mut list: Vec<(Host, SessionId, String, String, SessionState)> = Vec::new();
-        for sib_host in desk.hosts() {
-            for s in sib_host.sessions() {
-                if s.archived {
-                    continue;
-                }
-                let Some(sidecar) = s.role.as_ref() else {
-                    continue;
-                };
-                if sidecar.parent != parent_id {
-                    continue;
-                }
-                let Some(resolved_parent) = desk.resolve_sidecar_parent_host(sib_host, sidecar) else {
-                    continue;
-                };
-                if resolved_parent != parent_host {
-                    continue;
-                }
-                let state = shown_state(&s);
-                let agent = if s.agent.is_empty() { sidecar.label.clone() } else { s.agent.clone() };
-                list.push((sib_host, s.id, sidecar.handle.clone(), agent, state));
-            }
-        }
-        list.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.1.0.cmp(&b.1.0)));
-        list
+        desk.sidecars_for(parent_host, &parent_id)
+            .into_iter()
+            .map(|entry| {
+                let state = shown_state(&entry.session);
+                let agent = if entry.session.agent.is_empty() { entry.sidecar.label } else { entry.session.agent };
+                (entry.host, entry.session.id, entry.sidecar.handle, agent, state)
+            })
+            .collect::<Vec<_>>()
     });
     when(
         move || siblings.with(|list| list.len() > 1),

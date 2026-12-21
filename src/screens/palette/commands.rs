@@ -181,6 +181,9 @@ pub(super) fn build_commands(
         ));
     }
     if has_open {
+        for sidecar in &results.sidecars {
+            items.push(sidecar_entry(sidecar));
+        }
         if let Some(subtitle) = &results.changes {
             items.push(cmd("changes", "Open Changes", subtitle, "", Icon::Changes, CommandId::OpenChanges));
         }

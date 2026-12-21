@@ -112,10 +112,22 @@ enum CommandId {
 enum EntryKind {
     Project { host_idx: usize, id: ProjectId, name: String, path: String, computer: String, other_computers: usize },
     Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool, pinned: bool },
+    Sidecar { host_idx: usize, id: SessionId, state: SessionState, connected: bool },
     RexPane { host_idx: usize, target: rex::RexTarget, blocked: bool, working: bool },
     PluginDock { host_idx: usize, plugin: String, canvas: String },
     CreateSession(String),
     Command(CommandId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidecarPaletteRow {
+    host_idx: usize,
+    id: SessionId,
+    handle: String,
+    agent: String,
+    subtitle: String,
+    state: SessionState,
+    connected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,7 +204,7 @@ impl Section {
 impl EntryKind {
     fn section(&self) -> Option<Section> {
         match self {
-            Self::Command(_) | Self::PluginDock { .. } => Some(Section::Commands),
+            Self::Command(_) | Self::PluginDock { .. } | Self::Sidecar { .. } => Some(Section::Commands),
             Self::RexPane { .. } => Some(Section::Rex),
             Self::Project { .. } => Some(Section::Repos),
             Self::Session { .. } => Some(Section::Sessions),
@@ -459,6 +471,7 @@ struct SessionResults {
     pull_request: Option<String>,
     files: Option<String>,
     background: Option<String>,
+    sidecars: Vec<SidecarPaletteRow>,
 }
 
 impl SessionResults {
@@ -482,8 +495,29 @@ impl SessionResults {
             let count = session.tasks.len();
             if count == 1 { "1 background task".to_owned() } else { format!("{count} background tasks") }
         });
-        Self { changes, pull_request, files, background }
+        Self { changes, pull_request, files, background, sidecars: Vec::new() }
     }
+}
+
+fn sidecar_entry(item: &SidecarPaletteRow) -> Entry {
+    Entry {
+        key: format!("sidecar:{}:{}", item.host_idx, item.id.0),
+        title: format!("Open @{}", item.handle),
+        subtitle: format!("Sidecar \u{00b7} {}", item.subtitle),
+        shortcut: "",
+        glyph: if item.agent.is_empty() { Icon::At } else { Icon::of_agent(&item.agent) },
+        kind: EntryKind::Sidecar {
+            host_idx: item.host_idx,
+            id: item.id.clone(),
+            state: item.state,
+            connected: item.connected,
+        },
+    }
+}
+
+fn sidecar_matches_query(query: &str, item: &SidecarPaletteRow) -> bool {
+    let at_handle = format!("@{}", item.handle);
+    matches_query(query, &[&at_handle, &item.handle, &item.agent, &item.subtitle, "sidecar"])
 }
 
 mod commands;
@@ -649,7 +683,10 @@ fn build_entries_with_dock(
             entry.shortcut = quick_shortcut(pos);
         }
     } else {
-        // Matching enabled plugin dock apps appear in search results before the fallback prompt.
+        // Matching open-session sidecars and enabled plugin dock apps appear before the fallback prompt.
+        let matching_sidecars: Vec<Entry> =
+            results.sidecars.iter().filter(|item| sidecar_matches_query(trimmed, item)).map(sidecar_entry).collect();
+        entries.extend(matching_sidecars);
         let matching_dock: Vec<Entry> =
             dock_items.iter().filter(|item| dock_matches_query(trimmed, item)).map(dock_entry).collect();
         entries.extend(matching_dock);
@@ -702,6 +739,22 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             if let Some(host) = hosts.get(*host_idx) {
                 rex_open.close();
                 desk.open_on(host, id);
+            }
+        }
+        EntryKind::Sidecar { host_idx, id, .. } => {
+            if let Some(host) = hosts.get(*host_idx).copied() {
+                if !untracked(|| host.connected()) {
+                    let name = untracked(|| host.computer_name());
+                    let current = untracked(|| desk.current());
+                    if name.is_empty() {
+                        current.say("Computer is offline.");
+                    } else {
+                        current.say(format!("{name} is offline."));
+                    }
+                    return;
+                }
+                rex_open.close();
+                desk.stage().open_beside(untracked(|| desk.current()), &host, id);
             }
         }
         EntryKind::RexPane { host_idx, target, .. } => {
@@ -965,12 +1018,12 @@ fn render_row(
     }
 
     let dot = match entry.kind {
-        EntryKind::Session { state: SessionState::Waiting, .. } | EntryKind::RexPane { blocked: true, .. } => {
-            Some(ink(Ink::Attention))
-        }
-        EntryKind::Session { state: SessionState::Running, .. } | EntryKind::RexPane { working: true, .. } => {
-            Some(ink(Ink::Live))
-        }
+        EntryKind::Session { state: SessionState::Waiting, .. }
+        | EntryKind::Sidecar { state: SessionState::Waiting, connected: true, .. }
+        | EntryKind::RexPane { blocked: true, .. } => Some(ink(Ink::Attention)),
+        EntryKind::Session { state: SessionState::Running, .. }
+        | EntryKind::Sidecar { state: SessionState::Running, connected: true, .. }
+        | EntryKind::RexPane { working: true, .. } => Some(ink(Ink::Live)),
         _ => None,
     };
     let leading = match dot {
@@ -1005,6 +1058,46 @@ fn render_row(
         .child(muted_flag.then(|| view().text_color(|| theme().muted_foreground).child(icon(Icon::BellOff, 12.0))))
         .child((!mobile && !shortcut.is_empty()).then(|| shortcut_cap(shortcut)))
         .into_element()
+}
+
+fn collect_open_sidecars(
+    desk: Desk,
+    current: Host,
+    open_session: Option<&SessionSummary>,
+    host_index: &mut impl FnMut(Host) -> usize,
+) -> Vec<SidecarPaletteRow> {
+    let Some(session) = open_session else { return Vec::new() };
+    let stage = desk.stage();
+    desk.sidecars_for(current, &session.id)
+        .into_iter()
+        .map(|bound| {
+            let connected = bound.host.connected();
+            let computer = (bound.host != current).then(|| bound.host.computer_name().to_string());
+            let agent =
+                if bound.session.agent.is_empty() { bound.sidecar.label.clone() } else { bound.session.agent.clone() };
+            let state = crate::timeline::shown_state(&bound.session);
+            let viewing =
+                stage.is_beside(&bound.host, &bound.session.id) && stage.is_surface_visible(&SurfaceId::session());
+            let subtitle = super::tray::sidecar_detail_line(
+                &bound.sidecar.handle,
+                &agent,
+                bound.sidecar.access,
+                state,
+                connected,
+                computer.as_deref(),
+                viewing,
+            );
+            SidecarPaletteRow {
+                host_idx: host_index(bound.host),
+                id: bound.session.id,
+                handle: bound.sidecar.handle,
+                agent,
+                subtitle,
+                state,
+                connected,
+            }
+        })
+        .collect()
 }
 
 /// Floating Command Palette & Quick Session Switcher overlay.
@@ -1057,6 +1150,13 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             let q = query.get();
             if current_mode == Mode::Commands {
                 let current = actions.desk.current();
+                let mut hosts = vec![current];
+                let mut host_index = |host: Host| {
+                    hosts.iter().position(|h| *h == host).unwrap_or_else(|| {
+                        hosts.push(host);
+                        hosts.len() - 1
+                    })
+                };
                 let open_session = current.open_session();
                 let has_open = open_session.is_some();
                 let open_pinned = open_session.as_ref().filter(|s| !s.archived && s.role.is_none()).map(|s| s.pinned);
@@ -1065,6 +1165,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let github_shown = current.github_shown();
                 let rex_shown = current.rex_shown();
                 let mut results = open_session.as_ref().map(SessionResults::from_session).unwrap_or_default();
+                results.sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
                 if !github_enabled {
                     results.pull_request = None;
                 }
@@ -1107,7 +1208,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 if actions.desk.own().is_none() {
                     view.entries.retain(|e| !matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics)));
                 }
-                return (view, vec![current]);
+                return (view, hosts);
             }
             let recent_projects = actions.desk.merged_recent_projects();
             let mut hosts: Vec<Host> = Vec::new();
@@ -1210,6 +1311,14 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     })
                     .unwrap_or_default()
             };
+            let open_results = if current_mode == Mode::Repos {
+                SessionResults::default()
+            } else {
+                let current = actions.desk.current();
+                let open_session = current.open_session();
+                let sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
+                SessionResults { sidecars, ..SessionResults::default() }
+            };
             let view = build_entries_with_dock(
                 current_mode,
                 &q,
@@ -1222,7 +1331,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 false,
                 false,
                 false,
-                &SessionResults::default(),
+                &open_results,
                 PalettePlatform::current(),
             );
             (view, hosts)

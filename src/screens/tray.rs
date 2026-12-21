@@ -6,22 +6,22 @@ use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{
     ArtifactFile, Canvas, CanvasScope, Ci, CiState, GitHubKind, GitHubLink, Mergeability, PrWatchState, SessionId,
-    SessionSummary, Shell, Task, TerminalId,
+    SessionState, SessionSummary, Shell, SidecarAccess, Task, TerminalId,
 };
 use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::{prelude::*, time::unix_ms};
 
 use super::{github, panels::background, preview};
 use crate::{
-    desk::Desk,
+    desk::{BoundSidecar, Desk},
     host::Host,
     keybindings::{ActionId, NavMode, NavZone, focus_scope},
     stage::{Stage, SurfaceId},
     timeline,
     ui::{
-        BarButton, Corner, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, Size, Type, Variant,
-        action_badge, bindable, button as ui_button, corner, dialog_frame, file_size, fingers, glyph_tile, icon,
-        icon_of, ink, label, pull_request_chip, running_chip, tile_row,
+        BarButton, Corner, Icon, Ink, NavFocusable, PullRequestChipStatus, Running, STRONG, SidecarChipTone, Size,
+        Type, Variant, action_badge, bindable, button as ui_button, corner, dialog_frame, file_size, fingers,
+        glyph_tile, icon, icon_of, ink, label, pull_request_chip, running_chip, sidecar_chip, tile_row,
     },
 };
 
@@ -33,6 +33,7 @@ const WIDE: f32 = 330.0;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Kind {
     DevServer { terminal: TerminalId, url: Option<String> },
+    Sidecar { host_key: String, session: SessionId, handle: String, agent: String },
     Artifact { path: String, name: String },
     Handed,
     Attached,
@@ -48,6 +49,7 @@ impl Kind {
     fn name(&self) -> SharedString {
         match self {
             Kind::DevServer { .. } => "Dev server".into(),
+            Kind::Sidecar { handle, .. } => SharedString::from(format!("@{handle}")),
             Kind::Artifact { name, .. } => SharedString::from(name.clone()),
             Kind::Handed => "Handed".into(),
             Kind::Attached => "Attached".into(),
@@ -70,6 +72,13 @@ impl Kind {
     fn glyph(&self) -> Icon {
         match self {
             Kind::DevServer { .. } => Icon::Terminal,
+            Kind::Sidecar { agent, .. } => {
+                if agent.is_empty() {
+                    Icon::At
+                } else {
+                    Icon::of_agent(agent)
+                }
+            }
             Kind::Artifact { name, .. } => Icon::of_file(name),
             Kind::Handed => Icon::File,
             Kind::Attached => Icon::Attach,
@@ -134,14 +143,203 @@ fn open_dev_server(
     host.shells().focus_terminal(terminal);
 }
 
-/// One line of the list: what it is, what it says of it, whether it is under way, and (checks)
-/// whether their pull request is merged.
+/// One line of the list: what it is, what it says of it, whether it is under way or waiting on
+/// the person, and (checks) whether their pull request is merged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Row {
     kind: Kind,
     says: String,
     live: bool,
+    attention: bool,
     merged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidecarEntry {
+    host_key: String,
+    session: SessionId,
+    handle: String,
+    agent: String,
+    access: SidecarAccess,
+    state: SessionState,
+    updated_ms: u64,
+    connected: bool,
+    computer: Option<String>,
+    viewing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidecarChipSummary {
+    host_key: String,
+    session: SessionId,
+    agent: String,
+    says: String,
+    detail: String,
+    tone: SidecarChipTone,
+    viewing: bool,
+}
+
+pub(super) fn sidecar_status_word(state: SessionState, connected: bool, viewing: bool) -> &'static str {
+    if !connected {
+        return "Offline";
+    }
+    match state {
+        SessionState::Waiting => "Needs you",
+        SessionState::Running => "Working",
+        SessionState::Stopped => "Stopped",
+        SessionState::Done if viewing => "Viewing",
+        SessionState::Done => "Done",
+    }
+}
+
+pub(super) fn sidecar_detail_line(
+    handle: &str,
+    agent: &str,
+    access: SidecarAccess,
+    state: SessionState,
+    connected: bool,
+    computer: Option<&str>,
+    viewing: bool,
+) -> String {
+    let mut parts = Vec::with_capacity(4);
+    parts.push(sidecar_status_word(state, connected, viewing));
+    let agent = agent.trim();
+    if !agent.is_empty() && !agent.eq_ignore_ascii_case(handle.trim()) {
+        parts.push(agent);
+    }
+    parts.push(access.label());
+    if let Some(computer) = computer.map(str::trim).filter(|c| !c.is_empty()) {
+        parts.push(computer);
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn sidecar_entry_from_bound(parent_host: Host, stage: Option<Stage>, bound: BoundSidecar) -> SidecarEntry {
+    let connected = bound.host.connected();
+    let computer = (bound.host != parent_host).then(|| bound.host.computer_name().to_string());
+    let agent = if bound.session.agent.is_empty() { bound.sidecar.label.clone() } else { bound.session.agent.clone() };
+    let viewing = stage
+        .is_some_and(|st| st.is_beside(&bound.host, &bound.session.id) && st.is_surface_visible(&SurfaceId::session()));
+    SidecarEntry {
+        host_key: bound.host.key().to_string(),
+        session: bound.session.id.clone(),
+        handle: bound.sidecar.handle,
+        agent,
+        access: bound.sidecar.access,
+        state: timeline::shown_state(&bound.session),
+        updated_ms: bound.session.updated_ms,
+        connected,
+        computer,
+        viewing,
+    }
+}
+
+fn sidecar_rows(items: &[SidecarEntry]) -> Vec<Row> {
+    items
+        .iter()
+        .map(|item| {
+            let says = sidecar_detail_line(
+                &item.handle,
+                &item.agent,
+                item.access,
+                item.state,
+                item.connected,
+                item.computer.as_deref(),
+                item.viewing,
+            );
+            Row {
+                kind: Kind::Sidecar {
+                    host_key: item.host_key.clone(),
+                    session: item.session.clone(),
+                    handle: item.handle.clone(),
+                    agent: item.agent.clone(),
+                },
+                says,
+                live: item.connected && item.state == SessionState::Running,
+                attention: item.connected && item.state == SessionState::Waiting,
+                merged: false,
+            }
+        })
+        .collect()
+}
+
+fn sidecar_priority(item: &SidecarEntry) -> (u8, std::cmp::Reverse<u64>, &str, &str) {
+    let rank = if item.viewing {
+        0
+    } else if item.connected && item.state == SessionState::Waiting {
+        1
+    } else if item.connected && item.state == SessionState::Running {
+        2
+    } else if item.connected {
+        3
+    } else {
+        4
+    };
+    (rank, std::cmp::Reverse(item.updated_ms), item.handle.as_str(), item.session.0.as_str())
+}
+
+fn sidecar_chip_summary(items: &[SidecarEntry]) -> Option<SidecarChipSummary> {
+    let primary = items.iter().min_by_key(|item| sidecar_priority(item))?;
+    let viewing = items.iter().any(|item| item.viewing);
+    let tone = if items.iter().any(|item| item.connected && item.state == SessionState::Waiting) {
+        SidecarChipTone::Attention
+    } else if items.iter().any(|item| item.connected && item.state == SessionState::Running) {
+        SidecarChipTone::Live
+    } else if items.iter().all(|item| !item.connected) {
+        SidecarChipTone::Offline
+    } else {
+        SidecarChipTone::Quiet
+    };
+    let says = if items.len() == 1 {
+        format!("@{}", primary.handle)
+    } else {
+        format!("@{} +{}", primary.handle, items.len() - 1)
+    };
+    let detail = if items.len() == 1 {
+        sidecar_detail_line(
+            &primary.handle,
+            &primary.agent,
+            primary.access,
+            primary.state,
+            primary.connected,
+            primary.computer.as_deref(),
+            primary.viewing,
+        )
+    } else {
+        let listed: Vec<String> = items
+            .iter()
+            .map(|item| {
+                let status = sidecar_status_word(item.state, item.connected, item.viewing);
+                format!("@{} ({status})", item.handle)
+            })
+            .collect();
+        listed.join(" \u{b7} ")
+    };
+    Some(SidecarChipSummary {
+        host_key: primary.host_key.clone(),
+        session: primary.session.clone(),
+        agent: primary.agent.clone(),
+        says,
+        detail,
+        tone,
+        viewing,
+    })
+}
+
+fn open_sidecar(desk: Option<Desk>, parent_host: Host, host_key: &str, session: &SessionId) {
+    let Some(desk) = desk else { return };
+    let target = untracked(|| desk.hosts().into_iter().find(|h| h.key() == host_key));
+    let Some(target) = target else { return };
+    if !untracked(|| target.connected()) {
+        let name = untracked(|| target.computer_name());
+        if name.is_empty() {
+            parent_host.say("Computer is offline.");
+        } else {
+            parent_host.say(format!("{name} is offline."));
+        }
+        return;
+    }
+    desk.stage().open_beside(untracked(|| desk.current()), &target, session);
 }
 
 fn ci_status_word(state: CiState) -> Option<&'static str> {
@@ -188,7 +386,7 @@ fn handed_says(handed: &icebow_proto::Handed) -> Option<String> {
 /// changed is not among them: the Files surface shows those. When CI checks belong to a linked
 /// pull request, their status folds into that pull request's row instead of duplicating it.
 fn rows(session: &SessionSummary) -> Vec<Row> {
-    let row = |kind, says: String, live| Row { kind, says, live, merged: false };
+    let row = |kind, says: String, live| Row { kind, says, live, attention: false, merged: false };
     let handed = session.handed.as_ref().and_then(handed_says).map(|says| row(Kind::Handed, says, false));
     let attached = session.attached.as_ref().and_then(handed_says).map(|says| row(Kind::Attached, says, false));
     let ci_pr = session.ci.as_ref().and_then(|ci| ci.pr.as_ref());
@@ -220,6 +418,7 @@ fn rows(session: &SessionSummary) -> Vec<Row> {
                 kind: Kind::GitHubLink(link.kind, link.number, link.repo.clone()),
                 says: link_says(link, matching_ci, repo_prefix.as_deref()),
                 live: matching_ci == Some(CiState::Running),
+                attention: false,
                 merged: link.state.eq_ignore_ascii_case("merged") || matching_ci == Some(CiState::Merged),
             }
         })
@@ -272,6 +471,7 @@ fn artifact_rows(artifacts: &[ArtifactFile]) -> Vec<Row> {
                 kind: Kind::Artifact { path: artifact.path.clone(), name: artifact.name.clone() },
                 says,
                 live: false,
+                attention: false,
                 merged: false,
             }
         })
@@ -302,6 +502,7 @@ fn canvas_rows(canvases: &[Canvas]) -> Vec<Row> {
                 },
                 says,
                 live: false,
+                attention: false,
                 merged: false,
             }
         })
@@ -312,6 +513,7 @@ fn canvas_rows(canvases: &[Canvas]) -> Vec<Row> {
 enum TrayTone {
     Quiet,
     Live,
+    Attention,
     Failed,
 }
 
@@ -330,15 +532,30 @@ fn tray_summary(session: &SessionSummary) -> (usize, TrayTone) {
     (count, tone)
 }
 
-fn session_tray_summary(host: Host, id: &SessionId, session: Option<&SessionSummary>) -> (usize, TrayTone) {
+fn session_tray_summary(
+    desk: Option<Desk>,
+    host: Host,
+    id: &SessionId,
+    session: Option<&SessionSummary>,
+) -> (usize, TrayTone) {
     let (count, mut tone) = session.map(tray_summary).unwrap_or((0, TrayTone::Quiet));
     let artifacts = artifact_rows(&host.artifacts_of(id)).len();
     let canvases = host.session_canvases(id).len();
     let servers = host.shells().dev_servers_for(id);
-    if tone == TrayTone::Quiet && servers.iter().any(|shell| shell.ended.is_none()) {
+    let sidecars = desk.map(|d| d.sidecars_for(host, id)).unwrap_or_default();
+    if tone != TrayTone::Failed
+        && sidecars.iter().any(|s| s.host.connected() && timeline::shown_state(&s.session) == SessionState::Waiting)
+    {
+        tone = TrayTone::Attention;
+    } else if tone == TrayTone::Quiet
+        && (servers.iter().any(|shell| shell.ended.is_none())
+            || sidecars
+                .iter()
+                .any(|s| s.host.connected() && timeline::shown_state(&s.session) == SessionState::Running))
+    {
         tone = TrayTone::Live;
     }
-    (count + artifacts + canvases + servers.len(), tone)
+    (count + artifacts + canvases + servers.len() + sidecars.len(), tone)
 }
 
 fn checks_say(ci: &Ci) -> Option<String> {
@@ -417,6 +634,7 @@ fn open(
         Kind::DevServer { terminal, url } => {
             open_dev_server(desk, host, Some(session.id.clone()), terminal, url.as_deref(), live)
         }
+        Kind::Sidecar { host_key, session: sidecar_session, .. } => open_sidecar(desk, host, host_key, sidecar_session),
         Kind::Artifact { path, .. } => {
             if let Some(stage) = stage {
                 stage.open_file_in_stage(host, &session.id, path);
@@ -461,10 +679,17 @@ fn primary_row(
     name: SharedString,
     says: impl Fn() -> SharedString + Copy + 'static,
     live: impl Fn() -> bool + Copy + 'static,
+    attention: impl Fn() -> bool + Copy + 'static,
     end: impl IntoElement,
 ) -> nsh_base::ButtonElement {
     let under = label(says, Type::Micro).number_of_lines(1).style_with(move |s| {
-        if live() { s.text_color(|| ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
+        if attention() {
+            s.text_color(|| ink(Ink::AttentionText))
+        } else if live() {
+            s.text_color(|| ink(Ink::Live))
+        } else {
+            s.text_color(|| theme().muted_foreground)
+        }
     });
     tile_row(glyph_tile(glyph), name, under, end).px_2()
 }
@@ -489,9 +714,17 @@ fn lines(
                 let url = shell.dev_server.as_ref().and_then(|server| server.preview_url());
                 let says = dev_server_says(&shell);
                 let live = shell.ended.is_none();
-                Row { kind: Kind::DevServer { terminal: shell.id, url }, says, live, merged: false }
+                Row { kind: Kind::DevServer { terminal: shell.id, url }, says, live, attention: false, merged: false }
             })
             .collect();
+        if let Some(desk) = desk {
+            let sidecars: Vec<SidecarEntry> = desk
+                .sidecars_for(host, &session.id)
+                .into_iter()
+                .map(|bound| sidecar_entry_from_bound(host, stage, bound))
+                .collect();
+            items.extend(sidecar_rows(&sidecars));
+        }
         let session_rows = merge_session_rows(rows(&session), artifact_rows(&host.artifacts_of(&session.id)));
         items.extend(session_rows);
         items.extend(canvas_rows(&host.session_canvases(&session.id)));
@@ -501,6 +734,7 @@ fn lines(
         let (kind, merged) = row.with_untracked(|row| (row.kind.clone(), row.merged));
         let says = move || SharedString::from(row.with(|row| row.says.clone()));
         let live = move || row.with(|row| row.live);
+        let attention = move || row.with(|row| row.attention);
         let glyph = if kind.leaves() { Icon::External } else { Icon::ChevronRight };
         let end = view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(move || glyph, 14.0));
         let kind_label = kind.name();
@@ -519,13 +753,14 @@ fn lines(
         });
         let activate_press = Rc::clone(&activate_row);
         let activate_remote = Rc::clone(&activate_row);
-        let primary = primary_row(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, end)
-            .accessibility_label(move || Some(SharedString::from(format!("{a11y_label}, {}", says()))))
-            .on_press(move || activate_press())
-            .nav_focus_scoped(NavZone::Session, row_num, 0, row_num == 0, move || {
-                activate_remote();
-                true
-            });
+        let primary =
+            primary_row(if merged { Icon::Merged } else { kind_glyph }, kind_label, says, live, attention, end)
+                .accessibility_label(move || Some(SharedString::from(format!("{a11y_label}, {}", says()))))
+                .on_press(move || activate_press())
+                .nav_focus_scoped(NavZone::Session, row_num, 0, row_num == 0, move || {
+                    activate_remote();
+                    true
+                });
 
         if let Kind::DevServer { terminal, url } = kind {
             let logs_id = terminal.clone();
@@ -592,10 +827,11 @@ fn lines(
 /// list under it, as Icebow's other popovers do (the session stays uncovered and its Line keeps
 /// the keyboard), and a line pressed closes it as its view opens.
 pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open) -> impl IntoElement {
+    let desk = use_context::<Desk>();
     let session = move || host().open_session();
     let summary = computed(move || {
         session()
-            .map(|session| session_tray_summary(host(), &session.id, Some(&session)))
+            .map(|session| session_tray_summary(desk, host(), &session.id, Some(&session)))
             .unwrap_or((0, TrayTone::Quiet))
     });
     when(
@@ -669,6 +905,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     let (count, tone) = summary.get();
                     let note = match tone {
                         TrayTone::Failed => "checks failed",
+                        TrayTone::Attention => "needs attention",
                         TrayTone::Live => "running",
                         TrayTone::Quiet if count == 1 => "1 item",
                         TrayTone::Quiet => return Some(SharedString::from(format!("{NAME}: {count} items"))),
@@ -681,6 +918,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                     move || {
                         view().size(px(6.0)).rounded_full().bg(move || match summary.get().1 {
                             TrayTone::Failed => theme().destructive,
+                            TrayTone::Attention => ink(Ink::Attention),
                             TrayTone::Live => ink(Ink::Live),
                             TrayTone::Quiet => theme().muted_foreground,
                         })
@@ -717,7 +955,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
 
 /// The button in the system's bar over a session (phones and tablets), while `session` has
 /// something to list.
-pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy + 'static) -> BarButton {
+pub(super) fn bar_button(desk: Desk, session: impl Fn() -> Option<(Host, SessionId)> + Copy + 'static) -> BarButton {
     let open = move || {
         if let Some((host, id)) = session() {
             host.open_tray(&id);
@@ -726,7 +964,7 @@ pub(super) fn bar_button(session: impl Fn() -> Option<(Host, SessionId)> + Copy 
     let count = move || {
         session().map_or(0, |(host, id)| {
             let summary = host.session(&id);
-            session_tray_summary(host, &id, summary.as_ref()).0
+            session_tray_summary(Some(desk), host, &id, summary.as_ref()).0
         })
     };
     BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || count() > 0)
@@ -933,11 +1171,60 @@ fn running_checks(session: &SessionSummary) -> Option<Ci> {
 
 pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -> impl IntoElement {
     let desk = use_context::<Desk>();
+    let stage = use_context::<Stage>();
     let foot_aside = crate::ui::foot_aside_signal();
     let pane_focusable =
         move || desk.is_none_or(|d| !d.glancing() && !d.stage().is_full()) && foot_aside.is_none_or(|s| !s.get());
     let id = stored(id);
     let of = move || host.session(&id.get());
+    let sidecar_chip_state = computed(move || {
+        let desk = desk?;
+        let entries: Vec<SidecarEntry> = desk
+            .sidecars_for(host, &id.get())
+            .into_iter()
+            .map(|bound| sidecar_entry_from_bound(host, stage, bound))
+            .collect();
+        sidecar_chip_summary(&entries)
+    });
+    let sidecar_shortcut = when(
+        move || sidecar_chip_state.with(Option::is_some),
+        move || {
+            let agent = move || {
+                SharedString::from(sidecar_chip_state.with(|s| s.as_ref().map(|c| c.agent.clone()).unwrap_or_default()))
+            };
+            let says = move || {
+                SharedString::from(sidecar_chip_state.with(|s| s.as_ref().map(|c| c.says.clone()).unwrap_or_default()))
+            };
+            let detail = move || {
+                SharedString::from(
+                    sidecar_chip_state.with(|s| s.as_ref().map(|c| c.detail.clone()).unwrap_or_default()),
+                )
+            };
+            let tone = move || sidecar_chip_state.with(|s| s.as_ref().map_or(SidecarChipTone::Quiet, |c| c.tone));
+            let viewing = move || sidecar_chip_state.with(|s| s.as_ref().is_some_and(|c| c.viewing));
+            let toggle_sidecar = move || {
+                let Some(summary) = sidecar_chip_state.get_untracked() else { return };
+                if summary.viewing {
+                    if let Some(stage) = stage {
+                        stage.close_beside();
+                    }
+                    return;
+                }
+                open_sidecar(desk, host, &summary.host_key, &summary.session);
+            };
+            sidecar_chip(agent, says, detail, tone, viewing)
+                .test_id("sidecar-shortcut-chip")
+                .on_press(toggle_sidecar)
+                .nav_focus_scoped_when(NavZone::Session, 2, 90, false, pane_focusable, move || {
+                    let was_viewing = sidecar_chip_state.with_untracked(|s| s.as_ref().is_some_and(|c| c.viewing));
+                    toggle_sidecar();
+                    if !was_viewing && let Some(kb) = crate::keybindings::current_keybindings() {
+                        kb.nav().focus_zone(NavZone::Stage);
+                    }
+                    true
+                })
+        },
+    );
     let servers = computed(move || {
         host.shells().dev_servers_for(&id.get()).into_iter().filter(|shell| shell.ended.is_none()).collect::<Vec<_>>()
     });
@@ -1099,6 +1386,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
         .min_w(px(0.0))
         .items_center()
         .gap_x_1p5()
+        .child(sidecar_shortcut)
         .child(dev_servers)
         .child(background)
         .child(checks)
@@ -1702,5 +1990,62 @@ mod tests {
             ..PrWatchState::default()
         });
         assert_eq!(primary_pull_request(&s).map(|pr| pr.number), Some(305));
+    }
+
+    #[test]
+    fn sidecar_rows_and_chip_summary_reflect_status_priority_and_remote_host() {
+        let entry =
+            |handle: &str, agent: &str, state, connected, computer: Option<&str>, viewing, updated_ms| SidecarEntry {
+                host_key: computer.unwrap_or("local").to_owned(),
+                session: SessionId(format!("s-{handle}")),
+                handle: handle.to_owned(),
+                agent: agent.to_owned(),
+                access: SidecarAccess::ReadOnly,
+                state,
+                updated_ms,
+                connected,
+                computer: computer.map(str::to_owned),
+                viewing,
+            };
+
+        let claude = entry("claude", "Claude Code", SessionState::Running, true, Some("ROCKYPC"), false, 100);
+        let rows = sidecar_rows(std::slice::from_ref(&claude));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind.name(), "@claude");
+        assert_eq!(rows[0].says, "Working \u{b7} Claude Code \u{b7} Read-only \u{b7} ROCKYPC");
+        assert!(rows[0].live);
+        assert!(!rows[0].attention);
+
+        let single_chip = sidecar_chip_summary(std::slice::from_ref(&claude)).expect("single chip");
+        assert_eq!(single_chip.says, "@claude");
+        assert_eq!(single_chip.tone, SidecarChipTone::Live);
+        assert!(!single_chip.viewing);
+
+        // Waiting sidecar outranks Running and elevates chip tone to Attention.
+        let codex = entry("codex", "Codex", SessionState::Waiting, true, None, false, 50);
+        let multi = [claude.clone(), codex.clone()];
+        let multi_chip = sidecar_chip_summary(&multi).expect("multi chip");
+        assert_eq!(multi_chip.says, "@codex +1");
+        assert_eq!(multi_chip.session, SessionId("s-codex".into()));
+        assert_eq!(multi_chip.tone, SidecarChipTone::Attention);
+        assert!(multi_chip.detail.contains("@claude (Working)"));
+        assert!(multi_chip.detail.contains("@codex (Needs you)"));
+
+        // Currently viewing sidecar wins display label while preserving Attention tone from sibling.
+        let mut viewing_claude = claude;
+        viewing_claude.state = SessionState::Done;
+        viewing_claude.viewing = true;
+        let viewed_chip = sidecar_chip_summary(&[viewing_claude, codex]).expect("viewed chip");
+        assert_eq!(viewed_chip.says, "@claude +1");
+        assert!(viewed_chip.viewing);
+        assert_eq!(viewed_chip.tone, SidecarChipTone::Attention);
+
+        // Offline sidecar renders Offline status and Offline chip tone.
+        let offline = entry("gemini", "Gemini", SessionState::Running, false, Some("ROCKYPC"), false, 10);
+        let offline_rows = sidecar_rows(std::slice::from_ref(&offline));
+        assert_eq!(offline_rows[0].says, "Offline \u{b7} Read-only \u{b7} ROCKYPC");
+        assert!(!offline_rows[0].live);
+        let offline_chip = sidecar_chip_summary(&[offline]).expect("offline chip");
+        assert_eq!(offline_chip.tone, SidecarChipTone::Offline);
     }
 }

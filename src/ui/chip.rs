@@ -305,6 +305,117 @@ pub fn pull_request_chip(
         .child(one_line(says))
 }
 
+/// Visual tone for the compact sidecar shortcut chip under the Line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidecarChipTone {
+    /// Sidecars exist and are idle/done.
+    Quiet,
+    /// At least one bound sidecar is actively working.
+    Live,
+    /// At least one bound sidecar needs attention or approval.
+    Attention,
+    /// Bound sidecars live on an offline paired computer.
+    Offline,
+}
+
+impl SidecarChipTone {
+    fn chip_bg(self, viewing: bool) -> AdaptiveColor {
+        match self {
+            Self::Attention => tokens::ink(Ink::AttentionWash),
+            Self::Live => tokens::ink(Ink::LiveWash),
+            Self::Quiet | Self::Offline if viewing => theme().muted,
+            Self::Quiet | Self::Offline => theme().background.opacity(0.0),
+        }
+    }
+
+    fn chip_fg(self, viewing: bool) -> AdaptiveColor {
+        match self {
+            Self::Attention => tokens::ink(Ink::AttentionText),
+            Self::Live => theme().foreground,
+            Self::Quiet if viewing => theme().foreground,
+            Self::Quiet => theme().muted_foreground,
+            Self::Offline => theme().muted_foreground.opacity(0.75),
+        }
+    }
+
+    fn dot_color(self) -> Option<AdaptiveColor> {
+        match self {
+            Self::Attention => Some(tokens::ink(Ink::Attention)),
+            Self::Live => Some(tokens::ink(Ink::Live)),
+            Self::Quiet | Self::Offline => None,
+        }
+    }
+}
+
+/// Compact 1-tap sidecar chip under the Line (matching `pull_request_chip` and `running_chip`):
+/// shows the provider glyph, optional live/attention dot, and `@handle` (or `@handle +N`).
+pub fn sidecar_chip(
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    says: impl Fn() -> SharedString + Copy + 'static,
+    detail: impl Fn() -> SharedString + Copy + 'static,
+    tone: impl Fn() -> SidecarChipTone + Copy + 'static,
+    viewing: impl Fn() -> bool + Copy + 'static,
+) -> ButtonElement {
+    let spoken = move || {
+        let what = says();
+        let extra = detail();
+        if extra.is_empty() {
+            SharedString::from(format!("Sidecar {what}"))
+        } else {
+            SharedString::from(format!("Sidecar {what}, {extra}"))
+        }
+    };
+    let height = tray_chip_height();
+    let dot = when(
+        move || tone().dot_color().is_some(),
+        move || {
+            view()
+                .size(px(6.0))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(move || tone().dot_color().unwrap_or_else(|| theme().muted_foreground))
+        },
+    );
+    let glyph = view().flex_shrink_0().child(icon_of(
+        move || {
+            let name = agent();
+            if name.is_empty() { Icon::At } else { Icon::of_agent(&name) }
+        },
+        13.0,
+    ));
+    let mut chip = nsh_base::button()
+        .h(px(height))
+        .hit_slop(tray_chip_hit_slop(height))
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .max_w(px(if is_desktop() { 200.0 } else { 160.0 }))
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .rounded(|| tokens::corner(Corner::Small))
+        .bg(move || tone().chip_bg(viewing()))
+        .text_color(move || tone().chip_fg(viewing()))
+        .transition_all()
+        .duration(motion::INSTANT)
+        .ease_out()
+        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(|s| s.bg(|| theme().border.opacity(0.65)).text_color(|| theme().foreground))
+        .focus_visible(focus_ring)
+        .selected(viewing)
+        .accessibility_label(move || Some(spoken()))
+        .child(dot)
+        .child(glyph)
+        .child(one_line(says));
+    if is_desktop() {
+        chip = chip.child(
+            hint_with_detail(says, detail, Placement::Top, Some("sidecar-chip-tooltip"))
+                .disabled(move || says().is_empty()),
+        );
+    }
+    chip
+}
+
 pub(crate) fn unpraised(model: &str) -> &str {
     const PRAISE: &str = "(recommended)";
     let bare = model.trim_end();
@@ -810,6 +921,16 @@ mod tests {
                     running_chip(Running::Checks, "Checks", || "PR #401 \u{b7} Running".into(), || None)
                         .test_id("run-chip"),
                 )
+                .child(
+                    sidecar_chip(
+                        || "Claude Code".into(),
+                        || "@claude".into(),
+                        || "Working \u{b7} Claude Code \u{b7} Read-only".into(),
+                        || SidecarChipTone::Live,
+                        || false,
+                    )
+                    .test_id("sidecar-chip"),
+                )
         };
         if is_desktop() {
             nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
@@ -836,7 +957,7 @@ mod tests {
             config.viewport = nsh_core::Size::new(Points(width), Points(600.0));
             let mut app = Headless::start(config).unwrap();
             app.wait_for("id:pr-chip").unwrap();
-            for id in ["id:pr-chip", "id:run-chip"] {
+            for id in ["id:pr-chip", "id:run-chip", "id:sidecar-chip"] {
                 let size = app.screen().layout(id).unwrap().unwrap().bounds.size;
                 assert!(
                     (size.height.0 - expected_h).abs() < 0.5,
