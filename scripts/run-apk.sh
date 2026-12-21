@@ -7,13 +7,18 @@ show_help() {
 Builds Icebow as an APK signed with the debug key, installs it on the Android devices connected
 over USB or wireless debugging, and opens it.
 
-  scripts/run-apk.sh                    lists the connected devices and asks which
+  scripts/run-apk.sh                    lists the connected devices and asks which (fast debug build)
   scripts/run-apk.sh --device <device>  a device by serial or model (repeat for several)
   scripts/run-apk.sh --all              every device ready now
+  scripts/run-apk.sh --release          optimized build with `nsh package` instead of Cargo debug
   scripts/run-apk.sh --apk [path]       package a signed .apk for OTA install (skips device install unless --device/--all is given)
   scripts/run-apk.sh --abi <abis>       comma-separated ABIs (arm64-v8a, armeabi-v7a, x86_64, or all; default: arm64-v8a with --apk)
   scripts/run-apk.sh --no-launch        install without opening
   scripts/run-apk.sh --list             only list the devices
+
+By default this builds unoptimized libnsh.so with Cargo (fast incremental dev rebuilds, reusing a
+cached APK shell of manifest, resources, fonts, and dex without running `nsh package`). Pass
+--release for an optimized build via `nsh package`.
 
 Asked which devices, answer with numbers ("1", "1,3", "1 3"), "a" for all, or Enter for those
 ready. A device that has not allowed this computer to debug it is listed as [unauthorized]:
@@ -28,6 +33,7 @@ REQUESTED=()
 ALL=false
 LAUNCH=true
 LIST=false
+RELEASE=false
 APK_MODE=false
 APK_OUT=""
 REQUESTED_ABIS=""
@@ -35,6 +41,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --device) REQUESTED+=("${2:?--device needs a serial or model}"); shift 2 ;;
     --all) ALL=true; shift ;;
+    --debug) RELEASE=false; shift ;;
+    --release) RELEASE=true; shift ;;
     --apk=*)
       APK_MODE=true
       APK_OUT="${1#--apk=}"
@@ -229,41 +237,6 @@ normalize_abis() {
   echo "$out"
 }
 
-find_sdk
-if [[ "$LIST" == true ]]; then
-  discover
-  echo "Devices:"
-  listed
-  exit 0
-fi
-if [[ "$INSTALL_DEVICES" == true ]]; then
-  discover
-  select_devices
-fi
-start_log android-run
-PACKAGE="$OUT/nsh/android"
-if [[ -n "$REQUESTED_ABIS" ]]; then
-  ABIS="$(normalize_abis "$REQUESTED_ABIS")"
-elif [[ "$INSTALL_DEVICES" == true ]]; then
-  ABIS="$(device_abis)"
-else
-  ABIS="arm64-v8a"
-fi
-TSNET_TARGETS=()
-if [[ -z "$ABIS" ]]; then
-  TSNET_TARGETS=(aarch64-linux-android armv7-linux-androideabi x86_64-linux-android)
-else
-  IFS=',' read -ra _ABI_LIST <<<"$ABIS"
-  for _abi in "${_ABI_LIST[@]}"; do
-    case "$_abi" in
-      arm64-v8a) TSNET_TARGETS+=(aarch64-linux-android) ;;
-      armeabi-v7a) TSNET_TARGETS+=(armv7-linux-androideabi) ;;
-      x86_64) TSNET_TARGETS+=(x86_64-linux-android) ;;
-    esac
-  done
-fi
-((${#TSNET_TARGETS[@]} == 0)) || build_tsnet_mobile "${TSNET_TARGETS[@]}"
-
 find_keytool() {
   if command -v keytool >/dev/null 2>&1; then
     command -v keytool
@@ -279,6 +252,323 @@ find_keytool() {
     fi
   done
   return 1
+}
+
+find_build_tools() {
+  local bt
+  bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
+  [[ -n "$bt" && -d "$bt" ]] || die "no Android SDK build-tools found under $ANDROID_HOME/build-tools"
+  echo "$bt"
+}
+
+find_android_jar() {
+  local platform
+  platform="$(find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 -type d -name 'android-*' 2>/dev/null | sort -V | tail -n 1)"
+  [[ -n "$platform" && -f "$platform/android.jar" ]] ||
+    die "no Android SDK platform android.jar found under $ANDROID_HOME/platforms"
+  echo "$platform/android.jar"
+}
+
+find_ndk_prebuilt() {
+  local ndk="${ANDROID_NDK_HOME:-}" dir
+  [[ -n "$ndk" && -d "$ndk" ]] ||
+    die "Android NDK not found. Set ANDROID_NDK_HOME or install an NDK under $ANDROID_HOME/ndk."
+  for dir in \
+    "$ndk/toolchains/llvm/prebuilt/darwin-arm64" \
+    "$ndk/toolchains/llvm/prebuilt/darwin-x86_64" \
+    "$ndk/toolchains/llvm/prebuilt/linux-x86_64"; do
+    if [[ -d "$dir/bin" ]]; then
+      echo "$dir"
+      return 0
+    fi
+  done
+  die "no LLVM prebuilt toolchain found under $ndk/toolchains/llvm/prebuilt"
+}
+
+find_nsh_android_dex() {
+  local candidate nsh_bin nsh_real
+  if [[ -n "${NSH_RUNTIME_ANDROID_DEX:-}" && -f "$NSH_RUNTIME_ANDROID_DEX" ]]; then
+    echo "$NSH_RUNTIME_ANDROID_DEX"
+    return 0
+  fi
+  if command -v nsh >/dev/null 2>&1; then
+    nsh_bin="$(command -v nsh)"
+    nsh_real="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$nsh_bin")"
+    candidate="$(dirname "$(dirname "$nsh_real")")/runtime/android/release/classes.dex"
+    if [[ -f "$candidate" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+  fi
+  candidate="$HOME/.nsh/runtime/android/release/classes.dex"
+  if [[ -f "$candidate" ]]; then
+    echo "$candidate"
+    return 0
+  fi
+  return 1
+}
+
+ensure_debug_keystore() {
+  local ks="$1" ks_alias="$2" ks_pass="$3"
+  if [[ -f "$ks" ]]; then
+    return 0
+  fi
+  local kt
+  kt="$(find_keytool)" || die "keytool not found (install a JDK or set JAVA_HOME) to create $ks"
+  mkdir -p "$(dirname "$ks")"
+  quiet "$kt" -genkeypair -v -keystore "$ks" -storepass "$ks_pass" -alias "$ks_alias" \
+    -keypass "$ks_pass" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+}
+
+zipalign_and_sign() {
+  local in_apk="$1" out_apk="$2" bt="$3"
+  local zipalign="$bt/zipalign" apksigner="$bt/apksigner"
+  [[ -x "$zipalign" && -x "$apksigner" ]] ||
+    die "Android SDK build-tools (zipalign, apksigner) are needed in $bt"
+
+  local ks="${ICEBOW_ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
+  local ks_alias="${ICEBOW_ANDROID_KEY_ALIAS:-androiddebugkey}"
+  local ks_pass="${ICEBOW_ANDROID_KEYSTORE_PASS:-android}"
+  ensure_debug_keystore "$ks" "$ks_alias" "$ks_pass"
+
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+  if ("$zipalign" 2>&1 || true) | grep -q -- '-P '; then
+    quiet "$zipalign" -P 16 -f 4 "$in_apk" "$tmp/aligned.apk"
+  else
+    echo "Warning: zipalign lacks -P 16; falling back to 4 KB alignment (Android 15+ 16 KB devices need build-tools 35+)." >&2
+    quiet "$zipalign" -p -f 4 "$in_apk" "$tmp/aligned.apk"
+  fi
+  mkdir -p "$(dirname "$out_apk")"
+  quiet "$apksigner" sign --ks "$ks" --ks-pass "pass:$ks_pass" --key-pass "pass:$ks_pass" \
+    --ks-key-alias "$ks_alias" --out "$tmp/signed.apk" "$tmp/aligned.apk"
+  mv "$tmp/signed.apk" "$out_apk"
+}
+
+write_android_manifest() {
+  local out_xml="$1" has_icon="$2"
+  python3 - "$ROOT/nsh.json" "$out_xml" "$has_icon" <<'PY'
+import json, sys
+from xml.sax.saxutils import escape
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    nsh = json.load(fh)
+
+name = str(nsh["name"])
+app_id = str(nsh["id"])
+version = str(nsh["version"])
+build = str(nsh.get("build", 1))
+schemes = [str(s) for s in nsh.get("schemes", []) if s]
+android_cfg = nsh.get("android") or {}
+extra_perms = [str(p) for p in android_cfg.get("permissions", []) if p]
+has_icon = sys.argv[3] == "1"
+
+perms = [
+    f"{app_id}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+]
+for perm in extra_perms:
+    if perm not in perms:
+        perms.append(perm)
+
+lines = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    f'<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
+    f'    package="{escape(app_id)}"',
+    f'    android:versionCode="{escape(build)}"',
+    f'    android:versionName="{escape(version)}">',
+    '    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />',
+    f'    <permission android:name="{escape(app_id)}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"',
+    '        android:protectionLevel="signature" />',
+]
+for perm in perms:
+    lines.append(f'    <uses-permission android:name="{escape(perm)}" />')
+
+lines.extend([
+    '    <queries>',
+    '        <intent>',
+    '            <action android:name="android.intent.action.PROCESS_TEXT" />',
+    '            <data android:mimeType="text/plain" />',
+    '        </intent>',
+    '    </queries>',
+    f'    <application android:label="{escape(name)}"',
+])
+if has_icon:
+    lines.append('        android:icon="@mipmap/ic_launcher"')
+lines.extend([
+    '        android:debuggable="true"',
+    '        android:extractNativeLibs="false"',
+    '        android:enableOnBackInvokedCallback="true"',
+    '        android:supportsRtl="true"',
+    '        android:usesCleartextTraffic="true"',
+    '        android:allowBackup="false"',
+    '        android:theme="@android:style/Theme.Material.NoActionBar">',
+    '        <meta-data android:name="com.longbridge.nsh.RUST" android:value="true" />',
+    '        <provider android:name="com.longbridge.nsh.FilesProvider"',
+    f'            android:authorities="{escape(app_id)}.files"',
+    '            android:exported="false"',
+    '            android:grantUriPermissions="true" />',
+    '        <activity android:name="com.longbridge.nsh.AppActivity"',
+    '            android:exported="true"',
+    '            android:launchMode="singleTask"',
+    '            android:windowSoftInputMode="adjustResize"',
+    '            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">',
+    '            <intent-filter>',
+    '                <action android:name="android.intent.action.MAIN" />',
+    '                <category android:name="android.intent.category.LAUNCHER" />',
+    '            </intent-filter>',
+])
+for scheme in schemes:
+    lines.extend([
+        '            <intent-filter>',
+        '                <action android:name="android.intent.action.VIEW" />',
+        '                <category android:name="android.intent.category.DEFAULT" />',
+        '                <category android:name="android.intent.category.BROWSABLE" />',
+        f'                <data android:scheme="{escape(scheme)}" />',
+        '            </intent-filter>',
+    ])
+lines.extend([
+    '        </activity>',
+    '    </application>',
+    '</manifest>',
+])
+
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    fh.write("\n".join(lines) + "\n")
+PY
+}
+
+prepare_debug_base_apk() {
+  local base_apk="$1" bt="$2" android_jar="$3" nsh_dex="$4"
+  local aapt2="$bt/aapt2" d8="$bt/d8"
+  [[ -x "$aapt2" ]] || die "aapt2 not found in $bt"
+
+  local icon_png="" icon_rel
+  icon_rel="$(nsh_json icon 2>/dev/null || true)"
+  if [[ -n "$icon_rel" && -f "$ROOT/$icon_rel" ]]; then
+    icon_png="$ROOT/$icon_rel"
+  fi
+  local sys_controls_jar="$ROOT/patches/nsh-system-controls/android/nsh-system-controls.jar"
+  local sys_controls_dex="$OUT/android-debug-cache/sys-controls/classes.dex"
+
+  if [[ -f "$sys_controls_jar" ]]; then
+    if [[ ! -f "$sys_controls_dex" || "$sys_controls_jar" -nt "$sys_controls_dex" ]]; then
+      [[ -x "$d8" ]] || die "d8 not found in $bt (needed to dex nsh-system-controls.jar)"
+      mkdir -p "$(dirname "$sys_controls_dex")"
+      local dex_tmp
+      dex_tmp="$(mktemp -d)"
+      quiet "$d8" --min-api 26 --lib "$android_jar" --output "$dex_tmp" "$sys_controls_jar"
+      mv "$dex_tmp/classes.dex" "$sys_controls_dex"
+      rm -rf "$dex_tmp"
+    fi
+  fi
+
+  local fresh=1
+  if [[ ! -f "$base_apk" ]]; then
+    fresh=0
+  elif [[ "$ROOT/nsh.json" -nt "$base_apk" || "$ROOT/scripts/run-apk.sh" -nt "$base_apk" || "$nsh_dex" -nt "$base_apk" ]]; then
+    fresh=0
+  elif [[ -n "$icon_png" && "$icon_png" -nt "$base_apk" ]]; then
+    fresh=0
+  elif [[ -f "$sys_controls_dex" && "$sys_controls_dex" -nt "$base_apk" ]]; then
+    fresh=0
+  elif [[ -d "$ROOT/assets" ]]; then
+    local newer_asset
+    newer_asset="$(find "$ROOT/assets" -type f -newer "$base_apk" -print -quit 2>/dev/null || true)"
+    [[ -z "$newer_asset" ]] || fresh=0
+  fi
+
+  if ((fresh == 1)); then
+    return 0
+  fi
+
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  local has_icon=0
+  local link_args=(-I "$android_jar" --manifest "$tmp/AndroidManifest.xml" --auto-add-overlay -o "$tmp/base.apk")
+  if [[ -n "$icon_png" ]]; then
+    has_icon=1
+    mkdir -p "$tmp/res/mipmap-mdpi" "$tmp/res/mipmap-hdpi" "$tmp/res/mipmap-xhdpi" "$tmp/res/mipmap-xxhdpi" "$tmp/res/mipmap-xxxhdpi"
+    if command -v sips >/dev/null 2>&1; then
+      quiet sips -z 48 48 "$icon_png" --out "$tmp/res/mipmap-mdpi/ic_launcher.png"
+      quiet sips -z 72 72 "$icon_png" --out "$tmp/res/mipmap-hdpi/ic_launcher.png"
+      quiet sips -z 96 96 "$icon_png" --out "$tmp/res/mipmap-xhdpi/ic_launcher.png"
+      quiet sips -z 144 144 "$icon_png" --out "$tmp/res/mipmap-xxhdpi/ic_launcher.png"
+      quiet sips -z 192 192 "$icon_png" --out "$tmp/res/mipmap-xxxhdpi/ic_launcher.png"
+    else
+      cp "$icon_png" "$tmp/res/mipmap-xxxhdpi/ic_launcher.png"
+    fi
+    quiet "$aapt2" compile --dir "$tmp/res" -o "$tmp/res.zip"
+    link_args+=("$tmp/res.zip")
+  fi
+
+  write_android_manifest "$tmp/AndroidManifest.xml" "$has_icon"
+
+  if [[ -d "$ROOT/assets" ]]; then
+    mkdir -p "$tmp/assets/nsh/assets/@icebow"
+    cp -R "$ROOT/assets/." "$tmp/assets/nsh/assets/@icebow/"
+    link_args+=(-A "$tmp/assets")
+  fi
+
+  quiet "$aapt2" link "${link_args[@]}"
+
+  mkdir -p "$tmp/dex"
+  cp "$nsh_dex" "$tmp/dex/classes.dex"
+  local dex_files=(classes.dex)
+  if [[ -f "$sys_controls_dex" ]]; then
+    cp "$sys_controls_dex" "$tmp/dex/classes2.dex"
+    dex_files+=(classes2.dex)
+  fi
+  (cd "$tmp/dex" && zip -q "$tmp/base.apk" "${dex_files[@]}")
+
+  mkdir -p "$(dirname "$base_apk")"
+  mv "$tmp/base.apk" "$base_apk"
+}
+
+build_debug_android_abi() {
+  local abi="$1" prebuilt="$2" target cc cxx env_target
+  case "$abi" in
+    arm64-v8a)
+      target="aarch64-linux-android"
+      cc="$prebuilt/bin/aarch64-linux-android26-clang"
+      cxx="$prebuilt/bin/aarch64-linux-android26-clang++"
+      env_target="AARCH64_LINUX_ANDROID"
+      ;;
+    armeabi-v7a)
+      target="armv7-linux-androideabi"
+      cc="$prebuilt/bin/armv7a-linux-androideabi26-clang"
+      cxx="$prebuilt/bin/armv7a-linux-androideabi26-clang++"
+      env_target="ARMV7_LINUX_ANDROIDEABI"
+      ;;
+    x86_64)
+      target="x86_64-linux-android"
+      cc="$prebuilt/bin/x86_64-linux-android26-clang"
+      cxx="$prebuilt/bin/x86_64-linux-android26-clang++"
+      env_target="X86_64_LINUX_ANDROID"
+      ;;
+    *) die "unsupported ABI '$abi'" ;;
+  esac
+  [[ -x "$cc" ]] || die "Android NDK compiler not found: $cc"
+  local ar="$prebuilt/bin/llvm-ar"
+  local ranlib="$prebuilt/bin/llvm-ranlib"
+  local cc_key="CC_${target//-/_}"
+  local cxx_key="CXX_${target//-/_}"
+  local ar_key="AR_${target//-/_}"
+  local ranlib_key="RANLIB_${target//-/_}"
+  local linker_key="CARGO_TARGET_${env_target}_LINKER"
+
+  quiet env \
+    CARGO_PROFILE_DEV_DEBUG=0 \
+    "$linker_key=$cc" \
+    "$cc_key=$cc" \
+    "$cxx_key=$cxx" \
+    "$ar_key=$ar" \
+    "$ranlib_key=$ranlib" \
+    cargo build --target "$target" -p icebow-android --manifest-path "$ROOT/Cargo.toml"
 }
 
 # Embed libicebow_tsnet.so into the APK for every ABI present in lib/<abi>/ when not already bundled,
@@ -309,44 +599,109 @@ embed_tsnet_so_in_apk() {
     return 0
   fi
 
-  local bt zipalign apksigner
-  local ks="${ICEBOW_ANDROID_KEYSTORE:-$HOME/.android/debug.keystore}"
-  local ks_alias="${ICEBOW_ANDROID_KEY_ALIAS:-androiddebugkey}"
-  local ks_pass="${ICEBOW_ANDROID_KEYSTORE_PASS:-android}"
-  bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1)"
-  zipalign="${bt:+$bt/zipalign}"
-  apksigner="${bt:+$bt/apksigner}"
-  [[ -x "$zipalign" && -x "$apksigner" ]] ||
-    die "Android SDK build-tools (zipalign, apksigner) are needed to package libicebow_tsnet.so into $apk"
-
-  if [[ ! -f "$ks" ]]; then
-    local kt
-    kt="$(find_keytool)" || die "keytool not found (install a JDK or set JAVA_HOME) to create $ks"
-    mkdir -p "$(dirname "$ks")"
-    quiet "$kt" -genkeypair -v -keystore "$ks" -storepass "$ks_pass" -alias "$ks_alias" \
-      -keypass "$ks_pass" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-  fi
-
+  local bt
+  bt="$(find_build_tools)"
   cp "$apk" "$tmp/work.apk"
   # Remove stale v1 signatures before mutating and re-signing.
   zip -q -d "$tmp/work.apk" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' >/dev/null 2>&1 || true
   (cd "$tmp" && zip -0 -q "$tmp/work.apk" lib/*/libicebow_tsnet.so)
-  if "$zipalign" --help 2>&1 | grep -q -- '-P '; then
-    quiet "$zipalign" -P 16 -f 4 "$tmp/work.apk" "$tmp/aligned.apk"
-  else
-    echo "Warning: zipalign lacks -P 16; falling back to 4 KB alignment (Android 15+ 16 KB devices need build-tools 35+)." >&2
-    quiet "$zipalign" -p -f 4 "$tmp/work.apk" "$tmp/aligned.apk"
-  fi
-  quiet "$apksigner" sign --ks "$ks" --ks-pass "pass:$ks_pass" --key-pass "pass:$ks_pass" \
-    --ks-key-alias "$ks_alias" --out "$tmp/signed.apk" "$tmp/aligned.apk"
-  mv "$tmp/signed.apk" "$apk"
+  zipalign_and_sign "$tmp/work.apk" "$apk" "$bt"
 }
 
-echo "Building $APP_NAME $VERSION for Android${ABIS:+ ($ABIS)}"
-nsh_package android "$PACKAGE" ${ABIS:+--abi "$ABIS"}
-APK="$(find "$PACKAGE" -name '*.apk' -type f | head -n 1)"
-[[ -n "$APK" ]] || die "nsh made no APK in $PACKAGE (log: $LOG)"
-embed_tsnet_so_in_apk "$APK"
+find_sdk
+if [[ "$LIST" == true ]]; then
+  discover
+  echo "Devices:"
+  listed
+  exit 0
+fi
+if [[ "$INSTALL_DEVICES" == true ]]; then
+  discover
+  select_devices
+fi
+start_log android-run
+PACKAGE="$OUT/nsh/android"
+if [[ -n "$REQUESTED_ABIS" ]]; then
+  ABIS="$(normalize_abis "$REQUESTED_ABIS")"
+elif [[ "$INSTALL_DEVICES" == true ]]; then
+  ABIS="$(device_abis)"
+else
+  ABIS="arm64-v8a"
+fi
+if [[ "$RELEASE" == false && -z "$ABIS" ]]; then
+  if [[ "$REQUESTED_ABIS" == "all" ]]; then
+    ABIS="arm64-v8a,armeabi-v7a,x86_64"
+  else
+    ABIS="arm64-v8a"
+  fi
+fi
+
+TSNET_TARGETS=()
+if [[ -z "$ABIS" ]]; then
+  TSNET_TARGETS=(aarch64-linux-android armv7-linux-androideabi x86_64-linux-android)
+else
+  IFS=',' read -ra _ABI_LIST <<<"$ABIS"
+  for _abi in "${_ABI_LIST[@]}"; do
+    case "$_abi" in
+      arm64-v8a) TSNET_TARGETS+=(aarch64-linux-android) ;;
+      armeabi-v7a) TSNET_TARGETS+=(armv7-linux-androideabi) ;;
+      x86_64) TSNET_TARGETS+=(x86_64-linux-android) ;;
+    esac
+  done
+fi
+((${#TSNET_TARGETS[@]} == 0)) || build_tsnet_mobile "${TSNET_TARGETS[@]}"
+
+if [[ "$RELEASE" == true ]]; then
+  echo "Building $APP_NAME $VERSION for Android${ABIS:+ ($ABIS)} (release)"
+  nsh_package android "$PACKAGE" ${ABIS:+--abi "$ABIS"}
+  APK="$(find "$PACKAGE" -name '*.apk' -type f | head -n 1)"
+  [[ -n "$APK" ]] || die "nsh made no APK in $PACKAGE (log: $LOG)"
+  embed_tsnet_so_in_apk "$APK"
+else
+  echo "Building $APP_NAME $VERSION for Android ($ABIS, debug)"
+  command -v cargo >/dev/null 2>&1 || die "the cargo command is needed: https://rustup.rs"
+  command -v zip >/dev/null 2>&1 || die "the zip command is needed to package an .apk"
+  BT="$(find_build_tools)"
+  ANDROID_JAR="$(find_android_jar)"
+  NDK_PREBUILT="$(find_ndk_prebuilt)"
+  NSH_DEX="$(find_nsh_android_dex)" ||
+    die "could not find NSH's Android runtime classes.dex (install nsh or pass --release)"
+
+  BASE_APK="$OUT/android-debug-cache/base.apk"
+  prepare_debug_base_apk "$BASE_APK" "$BT" "$ANDROID_JAR" "$NSH_DEX"
+
+  TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+  STAGE_TMP="$(mktemp -d)"
+  trap 'rm -rf "$STAGE_TMP"' EXIT
+  cp "$BASE_APK" "$STAGE_TMP/work.apk"
+
+  IFS=',' read -ra _DEBUG_ABIS <<<"$ABIS"
+  for _abi in "${_DEBUG_ABIS[@]}"; do
+    build_debug_android_abi "$_abi" "$NDK_PREBUILT"
+    case "$_abi" in
+      arm64-v8a) _target="aarch64-linux-android" ;;
+      armeabi-v7a) _target="armv7-linux-androideabi" ;;
+      x86_64) _target="x86_64-linux-android" ;;
+    esac
+    _so="$TARGET_DIR/$_target/debug/libicebow_android.so"
+    [[ -f "$_so" ]] || die "cargo build made no $_so"
+    mkdir -p "$STAGE_TMP/lib/$_abi"
+    cp -c "$_so" "$STAGE_TMP/lib/$_abi/libnsh.so" 2>/dev/null || cp "$_so" "$STAGE_TMP/lib/$_abi/libnsh.so"
+    _tsnet="$OUT/tsnet/mobile/$_target/libicebow_tsnet.so"
+    if [[ -f "$_tsnet" ]]; then
+      cp -c "$_tsnet" "$STAGE_TMP/lib/$_abi/libicebow_tsnet.so" 2>/dev/null ||
+        cp "$_tsnet" "$STAGE_TMP/lib/$_abi/libicebow_tsnet.so"
+    fi
+  done
+
+  (cd "$STAGE_TMP" && zip -0 -q "$STAGE_TMP/work.apk" lib/*/*.so)
+  rm -rf "$PACKAGE"
+  mkdir -p "$PACKAGE"
+  APK="$PACKAGE/$APP_NAME.apk"
+  zipalign_and_sign "$STAGE_TMP/work.apk" "$APK" "$BT"
+  rm -rf "$STAGE_TMP"
+  trap - EXIT
+fi
 
 if [[ "$APK_MODE" == true ]]; then
   if [[ -n "$APK_OUT" ]]; then

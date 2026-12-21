@@ -102,7 +102,7 @@ function Set-DebugApp {
     $null = Stop-Running $tsnet 'the built-in Tailscale helper'
     try {
         if (Test-Path -LiteralPath $DebugApp) { Remove-Item -LiteralPath $DebugApp -Recurse -Force }
-        Copy-Item -LiteralPath $Built -Destination $DebugApp -Recurse
+        Move-Item -LiteralPath $Built -Destination $DebugApp
         Write-Host "Built $app"
     } finally {
         $hostFailed = $false
@@ -512,26 +512,55 @@ try {
     $TsnetDir = Join-Path $Root 'tailscale-bridge'
     $TsnetExe = Join-Path $Built 'icebow-tsnet.exe'
     if (Test-Path -LiteralPath $TsnetDir -PathType Container) {
+        $GoArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'amd64' }
+        $TsnetCacheDir = Join-Path $Out "tsnet\windows-$GoArch-$Mode"
+        $TsnetCache = Join-Path $TsnetCacheDir 'icebow-tsnet.exe'
         if (Get-Command go -ErrorAction SilentlyContinue) {
-            $GoArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'amd64' }
-            Write-Host "Building built-in Tailscale helper, icebow-tsnet.exe ($GoArch)"
-            $prevCgo = $env:CGO_ENABLED
-            $prevGoos = $env:GOOS
-            $prevGoarch = $env:GOARCH
-            Push-Location $TsnetDir
-            try {
-                $env:CGO_ENABLED = '0'
-                $env:GOOS = 'windows'
-                $env:GOARCH = $GoArch
-                Invoke-Logged 'go' @('build', '-trimpath', '-ldflags=-s -w', '-o', $TsnetExe, './cmd/icebow-tsnet')
-            } finally {
-                Pop-Location
-                if ($null -eq $prevCgo) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo }
-                if ($null -eq $prevGoos) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGoos }
-                if ($null -eq $prevGoarch) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGoarch }
+            $tsnetFresh = $false
+            if (($Mode -eq 'debug') -and (Test-Path -LiteralPath $TsnetCache -PathType Leaf)) {
+                $cacheTime = (Get-Item -LiteralPath $TsnetCache).LastWriteTimeUtc
+                $newer = $null
+                if ((Get-Item -LiteralPath $PSCommandPath).LastWriteTimeUtc -gt $cacheTime) {
+                    $newer = $PSCommandPath
+                } else {
+                    $newer = Get-ChildItem -LiteralPath $TsnetDir -Recurse -File -Include '*.go', '*.c', '*.h', 'go.mod', 'go.sum' |
+                        Where-Object { $_.LastWriteTimeUtc -gt $cacheTime } | Select-Object -First 1
+                }
+                $tsnetFresh = ($null -eq $newer)
             }
+            if (-not $tsnetFresh) {
+                Write-Host "Building built-in Tailscale helper, icebow-tsnet.exe ($GoArch)"
+                New-Item -ItemType Directory -Force -Path $TsnetCacheDir | Out-Null
+                $tsnetTmp = "$TsnetCache.$PID.tmp"
+                if (Test-Path -LiteralPath $tsnetTmp) { Remove-Item -LiteralPath $tsnetTmp -Force }
+                $prevCgo = $env:CGO_ENABLED
+                $prevGoos = $env:GOOS
+                $prevGoarch = $env:GOARCH
+                Push-Location $TsnetDir
+                try {
+                    $env:CGO_ENABLED = '0'
+                    $env:GOOS = 'windows'
+                    $env:GOARCH = $GoArch
+                    $goArgs = if ($Mode -eq 'debug') {
+                        @('build', '-o', $tsnetTmp, './cmd/icebow-tsnet')
+                    } else {
+                        @('build', '-trimpath', '-ldflags=-s -w', '-o', $tsnetTmp, './cmd/icebow-tsnet')
+                    }
+                    Invoke-Logged 'go' $goArgs
+                    Move-Item -LiteralPath $tsnetTmp -Destination $TsnetCache -Force
+                } finally {
+                    Pop-Location
+                    if (Test-Path -LiteralPath $tsnetTmp) { Remove-Item -LiteralPath $tsnetTmp -Force -ErrorAction SilentlyContinue }
+                    if ($null -eq $prevCgo) { Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue } else { $env:CGO_ENABLED = $prevCgo }
+                    if ($null -eq $prevGoos) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGoos }
+                    if ($null -eq $prevGoarch) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGoarch }
+                }
+            }
+            Copy-Item -LiteralPath $TsnetCache -Destination $TsnetExe -Force
         } elseif ($Mode -eq 'release') {
             Stop-Build 'go is required for Windows release builds so built-in Tailscale (icebow-tsnet.exe) is bundled.'
+        } elseif (Test-Path -LiteralPath $TsnetCache -PathType Leaf) {
+            Copy-Item -LiteralPath $TsnetCache -Destination $TsnetExe -Force
         } else {
             Write-Warning 'go not found; bundling debug build without built-in Tailscale helper (icebow-tsnet.exe).'
         }

@@ -2404,6 +2404,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "icebow-android"
+version = "0.1.0"
+dependencies = [
+ "icebow",
+ "nsh-base",
+ "nsh-core",
+ "nsh-extra",
+ "nsh-platform-android",
+ "nsh-system-controls",
+]
+
+[[package]]
 name = "icebow-client"
 version = "0.1.0"
 dependencies = [

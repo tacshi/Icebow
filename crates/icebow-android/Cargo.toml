@@ -1,0 +1,18 @@
+[package]
+name = "icebow-android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Android cdylib entrypoint (libnsh.so) for fast Cargo debug APK builds."
+
+[lib]
+name = "icebow_android"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+icebow = { path = "../.." }
+nsh = { package = "nsh-platform-android", version = "0.10.1", default-features = false, features = ["shader"] }
+nsh-base = { version = "0.10.1" }
+nsh-core = { version = "0.10.1" }
+nsh-extra = { version = "0.10.1", default-features = false, features = ["share"] }
+nsh-system-controls = { version = "0.3.0" }
