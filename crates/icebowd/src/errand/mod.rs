@@ -665,6 +665,11 @@ async fn run(
         host.step(&entry.session, &brief(&why));
         entry.stands(ErrandState::Failed, why);
     };
+    if aim.to.is_none()
+        && let Err(why) = host.check_team_live_limit_async(&entry.session).await
+    {
+        return failed(why);
+    }
     let mut surveyed_load: Option<HashMap<String, usize>> = None;
     if aim.auto_computer {
         entry.stands(ErrandState::Reaching, "Selecting the best computer.".to_owned());
@@ -869,7 +874,14 @@ async fn run(
             ));
         }
     }
+    let mut preferred_base_branch = None;
     if aim.to.is_none() {
+        if matches!(aim.branching, Some(Branching::New { from: icebow_proto::Base::Current }))
+            && matches!(aim.place, Place::There(_))
+        {
+            preferred_base_branch = host.primary_branch(&entry.session);
+            aim.branching = Some(Branching::New { from: icebow_proto::Base::Trunk });
+        }
         let (team_root, team_host, team_computer) =
             host.asker_team_context(&entry.session, matches!(aim.place, Place::Here));
         from.team_root = team_root;
@@ -884,6 +896,7 @@ async fn run(
         agent: aim.agent.clone(),
         chosen: aim.chosen.clone(),
         branching: aim.branching.clone(),
+        preferred_base_branch,
         from: Some(from),
         ..Saying::default()
     };

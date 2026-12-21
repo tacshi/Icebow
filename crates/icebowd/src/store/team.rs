@@ -108,6 +108,7 @@ pub(crate) enum TeamOp<'a> {
         effort: Option<&'a str>,
         tasks: Option<&'a [Task]>,
         request_title: Option<Option<&'a str>>,
+        reset_wakes: bool,
         max_wakes: u32,
     },
     AppendPost {
@@ -121,7 +122,10 @@ pub(crate) enum TeamOp<'a> {
         member_session: &'a SessionId,
         is_root: bool,
     },
-    ResetAutoWakes(&'a SessionId),
+    ResetAutoWakes {
+        session: &'a SessionId,
+        max_wakes: u32,
+    },
     RefreshForSession {
         session: &'a SessionId,
         max_wakes: u32,
@@ -137,7 +141,6 @@ pub(crate) enum TeamMut {
     BoundMeta(Event),
     Posted { post: BoardPost, auto_wakes: u32 },
     Unread(Vec<BoardPost>),
-    Ok,
 }
 
 fn state_as_str(state: TeamMemberState) -> &'static str {
@@ -824,6 +827,7 @@ fn update_remote_in(
     effort: Option<&str>,
     tasks: Option<&[Task]>,
     request_title_opt: Option<Option<&str>>,
+    reset_wakes: bool,
     max_wakes: u32,
 ) -> Result<TeamMut> {
     let now = now_ms();
@@ -913,6 +917,12 @@ fn update_remote_in(
     };
     if updated == 0 {
         return Ok(TeamMut::MaybeUpdated(None));
+    }
+    if reset_wakes {
+        tx.execute(
+            "UPDATE teams SET auto_wakes = 0, updated_ms = ?2 WHERE root_session_id = ?1 AND auto_wakes != 0",
+            params![root_row, now],
+        )?;
     }
     let event = recompute_root_meta_in(&tx, root_row)?;
     let snap = load_snapshot_in(&tx, root_row, None, max_wakes)?;
@@ -1054,15 +1064,22 @@ fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &Sessio
     Ok(TeamMut::Unread(posts))
 }
 
-fn reset_auto_wakes_in(db: &mut Connection, session: &SessionId) -> Result<TeamMut> {
-    let Some(row_id) = lookup_row(db, session)? else {
-        return Ok(TeamMut::Ok);
+fn reset_auto_wakes_in(db: &mut Connection, session: &SessionId, max_wakes: u32) -> Result<TeamMut> {
+    let Some(member) = membership_in(db, session)? else {
+        return Ok(TeamMut::MaybeUpdated(None));
     };
-    db.execute(
+    if member.root_host.is_some() {
+        return Ok(TeamMut::MaybeUpdated(None));
+    }
+    let changed_rows = db.execute(
         "UPDATE teams SET auto_wakes = 0, updated_ms = ?2 WHERE root_session_id = ?1 AND auto_wakes != 0",
-        params![row_id, now_ms()],
+        params![member.root_row, now_ms()],
     )?;
-    Ok(TeamMut::Ok)
+    if changed_rows == 0 {
+        return Ok(TeamMut::MaybeUpdated(None));
+    }
+    let snap = load_snapshot_in(db, member.root_row, None, max_wakes)?;
+    Ok(TeamMut::MaybeUpdated(snap.map(|s| (s, None))))
 }
 
 fn refresh_for_session_in(db: &mut Connection, session: &SessionId, max_wakes: u32) -> Result<TeamMut> {
@@ -1120,6 +1137,7 @@ impl Store {
                 effort,
                 tasks,
                 request_title,
+                reset_wakes,
                 max_wakes,
             } => update_remote_in(
                 &mut self.db,
@@ -1137,6 +1155,7 @@ impl Store {
                 effort,
                 tasks,
                 request_title,
+                reset_wakes,
                 max_wakes,
             ),
             TeamOp::AppendPost { root, author, author_title, body } => {
@@ -1145,7 +1164,7 @@ impl Store {
             TeamOp::TakeUnread { root, member_session, is_root } => {
                 take_unread_in(&mut self.db, root, member_session, is_root)
             }
-            TeamOp::ResetAutoWakes(session) => reset_auto_wakes_in(&mut self.db, session),
+            TeamOp::ResetAutoWakes { session, max_wakes } => reset_auto_wakes_in(&mut self.db, session, max_wakes),
             TeamOp::RefreshForSession { session, max_wakes } => {
                 refresh_for_session_in(&mut self.db, session, max_wakes)
             }
@@ -1229,6 +1248,7 @@ mod tests {
                 effort: None,
                 tasks: None,
                 request_title: Some(Some("Allow nvidia-smi?")),
+                reset_wakes: false,
                 max_wakes: 24,
             })
             .unwrap()
@@ -1256,6 +1276,7 @@ mod tests {
                     effort: None,
                     tasks: None,
                     request_title: None,
+                    reset_wakes: false,
                     max_wakes: 24,
                 })
                 .unwrap(),
@@ -1280,6 +1301,7 @@ mod tests {
                     effort: None,
                     tasks: None,
                     request_title: None,
+                    reset_wakes: false,
                     max_wakes: 24,
                 })
                 .unwrap(),
@@ -1300,7 +1322,8 @@ mod tests {
         assert_eq!(p1.seq, 1);
         assert_eq!(w1, 1);
 
-        store.team_mutate(TeamOp::ResetAutoWakes(&root)).unwrap();
+        // ResetAutoWakes works when messaging a child member as well as the root!
+        store.team_mutate(TeamOp::ResetAutoWakes { session: &child, max_wakes: 24 }).unwrap();
         let TeamMut::Posted { auto_wakes: w2, .. } = store
             .team_mutate(TeamOp::AppendPost {
                 root: &root,

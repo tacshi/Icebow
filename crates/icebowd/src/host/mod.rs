@@ -1505,8 +1505,23 @@ impl Host {
             .collect()
     }
 
+    /// Checked-out git branch name of `session`'s primary repository folder, if on a named branch.
+    pub(crate) fn primary_branch(&self, session: &SessionId) -> Option<String> {
+        self.shared
+            .store()
+            .folders(session)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| crate::files::is_repository(p))
+            .and_then(|p| crate::files::on_branch(&p))
+    }
+
     pub(crate) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
         self.sessions.check_team_live_limit(session)
+    }
+
+    pub(crate) async fn check_team_live_limit_async(&self, session: &SessionId) -> Result<()> {
+        self.sessions.check_team_live_limit_async(session).await
     }
 
     pub(crate) fn asker_team_context(

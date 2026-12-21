@@ -1482,6 +1482,9 @@ pub enum Call {
         completed_summary: Option<String>,
         #[serde(default = "default_rex_submit", skip_serializing_if = "is_true_flag")]
         report: bool,
+        /// When true, the user directly messaged this remote team member, resetting `auto_wakes` on `root`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        reset_wakes: bool,
     },
     /// Peer RPC: registers a newly started grandchild session with the team's root computer.
     #[serde(rename = "team.register_remote")]
@@ -1489,6 +1492,9 @@ pub enum Call {
         root: SessionId,
         member_session: SessionId,
         parent_session: SessionId,
+        /// Paired computer `HostId` where `member_session` actually runs (`None` means the calling computer).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member_host: Option<HostId>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         title: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]

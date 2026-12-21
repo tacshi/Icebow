@@ -392,7 +392,7 @@ fn render_team_roster(
             .border_color(|| ink(Ink::Attention).opacity(0.35))
             .child(
                 label(
-                    "Automatic board wakes paused at the host limit. Post on the Board or reply to the root session to resume.",
+                    "Automatic board wakes paused at the host limit. Post on the Board or reply to any team session to resume.",
                     Type::Micro,
                 )
                 .text_pretty()

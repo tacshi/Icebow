@@ -565,7 +565,7 @@ impl Sessions {
         if let Some(session) = &said.session {
             self.forget_recovery(session);
             if said.from.is_none() && origin_plugin.is_none() {
-                let _ = self.store().team_mutate(crate::store::TeamOp::ResetAutoWakes(session));
+                self.reset_team_wakes_on_user_message(session);
             }
         }
         // What the person says while the agent waits on a card (a plan, permission, or question)
@@ -685,7 +685,7 @@ impl Sessions {
                     Branching::New { .. } | Branching::PullRequest { .. } => {
                         let has_repo =
                             self.store().places(&session)?.into_iter().any(|place| files::is_repository(&place.path));
-                        has_repo.then_some(branching)
+                        has_repo.then(|| (branching, said.preferred_base_branch.clone()))
                     }
                     Branching::Existing { .. } => {
                         self.work_apart(&session, &branching)?;
@@ -1102,7 +1102,13 @@ impl Sessions {
         Ok((turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen, origin_plugin }))
     }
 
-    fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask, prepare: Option<Branching>) -> Result<()> {
+    fn hand(
+        self: &Arc<Self>,
+        session: &SessionId,
+        turn: u64,
+        ask: Ask,
+        prepare: Option<(Branching, Option<String>)>,
+    ) -> Result<()> {
         self.busy(session, |busy| *busy = Busy::default());
         let taking = self.setup.taking_for(session);
         let agent = taking.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
@@ -1245,7 +1251,9 @@ impl Sessions {
             };
             let mut start = start;
             let ready = match prepare {
-                Some(branching) => host.prepare_apart(&session, branching, &mut start).await,
+                Some((branching, preferred_base)) => {
+                    host.prepare_apart(&session, branching, preferred_base, &mut start).await
+                }
                 None => true,
             };
             if ready {
@@ -1261,9 +1269,18 @@ impl Sessions {
     /// Makes the worktrees a new session works in, after its first message was answered, and points
     /// `start` at them. `false` when the session is not to start after all: it was stopped or
     /// archived meanwhile, or making them failed, which stops it with why.
-    async fn prepare_apart(self: &Arc<Self>, session: &SessionId, branching: Branching, start: &mut Start) -> bool {
+    async fn prepare_apart(
+        self: &Arc<Self>,
+        session: &SessionId,
+        branching: Branching,
+        preferred_base: Option<String>,
+        start: &mut Start,
+    ) -> bool {
         let (host, apart) = (self.clone(), session.clone());
-        let made = tokio::task::spawn_blocking(move || host.work_apart(&apart, &branching)).await;
+        let made = tokio::task::spawn_blocking(move || {
+            host.work_apart_with_preferred(&apart, &branching, preferred_base.as_deref())
+        })
+        .await;
         let folders = match made {
             Ok(Ok(())) => self.folders(session),
             Ok(Err(why)) => Err(why),

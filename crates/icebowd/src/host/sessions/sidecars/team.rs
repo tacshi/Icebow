@@ -134,7 +134,7 @@ impl Sessions {
     }
 
     /// Checks the host's configured maximum live sessions per team before `start_session` spawns
-    /// a new child session.
+    /// a new child session (local fast path).
     pub(in crate::host) fn check_team_live_limit(&self, session: &SessionId) -> Result<()> {
         let max_live = self.setup.team_max_live() as usize;
         let count = match self.store().team_query(TeamQuery::LiveCount(session))? {
@@ -148,6 +148,107 @@ impl Sessions {
             );
         }
         Ok(())
+    }
+
+    pub(in crate::host::sessions) fn enforce_remote_team_live_limit(val: &Value, fallback_max: u32) -> Result<()> {
+        let max_live = val["max_live"].as_u64().unwrap_or(fallback_max as u64) as usize;
+        let count = if let Some(n) = val["live_count"].as_u64() {
+            n as usize
+        } else if let Some(members) = val["team"]["members"].as_array() {
+            members
+                .iter()
+                .filter(|m| {
+                    matches!(
+                        m["state"].as_str(),
+                        Some("starting" | "working" | "needs_you" | "waiting")
+                    )
+                })
+                .count()
+        } else {
+            0
+        };
+        if count >= max_live {
+            bail!(
+                "Team live session limit reached ({count}/{max_live}). Wait for a running session to finish or raise \
+                 the team live session limit in Settings."
+            );
+        }
+        Ok(())
+    }
+
+    /// Enforces the team live-session limit both locally and across computers (querying the team's
+    /// root computer when `session` is a remote member).
+    pub(in crate::host) async fn check_team_live_limit_async(&self, session: &SessionId) -> Result<()> {
+        self.check_team_live_limit(session)?;
+        let Some(member) = self.query_team_membership(session)? else {
+            return Ok(());
+        };
+        let Some(root_host) = member.root_host else {
+            return Ok(());
+        };
+        let home = self.shared.home().to_path_buf();
+        let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
+        let val = crate::vouch::ask_timeout(
+            &home,
+            &root_host,
+            own_name,
+            Call::TeamRead { session: member.root, since_post: Some(u64::MAX) },
+            PEER_TEAM_TIMEOUT,
+        )
+        .await
+        .context("Could not reach the team's root computer to verify the team live-session limit.")?;
+        Self::enforce_remote_team_live_limit(&val, self.setup.team_max_live())
+    }
+
+    /// Resets the team's automatic board wake counter when the user directly messages any team
+    /// session (root, local child, or remote child).
+    pub(in crate::host::sessions) fn reset_team_wakes_on_user_message(&self, session: &SessionId) {
+        let max_wakes = self.setup.team_max_wakes();
+        if let Ok(TeamMut::MaybeUpdated(Some((snap, _)))) =
+            self.store().team_mutate(TeamOp::ResetAutoWakes { session, max_wakes })
+        {
+            self.shared.tell(Change::Team(Box::new(snap)));
+            return;
+        }
+        let Some(member) = self.query_team_membership(session).ok().flatten() else {
+            return;
+        };
+        let Some(root_host) = member.root_host else {
+            return;
+        };
+        let Some(summary) = self.store().summary(session).ok().flatten() else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let sync_seq = self.team_remote_sync_seq.fetch_add(1, Ordering::Relaxed);
+        let state = TeamMemberState::from_session(summary.state, summary.settled, summary.turns);
+        let call = Call::TeamRemoteSync {
+            root: member.root,
+            member_session: summary.id,
+            parent_session: member.parent,
+            sync_seq,
+            title: summary.title,
+            state,
+            activity: summary.says,
+            branch: summary.worktree_branch,
+            agent_id: None,
+            agent_name: (!summary.agent.is_empty()).then_some(summary.agent),
+            model: None,
+            effort: None,
+            tasks: summary.tasks,
+            request_title: summary.request.map(|r| r.title),
+            turn_since_ms: None,
+            completed_summary: None,
+            report: member.report,
+            reset_wakes: true,
+        };
+        let home = self.shared.home().to_path_buf();
+        let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
+        handle.spawn(async move {
+            let _ = crate::vouch::ask_timeout(&home, &root_host, own_name, call, PEER_SYNC_TIMEOUT).await;
+        });
     }
 
     /// Computes `(team_root, team_host, team_computer)` metadata to attach to `Asker` when
@@ -182,12 +283,26 @@ impl Sessions {
     }
 
     /// Binds a newly started remote child session's `team_meta` on its own host when created via
-    /// cross-computer `start_session`.
+    /// cross-computer `start_session` (or registers it locally if a remote member started it back
+    /// on the team's root computer).
     pub(in crate::host::sessions) fn bind_remote_child_team_if_needed(&self, session: &SessionId, asker: &Asker) {
         let Some(ref root_host) = asker.team_host else {
             return;
         };
         let root = asker.effective_team_root();
+        if icebow_link::own_host(self.shared.home()).as_ref() == Some(root_host) {
+            if let Ok(TeamMut::RegisteredLocal(events)) =
+                self.store().team_mutate(TeamOp::RegisterLocal { root, parent: &asker.session, member: session })
+            {
+                for ev in events {
+                    self.tell(Change::Shell(ev));
+                }
+            }
+            if let Ok(Some(snap)) = self.query_team_snapshot(root, None) {
+                self.tell(Change::Team(Box::new(snap)));
+            }
+            return;
+        }
         let root_computer = asker.team_computer.as_deref().unwrap_or(&asker.on);
         if let Ok(TeamMut::BoundMeta(ev)) = self.store().team_mutate(TeamOp::BindRemoteChildMeta {
             member: session,
@@ -225,6 +340,7 @@ impl Sessions {
                 root: member.root.clone(),
                 member_session: child.clone(),
                 parent_session: parent.clone(),
+                member_host: (target_host.0 != THIS_COMPUTER).then(|| target_host.clone()),
                 title: title.to_owned(),
                 computer: if target_host.0 == THIS_COMPUTER { own_name.clone() } else { computer.to_owned() },
                 agent_id: agent_id.to_owned(),
@@ -328,6 +444,7 @@ impl Sessions {
                 turn_since_ms,
                 completed_summary,
                 report,
+                reset_wakes,
             } => {
                 let peer = caller_peer
                     .ok_or_else(|| anyhow::anyhow!("Remote team sync requires an authenticated paired computer."))?;
@@ -350,6 +467,7 @@ impl Sessions {
                     turn_since_ms,
                     completed_summary.as_deref(),
                     report,
+                    reset_wakes,
                 )
                 .await
             }
@@ -357,6 +475,7 @@ impl Sessions {
                 root,
                 member_session,
                 parent_session,
+                member_host,
                 title,
                 computer,
                 agent_id,
@@ -368,11 +487,43 @@ impl Sessions {
                 let peer = caller_peer.ok_or_else(|| {
                     anyhow::anyhow!("Remote team registration requires an authenticated paired computer.")
                 })?;
+                let members = self.query_team_members(&root)?;
+                let parent_valid = members
+                    .iter()
+                    .any(|m| m.session == parent_session && m.remote_host.as_ref() == Some(&peer));
+                if !parent_valid {
+                    bail!(
+                        "Paired computer is not authorized to register children under `{}` in team `{}`.",
+                        parent_session.0,
+                        root.0
+                    );
+                }
+                let own_host = icebow_link::own_host(home);
+                let target_peer = member_host.unwrap_or_else(|| peer.clone());
+                if own_host.as_ref() == Some(&target_peer) || target_peer.0 == THIS_COMPUTER {
+                    if let TeamMut::RegisteredLocal(events) = self.store().team_mutate(TeamOp::RegisterLocal {
+                        root: &root,
+                        parent: &parent_session,
+                        member: &member_session,
+                    })? {
+                        for ev in events {
+                            self.shared.tell(Change::Shell(ev));
+                        }
+                    }
+                    let snap = self
+                        .query_team_snapshot(&root, None)?
+                        .ok_or_else(|| anyhow::anyhow!("team missing after local grandchild registration"))?;
+                    self.shared.tell(Change::Team(Box::new(snap.clone())));
+                    return Ok(json!({ "team": snap }));
+                }
+                if target_peer != peer && !icebow_link::paired(&icebow_link::other(home, &target_peer)) {
+                    bail!("Target computer `{}` is not paired with the team's root computer.", target_peer.0);
+                }
                 let max_wakes = self.setup.team_max_wakes();
                 let reg = RemoteMemberRegistration {
                     member_session: &member_session,
                     parent_session: &parent_session,
-                    remote_host: &peer,
+                    remote_host: &target_peer,
                     remote_computer: &computer,
                     title: &title,
                     agent_id: &agent_id,
@@ -418,7 +569,12 @@ impl Sessions {
                 .context("Could not reach the team's root computer to read the board.");
             }
             if let Some(snap) = self.query_team_snapshot(&member.root, since_post)? {
-                return Ok(json!({ "team": snap }));
+                let live_count = match self.store().team_query(TeamQuery::LiveCount(&member.root))? {
+                    TeamInfo::Count(n) => n,
+                    _ => 0,
+                };
+                let max_live = self.setup.team_max_live();
+                return Ok(json!({ "team": snap, "live_count": live_count, "max_live": max_live }));
             }
         }
         let Some(summary) = self.store().summary(session)? else {
@@ -432,7 +588,7 @@ impl Sessions {
             wakes_paused: false,
             updated_ms: summary.updated_ms,
         };
-        Ok(json!({ "team": snap }))
+        Ok(json!({ "team": snap, "live_count": 0, "max_live": self.setup.team_max_live() }))
     }
 
     /// Posts a message to the team board (proxying to `root_host` if called from a remote member)
@@ -563,7 +719,7 @@ impl Sessions {
             if auto_wakes == max_wakes + 1 {
                 let notice = format!(
                     "Automatic board wakes paused after {max_wakes} wakes without your input (adjustable in Settings). \
-                     Post on the board or reply to the root session to resume."
+                     Post on the board or reply to any team session to resume."
                 );
                 if let Ok((sys_post, _)) = self.mutate_team_append_post(&root, "system", "System", &notice) {
                     self.shared.tell(Change::BoardPost { root: root.clone(), post: sys_post });
@@ -669,6 +825,7 @@ impl Sessions {
         turn_since_ms: Option<u64>,
         completed_summary: Option<&str>,
         report: bool,
+        reset_wakes: bool,
     ) -> Result<Value> {
         let max_wakes = self.setup.team_max_wakes();
         let TeamMut::MaybeUpdated(Some((snap, ev))) = self.store().team_mutate(TeamOp::UpdateRemote {
@@ -686,6 +843,7 @@ impl Sessions {
             effort,
             tasks: Some(tasks),
             request_title: Some(request_title),
+            reset_wakes,
             max_wakes,
         })?
         else {
@@ -748,6 +906,66 @@ impl Sessions {
         })
     }
 
+    fn route_team_member_change(
+        self: &Arc<Self>,
+        summary: SessionSummary,
+        weak: & std::sync::Weak<Self>,
+        remote_queues: &mut HashMap<SessionId, tokio::sync::mpsc::UnboundedSender<SessionSummary>>,
+    ) {
+        let own_host = icebow_link::own_host(self.shared.home());
+        let remote_root_host = summary
+            .team
+            .as_ref()
+            .and_then(|t| t.root_host.as_ref())
+            .or_else(|| {
+                let has_local_team_meta = summary.team.as_ref().is_some_and(|t| t.root_host.is_none());
+                (!has_local_team_meta).then(|| summary.from.as_ref().and_then(|a| a.team_host.as_ref())).flatten()
+            })
+            .filter(|&h| own_host.as_ref() != Some(h));
+        if remote_root_host.is_some() {
+            let mid = summary.id.clone();
+            let tx = remote_queues.entry(mid).or_insert_with(|| {
+                let (m_tx, mut m_rx) = tokio::sync::mpsc::unbounded_channel();
+                let m_weak = weak.clone();
+                tokio::spawn(async move {
+                    while let Some(item) = m_rx.recv().await {
+                        let Some(host) = m_weak.upgrade() else { break };
+                        host.sync_remote_member_update(item).await;
+                    }
+                });
+                m_tx
+            });
+            let _ = tx.send(summary);
+        } else {
+            self.refresh_local_team_member(&summary);
+        }
+    }
+
+    pub(in crate::host::sessions) fn reconcile_team_after_lag(
+        self: &Arc<Self>,
+        weak: &std::sync::Weak<Self>,
+        remote_queues: &mut HashMap<SessionId, tokio::sync::mpsc::UnboundedSender<SessionSummary>>,
+    ) {
+        let candidates: Vec<SessionSummary> = match self.store().snapshot() {
+            Ok(Event::Snapshot { sessions, .. }) => sessions
+                .into_iter()
+                .filter(|s| {
+                    s.team.as_ref().is_some_and(|t| !t.is_root)
+                        || s.from.as_ref().is_some_and(|a| a.team_host.is_some())
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for summary in candidates {
+            self.route_team_member_change(summary, weak, remote_queues);
+        }
+        if let Ok(active) = self.active_teams() {
+            for snap in active {
+                self.shared.tell(Change::Team(Box::new(snap)));
+            }
+        }
+    }
+
     /// Spawns the background Team state listener subscribed to `Shared::listen()` so `tell()` never
     /// re-locks `Store` (preventing re-entrant mutex deadlocks), automatic host turn reports fire
     /// reliably on `Asking::end`, and remote syncs are dispatched strictly in order per member.
@@ -767,35 +985,12 @@ impl Sessions {
                             || session.from.as_ref().is_some_and(|a| a.team_host.is_some()) =>
                     {
                         let Some(this) = weak.upgrade() else { break };
-                        let summary = *session;
-                        let is_remote_child = summary.team.as_ref().and_then(|t| t.root_host.as_ref()).is_some()
-                            || summary.from.as_ref().and_then(|a| a.team_host.as_ref()).is_some();
-                        if is_remote_child {
-                            let mid = summary.id.clone();
-                            let tx = remote_queues.entry(mid).or_insert_with(|| {
-                                let (m_tx, mut m_rx) = tokio::sync::mpsc::unbounded_channel();
-                                let m_weak = weak.clone();
-                                tokio::spawn(async move {
-                                    while let Some(item) = m_rx.recv().await {
-                                        let Some(host) = m_weak.upgrade() else { break };
-                                        host.sync_remote_member_update(item).await;
-                                    }
-                                });
-                                m_tx
-                            });
-                            let _ = tx.send(summary);
-                        } else {
-                            this.refresh_local_team_member(&summary);
-                        }
+                        this.route_team_member_change(*session, &weak, &mut remote_queues);
                     }
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let Some(this) = weak.upgrade() else { break };
-                        if let Ok(active) = this.active_teams() {
-                            for snap in active {
-                                this.shared.tell(Change::Team(Box::new(snap)));
-                            }
-                        }
+                        this.reconcile_team_after_lag(&weak, &mut remote_queues);
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
@@ -836,6 +1031,7 @@ impl Sessions {
             turn_since_ms: turn_just_completed.then_some(summary.since_ms),
             completed_summary: latest_answer,
             report: member.report,
+            reset_wakes: false,
         };
         let home = self.shared.home().to_path_buf();
         let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());

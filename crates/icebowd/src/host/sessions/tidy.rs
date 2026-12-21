@@ -21,6 +21,15 @@ impl Sessions {
     /// that starts from the trunk or from what the folder has checked out; or, in the first one, on
     /// a branch the person chose, the others staying as they are.
     pub(super) fn work_apart(&self, session: &SessionId, branching: &Branching) -> Result<()> {
+        self.work_apart_with_preferred(session, branching, None)
+    }
+
+    pub(super) fn work_apart_with_preferred(
+        &self,
+        session: &SessionId,
+        branching: &Branching,
+        preferred_base: Option<&str>,
+    ) -> Result<()> {
         let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let places = self.store().places(session)?;
         let mut moment = None;
@@ -32,7 +41,7 @@ impl Sessions {
                         continue;
                     }
                     let wt = Worktree::of(home, &session.0, &place.name, place.path);
-                    let named = wt.make_from(*from);
+                    let named = wt.make_from_preferred_or(*from, preferred_base);
                     (wt, named)
                 }
                 Branching::Existing { branch } if at == 0 => {
