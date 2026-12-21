@@ -78,13 +78,17 @@ runs_under() {
   return 1
 }
 
+fast_copy() {
+  cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
+}
+
 replace_debug_app() {
   [[ -d "$APP" ]] || die "there is no build in $APP to put in place"
   local daemon="$DEBUG_APP/Contents/MacOS/icebowd" tsnet="$DEBUG_APP/Contents/MacOS/icebow-tsnet" was_open="" host_ran="" failed=""
   if stop_running "$DEBUG_APP/Contents/MacOS/$APP_NAME" "Closing the debug app that is running"; then was_open=1; fi
   if stop_running "$daemon" "Stopping the host that runs from the debug app"; then host_ran=1; fi
   stop_running "$tsnet" "Stopping built-in Tailscale helper" || true
-  if rm -rf "$DEBUG_APP" && ditto "$APP" "$DEBUG_APP"; then
+  if rm -rf "$DEBUG_APP" && { mv "$APP" "$DEBUG_APP" 2>/dev/null || ditto "$APP" "$DEBUG_APP"; }; then
     echo "Built $DEBUG_APP"
   else
     failed="the new build could not be put in place"
@@ -216,19 +220,20 @@ if [[ "$MODE" == debug ]]; then
   rm -rf "$PACKAGE"
   quiet cargo build -p icebow -p icebowd --bin "$APP_NAME" --bin icebowd --manifest-path "$ROOT/Cargo.toml"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-  cp "$TARGET_DIR/debug/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
-  cp "$TARGET_DIR/debug/icebowd" "$HOST"
+  fast_copy "$TARGET_DIR/debug/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
+  fast_copy "$TARGET_DIR/debug/icebowd" "$HOST"
   printf 'APPL????' >"$APP/Contents/PkgInfo"
   write_macos_info_plist "$APP/Contents/Info.plist"
   if [[ -d "$ROOT/assets" ]]; then
     mkdir -p "$APP/Contents/Resources/nsh/assets/@icebow"
-    cp -R "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@icebow/"
+    cp -cR "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@icebow/" 2>/dev/null ||
+      cp -R "$ROOT/assets/." "$APP/Contents/Resources/nsh/assets/@icebow/"
   fi
   ICON_PNG="$ROOT/src/presence/app_icon/midnight.png"
   if [[ -f "$ICON_PNG" ]]; then
     ICON_CACHE="$OUT/macos-icon.icns"
     write_macos_icon "$ICON_PNG" "$ICON_CACHE"
-    cp "$ICON_CACHE" "$APP/Contents/Resources/AppIcon.icns"
+    fast_copy "$ICON_CACHE" "$APP/Contents/Resources/AppIcon.icns"
   fi
 else
   nsh_package macos "$PACKAGE" --icon "$ROOT/src/presence/app_icon/midnight.png"
@@ -242,13 +247,21 @@ fi
 if [[ -d "$ROOT/tailscale-bridge" ]]; then
   TSNET_GOARCH="amd64"
   [[ "$ARCH" == arm64 ]] && TSNET_GOARCH="arm64"
+  TSNET_CACHE="$OUT/tsnet/darwin-$TSNET_GOARCH-$MODE/icebow-tsnet"
   if PATH="$TSNET_GO_PATH" command -v go >/dev/null 2>&1; then
-    echo "Building built-in Tailscale helper, icebow-tsnet ($TSNET_GOARCH)"
-    quiet env GOOS=darwin GOARCH="$TSNET_GOARCH" bash "$ROOT/scripts/build-tsnet.sh" "$TSNET"
+    if [[ "$MODE" == debug ]]; then
+      quiet env GOOS=darwin GOARCH="$TSNET_GOARCH" bash "$ROOT/scripts/build-tsnet.sh" --debug "$TSNET_CACHE"
+    else
+      echo "Building built-in Tailscale helper, icebow-tsnet ($TSNET_GOARCH)"
+      quiet env GOOS=darwin GOARCH="$TSNET_GOARCH" bash "$ROOT/scripts/build-tsnet.sh" --force "$TSNET_CACHE"
+    fi
+    fast_copy "$TSNET_CACHE" "$TSNET"
   elif [[ "$MODE" == release ]]; then
     die "go is required for macOS release builds so built-in Tailscale (icebow-tsnet) is bundled"
+  elif [[ -x "$TSNET_CACHE" ]]; then
+    fast_copy "$TSNET_CACHE" "$TSNET"
   elif [[ -x "$OUT/tsnet/icebow-tsnet" ]] && lipo -archs "$OUT/tsnet/icebow-tsnet" 2>/dev/null | grep -qw "$ARCH"; then
-    cp "$OUT/tsnet/icebow-tsnet" "$TSNET"
+    fast_copy "$OUT/tsnet/icebow-tsnet" "$TSNET"
   else
     echo "Note: go not found; bundling debug build without built-in Tailscale helper (icebow-tsnet)." >&2
   fi
@@ -274,7 +287,9 @@ if [[ -x "$TSNET" ]]; then
 fi
 quiet codesign "${SIGNING[@]}" --identifier "$APP_ID.host"   --entitlements "$ROOT/packaging/macos/host.entitlements" "$HOST"
 quiet codesign "${SIGNING[@]}" --entitlements "$ROOT/packaging/macos/app.entitlements" "$APP"
-quiet codesign --verify --deep --strict "$APP"
+if [[ "$MODE" == release ]]; then
+  quiet codesign --verify --deep --strict "$APP"
+fi
 
 if [[ "$MODE" == debug ]]; then
   if runs_under "$(pids_of "$DEBUG_APP/Contents/MacOS/icebowd")"; then start_replace; else replace_debug_app; fi

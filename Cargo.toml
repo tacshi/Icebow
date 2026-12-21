@@ -18,6 +18,7 @@ members = [
     "crates/icebow-tv-remote",
     "crates/icebowd",
     "crates/icebow-relay",
+    "crates/icebow-android",
 ]
 
 [workspace.dependencies]
@@ -178,15 +179,49 @@ nsh-engine = { version = "0.10.1", default-features = false }
 nsh-testing = { version = "0.10.1", default-features = false }
 rqrr = "0.11.0"
 
-# Keep workspace crates fast to rebuild incrementally while optimizing
-# third-party crates once (shared across worktrees by huacnlee/cargo) so
-# debug builds stay responsive and link quickly with minimal debug info.
+# Keep workspace crates and local patches/* fast to rebuild incrementally
+# while keeping debug info out of dependencies and optimizing only CPU-hot
+# layout, rendering, codec, diff, syntax, and crypto crates.
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
-opt-level = 2
 debug = false
+
+[profile.dev.package.taffy]
+opt-level = 2
+[profile.dev.package.resvg]
+opt-level = 2
+[profile.dev.package.usvg]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 2
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.jpeg-encoder]
+opt-level = 2
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+[profile.dev.package.flate2]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.syntect]
+opt-level = 2
+[profile.dev.package.regex-automata]
+opt-level = 2
+[profile.dev.package.ring]
+opt-level = 2
+[profile.dev.package.imara-diff]
+opt-level = 2
+[profile.dev.package.vte]
+opt-level = 2
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
 
 [profile.dev.build-override]
 strip = "none"
