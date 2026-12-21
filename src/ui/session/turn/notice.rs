@@ -100,6 +100,7 @@ pub struct RoleCardStatus {
 
 type RoleStatusFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>) -> Option<RoleCardStatus>>;
 type RoleOpenFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>)>;
+type RoleReachableFn = Rc<dyn Fn(&icebow_proto::HostId) -> bool>;
 type HasMainFn = Rc<dyn Fn() -> bool>;
 type SendToMainFn = Rc<dyn Fn(&str)>;
 
@@ -108,6 +109,8 @@ type SendToMainFn = Rc<dyn Fn(&str)>;
 pub struct RoleCards {
     pub status: RoleStatusFn,
     pub open: RoleOpenFn,
+    /// Whether the paired computer hosting a cross-host sidecar is connected right now.
+    pub reachable: RoleReachableFn,
     /// Whether the timeline currently belongs to a `@provider` sidecar whose replies can be
     /// handed back to the parent main session's composer. Evaluated reactively.
     pub has_main: HasMainFn,
@@ -117,9 +120,10 @@ pub struct RoleCards {
 
 /// A `@provider` sidecar's card in the main timeline, in PR Watch's grammar: `@codex`, its
 /// state as the badge, "Read-only" as the tag, what it says now, and what it was asked as the
-/// prompt.
-pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>) -> AutomatedNotice {
-    let remote_offline = card.host.is_some() && status.is_none();
+/// prompt. `reachable` is false only when the computer hosting a cross-host sidecar is offline;
+/// a connected computer that hasn't listed the sidecar yet is not offline.
+pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>, reachable: bool) -> AutomatedNotice {
+    let remote_offline = card.host.is_some() && !reachable;
     let computer = card.computer.as_deref().map(str::trim).filter(|c| !c.is_empty());
     let (badge, tone) = if remote_offline {
         (Some("Offline"), Tone::Quiet)
@@ -754,7 +758,7 @@ mod tests {
             viewing,
             read_only: true,
         };
-        let working = role_notice(&card, Some(&status(SessionState::Running, "Reading store.rs", false)));
+        let working = role_notice(&card, Some(&status(SessionState::Running, "Reading store.rs", false)), true);
         assert_eq!(working.source.as_ref(), "@codex");
         assert_eq!(working.subject, None);
         assert_eq!(working.badge.as_deref(), Some("Working"));
@@ -767,24 +771,31 @@ mod tests {
             computer: Some("ROCKYPC".into()),
             ..card.clone()
         };
-        let remote_notice = role_notice(&remote_card, Some(&status(SessionState::Running, "Reading diff", false)));
+        let remote_notice =
+            role_notice(&remote_card, Some(&status(SessionState::Running, "Reading diff", false)), true);
         assert_eq!(remote_notice.tag.as_ref(), "Read-only \u{00b7} ROCKYPC");
         assert_eq!(working.prompt.as_ref(), "Review the changes");
         assert_eq!((working.tag.as_ref(), working.icon), ("Read-only", Icon::of_agent("Codex")));
         assert_eq!(working.action, Some(CardAction::Open));
 
-        let done = role_notice(&card, Some(&status(SessionState::Done, "", true)));
+        let done = role_notice(&card, Some(&status(SessionState::Done, "", true)), true);
         assert_eq!((done.badge, done.tone), (None, Tone::Quiet));
         assert_eq!(done.summary.as_ref(), "Review the changes");
         assert_eq!(done.action, Some(CardAction::Viewing));
 
         let remote_card =
             RoleCard { host: Some(icebow_proto::HostId("peer-1".into())), computer: Some("ROCKYPC".into()), ..card };
-        let offline = role_notice(&remote_card, None);
+        let offline = role_notice(&remote_card, None, false);
         assert_eq!(offline.badge.as_deref(), Some("Offline"));
         assert_eq!(offline.summary.as_ref(), "ROCKYPC is offline");
         assert_eq!(offline.tag.as_ref(), "Read-only \u{00b7} ROCKYPC");
         assert_eq!(offline.action, None);
+
+        // Connected, but the peer hasn't listed the sidecar yet: not offline, still openable.
+        let unlisted = role_notice(&remote_card, None, true);
+        assert_eq!(unlisted.badge, None);
+        assert_eq!(unlisted.summary.as_ref(), "Review the changes");
+        assert_eq!(unlisted.action, Some(CardAction::Open));
     }
 
     #[test]

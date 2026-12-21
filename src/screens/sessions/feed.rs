@@ -995,6 +995,7 @@ fn opened_feed_live(
             };
             desk.stage().open_beside(untracked(|| desk.current()), &target_host, child);
         }),
+        reachable: Rc::new(move |id: &icebow_proto::HostId| desk.host_by_id(id).is_some_and(|h| h.connected())),
         has_main: Rc::new(move || of().role.is_some()),
         send_to_main: Rc::new(move |words: &str| {
             let trimmed = words.trim();
@@ -1007,6 +1008,7 @@ fn opened_feed_live(
             let parent_host = match role.parent_host.as_ref() {
                 Some(id) => {
                     let Some(parent) = untracked(|| desk.host_by_id(id)) else {
+                        host.say("Main runs on another computer this device can't reach right now.");
                         return;
                     };
                     parent

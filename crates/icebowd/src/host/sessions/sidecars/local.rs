@@ -1015,6 +1015,11 @@ impl Sessions {
         let req_owned = req.clone();
         let mut invoked =
             tokio::task::spawn_blocking(move || sessions_bg.consult_sidecar(&req_owned, screen)).await??;
+        // A forwarded follow-up whose `remote_child` is gone started no thread: hand the signal
+        // back so the parent host retries with a full context pack.
+        if invoked["stale_remote_child"].as_bool() == Some(true) {
+            return Ok(invoked);
+        }
         let child_id = invoked["sidecar_invoked"]["child"]
             .as_str()
             .map(|s| SessionId(s.to_owned()))
