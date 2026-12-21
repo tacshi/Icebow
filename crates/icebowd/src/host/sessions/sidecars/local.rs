@@ -11,9 +11,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    AGENT_AUTO, AgentOffer, Branching, Call, ConsultSidecar, Event, HandedFile, HostId, Item, OptionKind, Project,
-    ProjectId, ProviderHandle, Quote, SessionId, SessionSidecar, SessionState, SidecarAccess, SidecarContextMode,
-    match_option_choice, provider_handles, resolve_provider_handle,
+    AGENT_AUTO, AgentOffer, Branching, BrowseSort, Call, ConsultSidecar, Event, HandedFile, HostId, Item, OptionKind,
+    Project, ProjectId, ProviderHandle, Quote, SessionId, SessionSidecar, SessionState, SidecarAccess,
+    SidecarContextMode, SidecarMirror, match_option_choice, provider_handles, resolve_provider_handle,
 };
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -27,7 +27,11 @@ use crate::{
 
 /// Maximum bytes of unified `git diff` packed inline into a sidecar prompt before falling back to
 /// changed-file paths (so the sidecar can inspect large diffs directly with read-only tools).
-const MAX_INLINE_DIFF_BYTES: usize = 16_384;
+const MAX_INLINE_DIFF_BYTES: usize = 24_576;
+/// Maximum bytes of unified `git diff` returned by `read_main_diff` before truncating.
+const MAX_READ_MAIN_DIFF_BYTES: usize = 120_000;
+/// Maximum commits listed in the diff summary header.
+const MAX_DIFF_LOG_COMMITS: usize = 30;
 /// Maximum characters kept from a single sidecar reply when injected inline into Main or returned
 /// by MCP `consult`/`read_sidecar`/`read_main`.
 pub(super) const MAX_SIDECAR_INJECT_CHARS: usize = 16_000;
@@ -66,7 +70,66 @@ pub(super) fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn has_dirty_repo(folders: &[PathBuf]) -> Option<bool> {
+/// Finds a real ancestor commit SHA that represents the branch base for `folder` (commits ahead of
+/// trunk/upstream on a worktree or feature branch). Returns `None` when `HEAD` has no commits
+/// ahead of its base branch.
+pub(super) fn repo_branch_base(folder: &Path) -> Option<String> {
+    if !files::is_repository(folder) {
+        return None;
+    }
+    let head = files::git_output(folder, &["rev-parse", "--verify", "HEAD"])?;
+    let current_branch = files::git_output(folder, &["symbolic-ref", "--short", "HEAD"]);
+    let mut candidates: Vec<String> = Vec::new();
+    // Prefer upstream tracking branch when HEAD is ahead of it.
+    if let Some(upstream) = files::git_output(folder, &["rev-parse", "--abbrev-ref", "@{upstream}"]) {
+        candidates.push(upstream);
+    }
+    for ref_name in [
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+        "refs/heads/main",
+        "refs/heads/master",
+    ] {
+        // Don't compare a local trunk branch against itself.
+        if let Some(ref br) = current_branch
+            && ref_name == format!("refs/heads/{br}")
+        {
+            continue;
+        }
+        candidates.push(ref_name.to_owned());
+    }
+    for candidate in candidates {
+        let Some(merge_base) = files::git_output(folder, &["merge-base", "HEAD", &candidate]) else {
+            continue;
+        };
+        if merge_base != head {
+            return Some(merge_base);
+        }
+    }
+    None
+}
+
+/// Resolves the effective diff base for `folder`:
+/// 1. `branch_base` (real ancestor commit ahead of trunk/upstream) when `HEAD` has commits ahead;
+/// 2. `session_before` (earliest recorded `Kept.before` snapshot commit for the session) when it
+///    differs from `HEAD` or the working tree;
+/// 3. `None` (diff against `HEAD`).
+pub(super) fn resolve_repo_diff_base(folder: &Path, session_before: Option<&str>) -> (Option<String>, Option<String>) {
+    let branch_base = repo_branch_base(folder);
+    if let Some(ref base) = branch_base {
+        return (Some(base.clone()), Some(base.clone()));
+    }
+    if let Some(before) = session_before.map(str::trim).filter(|s| !s.is_empty())
+        && files::git_output(folder, &["rev-parse", "--verify", "--quiet", &format!("{before}^{{commit}}")]).is_some()
+        && files::git_output(folder, &["diff", "--name-only", before]).is_some()
+    {
+        return (Some(before.to_owned()), None);
+    }
+    (None, None)
+}
+
+fn has_repo_changes(folders: &[PathBuf], session_befores: &std::collections::HashMap<PathBuf, String>) -> Option<bool> {
     let mut saw_repo = false;
     for folder in folders {
         if !files::is_repository(folder) {
@@ -76,13 +139,26 @@ fn has_dirty_repo(folders: &[PathBuf]) -> Option<bool> {
         if files::git_output(folder, &["status", "--short"]).is_some_and(|s| !s.trim().is_empty()) {
             return Some(true);
         }
+        let session_before = session_befores.get(folder).map(String::as_str);
+        if resolve_repo_diff_base(folder, session_before).0.is_some() {
+            return Some(true);
+        }
     }
     saw_repo.then_some(false)
 }
 
+#[cfg(test)]
 fn resolve_context_mode(mode: SidecarContextMode, folders: &[PathBuf]) -> SidecarContextMode {
+    resolve_context_mode_with_bases(mode, folders, &std::collections::HashMap::new())
+}
+
+fn resolve_context_mode_with_bases(
+    mode: SidecarContextMode,
+    folders: &[PathBuf],
+    session_befores: &std::collections::HashMap<PathBuf, String>,
+) -> SidecarContextMode {
     match mode {
-        SidecarContextMode::Auto => match has_dirty_repo(folders) {
+        SidecarContextMode::Auto => match has_repo_changes(folders, session_befores) {
             Some(true) => SidecarContextMode::DiffAndGoal,
             Some(false) => SidecarContextMode::RepoOnly,
             None => SidecarContextMode::RecentSummary,
@@ -91,7 +167,16 @@ fn resolve_context_mode(mode: SidecarContextMode, folders: &[PathBuf]) -> Sideca
     }
 }
 
+#[cfg(test)]
 fn build_diff_pack(folders: &[PathBuf]) -> String {
+    build_diff_pack_with_bases(folders, &std::collections::HashMap::new(), false)
+}
+
+fn build_diff_pack_with_bases(
+    folders: &[PathBuf],
+    session_befores: &std::collections::HashMap<PathBuf, String>,
+    remote: bool,
+) -> String {
     let mut sections = Vec::new();
     for folder in folders {
         if !files::is_repository(folder) {
@@ -101,14 +186,31 @@ fn build_diff_pack(folders: &[PathBuf]) -> String {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| folder.display().to_string());
+        let branch = files::git_output(folder, &["symbolic-ref", "--short", "HEAD"]);
+        let head = files::git_output(folder, &["rev-parse", "--short", "HEAD"]);
         let mut block = format!("Repository: {name} ({})", folder.display());
+        match (branch.as_deref(), head.as_deref()) {
+            (Some(br), Some(sha)) => block.push_str(&format!("\nBranch: {br} @ {sha}")),
+            (None, Some(sha)) => block.push_str(&format!("\nHEAD: {sha}")),
+            _ => {}
+        }
+        let session_before = session_befores.get(folder).map(String::as_str);
+        let (diff_base, branch_base) = resolve_repo_diff_base(folder, session_before);
+        if let Some(ref base) = branch_base {
+            let range = format!("{base}..HEAD");
+            let max_arg = format!("-n{MAX_DIFF_LOG_COMMITS}");
+            if let Some(log) = files::git_output(folder, &["log", "--oneline", &max_arg, &range]) {
+                block.push_str(&format!("\nBranch commits since {}:\n{log}", &base[..base.len().min(10)]));
+            }
+        }
         if let Some(status) = files::git_output(folder, &["status", "--short"]) {
             block.push_str("\nGit status:\n");
             block.push_str(&status);
         } else {
             block.push_str("\nGit status: clean working tree.");
         }
-        if let Some(stat) = files::git_output(folder, &["diff", "HEAD", "--stat"])
+        let base_ref = diff_base.as_deref().unwrap_or("HEAD");
+        if let Some(stat) = files::git_output(folder, &["diff", base_ref, "--stat"])
             .or_else(|| files::git_output(folder, &["diff", "--stat"]))
         {
             block.push_str("\nDiff stat:\n");
@@ -116,7 +218,7 @@ fn build_diff_pack(folders: &[PathBuf]) -> String {
         }
         let mut room = MAX_INLINE_DIFF_BYTES;
         if let Some(diff) =
-            files::git_output(folder, &["diff", "HEAD"]).or_else(|| files::git_output(folder, &["diff"]))
+            files::git_output(folder, &["diff", base_ref]).or_else(|| files::git_output(folder, &["diff"]))
         {
             if diff.len() <= room {
                 room -= diff.len();
@@ -126,9 +228,12 @@ fn build_diff_pack(folders: &[PathBuf]) -> String {
             } else {
                 room = 0;
                 let preview = truncate_chars(&diff, MAX_INLINE_DIFF_BYTES);
-                block.push_str("\nUnified diff (truncated \u{2014} inspect remaining files directly):\n```diff\n");
-                block.push_str(&preview);
-                block.push_str("\n```");
+                let hint = if remote {
+                    "truncated \u{2014} inspect remaining files in your mirrored workspace or call `read_main_diff` / `read_main_file`"
+                } else {
+                    "truncated \u{2014} inspect remaining files directly"
+                };
+                block.push_str(&format!("\nUnified diff ({hint}):\n```diff\n{preview}\n```"));
             }
         }
         block.push_str(&untracked_pack(folder, room));
@@ -330,6 +435,8 @@ fn pack_initial_context(
     home: &Path,
     requested_mode: SidecarContextMode,
     folders: &[PathBuf],
+    session_befores: &std::collections::HashMap<PathBuf, String>,
+    remote: bool,
     parent_turns: u64,
     opening: Option<recap::Opening>,
     conversation: Vec<crate::store::Timed>,
@@ -348,7 +455,7 @@ fn pack_initial_context(
     let has_main_history = parent_turns > 0 || !conversation.is_empty();
     let opening_text = opening.as_ref().map_or("", |o| o.text.as_str());
 
-    match resolve_context_mode(requested_mode, folders) {
+    match resolve_context_mode_with_bases(requested_mode, folders, session_befores) {
         SidecarContextMode::Auto => (String::new(), seen_seq, String::new()),
         SidecarContextMode::RepoOnly => {
             let mut sections = Vec::new();
@@ -372,7 +479,7 @@ fn pack_initial_context(
                     sections.push(goal);
                 }
             }
-            let diff = build_diff_pack(folders);
+            let diff = build_diff_pack_with_bases(folders, session_befores, remote);
             let hash = diff_hash(&diff);
             if !diff.is_empty() {
                 sections.push(diff);
@@ -393,6 +500,7 @@ fn pack_initial_context(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pack_followup_delta(
     binding: &SidecarBinding,
     sidecar_handle: Option<&str>,
@@ -400,6 +508,8 @@ fn pack_followup_delta(
     parent_running: bool,
     conversation: &[crate::store::Timed],
     folders: &[PathBuf],
+    session_befores: &std::collections::HashMap<PathBuf, String>,
+    remote: bool,
 ) -> SidecarSync {
     let next_context_mode =
         requested_mode.filter(|mode| *mode != SidecarContextMode::Auto && *mode != binding.context_mode);
@@ -417,12 +527,12 @@ fn pack_followup_delta(
         latest_seq
     };
 
-    let resolved = resolve_context_mode(effective_requested, folders);
+    let resolved = resolve_context_mode_with_bases(effective_requested, folders, session_befores);
     let check_diff = resolved == SidecarContextMode::DiffAndGoal
         || (effective_requested == SidecarContextMode::Auto && !binding.last_diff_hash.is_empty());
     let mut next_diff_hash = None;
     if check_diff {
-        let diff = build_diff_pack(folders);
+        let diff = build_diff_pack_with_bases(folders, session_befores, remote);
         let hash = diff_hash(&diff);
         if !diff.is_empty() && hash != binding.last_diff_hash {
             sections.push(format!("Updated workspace state:\n{diff}"));
@@ -512,13 +622,16 @@ impl Sessions {
         let mut extra = String::from(
             "\n\nYou are a right-side sidecar bound to the main session. New main-session follow-ups are synced \
              automatically when you are asked again; call `read_main` if you ever need the main session's full latest \
-             reply or earlier history.",
+             reply or earlier history, or `read_main_diff` / `read_main_file` / `browse_main_files` to inspect the \
+             parent session's live workspace directly.",
         );
         if sidecar.parent_host.is_some() {
             extra.push_str(
-                "\n\nThe main session is running on another paired computer. The workspace diffs and chat context \
-                 supplied in your prompt come from that computer's live worktree; any local folder attached here is a \
-                 read-only checkout on this computer and may differ from uncommitted changes in the diff pack.",
+                "\n\nThe main session is running on another paired computer. If a mirrored workspace is attached \
+                 here, it mirrors the parent worktree's exact live commits and uncommitted edits so you can inspect \
+                 files and run `git diff` locally. You can also call `read_main_diff`, `read_main_file`, and \
+                 `browse_main_files` to read the parent computer's live worktree, diffs, and artifacts directly over \
+                 Icebow at any time (especially if no mirror is attached or an inline diff was truncated).",
             );
         }
         let mut disabled: Vec<String> = SIDECAR_DISABLED_TOOLS.iter().map(|t| (*t).to_owned()).collect();
@@ -601,6 +714,19 @@ impl Sessions {
         Ok(id)
     }
 
+    /// Maps each folder of `parent` to its earliest recorded `Kept.before` snapshot commit.
+    pub(super) fn session_earliest_befores(&self, parent: &SessionId) -> std::collections::HashMap<PathBuf, String> {
+        let kept = self.store().kept(parent, None).unwrap_or_default();
+        let mut out = std::collections::HashMap::new();
+        // `kept` is ordered by turn DESC, so later iterations overwrite with earlier `before` commits.
+        for (_, place) in kept {
+            if !place.before.trim().is_empty() {
+                out.insert(place.path, place.before);
+            }
+        }
+        out
+    }
+
     /// Builds the initial curated context pack for a newly created sidecar, returning
     /// `(context_text, parent_seen_seq, diff_hash)`.
     pub(super) fn build_sidecar_context_pack(
@@ -608,17 +734,29 @@ impl Sessions {
         parent: &SessionId,
         requested_mode: SidecarContextMode,
         folders: &[PathBuf],
+        remote: bool,
     ) -> (String, u64, String) {
-        let (parent_turns, opening, conversation) = if requested_mode == SidecarContextMode::RepoOnly {
-            (0, None, Vec::new())
+        let (parent_turns, opening, conversation, session_befores) = if requested_mode == SidecarContextMode::RepoOnly {
+            (0, None, Vec::new(), std::collections::HashMap::new())
         } else {
             let store = self.store();
             let turns = store.summary(parent).ok().flatten().map_or(0, |s| s.turns);
             let opening = store.opening(parent).map(|(text, files)| recap::Opening { text, files }).ok();
             let conv = store.conversation(parent).unwrap_or_default();
-            (turns, opening, conv)
+            drop(store);
+            let befores = self.session_earliest_befores(parent);
+            (turns, opening, conv, befores)
         };
-        pack_initial_context(self.shared.home(), requested_mode, folders, parent_turns, opening, conversation)
+        pack_initial_context(
+            self.shared.home(),
+            requested_mode,
+            folders,
+            &session_befores,
+            remote,
+            parent_turns,
+            opening,
+            conversation,
+        )
     }
 
     /// Computes unseen Main conversation follow-ups and changed workspace diffs for a follow-up
@@ -632,7 +770,7 @@ impl Sessions {
             return Ok(None);
         };
         let sidecar_handle = self.store().summary(child)?.and_then(|s| s.role.map(|r| r.handle));
-        self.prepare_followup_for_binding(&binding, sidecar_handle.as_deref(), requested_mode)
+        self.prepare_followup_for_binding(&binding, sidecar_handle.as_deref(), requested_mode, false)
     }
 
     pub(super) fn prepare_followup_for_binding(
@@ -640,6 +778,7 @@ impl Sessions {
         binding: &SidecarBinding,
         sidecar_handle: Option<&str>,
         requested_mode: Option<SidecarContextMode>,
+        remote: bool,
     ) -> Result<Option<SidecarSync>> {
         let (parent_summary, conversation) = {
             let store = self.store();
@@ -651,6 +790,7 @@ impl Sessions {
             return Ok(None);
         };
         let folders = self.folders(&binding.parent).unwrap_or_default();
+        let session_befores = self.session_earliest_befores(&binding.parent);
         Ok(Some(pack_followup_delta(
             binding,
             sidecar_handle,
@@ -658,6 +798,8 @@ impl Sessions {
             parent_summary.state == SessionState::Running,
             &conversation,
             &folders,
+            &session_befores,
+            remote,
         )))
     }
 
@@ -725,6 +867,121 @@ impl Sessions {
             }
         }
         Ok(())
+    }
+
+    fn matching_local_repo_for_key(&self, repo_key: &str) -> Option<PathBuf> {
+        let want = repo_key.trim();
+        if want.is_empty() {
+            return None;
+        }
+        let projects = self.store().projects().ok()?;
+        projects
+            .into_iter()
+            .find(|p| p.canonical_repo_key().as_deref().is_some_and(|k| k.eq_ignore_ascii_case(want)))
+            .map(|p| PathBuf::from(p.path))
+            .filter(|p| files::is_repository(p))
+    }
+
+    /// Unpacks or refreshes ephemeral read-only mirror worktrees for `mirrors` uploaded from a
+    /// parent host. Always deletes temporary uploaded bundle/patch files after unpacking.
+    /// Returns `(mirrored_places, prompt_notes)`.
+    fn apply_remote_mirrors(
+        &self,
+        remote_parent: &SessionId,
+        existing_child: Option<&SessionId>,
+        mirrors: &[SidecarMirror],
+    ) -> (Vec<Kept>, Vec<String>) {
+        if mirrors.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let home = self.shared.home();
+        let mirrors_root = files::bundle::sidecar_mirrors_root(home);
+        let existing_mirror_dirs: Vec<PathBuf> = existing_child
+            .and_then(|id| self.store().places(id).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.path)
+            .filter(|p| p.starts_with(&mirrors_root))
+            .collect();
+
+        let mut kept = Vec::new();
+        let mut notes = Vec::new();
+        for (idx, mirror) in mirrors.iter().enumerate() {
+            let bundle_path = match (&mirror.bundle_id, &mirror.bundle_name) {
+                (Some(id), Some(name)) => attached::kept_file(home, id, name),
+                _ => None,
+            };
+            let patch_path = match (&mirror.patch_id, &mirror.patch_name) {
+                (Some(id), Some(name)) => attached::kept_file(home, id, name),
+                _ => None,
+            };
+
+            let base_repo = self.matching_local_repo_for_key(&mirror.repo_key);
+            let mirror_dir = existing_mirror_dirs
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| files::bundle::allocate_sidecar_mirror_path(home, &remote_parent.0, &mirror.name));
+
+            let unpacked = files::bundle::unpack_sidecar_mirror(
+                &mirror_dir,
+                base_repo.as_deref(),
+                bundle_path.as_deref(),
+                patch_path.as_deref(),
+                &mirror.head,
+            );
+
+            // Best-effort cleanup of uploaded temporary bundle/patch files.
+            if let Some(ref p) = bundle_path {
+                let _ = std::fs::remove_file(p);
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+            if let Some(ref p) = patch_path {
+                let _ = std::fs::remove_file(p);
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::remove_dir(parent);
+                }
+            }
+
+            match unpacked {
+                Ok(dir) => {
+                    let short_head = &mirror.head[..mirror.head.len().min(10)];
+                    let base_hint = mirror
+                        .base
+                        .as_deref()
+                        .map(|b| {
+                            format!(
+                                ", base {} — run `git diff {}` to inspect all session changes",
+                                &b[..b.len().min(10)],
+                                &b[..b.len().min(10)]
+                            )
+                        })
+                        .unwrap_or_default();
+                    let label = if mirror.name.is_empty() { "repo" } else { mirror.name.as_str() };
+                    notes.push(format!(
+                        "Mirrored parent workspace \"{label}\" at {} (HEAD {short_head}{base_hint}).",
+                        dir.display()
+                    ));
+                    kept.push(Kept {
+                        position: kept.len() as u32,
+                        name: label.to_owned(),
+                        path: dir,
+                        before: String::new(),
+                        after: None,
+                        files: 0,
+                    });
+                }
+                Err(why) => {
+                    crate::host_log!(
+                        "could not unpack sidecar mirror for {} ({}): {why:#}",
+                        mirror.name,
+                        remote_parent.0
+                    );
+                }
+            }
+        }
+        (kept, notes)
     }
 
     fn matching_local_projects_for_repos(&self, remote_repos: &[String]) -> Vec<Kept> {
@@ -811,6 +1068,7 @@ impl Sessions {
             }
             let remote_ctx = req.remote_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
             if let Some(child_id) = existing {
+                let (_, mirror_notes) = self.apply_remote_mirrors(&remote_parent, Some(&child_id), &req.remote_mirrors);
                 let said = Item::Said {
                     delivery: None,
                     text: prompt.clone(),
@@ -819,13 +1077,24 @@ impl Sessions {
                     files: kept.clone(),
                 };
                 let of = self.again(&child_id, said, 0, None)?;
-                let full = match remote_ctx {
-                    Some(ctx) => format!("{ctx}\n\nUser request:\n{prompt}"),
-                    None => prompt.clone(),
+                let mut prefix_parts = Vec::new();
+                if !mirror_notes.is_empty() {
+                    prefix_parts.push(mirror_notes.join("\n"));
+                }
+                if let Some(ctx) = remote_ctx {
+                    prefix_parts.push(ctx.to_owned());
+                }
+                let full = if prefix_parts.is_empty() {
+                    prompt.clone()
+                } else {
+                    format!("{}\n\nUser request:\n{prompt}", prefix_parts.join("\n\n"))
                 };
                 (remote_parent, access, child_id, Some(of), full, None)
             } else {
-                let places = self.matching_local_projects_for_repos(&req.remote_repos);
+                let (mut places, mirror_notes) = self.apply_remote_mirrors(&remote_parent, None, &req.remote_mirrors);
+                if places.is_empty() {
+                    places = self.matching_local_projects_for_repos(&req.remote_repos);
+                }
                 let sidecar_meta = SessionSidecar {
                     agent_id: offer.id.clone(),
                     handle: handle.handle.clone(),
@@ -853,6 +1122,12 @@ impl Sessions {
                 let mut prefix = String::new();
                 if let Some(computer) = req.remote_parent_computer.as_deref().filter(|c| !c.is_empty()) {
                     prefix.push_str(&format!("Parent session {} on {computer}.", remote_parent.0));
+                }
+                if !mirror_notes.is_empty() {
+                    if !prefix.is_empty() {
+                        prefix.push_str("\n\n");
+                    }
+                    prefix.push_str(&mirror_notes.join("\n"));
                 }
                 if let Some(ctx) = remote_ctx {
                     if !prefix.is_empty() {
@@ -910,7 +1185,7 @@ impl Sessions {
             } else {
                 let places = self.store().places(&parent)?;
                 let (context, initial_seen_seq, initial_diff_hash) =
-                    self.build_sidecar_context_pack(&parent, req.context_mode, &folders);
+                    self.build_sidecar_context_pack(&parent, req.context_mode, &folders, false);
                 let sidecar_meta = SessionSidecar {
                     agent_id: offer.id.clone(),
                     handle: handle.handle.clone(),
@@ -1095,16 +1370,23 @@ impl Sessions {
         Ok(())
     }
 
-    /// Settles every bound sidecar child session of `parent` when `parent` settles.
+    /// Settles every bound sidecar child session (local and remote) of `parent` when `parent` settles.
     pub(in crate::host::sessions) fn settle_sidecar_children(self: &Arc<Self>, parent: &SessionId) {
-        let children = Self::sidecar_children(&self.shared, parent).unwrap_or_default();
-        for (_, child) in children {
-            let _ = self.stop(&child);
-            if let Ok(Some(event)) = self.store().settled(&child) {
-                self.tell(Change::Shell(event));
-            }
-            if !self.retire_settled(&child) {
-                self.prune_empty_session_dirs(&child);
+        let bound = Self::all_bound_sidecars(&self.shared, parent).unwrap_or_default();
+        for entry in bound {
+            match entry {
+                BoundSidecar::Local { child, .. } => {
+                    let _ = self.stop(&child);
+                    if let Ok(Some(event)) = self.store().settled(&child) {
+                        self.tell(Change::Shell(event));
+                    }
+                    if !self.retire_settled(&child) {
+                        self.prune_empty_session_dirs(&child);
+                    }
+                }
+                BoundSidecar::Remote { host, child, .. } => {
+                    self.archive_remote_sidecar(host, child);
+                }
             }
         }
     }
@@ -1285,6 +1567,362 @@ impl Sessions {
         Ok(result)
     }
 
+    /// Resolves the local parent session ID for a local sidecar `child`.
+    pub(super) fn resolve_local_sidecar_parent(&self, child: &SessionId) -> Result<Option<SessionId>> {
+        if let Some(summary) = self.store().summary(child)?
+            && let Some(role) = summary.role
+        {
+            return Ok(Some(role.parent));
+        }
+        Ok(Self::sidecar_binding_by_child(&self.shared, child)?.map(|b| b.parent))
+    }
+
+    /// Reads the live workspace diff (branch commits + uncommitted + untracked changes) for
+    /// `parent` directly on this host (backing MCP `read_main_diff`).
+    pub(super) async fn read_main_diff_direct(
+        &self,
+        parent: &SessionId,
+        file: Option<String>,
+        project: Option<u32>,
+        turn: Option<u64>,
+    ) -> Result<Value> {
+        if self.store().summary(parent)?.is_none() {
+            return Ok(json!({
+                "found": false,
+                "session": parent.0,
+                "message": format!("Main session {} is no longer available.", parent.0),
+            }));
+        }
+        if let Some(turn_no) = turn {
+            let mut val = self.results.patched(parent, Some(turn_no), false, project, file).await?;
+            val["found"] = json!(true);
+            return Ok(val);
+        }
+        let folders = self.folders(parent)?;
+        let session_befores = self.session_earliest_befores(parent);
+        let parent_id = parent.0.clone();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            let mut repo_entries = Vec::new();
+            for (pos, folder) in folders.iter().enumerate() {
+                let pos_u32 = pos as u32;
+                if let Some(want_pos) = project
+                    && want_pos != pos_u32
+                {
+                    continue;
+                }
+                if !files::is_repository(folder) {
+                    continue;
+                }
+                let name = folder
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| folder.display().to_string());
+                let branch = files::git_output(folder, &["symbolic-ref", "--short", "HEAD"]);
+                let head = files::git_output(folder, &["rev-parse", "HEAD"]);
+                let session_before = session_befores.get(folder).map(String::as_str);
+                let (diff_base, branch_base) = resolve_repo_diff_base(folder, session_before);
+                let base_ref = diff_base.as_deref().unwrap_or("HEAD");
+                let commits: Vec<String> = branch_base
+                    .as_deref()
+                    .and_then(|base| {
+                        let range = format!("{base}..HEAD");
+                        let max_arg = format!("-n{MAX_DIFF_LOG_COMMITS}");
+                        files::git_output(folder, &["log", "--oneline", &max_arg, &range])
+                    })
+                    .map(|log| log.lines().map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let status = files::git_output(folder, &["status", "--short"]).unwrap_or_default();
+
+                // Gather changed files (tracked diffs from `base_ref` to working tree + untracked).
+                let mut changed_files: Vec<Value> = Vec::new();
+                if let Some(name_status) =
+                    files::git_output(folder, &["diff", "--no-renames", "--name-status", base_ref])
+                {
+                    let mut numstats = std::collections::HashMap::<String, (Option<u32>, Option<u32>)>::new();
+                    if let Some(ns) = files::git_output(folder, &["diff", "--no-renames", "--numstat", base_ref]) {
+                        for line in ns.lines() {
+                            let mut parts = line.splitn(3, '\t');
+                            if let (Some(a), Some(r), Some(p)) = (parts.next(), parts.next(), parts.next()) {
+                                numstats.insert(p.to_owned(), (a.parse().ok(), r.parse().ok()));
+                            }
+                        }
+                    }
+                    for line in name_status.lines() {
+                        let mut parts = line.splitn(2, '\t');
+                        let (Some(code), Some(path)) = (parts.next(), parts.next()) else { continue };
+                        let kind = match code.chars().next().unwrap_or('M') {
+                            'A' => "added",
+                            'D' => "removed",
+                            _ => "changed",
+                        };
+                        let (added, removed) = numstats.get(path).copied().unwrap_or((None, None));
+                        changed_files.push(json!({
+                            "path": path,
+                            "kind": kind,
+                            "added": added,
+                            "removed": removed,
+                        }));
+                    }
+                }
+                if let Some(untracked) = files::git_output(folder, &["ls-files", "--others", "--exclude-standard"]) {
+                    for path in untracked.lines().map(str::trim).filter(|p| !p.is_empty()) {
+                        changed_files.push(json!({
+                            "path": path,
+                            "kind": "untracked",
+                        }));
+                    }
+                }
+
+                let (diff_text, truncated) = if let Some(ref only_file) = file {
+                    let tracked = files::git_output(
+                        folder,
+                        &[
+                            "diff",
+                            "--no-renames",
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--unified=3",
+                            base_ref,
+                            "--",
+                            only_file.as_str(),
+                        ],
+                    );
+                    if let Some(diff) = tracked {
+                        if diff.len() > MAX_READ_MAIN_DIFF_BYTES {
+                            (truncate_chars(&diff, MAX_READ_MAIN_DIFF_BYTES), true)
+                        } else {
+                            (diff, false)
+                        }
+                    } else {
+                        // Fall back to reading untracked file contents safely inside `folder`.
+                        let candidate = folder.join(only_file);
+                        let within = folder
+                            .canonicalize()
+                            .ok()
+                            .zip(candidate.canonicalize().ok())
+                            .filter(|(root, f)| f.starts_with(root) && f.is_file());
+                        match within.and_then(|(_, f)| std::fs::read(f).ok()) {
+                            Some(bytes) if bytes.contains(&0) => ("[binary untracked file]".to_owned(), false),
+                            Some(bytes) => {
+                                let text = String::from_utf8_lossy(&bytes);
+                                if text.len() > MAX_READ_MAIN_DIFF_BYTES {
+                                    (
+                                        format!(
+                                            "New untracked file {only_file}:\n{}",
+                                            truncate_chars(&text, MAX_READ_MAIN_DIFF_BYTES)
+                                        ),
+                                        true,
+                                    )
+                                } else {
+                                    (format!("New untracked file {only_file}:\n{text}"), false)
+                                }
+                            }
+                            None => (String::new(), false),
+                        }
+                    }
+                } else {
+                    let raw = files::git_output(
+                        folder,
+                        &[
+                            "diff",
+                            "--no-renames",
+                            "--no-color",
+                            "--no-ext-diff",
+                            "--no-textconv",
+                            "--unified=3",
+                            base_ref,
+                        ],
+                    )
+                    .unwrap_or_default();
+                    let (mut body, cut) = if raw.len() > MAX_READ_MAIN_DIFF_BYTES {
+                        (truncate_chars(&raw, MAX_READ_MAIN_DIFF_BYTES), true)
+                    } else {
+                        (raw, false)
+                    };
+                    let room = MAX_READ_MAIN_DIFF_BYTES.saturating_sub(body.len());
+                    if room > 0 {
+                        let extra = untracked_pack(folder, room);
+                        if !extra.is_empty() {
+                            if !body.is_empty() {
+                                body.push('\n');
+                            }
+                            body.push_str(&extra);
+                        }
+                    }
+                    (body, cut)
+                };
+
+                repo_entries.push(json!({
+                    "position": pos_u32,
+                    "name": name,
+                    "branch": branch,
+                    "head": head,
+                    "base": diff_base,
+                    "commits": commits,
+                    "status": status,
+                    "files": changed_files,
+                    "file": file,
+                    "diff": diff_text,
+                    "truncated": truncated,
+                }));
+            }
+            Ok(json!({
+                "found": true,
+                "session": parent_id,
+                "folders": repo_entries,
+            }))
+        })
+        .await?
+    }
+
+    /// Reads a file from `parent`'s live workspace or artifacts directly on this host (backing MCP
+    /// `read_main_file`).
+    pub(super) fn read_main_file_direct(
+        &self,
+        parent: &SessionId,
+        path: &str,
+        start_line: Option<u32>,
+        end_line: Option<u32>,
+    ) -> Result<Value> {
+        if self.store().summary(parent)?.is_none() {
+            return Ok(json!({
+                "found": false,
+                "session": parent.0,
+                "message": format!("Main session {} is no longer available.", parent.0),
+            }));
+        }
+        let shown = self.results.read_file(parent, path, Screen::Elsewhere)?;
+        if shown.binary {
+            return Ok(json!({
+                "found": true,
+                "session": parent.0,
+                "name": shown.name,
+                "path": shown.path,
+                "binary": true,
+                "bytes": shown.bytes,
+            }));
+        }
+        let all_lines: Vec<&str> = shown.text.lines().collect();
+        let total_lines = all_lines.len() as u32;
+        let requested_range = match (start_line, end_line, shown.lines) {
+            (Some(s), Some(e), _) => Some((s.max(1), e.max(s.max(1)))),
+            (Some(s), None, _) => Some((s.max(1), total_lines.max(s.max(1)))),
+            (None, Some(e), _) => Some((1, e.max(1))),
+            (None, None, Some((s, e))) => Some((s.max(1), e.max(s.max(1)))),
+            (None, None, None) => None,
+        };
+        if let Some((start, end)) = requested_range {
+            let start_idx = (start as usize).saturating_sub(1).min(all_lines.len());
+            let end_idx = (end as usize).min(all_lines.len());
+            let slice = if start_idx < end_idx {
+                all_lines[start_idx..end_idx]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, line)| format!("{}: {line}", start_idx + i + 1))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                String::new()
+            };
+            return Ok(json!({
+                "found": true,
+                "session": parent.0,
+                "name": shown.name,
+                "path": shown.path,
+                "total_lines": total_lines,
+                "start_line": start,
+                "end_line": end.min(total_lines.max(start)),
+                "truncated": shown.cut,
+                "content": slice,
+            }));
+        }
+        Ok(json!({
+            "found": true,
+            "session": parent.0,
+            "name": shown.name,
+            "path": shown.path,
+            "total_lines": total_lines,
+            "truncated": shown.cut,
+            "content": shown.text,
+        }))
+    }
+
+    /// Lists directory contents or searches files inside `parent`'s live workspace (backing MCP
+    /// `browse_main_files`).
+    pub(super) async fn browse_main_files_direct(
+        &self,
+        parent: &SessionId,
+        path: Option<String>,
+        query: Option<String>,
+    ) -> Result<Value> {
+        if self.store().summary(parent)?.is_none() {
+            return Ok(json!({
+                "found": false,
+                "session": parent.0,
+                "message": format!("Main session {} is no longer available.", parent.0),
+            }));
+        }
+        if let Some(q) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            let found = self.find(Some(parent), &[], q.to_owned()).await?;
+            return Ok(json!({
+                "found": true,
+                "session": parent.0,
+                "query": q,
+                "matches": found["found"]["files"],
+            }));
+        }
+        let folders = self.folders(parent)?;
+        let Some(primary) = folders.first() else {
+            return Ok(json!({
+                "found": true,
+                "session": parent.0,
+                "entries": [],
+                "message": "Main session has no workspace folders.",
+            }));
+        };
+        let requested = path.as_deref().map(str::trim).filter(|p| !p.is_empty() && *p != ".");
+        let target_dir = match requested {
+            None => primary.clone(),
+            Some(rel) => {
+                let candidate = {
+                    let p = Path::new(rel);
+                    if p.is_absolute() { p.to_path_buf() } else { primary.join(p) }
+                };
+                let canon = candidate.canonicalize().with_context(|| format!("Folder `{rel}` was not found."))?;
+                let allowed = folders
+                    .iter()
+                    .any(|root| root.canonicalize().ok().is_some_and(|canon_root| canon.starts_with(&canon_root)));
+                if !allowed || !canon.is_dir() {
+                    bail!("Folder `{rel}` is outside the main session's workspace.");
+                }
+                canon
+            }
+        };
+        let listing = self
+            .browse_files(Some(target_dir.to_string_lossy().into_owned()), Some(parent), false, BrowseSort::Name)
+            .await?;
+        let entries: Vec<Value> = listing
+            .entries
+            .into_iter()
+            .map(|e| {
+                json!({
+                    "name": e.name,
+                    "is_dir": e.is_dir,
+                    "bytes": e.bytes,
+                    "status": e.status,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "found": true,
+            "session": parent.0,
+            "path": requested.unwrap_or("."),
+            "entries": entries,
+            "unreadable": listing.unreadable,
+        }))
+    }
+
     pub(super) fn bind_sidecar_child(
         shared: &Shared,
         parent: &SessionId,
@@ -1395,6 +2033,7 @@ impl Sessions {
         })
     }
 
+    #[cfg(test)]
     fn sidecar_children(shared: &Shared, parent: &SessionId) -> Result<Vec<(String, SessionId)>> {
         shared.store().read(|db| {
             let Some(p) = crate::store::lookup_row(db, parent)? else { return Ok(Vec::new()) };
@@ -1795,5 +2434,58 @@ mod tests {
         let (empty, seq_same) = format_main_delta(&conv, 4, Some("antigravity"), false);
         assert!(empty.is_empty(), "{empty}");
         assert_eq!(seq_same, 4);
+    }
+
+    #[test]
+    fn committed_branch_changes_trigger_diff_and_goal_and_pack_commits_and_diff() {
+        let repo = std::env::temp_dir().join(format!("icebow-sidecar-branch-diff-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let done = Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("lib.rs"), "pub fn v1() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+
+        // Clean on main -> RepoOnly.
+        assert_eq!(
+            resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&repo)),
+            SidecarContextMode::RepoOnly
+        );
+
+        // Branch off main and commit a change (leaving working tree clean).
+        git(&["checkout", "-q", "-b", "w-feature"]);
+        std::fs::write(repo.join("lib.rs"), "pub fn v1() {}\npub fn v2() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "add v2 on worktree branch"]);
+
+        // Clean working tree with branch commits must still select DiffAndGoal.
+        assert_eq!(
+            resolve_context_mode(SidecarContextMode::Auto, std::slice::from_ref(&repo)),
+            SidecarContextMode::DiffAndGoal
+        );
+
+        let pack = build_diff_pack(std::slice::from_ref(&repo));
+        assert!(pack.contains("Branch: w-feature"), "{pack}");
+        assert!(pack.contains("Branch commits since"), "{pack}");
+        assert!(pack.contains("add v2 on worktree branch"), "{pack}");
+        assert!(pack.contains("pub fn v2() {}"), "{pack}");
+
+        // Additional uncommitted edit is combined with branch commits in the same diff pack.
+        std::fs::write(repo.join("lib.rs"), "pub fn v1() {}\npub fn v2() {}\npub fn v3() {}\n").unwrap();
+        let pack2 = build_diff_pack(std::slice::from_ref(&repo));
+        assert!(pack2.contains("pub fn v2() {}"), "{pack2}");
+        assert!(pack2.contains("pub fn v3() {}"), "{pack2}");
+        assert_ne!(diff_hash(&pack), diff_hash(&pack2));
+
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

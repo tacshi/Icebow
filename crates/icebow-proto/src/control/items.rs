@@ -247,6 +247,40 @@ pub struct ConsultSidecar {
     /// host can attach matching read-only checkouts when available.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_repos: Vec<String>,
+    /// Git repository mirror bundles/patches uploaded from the parent host so the remote sidecar
+    /// can inspect the parent worktree's exact live state locally.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_mirrors: Vec<SidecarMirror>,
+}
+
+/// Git repository snapshot uploaded for a cross-host read-only sidecar mirror worktree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidecarMirror {
+    /// Canonical repository key (`host/owner/repo`), or empty when the folder has no git remote.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repo_key: String,
+    /// Display/folder name of the repository (e.g. `"Icebow"`).
+    #[serde(default)]
+    pub name: String,
+    /// Parent worktree's `HEAD` commit SHA.
+    #[serde(default)]
+    pub head: String,
+    /// Session/branch diff base commit SHA on the parent host (when known), so the remote
+    /// sidecar can run `git diff <base>` directly inside the mirror worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Uploaded `files.put` attachment ID of the git bundle (`None` when peer already has `head`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    /// Uploaded `files.put` attachment filename of the git bundle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_name: Option<String>,
+    /// Uploaded `files.put` attachment ID of the binary uncommitted/untracked patch (`None` when clean).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_id: Option<String>,
+    /// Uploaded `files.put` attachment filename of the binary uncommitted/untracked patch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

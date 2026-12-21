@@ -56,6 +56,9 @@ const CONSULT: &str = "consult";
 const LIST_SIDECARS: &str = "list_sidecars";
 const READ_SIDECAR: &str = "read_sidecar";
 const READ_MAIN: &str = "read_main";
+const READ_MAIN_DIFF: &str = "read_main_diff";
+const READ_MAIN_FILE: &str = "read_main_file";
+const BROWSE_MAIN_FILES: &str = "browse_main_files";
 const BOARD: &str = "board";
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 pub(crate) const READ_PLUGIN_SKILL: &str = plugin_mcp::READ_PLUGIN_SKILL;
@@ -63,7 +66,7 @@ pub(crate) const READ_PLUGIN_SKILL: &str = plugin_mcp::READ_PLUGIN_SKILL;
 pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
 pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 pub(crate) const REX_TOOLS: &[&str] = &[LIST_REX, MESSAGE_REX, READ_REX, START_REX];
-pub(crate) const SIDECAR_ONLY_TOOLS: &[&str] = &[READ_MAIN];
+pub(crate) const SIDECAR_ONLY_TOOLS: &[&str] = &[READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, BROWSE_MAIN_FILES];
 
 const MCP: &str = "2025-06-18";
 const MCP_INSTRUCTIONS: &str = "Hold `claim` on exclusive host resources (screen, simulators, shared build folders, \
@@ -150,7 +153,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 38] = [
+const BUSY: [(&str, &str); 41] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -186,6 +189,9 @@ const BUSY: [(&str, &str); 38] = [
     (LIST_SIDECARS, "Checking right-side sidecars\u{2026}"),
     (READ_SIDECAR, "Reading sidecar output\u{2026}"),
     (READ_MAIN, "Reading main session\u{2026}"),
+    (READ_MAIN_DIFF, "Reading main session diff\u{2026}"),
+    (READ_MAIN_FILE, "Reading file from main session\u{2026}"),
+    (BROWSE_MAIN_FILES, "Browsing main session files\u{2026}"),
     (BOARD, "Updating team board\u{2026}"),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
     (READ_PLUGIN_SKILL, plugin_mcp::READ_PLUGIN_SKILL_BUSY),
@@ -212,6 +218,9 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
             | LIST_SIDECARS
             | READ_SIDECAR
             | READ_MAIN
+            | READ_MAIN_DIFF
+            | READ_MAIN_FILE
+            | BROWSE_MAIN_FILES
             | CANVAS_READ
             | PREVIEW_INSPECT
             | PREVIEW_CONSOLE

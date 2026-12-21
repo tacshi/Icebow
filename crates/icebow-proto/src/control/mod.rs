@@ -2,8 +2,8 @@ pub mod checks;
 mod items;
 
 pub use items::{
-    Brought, ConsultSidecar, Delivery, Item, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS, Saying, StepDetail,
-    StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent, Todo, TodoState,
+    Brought, ConsultSidecar, Delivery, Item, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror,
+    StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent, Todo, TodoState,
 };
 use items::{default_canvas_producer, is_false};
 
@@ -209,6 +209,60 @@ pub enum Call {
         /// as "[Quoted your earlier reply]" (Send to Main quotes by handle, not agent ID).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_handle: Option<String>,
+    },
+    /// Reads the live workspace diff (branch commits + uncommitted + untracked files) of the
+    /// parent Main session for a bound sidecar.
+    #[serde(rename = "sessions.readMainDiff")]
+    ReadMainDiff {
+        session: SessionId,
+        /// Optional relative file path to return the full unified diff for one file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        /// Optional project index (0-based) for multi-repo sessions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<u32>,
+        /// Optional specific turn number (omit for cumulative live session diff).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn: Option<u64>,
+        /// When true, `session` is the Main parent session ID directly on this host.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
+    },
+    /// Reads a file from the parent Main session's live workspace or artifacts for a bound sidecar.
+    #[serde(rename = "sessions.readMainFile")]
+    ReadMainFile {
+        session: SessionId,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_line: Option<u32>,
+        /// When true, `session` is the Main parent session ID directly on this host.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
+    },
+    /// Lists files in a directory or searches file paths inside the parent Main session's live
+    /// workspace for a bound sidecar.
+    #[serde(rename = "sessions.browseMainFiles")]
+    BrowseMainFiles {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        /// When true, `session` is the Main parent session ID directly on this host.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
+    },
+    /// Probes a paired peer for known git commit SHAs of matching local repos (and any existing
+    /// mirror worktree) so the parent host can build minimal incremental git bundles.
+    #[serde(rename = "sessions.sidecarMirrorBase")]
+    SidecarMirrorBase {
+        parent: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repos: Vec<String>,
     },
     /// Merges portable cross-device config (instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]

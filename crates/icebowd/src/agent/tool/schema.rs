@@ -3,11 +3,11 @@
 use serde_json::{Value, json};
 
 use super::{
-    ALLOW, BOARD, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW,
-    GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX,
-    PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL,
-    RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND,
-    WATCH_PR, plugin_mcp,
+    ALLOW, BOARD, BROWSE_MAIN_FILES, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT,
+    DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS,
+    MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_MAIN_DIFF,
+    READ_MAIN_FILE, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START,
+    START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -675,11 +675,77 @@ pub(super) fn tools() -> Value {
         Value::Array(items) => items,
         _ => Vec::new(),
     };
+    list.extend(sidecar_workspace_tools());
     list.push(watch_background_schema());
     list.extend(rex_tools());
     list.push(board_schema());
     list.push(plugin_mcp::propose_plugin_schema());
     Value::Array(list)
+}
+
+fn sidecar_workspace_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "name": READ_MAIN_DIFF,
+            "description": "Reads the live git diff (branch commits, uncommitted edits, and untracked files) from the parent Main session's workspace, even when the parent session is running on another paired computer. Pass `file` to fetch the full diff for one changed file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "Optional relative file path inside the parent workspace to return the full diff (or full contents if untracked) for that one file."
+                    },
+                    "project": {
+                        "type": "integer",
+                        "description": "Optional 0-based repository index for multi-repo sessions (default 0)."
+                    },
+                    "turn": {
+                        "type": "integer",
+                        "description": "Optional specific turn number from the parent session; omit for cumulative live session changes."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": READ_MAIN_FILE,
+            "description": "Reads a file from the parent Main session's live workspace or artifacts (works across paired computers). Supports optional 1-based line slicing via `start_line`/`end_line` or `#L10-L80` in `path`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Relative path inside the parent workspace (e.g. \"crates/icebowd/src/host/mod.rs\") or an artifact path."
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based first line to include."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based last line to include (inclusive)."
+                    }
+                },
+                "required": ["path"]
+            }
+        }),
+        json!({
+            "name": BROWSE_MAIN_FILES,
+            "description": "Lists files in a directory or searches file paths inside the parent Main session's live workspace (works across paired computers).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Optional relative directory path inside the parent workspace (omit for workspace root)."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional filename/path substring to search across the parent workspace."
+                    }
+                }
+            }
+        }),
+    ]
 }
 
 fn board_schema() -> Value {

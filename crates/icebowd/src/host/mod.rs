@@ -501,6 +501,18 @@ impl Host {
                     .read_main_async(&session, include_history, direct, from_child.as_ref(), from_handle.as_deref())
                     .await
             }
+            Call::ReadMainDiff { session, file, project, turn, direct } => {
+                sessions.read_main_diff_async(&session, file, project, turn, direct).await
+            }
+            Call::ReadMainFile { session, path, start_line, end_line, direct } => {
+                sessions.read_main_file_async(&session, path, start_line, end_line, direct).await
+            }
+            Call::BrowseMainFiles { session, path, query, direct } => {
+                sessions.browse_main_files_async(&session, path, query, direct).await
+            }
+            Call::SidecarMirrorBase { parent, child, repos } => {
+                sessions.sidecar_mirror_base(&parent, child.as_ref(), &repos)
+            }
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),
