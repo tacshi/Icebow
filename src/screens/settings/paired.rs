@@ -301,10 +301,66 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 },
             )
         });
+        let team_limits = own.then(|| {
+            when(
+                move || host.supports_board() && host.settings().is_some(),
+                move || {
+                    let max_live = move || {
+                        host.settings()
+                            .map_or(icebow_proto::DEFAULT_TEAM_MAX_LIVE, |s| s.team_max_live)
+                    };
+                    let max_wakes = move || {
+                        host.settings()
+                            .map_or(icebow_proto::DEFAULT_TEAM_MAX_WAKES, |s| s.team_max_wakes)
+                    };
+                    let live_control = segmented(
+                        "Max live sessions per team",
+                        SegmentedStyle::Standard,
+                        vec![("4", None, "4"), ("8", None, "8"), ("16", None, "16"), ("32", None, "32")],
+                        move || match max_live() {
+                            v if v <= 4 => "4",
+                            v if v <= 8 => "8",
+                            v if v <= 16 => "16",
+                            _ => "32",
+                        },
+                        move |v| host.set("team_max_live", v),
+                    );
+                    let wakes_control = segmented(
+                        "Automatic board wakes before pause",
+                        SegmentedStyle::Standard,
+                        vec![("12", None, "12"), ("24", None, "24"), ("50", None, "50"), ("100", None, "100")],
+                        move || match max_wakes() {
+                            v if v <= 12 => "12",
+                            v if v <= 24 => "24",
+                            v if v <= 50 => "50",
+                            _ => "100",
+                        },
+                        move |v| host.set("team_max_wakes", v),
+                    );
+                    view()
+                        .pl(px(40.0))
+                        .pb_2()
+                        .gap_2()
+                        .child(setting(
+                            "Team live sessions",
+                            "Maximum active sessions a single team can run at once.",
+                            live_control,
+                            crate::ui::compact(),
+                        ))
+                        .child(setting(
+                            "Team auto-wakes",
+                            "Automatic board wakes and turn reports allowed between your inputs.",
+                            wakes_control,
+                            crate::ui::compact(),
+                        ))
+                },
+            )
+        });
         view()
             .child(listed(Icon::Computer, name, state, move || host.connected(), end))
             .child(local_trouble)
             .child(asks)
+            .child(team_limits)
             .child(ssh_field)
             .child(unlock_field)
     };

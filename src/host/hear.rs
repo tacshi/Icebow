@@ -27,6 +27,9 @@ impl Host {
             Update::ShowsScreen(shows) => self.shows_screen.set(shows),
             Update::ScreenControl(control) => self.screen_control.set(control),
             Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
+            Update::SupportsBoard(yes) => self.supports_board.set(yes),
+            Update::Team(snap) => self.hear_team(*snap),
+            Update::BoardPost { root, post } => self.hear_board_post(root, post),
             Update::Sessions(sessions) => self.hear_sessions(sessions),
             Update::Projects(projects) => self.heard_projects(projects),
             Update::Steps { session, steps } => self.hear_steps(session, steps),
@@ -278,6 +281,11 @@ impl Host {
                 self.ask(Call::Attached { session: session.clone() });
             }
             self.load_artifacts(&session);
+            if let Some(meta) = self.session(&session).and_then(|s| s.team)
+                && meta.root_host.is_none()
+            {
+                self.team_read(&meta.root);
+            }
         }
     }
 
@@ -1154,6 +1162,51 @@ impl Host {
             });
         }
         was_loading
+    }
+
+    fn hear_team(&self, snap: TeamSnapshot) {
+        let root = snap.root.clone();
+        self.teams.update(|all| {
+            all.insert(root, snap);
+        });
+    }
+
+    fn hear_board_post(&self, root: SessionId, post: BoardPost) {
+        let mut need_fetch = false;
+        self.teams.update(|all| {
+            if let Some(snap) = all.get_mut(&root) {
+                if !snap.posts.iter().any(|p| p.seq == post.seq) {
+                    snap.posts.push(post.clone());
+                    if snap.posts.len() > icebow_proto::MAX_BOARD_SNAPSHOT_POSTS {
+                        let excess = snap.posts.len() - icebow_proto::MAX_BOARD_SNAPSHOT_POSTS;
+                        snap.posts.drain(0..excess);
+                    }
+                    snap.updated_ms = snap.updated_ms.max(post.at_ms);
+                }
+            } else {
+                need_fetch = true;
+            }
+        });
+        if need_fetch {
+            self.team_read(&root);
+        }
+    }
+
+    pub(crate) fn team_read(&self, session: &SessionId) {
+        if self.connected() {
+            let _ = self.ask(Call::TeamRead { session: session.clone(), since_post: None });
+        }
+    }
+
+    pub(crate) fn board_post(&self, session: &SessionId, body: String) {
+        if !self.ask(Call::BoardPost {
+            session: session.clone(),
+            body,
+            from_user: true,
+            author_session: None,
+        }) {
+            self.say("The host did not hear that.");
+        }
     }
 
     fn hear_refused(&self, why: String) {

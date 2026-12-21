@@ -116,9 +116,7 @@ pub(in crate::ui::session) fn top_line(
     let promoted_label = promoted.clone();
     let promoted_tone = promoted;
     let time_text = move |src: &Option<FoldSummary>| -> SharedString {
-        if matches!(state(), SessionState::Done | SessionState::Stopped)
-            && let Some((text, _)) = src.as_ref().and_then(|f| f())
-        {
+        if let Some((text, _)) = src.as_ref().and_then(|f| f()) {
             return text;
         }
         face.with(|face| face.when.clone())
@@ -130,9 +128,7 @@ pub(in crate::ui::session) fn top_line(
             let promoted_tone = promoted_tone.clone();
             label(move || time_text(&promoted_label), small).flex_shrink_0().number_of_lines(1_u32).style_with(
                 move |s| {
-                    if matches!(state(), SessionState::Done | SessionState::Stopped)
-                        && let Some((_, tone)) = promoted_tone.as_ref().and_then(|f| f())
-                    {
+                    if let Some((_, tone)) = promoted_tone.as_ref().and_then(|f| f()) {
                         return match tone {
                             SessionFoldTone::Attention => {
                                 s.font_weight(STRONG).text_color(|| tokens::ink(Ink::AttentionText))

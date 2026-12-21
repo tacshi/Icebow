@@ -322,6 +322,10 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
             title: String::new(),
             on: on.into(),
             hops: 1,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
         }),
         ..gone(&SessionId(id.into()))
     };
@@ -410,4 +414,36 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
 
     let t_cyc = by_root("w800").expect("cycle keeps earliest node as root");
     assert_eq!(t_cyc.children, vec![(("RockyMac", "w801"), None)]);
+}
+
+#[test]
+fn team_root_promotes_bucket_and_formats_single_row_summary() {
+    use crate::desk::order::{is_team_root, own_bucket, team_inbox_summary};
+    let mut root = gone(&SessionId("w-root".into()));
+    root.state = SessionState::Done;
+    root.settled = false;
+    root.team = Some(icebow_proto::SessionTeam {
+        root: SessionId("w-root".into()),
+        root_host: None,
+        root_computer: None,
+        is_root: true,
+        working: 2,
+        waiting: 0,
+        needs_you: 1,
+        total_members: 3,
+    });
+    assert!(is_team_root(&root));
+    assert_eq!(own_bucket(&root), Some(InboxBucket::NeedsYou));
+    assert_eq!(
+        team_inbox_summary(root.team.as_ref().unwrap()),
+        Some(("2 working \u{00b7} 1 needs you".into(), true, true))
+    );
+
+    root.team.as_mut().unwrap().needs_you = 0;
+    assert_eq!(own_bucket(&root), Some(InboxBucket::Working));
+    assert_eq!(team_inbox_summary(root.team.as_ref().unwrap()), Some(("2 working".into(), false, true)));
+
+    root.team.as_mut().unwrap().working = 0;
+    assert_eq!(own_bucket(&root), Some(InboxBucket::Done));
+    assert_eq!(team_inbox_summary(root.team.as_ref().unwrap()), Some(("3 in team".into(), false, false)));
 }

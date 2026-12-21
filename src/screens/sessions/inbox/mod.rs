@@ -24,7 +24,7 @@ use crate::{
         Desk, Listed, begun as session_begun,
         order::{
             InboxBucket, SessionKey, ended, group_session_threads, in_done, in_pinned, in_settled, in_working,
-            pick_from_ordered, resolve_asker_parent, resting, thread_begun,
+            is_team_root, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary, thread_begun,
         },
     },
     host::Host,
@@ -66,7 +66,26 @@ impl SessionThread {
         self.root.key()
     }
 
+    fn is_team(&self) -> bool {
+        is_team_root(&self.root.session)
+    }
+
+    fn fold_count(&self) -> usize {
+        if let Some(team) = self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0) {
+            return (team.total_members as usize).max(self.children.len());
+        }
+        self.children.len()
+    }
+
     fn fold_tone(&self) -> SessionFoldTone {
+        if let Some(team) = self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0) {
+            if team.needs_you > 0 {
+                return SessionFoldTone::Attention;
+            }
+            if team.working > 0 {
+                return SessionFoldTone::Live;
+            }
+        }
         if self.children.iter().any(|c| needs_you(&c.listed.session)) {
             SessionFoldTone::Attention
         } else if self.children.iter().any(|c| at_work(&c.listed.session)) {
@@ -77,6 +96,18 @@ impl SessionThread {
     }
 
     fn promoted_summary(&self) -> Option<(SharedString, SessionFoldTone)> {
+        if let Some(team) = self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0)
+            && let Some((text, has_needs, has_working)) = team_inbox_summary(team)
+        {
+            let tone = if has_needs {
+                SessionFoldTone::Attention
+            } else if has_working {
+                SessionFoldTone::Live
+            } else {
+                SessionFoldTone::Neutral
+            };
+            return Some((SharedString::from(text), tone));
+        }
         if !resting(&self.root.session) {
             return None;
         }
@@ -92,10 +123,18 @@ impl SessionThread {
     }
 
     fn has_active_or_unsettled_child(&self) -> bool {
-        self.children.iter().any(|c| !in_settled(&c.listed.session))
+        self.root
+            .session
+            .team
+            .as_ref()
+            .is_some_and(|t| t.is_root && (t.working > 0 || t.needs_you > 0))
+            || self.children.iter().any(|c| !in_settled(&c.listed.session))
     }
 
     fn default_expanded(&self, desk: Desk) -> bool {
+        if self.is_team() {
+            return false;
+        }
         self.children.iter().any(|c| {
             needs_you(&c.listed.session)
                 || at_work(&c.listed.session)
@@ -115,7 +154,7 @@ impl SessionThread {
 }
 
 fn is_thread_expanded(desk: Desk, thread: &SessionThread, fold_overrides: Signal<HashMap<SessionKey, bool>>) -> bool {
-    if thread.children.is_empty() {
+    if thread.is_team() || thread.children.is_empty() {
         return false;
     }
     let key = thread.key();
@@ -1320,17 +1359,31 @@ fn threaded_row(
         });
         let thread_key = stored((home.clone(), id.clone()));
         let is_expanded = move || {
+            if thread_sig.with(SessionThread::is_team) {
+                return false;
+            }
             let key = thread_key.get();
             fold_overrides
                 .with(|map| map.get(&key).copied())
                 .unwrap_or_else(|| thread_sig.with(|t| t.default_expanded(desk)))
         };
+        let open_team_id = stored(id.clone());
         let fold = SessionFold {
-            count: Rc::new(move || thread_sig.with(|t| t.children.len())),
+            count: Rc::new(move || thread_sig.with(SessionThread::fold_count)),
             expanded: Rc::new(is_expanded),
             tone: Rc::new(move || thread_sig.with(SessionThread::fold_tone)),
             summary: Rc::new(move || thread_sig.with(SessionThread::promoted_summary)),
             on_toggle: Rc::new(move || {
+                if thread_sig.with_untracked(SessionThread::is_team) {
+                    let root_id = open_team_id.get();
+                    batch(|| {
+                        rex_open.close();
+                        desk.open_on(&host, &root_id);
+                    });
+                    host.team_read(&root_id);
+                    desk.stage().open(crate::stage::SurfaceId::team());
+                    return;
+                }
                 let next = !untracked(is_expanded);
                 let key = thread_key.get();
                 fold_overrides.update(|map| {
@@ -1579,6 +1632,7 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         paused: None,
         from: None,
         role: None,
+        team: None,
     }
 }
 

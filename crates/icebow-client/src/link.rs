@@ -350,6 +350,12 @@ pub enum Update {
         host_id: String,
         session_id: String,
     },
+    SupportsBoard(bool),
+    Team(Box<icebow_proto::TeamSnapshot>),
+    BoardPost {
+        root: SessionId,
+        post: icebow_proto::BoardPost,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

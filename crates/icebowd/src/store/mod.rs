@@ -20,11 +20,13 @@ mod intelligence;
 pub(crate) mod plugins;
 mod schema;
 mod sessions;
+mod team;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use claims::{Claimed, Holding};
 pub(crate) use github::PrWatchRecord;
+pub(crate) use team::{RemoteMemberRegistration, TeamInfo, TeamMemberRow, TeamMembership, TeamMut, TeamOp, TeamQuery};
 
 use schema::SCHEMA;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -337,6 +339,18 @@ fn migrate_session_roles_remote(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn migrate_sessions_team(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'team_meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        tx.execute("ALTER TABLE sessions ADD COLUMN team_meta TEXT", [])?;
+    }
+    Ok(())
+}
+
 pub(super) fn state_name(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "running",
@@ -380,7 +394,7 @@ pub(super) const SUMMARY: &str = "SELECT COALESCE(public_id, 'w' || id), title, 
     context_usage, draft, recovery,
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id AND (position = 0 OR origin IS NOT NULL) ORDER BY position)),
-    stall_warning
+    stall_warning, team_meta
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -472,6 +486,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         draft: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         recovery: row.get::<_, Option<String>>(35)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         stall_warning: row.get::<_, Option<String>>(38)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        team: row.get::<_, Option<String>>(39)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -674,6 +689,7 @@ impl Store {
             migrate_sessions_public_id(&tx)?;
             migrate_canvases_inline_and_mcp_app(&tx)?;
             migrate_session_roles_remote(&tx)?;
+            migrate_sessions_team(&tx)?;
             migrate(&tx)?;
             tx.commit()?;
         }

@@ -48,6 +48,7 @@ impl SurfaceId {
     pub(crate) const FILES: &'static str = "files";
     pub(crate) const HANDED: &'static str = "handed";
     pub(crate) const PREVIEW: &'static str = "preview";
+    pub(crate) const TEAM: &'static str = "team";
 
     pub(crate) fn terminal() -> Self {
         Self(SharedString::from(Self::TERMINAL))
@@ -83,6 +84,10 @@ impl SurfaceId {
 
     pub(crate) fn preview() -> Self {
         Self(SharedString::from(Self::PREVIEW))
+    }
+
+    pub(crate) fn team() -> Self {
+        Self(SharedString::from(Self::TEAM))
     }
 
     #[allow(dead_code)]

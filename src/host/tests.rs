@@ -186,6 +186,7 @@ fn pending_start(seq: u64, shown: bool) -> PendingStart {
             paused: None,
             from: None,
             role: None,
+            team: None,
         },
         shown,
     }
@@ -519,6 +520,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         paused: None,
         from: None,
         role: None,
+        team: None,
     };
 
     let projects = vec![
@@ -1069,6 +1071,7 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
             paused: None,
             from: None,
             role: None,
+            team: None,
             pinned: false,
             context_usage: None,
             draft: None,

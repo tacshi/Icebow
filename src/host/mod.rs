@@ -12,12 +12,12 @@ use std::{
 use icebow_client::{Client, Link, Printed, Said, Step, Update};
 use icebow_link::{Given, Invitation};
 use icebow_proto::{
-    AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, Branches, Branching, Brought, BrowseSort, Call, Canvas,
-    CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing, FolderListing,
-    ForgeCliStatus, ForgeKind, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity, HostId,
-    HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem, PluginSummary, Project, ProjectId, Quote,
-    Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile, SidecarAccess,
-    SidecarContextMode,
+    AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, BoardPost, Branches, Branching, Brought, BrowseSort,
+    Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing,
+    FolderListing, ForgeCliStatus, ForgeKind, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
+    HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem, PluginSummary, Project,
+    ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile, SidecarAccess,
+    SidecarContextMode, TeamSnapshot,
 };
 use nsh_core::{element::create_root, file_dialog::OpenDialog, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -388,6 +388,8 @@ pub(crate) struct Host {
     branching: Signal<Option<Branching>>,
     branches: Signal<Option<Branches>>,
     chooses_branches: Signal<bool>,
+    supports_board: Signal<bool>,
+    teams: Signal<HashMap<SessionId, TeamSnapshot>>,
     github: Signal<GitHubCache>,
     adding: Signal<bool>,
     listing: Signal<Option<FolderListing>>,
@@ -611,6 +613,8 @@ impl Host {
                 branching: signal(None),
                 branches: signal(None),
                 chooses_branches: signal(false),
+                supports_board: signal(false),
+                teams: signal(HashMap::new()),
                 github: signal(GitHubCache::default()),
                 adding: signal(false),
                 listing: signal(None),
@@ -1313,6 +1317,14 @@ impl Host {
 
     pub(crate) fn role_invoked(&self) -> Option<RoleInvocation> {
         self.role_invoked.get()
+    }
+
+    pub(crate) fn supports_board(&self) -> bool {
+        self.supports_board.get()
+    }
+
+    pub(crate) fn team_for(&self, root: &SessionId) -> Option<TeamSnapshot> {
+        self.teams.with(|all| all.get(root).cloned())
     }
 
     pub(crate) fn shared_config(&self) -> Option<SharedConfig> {

@@ -164,6 +164,11 @@ pub struct Saying {
     /// Where a new session's work goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branching: Option<Branching>,
+    /// Optional preferred starting branch name when `branching` is `Branching::New { from: Base::Trunk }`
+    /// (used by cross-computer `start_session` with `worktree: "new"` so the target computer branches
+    /// from the parent's branch if it exists there, falling back to trunk otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_base_branch: Option<String>,
     /// GitHub PRs or issues linked to a new session on creation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<GitHubLink>,

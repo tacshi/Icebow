@@ -203,6 +203,9 @@ pub struct Described {
     pub agent_details: Vec<DescribedAgent>,
     #[serde(default)]
     pub runs_jobs: bool,
+    /// Whether this computer advertises `Feature::Board` (Team boards and automatic reports).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_board: bool,
     #[serde(default)]
     pub usual: Option<String>,
     #[serde(default)]

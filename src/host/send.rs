@@ -964,6 +964,7 @@ impl Host {
             paused: None,
             from: None,
             role: None,
+            team: None,
         }
     }
 
@@ -1609,6 +1610,7 @@ mod tests {
             paused: None,
             from: None,
             role: None,
+            team: None,
             pinned: false,
             context_usage: None,
             draft: None,

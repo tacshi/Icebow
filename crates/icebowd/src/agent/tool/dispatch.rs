@@ -11,8 +11,8 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::{
-    ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB, LIST,
-    LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
+    ALLOW, BOARD, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB,
+    LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
     PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL,
     RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT,
     WATCH_BACKGROUND, WATCH_PR, call_id,
@@ -63,7 +63,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                  model: Option<String>,
                  effort: Option<String>,
                  chosen: Vec<Chosen>,
-                 branching: Option<Branching>| Call::Errand {
+                 branching: Option<Branching>,
+                 report: bool| Call::Errand {
         session: session.clone(),
         computer: maybe("computer").unwrap_or_default(),
         capability,
@@ -75,6 +76,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         effort,
         chosen,
         branching,
+        report,
         wait,
     };
     match name {
@@ -134,11 +136,12 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             };
             let branching = match maybe("worktree").as_deref().map(str::trim) {
                 None | Some("share") => None,
-                Some("new") => Some(Branching::New { from: Base::Trunk }),
+                Some("new") => Some(Branching::New { from: Base::Current }),
                 Some(other) => {
                     return Err(format!("{name}: unknown worktree `{other}` (use \"share\" or \"new\")."));
                 }
             };
+            let report = given["report"].as_bool().unwrap_or(true);
             errand(icebow_client::ask_once_with_timeout(
                 home,
                 asked(
@@ -151,6 +154,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     maybe("effort"),
                     chosen,
                     branching,
+                    report,
                 ),
                 client_timeout_for_wait(wait),
             )?)
@@ -163,7 +167,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             }
             errand(icebow_client::ask_once_with_timeout(
                 home,
-                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new(), None),
+                asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new(), None, true),
                 client_timeout_for_wait(wait),
             )?)
         }
@@ -667,6 +671,28 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             };
             let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait_seconds))?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        BOARD => {
+            let action = maybe("action").unwrap_or_else(|| "read".to_owned()).to_ascii_lowercase();
+            match action.as_str() {
+                "read" => {
+                    let call = Call::TeamRead { session: session.clone(), since_post: given["since"].as_u64() };
+                    let answer = icebow_client::ask_once(home, call)?;
+                    Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+                }
+                "post" => {
+                    let body = text("message")?;
+                    let call = Call::BoardPost {
+                        session: session.clone(),
+                        body,
+                        from_user: false,
+                        author_session: None,
+                    };
+                    let answer = icebow_client::ask_once(home, call)?;
+                    Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+                }
+                other => Err(format!("{name}: unknown action `{other}` (use \"read\" or \"post\").")),
+            }
         }
         other => plugin_mcp::invoke(home, session, other, given),
     }

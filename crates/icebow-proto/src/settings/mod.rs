@@ -840,6 +840,42 @@ pub struct HostSettings {
     /// Configured Rex servers reachable over built-in Tailscale and their live bridge status.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rex_hosts: Vec<RexHostStatus>,
+    /// Maximum concurrent live sessions per team (`start_session` limit).
+    #[serde(default = "default_team_max_live", skip_serializing_if = "is_default_team_max_live")]
+    pub team_max_live: u32,
+    /// Maximum automatic board wakes (mentions + host turn reports) between human inputs.
+    #[serde(default = "default_team_max_wakes", skip_serializing_if = "is_default_team_max_wakes")]
+    pub team_max_wakes: u32,
+}
+
+/// Default maximum live (non-settled/non-stopped) sessions per team.
+pub const DEFAULT_TEAM_MAX_LIVE: u32 = 8;
+/// Minimum configurable live sessions per team.
+pub const MIN_TEAM_MAX_LIVE: u32 = 1;
+/// Maximum configurable live sessions per team.
+pub const MAX_TEAM_MAX_LIVE: u32 = 32;
+
+/// Default maximum automatic board wakes (mentions + host turn reports) between human inputs.
+pub const DEFAULT_TEAM_MAX_WAKES: u32 = 24;
+/// Minimum configurable automatic board wakes between human inputs.
+pub const MIN_TEAM_MAX_WAKES: u32 = 1;
+/// Maximum configurable automatic board wakes between human inputs.
+pub const MAX_TEAM_MAX_WAKES: u32 = 200;
+
+fn default_team_max_live() -> u32 {
+    DEFAULT_TEAM_MAX_LIVE
+}
+
+fn is_default_team_max_live(value: &u32) -> bool {
+    *value == DEFAULT_TEAM_MAX_LIVE
+}
+
+fn default_team_max_wakes() -> u32 {
+    DEFAULT_TEAM_MAX_WAKES
+}
+
+fn is_default_team_max_wakes(value: &u32) -> bool {
+    *value == DEFAULT_TEAM_MAX_WAKES
 }
 
 impl HostSettings {

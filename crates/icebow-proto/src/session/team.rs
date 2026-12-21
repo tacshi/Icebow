@@ -1,0 +1,263 @@
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    id::{HostId, SessionId},
+    session::{SessionState, Task},
+};
+
+/// Maximum UTF-8 byte length of a single board post body.
+pub const MAX_BOARD_POST_BYTES: usize = 16 * 1024;
+/// Maximum number of recent board posts embedded in a full `TeamSnapshot` (`Frame::Team`).
+pub const MAX_BOARD_SNAPSHOT_POSTS: usize = 100;
+
+/// Live lifecycle state of a member session in a team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamMemberState {
+    Starting,
+    Working,
+    NeedsYou,
+    #[default]
+    Waiting,
+    Stopped,
+    Failed,
+    #[serde(other)]
+    Unknown,
+}
+
+impl TeamMemberState {
+    pub fn from_session(state: SessionState, settled: bool, turns: u64) -> Self {
+        if settled {
+            return Self::Stopped;
+        }
+        match state {
+            SessionState::Running => {
+                if turns == 0 {
+                    Self::Starting
+                } else {
+                    Self::Working
+                }
+            }
+            SessionState::Waiting => Self::NeedsYou,
+            SessionState::Done => Self::Waiting,
+            SessionState::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// One member session in a team (either local on the root host or running on a paired computer).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMember {
+    /// Session ID on `host` (or on the root host when `host` is `None`).
+    pub session: SessionId,
+    /// Session ID that started this member (`None` for the root session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionId>,
+    /// Current session title.
+    #[serde(default)]
+    pub title: String,
+    /// Paired computer `HostId` hosting this member (`None` when local on the root host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostId>,
+    /// Display name of the computer running this member (empty when local on the root host).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub computer: String,
+    /// Provider ID (e.g. `"claude-agent-acp"`, `"agy"`, `"codex"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_id: String,
+    /// Provider display name (e.g. `"Claude Code"`, `"Antigravity"`, `"Codex"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub agent_name: String,
+    /// Active model display name or ID, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Active reasoning/effort level, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Git branch / worktree branch, when running in a git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Current live execution state.
+    #[serde(default)]
+    pub state: TeamMemberState,
+    /// Short one-line current activity (`SessionSummary.says`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub activity: String,
+    /// Pending approval or question title when `state == NeedsYou`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_title: Option<String>,
+    /// Live to-do / background task list reported by this member's agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<Task>,
+    /// Last state/activity update timestamp (unix ms).
+    #[serde(default)]
+    pub updated_ms: u64,
+}
+
+/// One chronological message on a team's shared board.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardPost {
+    pub seq: u64,
+    /// `"user"`, `"system"`, or a member's `SessionId` (e.g. `"w-4k9m2x"`).
+    pub author: String,
+    /// Readable label for `author` (session title, `"You"`, or `"System"`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub author_title: String,
+    /// Parsed `@mentions` (normalized lowercase: `"all"`, `"root"`, `"parent"`, or session IDs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    pub body: String,
+    pub at_ms: u64,
+}
+
+/// Full live snapshot of a team and its shared message board (`Frame::Team`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamSnapshot {
+    pub root: SessionId,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<TeamMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub posts: Vec<BoardPost>,
+    /// True when automatic board wakes hit the host's configured limit and await user input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wakes_paused: bool,
+    #[serde(default)]
+    pub updated_ms: u64,
+}
+
+/// Compact team metadata embedded in `SessionSummary.team` for single-row Inbox grouping and
+/// automatic Team panel detection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTeam {
+    /// Root session ID of the team (equals `SessionSummary.id` when `is_root` is true).
+    pub root: SessionId,
+    /// Root computer's `HostId` when this member runs on a different computer than the root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_host: Option<HostId>,
+    /// Root computer's display name when `root_host` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_computer: Option<String>,
+    /// `true` on the root session that owns the team; `false` on child sessions started under it.
+    #[serde(default)]
+    pub is_root: bool,
+    /// Count of active (`Starting`/`Working`) child members (populated on root).
+    #[serde(default)]
+    pub working: u16,
+    /// Count of idle (`Waiting`) child members (populated on root).
+    #[serde(default)]
+    pub waiting: u16,
+    /// Count of blocked (`NeedsYou`) child members (populated on root).
+    #[serde(default)]
+    pub needs_you: u16,
+    /// Total child members in the team (populated on root).
+    #[serde(default)]
+    pub total_members: u16,
+}
+
+/// Extracts unique normalized `@mention` handles from a board message, skipping fenced code
+/// blocks, inline backtick spans, and email addresses.
+pub fn parse_board_mentions(body: &str) -> Vec<String> {
+    let mut mentions = Vec::new();
+    let mut in_fence = false;
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        let mut in_code = false;
+        while i < bytes.len() {
+            if bytes[i] == b'`' {
+                in_code = !in_code;
+                i += 1;
+                continue;
+            }
+            if !in_code && bytes[i] == b'@' {
+                let prev_ok = i == 0
+                    || !(bytes[i - 1].is_ascii_alphanumeric()
+                        || matches!(bytes[i - 1], b'_' | b'-' | b'.'));
+                if prev_ok {
+                    let start = i + 1;
+                    let mut end = start;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_'))
+                    {
+                        end += 1;
+                    }
+                    if end > start {
+                        let candidate = line[start..end].to_ascii_lowercase();
+                        if candidate.len() <= 32 && !mentions.contains(&candidate) {
+                            mentions.push(candidate);
+                        }
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    mentions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn board_mentions_skip_code_and_emails() {
+        let body = "Hey @w-4k9m2x and @ALL, check `foo @ignored` and user@example.com.\n```rust\n// @fenced\n```\nAlso @parent please review.";
+        assert_eq!(parse_board_mentions(body), vec!["w-4k9m2x", "all", "parent"]);
+    }
+
+    #[test]
+    fn unknown_team_member_state_deserializes_forward_compatibly() {
+        let parsed: TeamMemberState = serde_json::from_str("\"hibernating\"").unwrap();
+        assert_eq!(parsed, TeamMemberState::Unknown);
+    }
+
+    #[test]
+    fn team_snapshot_round_trips() {
+        let snap = TeamSnapshot {
+            root: SessionId("w-root".into()),
+            title: "Build search index".into(),
+            members: vec![TeamMember {
+                session: SessionId("w-gpu1".into()),
+                parent: Some(SessionId("w-root".into())),
+                title: "Benchmark embeddings".into(),
+                host: Some(HostId("pc-1".into())),
+                computer: "ROCKYPC".into(),
+                agent_id: "claude-agent-acp".into(),
+                agent_name: "Claude Code".into(),
+                model: Some("Sonnet".into()),
+                effort: Some("High".into()),
+                branch: Some("w-gpu1".into()),
+                state: TeamMemberState::Working,
+                activity: "Running cargo bench".into(),
+                request_title: None,
+                tasks: Vec::new(),
+                updated_ms: 42,
+            }],
+            posts: vec![BoardPost {
+                seq: 1,
+                author: "w-gpu1".into(),
+                author_title: "Benchmark embeddings".into(),
+                mentions: vec!["w-root".into()],
+                body: "@w-root throughput is 9.4 GB/s".into(),
+                at_ms: 43,
+            }],
+            wakes_paused: false,
+            updated_ms: 43,
+        };
+        let encoded = serde_json::to_value(&snap).unwrap();
+        let decoded: TeamSnapshot = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, snap);
+    }
+}
