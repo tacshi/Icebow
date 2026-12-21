@@ -5,7 +5,9 @@
 #[cfg(target_os = "ios")]
 mod ios;
 
-use icebow_proto::{AgentOffer, AgentQuota, HostSettings, OptionKind, QuotaWindow, SessionState, SessionSummary};
+#[cfg(test)]
+use icebow_proto::HostSettings;
+use icebow_proto::{AgentOffer, AgentQuota, OptionKind, QuotaWindow, SessionState, SessionSummary};
 use serde::Serialize;
 
 use crate::timeline;
@@ -287,20 +289,16 @@ fn session_counts(sessions: &[SessionSummary]) -> (u32, u32) {
     (active, waiting)
 }
 
-pub(crate) fn snapshot_from_context(
+pub(crate) fn snapshot_from_agents(
     host_name: &str,
-    settings: &HostSettings,
+    offers: &[AgentOffer],
     context: WidgetContext<'_>,
     now_ms: u64,
 ) -> QuotaSnapshot {
-    let name = if host_name.trim().is_empty() {
-        if settings.name.trim().is_empty() { "Icebow" } else { settings.name.trim() }
-    } else {
-        host_name.trim()
-    };
+    let name = if host_name.trim().is_empty() { "Icebow" } else { host_name.trim() };
     let mut agents = Vec::new();
     let mut ready_providers = Vec::new();
-    for offer in &settings.agents {
+    for offer in offers {
         if let Some(agent) = widget_agent(offer) {
             agents.push(agent);
         } else if is_available(offer) && ready_providers.len() < MAX_READY_PROVIDERS {
@@ -324,6 +322,17 @@ pub(crate) fn snapshot_from_context(
         agents,
         ready_providers,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn snapshot_from_context(
+    host_name: &str,
+    settings: &HostSettings,
+    context: WidgetContext<'_>,
+    now_ms: u64,
+) -> QuotaSnapshot {
+    let name = if host_name.trim().is_empty() { settings.name.trim() } else { host_name.trim() };
+    snapshot_from_agents(name, &settings.agents, context, now_ms)
 }
 
 #[cfg(test)]

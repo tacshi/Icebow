@@ -224,12 +224,40 @@ pub(crate) fn compute_state(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compute_state_with_limit(
     visible: bool,
     host_name: &str,
     connected: bool,
     has_own_host: bool,
     settings: Option<&HostSettings>,
+    sessions: &[(PathBuf, SessionSummary)],
+    now_ms: f64,
+    max_sessions: usize,
+) -> TrayState {
+    let keep_awake = settings.map(|s| s.keep_awake).unwrap_or_default();
+    let agents = settings.map(|s| s.agents.as_slice()).unwrap_or(&[]);
+    compute_state_with_agents(
+        visible,
+        host_name,
+        connected,
+        has_own_host,
+        keep_awake,
+        agents,
+        sessions,
+        now_ms,
+        max_sessions,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_state_with_agents(
+    visible: bool,
+    host_name: &str,
+    connected: bool,
+    has_own_host: bool,
+    keep_awake: KeepAwake,
+    agents: &[AgentOffer],
     sessions: &[(PathBuf, SessionSummary)],
     now_ms: f64,
     max_sessions: usize,
@@ -300,11 +328,7 @@ pub(crate) fn compute_state_with_limit(
     let menu_sessions: Vec<TraySession> =
         attention_items.into_iter().chain(running_items).take(max_sessions).map(|(_, item)| item).collect();
 
-    let quotas = settings
-        .map(|settings| settings.agents.iter().filter_map(|agent| quota_summary(agent, now_ms)).collect::<Vec<_>>())
-        .unwrap_or_default();
-
-    let keep_awake = settings.map(|s| s.keep_awake).unwrap_or_default();
+    let quotas = agents.iter().filter_map(|agent| quota_summary(agent, now_ms)).collect();
 
     TrayState { visible, tone, header, sessions: menu_sessions, quotas, keep_awake, has_own_host }
 }
