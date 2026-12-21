@@ -8,12 +8,16 @@ use std::rc::Rc;
 
 use icebow_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
 use nsh_base::theme;
-use nsh_core::{color::rgb, prelude::*};
+use nsh_core::{
+    color::{Rgba, rgb},
+    element::ImageSrc,
+    prelude::*,
+};
 
 use crate::timeline;
 use crate::ui::{
     button::{NavFocusable, Size, Variant, button, focus_ring, pressable, small_icon_button},
-    icons::{Icon, icon, icon_of},
+    icons::{Icon, data_url, icon, icon_of},
     layout::dialog_frame_with,
     motion,
     text::{STRONG, Type, label},
@@ -26,8 +30,9 @@ const LOW_THRESHOLD: u8 = 25;
 const EXPANDED_MAX_H_COMPACT: f32 = 280.0;
 /// Maximum scrollable height for the expanded quota breakdown inside the desktop sidebar.
 const EXPANDED_MAX_H_DESKTOP: f32 = 440.0;
-/// Maximum visual slots per collapsed row in the sidebar quota strip.
-const MAX_ROW_SLOTS: usize = 3;
+/// Maximum visual slots per collapsed row in the sidebar quota strip (dual concentric rings fit
+/// up to four providers cleanly on one line).
+const MAX_ROW_SLOTS: usize = 4;
 /// Color stops (remaining %, (r, g, b)) for the continuous green -> red bar ramp on light themes.
 const RAMP_LIGHT: [(u8, (u8, u8, u8)); 4] = [
     (0, (0xC4, 0x2B, 0x1E)),   // red
@@ -108,6 +113,9 @@ pub struct QuotaEntry {
     pub name: SharedString,
     pub glyph: Icon,
     pub quota: Option<AgentQuota>,
+    /// Optional source computer label shown quietly in expanded views when a provider comes only
+    /// from another paired computer.
+    pub host: Option<SharedString>,
 }
 
 /// What the strip shows for a quota-supported agent whose reading hasn't arrived or failed to load.
@@ -819,6 +827,201 @@ fn unknown_cell(entry: &QuotaEntry, single: bool) -> View {
     view().flex_1().min_w(px(0.0)).gap_1().child(head).child(track)
 }
 
+#[derive(Clone, Copy)]
+struct RingArc {
+    remaining_pct: u8,
+    spent: bool,
+}
+
+fn svg_color(ink: AdaptiveColor) -> (String, f32) {
+    let rgba = Rgba::from(color(ink));
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u8;
+    (format!("#{:02x}{:02x}{:02x}", byte(rgba.r), byte(rgba.g), byte(rgba.b)), rgba.a.clamp(0.0, 1.0))
+}
+
+fn svg_circle(cx: f32, r: f32, stroke_width: f32, ink: AdaptiveColor, extra: &str) -> String {
+    let (hex, alpha) = svg_color(ink);
+    let opacity = if alpha < 0.999 { format!(r#" stroke-opacity="{alpha:.3}""#) } else { String::new() };
+    format!(
+        r#"<circle cx="{cx:.2}" cy="{cx:.2}" r="{r:.2}" fill="none" stroke="{hex}"{opacity} stroke-width="{stroke_width:.2}"{extra}/>"#
+    )
+}
+
+fn svg_ring_layer(cx: f32, r: f32, stroke_width: f32, arc: Option<RingArc>) -> String {
+    match arc {
+        None => svg_circle(cx, r, stroke_width, theme().muted.opacity(0.65), r#" stroke-dasharray="3 3""#),
+        Some(arc) => {
+            let pct = if arc.spent { 0 } else { arc.remaining_pct.min(100) };
+            let track_ink = if pct == 0 { theme().destructive.opacity(0.22) } else { theme().muted };
+            let mut out = svg_circle(cx, r, stroke_width, track_ink, "");
+            if pct > 0 {
+                let c = 2.0 * std::f32::consts::PI * r;
+                let dash = ((f32::from(pct) / 100.0) * c).max(c * 0.05);
+                let fill_ink = progress_color(pct, false);
+                let extra = format!(
+                    r#" stroke-linecap="round" stroke-dasharray="{dash:.2} {c:.2}" transform="rotate(-90 {cx:.2} {cx:.2})""#
+                );
+                out.push_str(&svg_circle(cx, r, stroke_width, fill_ink, &extra));
+            }
+            out
+        }
+    }
+}
+
+/// Concentric progress ring SVG with the provider glyph centered inside.
+/// - `outer`: 5-hour (or single summary) window; `None` draws a dashed loading/unknown ring.
+/// - `inner`: optional 7-day weekly window drawn concentrically inside `outer`.
+fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, size: f32, meter_id: &str) -> View {
+    let glyph_size = if size <= 34.0 { 11.0 } else { 13.0 };
+    let drawn = move || {
+        let cx = size / 2.0;
+        let s1 = if size >= 36.0 { 3.2 } else { 2.9 };
+        let s2 = if size >= 36.0 { 2.5 } else { 2.2 };
+        let gap = 2.0;
+        let r1 = (size - s1) / 2.0;
+        let r2 = r1 - s1 / 2.0 - gap - s2 / 2.0;
+        let mut body = svg_ring_layer(cx, r1, s1, outer);
+        if let Some(inner_arc) = inner {
+            body.push_str(&svg_ring_layer(cx, r2, s2, Some(inner_arc)));
+        }
+        let markup =
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size:.0} {size:.0}">{body}</svg>"#);
+        ImageSrc::from(data_url(&markup))
+    };
+    view()
+        .relative()
+        .size(px(size))
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .test_id(meter_id)
+        .child(image(drawn).size(px(size)).flex_shrink_0())
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .items_center()
+                .justify_center()
+                .text_color(|| theme().muted_foreground)
+                .child(icon(glyph, glyph_size)),
+        )
+}
+
+/// Collapsed ring cell for multi-provider (`2+`) quota strips:
+/// - `pair_layout = true` (2 providers): ring beside stacked `5h` and `7d` tabular percentages.
+/// - `pair_layout = false` (3+ providers): ring stacked over its tightest remaining percentage.
+fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View {
+    let meter_id = format!("quota-meter-{}", entry.id);
+    let ring_size = if compact_ring { 34.0 } else { 38.0 };
+
+    let (outer, inner, primary_text, primary_tone, secondary) = match &entry.quota {
+        None => (None, None, SharedString::from(UNKNOWN), QuotaTone::Unlimited, None),
+        Some(quota) => {
+            if let Some((five_h, weekly)) = summary_window_pair(quota) {
+                let outer_spent = quota.spent || five_h.remaining_pct == 0;
+                let inner_spent = quota.spent || weekly.remaining_pct == 0;
+                let outer_pct = if outer_spent { 0 } else { five_h.remaining_pct };
+                let inner_pct = if inner_spent { 0 } else { weekly.remaining_pct };
+                let binding_pct = outer_pct.min(inner_pct);
+                let binding_spent = outer_spent || inner_spent;
+                let outer_arc = RingArc { remaining_pct: outer_pct, spent: outer_spent };
+                let inner_arc = RingArc { remaining_pct: inner_pct, spent: inner_spent };
+                if pair_layout {
+                    let outer_tone = QuotaTone::of_window(outer_pct, outer_spent);
+                    let inner_tone = QuotaTone::of_window(inner_pct, inner_spent);
+                    (
+                        Some(outer_arc),
+                        Some(inner_arc),
+                        SharedString::from(format!("{outer_pct}%")),
+                        outer_tone,
+                        Some((SharedString::from(format!("{inner_pct}%")), inner_tone)),
+                    )
+                } else {
+                    let binding_tone = QuotaTone::of_window(binding_pct, binding_spent);
+                    (
+                        Some(outer_arc),
+                        Some(inner_arc),
+                        SharedString::from(format!("{binding_pct}%")),
+                        binding_tone,
+                        None,
+                    )
+                }
+            } else if let Some(window) = quota.summary_window() {
+                let spent = quota.spent || window.remaining_pct == 0;
+                let pct = if spent { 0 } else { window.remaining_pct };
+                let tone = QuotaTone::of_window(pct, spent);
+                (Some(RingArc { remaining_pct: pct, spent }), None, SharedString::from(format!("{pct}%")), tone, None)
+            } else {
+                let spent = quota.is_spent();
+                let pct = if spent { 0 } else { 100 };
+                let tone = QuotaTone::of_quota(quota);
+                (Some(RingArc { remaining_pct: pct, spent }), None, SharedString::from(glance_text(quota)), tone, None)
+            }
+        }
+    };
+
+    let ring = provider_ring(entry.glyph, outer, inner, ring_size, &meter_id);
+
+    if pair_layout {
+        let meta = match secondary {
+            Some((sec_text, sec_tone)) => {
+                let sec_color = move || match sec_tone {
+                    QuotaTone::Low | QuotaTone::Spent => sec_tone.text_color(),
+                    QuotaTone::Healthy | QuotaTone::Unlimited => theme().muted_foreground,
+                };
+                let row_5h = view()
+                    .flex_row()
+                    .items_baseline()
+                    .gap_1()
+                    .child(label("5h", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+                    .child(
+                        label(primary_text, Type::Micro)
+                            .font_weight(STRONG)
+                            .tabular_nums()
+                            .number_of_lines(1)
+                            .text_color(move || primary_tone.text_color()),
+                    );
+                let row_7d = view()
+                    .flex_row()
+                    .items_baseline()
+                    .gap_1()
+                    .child(label("7d", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
+                    .child(
+                        label(sec_text, Type::Micro)
+                            .font_weight(STRONG)
+                            .tabular_nums()
+                            .number_of_lines(1)
+                            .text_color(sec_color),
+                    );
+                view().gap_0p5().child(row_5h).child(row_7d)
+            }
+            None => view().child(
+                label(primary_text, Type::Micro)
+                    .font_weight(STRONG)
+                    .tabular_nums()
+                    .number_of_lines(1)
+                    .text_color(move || primary_tone.text_color()),
+            ),
+        };
+        return view()
+            .flex_1()
+            .min_w(px(0.0))
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .child(ring)
+            .child(meta);
+    }
+
+    let pct_label = label(primary_text, Type::Micro)
+        .font_weight(STRONG)
+        .tabular_nums()
+        .number_of_lines(1)
+        .text_color(move || primary_tone.text_color());
+    view().flex_1().min_w(px(0.0)).items_center().gap_1().child(ring).child(pct_label)
+}
+
 fn entries_summary(entries: &[QuotaEntry]) -> String {
     if let [entry] = entries
         && let Some(quota) = &entry.quota
@@ -920,7 +1123,19 @@ fn quota_sections(
                         .items_center()
                         .gap_1p5()
                         .child(view().text_color(|| theme().muted_foreground).child(icon(entry.glyph, glyph_size)))
-                        .child(label(entry.name.clone(), Type::Meta).font_weight(STRONG).number_of_lines(1));
+                        .child(
+                            label(entry.name.clone(), Type::Meta)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .font_weight(STRONG)
+                                .number_of_lines(1),
+                        )
+                        .child(entry.host.as_ref().map(|host| {
+                            label(host.clone(), Type::Micro)
+                                .flex_shrink_0()
+                                .number_of_lines(1)
+                                .text_color(|| theme().muted_foreground)
+                        }));
                     let body = match &entry.quota {
                         Some(quota) => {
                             let windows: Vec<View> =
@@ -1035,13 +1250,24 @@ pub fn quota_strip(
             .child(view().flex_1().min_w(px(0.0)).child(dynamic(move || {
                 let list = entries();
                 let single = list.len() == 1;
+                let pair_layout = list.len() == 2;
                 let packed = pack_strip_rows(list.len());
                 untracked(move || {
                     let rows: Vec<View> = packed
                         .into_iter()
                         .map(|indices| {
-                            let cells: Vec<View> = indices.into_iter().map(|i| glance_cell(&list[i], single)).collect();
-                            view().w_full().flex_row().items_center().gap_2p5().child(cells)
+                            let compact_ring = indices.len() >= 4;
+                            let cells: Vec<View> = indices
+                                .into_iter()
+                                .map(|i| {
+                                    if single {
+                                        glance_cell(&list[i], true)
+                                    } else {
+                                        ring_cell(&list[i], pair_layout, compact_ring)
+                                    }
+                                })
+                                .collect();
+                            view().w_full().flex_row().items_center().gap_2().child(cells)
                         })
                         .collect();
                     view().w_full().gap_2().child(rows)
@@ -1235,20 +1461,29 @@ mod tests {
             name: "Claude Code".into(),
             glyph: Icon::Claude,
             quota: Some(sample_quota(80, 0, None)),
+            host: None,
         };
         let low = QuotaEntry {
             id: "agy".into(),
             name: "Antigravity".into(),
             glyph: Icon::Antigravity,
             quota: Some(sample_quota(5, 0, None)),
+            host: None,
         };
         let spent = QuotaEntry {
             id: "codex".into(),
             name: "Codex".into(),
             glyph: Icon::OpenAi,
             quota: Some(sample_quota(0, 0, None)),
+            host: None,
         };
-        let failed = QuotaEntry { id: "claude".into(), name: "Claude Code".into(), glyph: Icon::Claude, quota: None };
+        let failed = QuotaEntry {
+            id: "claude".into(),
+            name: "Claude Code".into(),
+            glyph: Icon::Claude,
+            quota: None,
+            host: None,
+        };
         assert_eq!(quota_button_spoken(&[]), "Quota");
         assert_eq!(quota_button_spoken(&[spent, low]), "Agent quota: Codex 0% left, Antigravity 5% left");
         assert_eq!(quota_button_spoken(&[failed]), "Agent quota: Claude Code unavailable");
@@ -1291,6 +1526,7 @@ mod tests {
                             ],
                             ..AgentQuota::default()
                         }),
+                        host: None,
                     },
                     QuotaEntry {
                         id: "codex".into(),
@@ -1308,6 +1544,7 @@ mod tests {
                             }],
                             ..AgentQuota::default()
                         }),
+                        host: None,
                     },
                     QuotaEntry {
                         id: "agy".into(),
@@ -1351,6 +1588,7 @@ mod tests {
                             ],
                             ..AgentQuota::default()
                         }),
+                        host: None,
                     },
                 ]
             };
@@ -1364,40 +1602,131 @@ mod tests {
         config.viewport = Size::new(Points(300.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("id:quota-toggle").unwrap();
-        // Collapsed state shows Claude 5h (92%), Codex weekly fallback (79%), and only Agy Gemini 5h (45%).
-        app.wait_for("92%").unwrap();
+        // Collapsed state shows dual rings with tightest in-pool %: Claude min(92,75)=75%, Codex 79%, Agy Gemini min(45,56)=45%.
+        app.wait_for("75%").unwrap();
         app.wait_for("79%").unwrap();
         app.wait_for("45%").unwrap();
         assert_eq!(app.screen().count("0%").unwrap(), 0, "collapsed strip should omit Agy Claude/GPT 5h");
-        assert_eq!(app.screen().count("75%").unwrap(), 0, "collapsed strip should prefer 5h over weekly");
+        assert_eq!(app.screen().count("92%").unwrap(), 0, "3+ ring label should show tightest in-pool window");
         assert_eq!(app.screen().count("Spent").unwrap(), 0, "should render 0% instead of Spent");
 
-        // All three providers sit on the same horizontal row with equal bar widths.
-        let claude_bar = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
-        let codex_bar = app.screen().layout("id:quota-meter-codex").unwrap().unwrap().bounds;
-        let agy_bar = app.screen().layout("id:quota-meter-agy").unwrap().unwrap().bounds;
+        // All three provider rings sit on the same horizontal row with matching square bounds.
+        let claude_ring = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
+        let codex_ring = app.screen().layout("id:quota-meter-codex").unwrap().unwrap().bounds;
+        let agy_ring = app.screen().layout("id:quota-meter-agy").unwrap().unwrap().bounds;
         assert!(
-            (claude_bar.origin.y.0 - codex_bar.origin.y.0).abs() < 0.5
-                && (codex_bar.origin.y.0 - agy_bar.origin.y.0).abs() < 0.5,
-            "all three provider bars should share one row: claude={claude_bar:?}, codex={codex_bar:?}, agy={agy_bar:?}"
+            (claude_ring.origin.y.0 - codex_ring.origin.y.0).abs() < 0.5
+                && (codex_ring.origin.y.0 - agy_ring.origin.y.0).abs() < 0.5,
+            "all three provider rings should share one row: claude={claude_ring:?}, codex={codex_ring:?}, agy={agy_ring:?}"
         );
         assert!(
-            claude_bar.origin.x.0 + claude_bar.size.width.0 < codex_bar.origin.x.0
-                && codex_bar.origin.x.0 + codex_bar.size.width.0 < agy_bar.origin.x.0,
-            "bars should flow left-to-right on the row: claude={claude_bar:?}, codex={codex_bar:?}, agy={agy_bar:?}"
+            claude_ring.origin.x.0 + claude_ring.size.width.0 < codex_ring.origin.x.0
+                && codex_ring.origin.x.0 + codex_ring.size.width.0 < agy_ring.origin.x.0,
+            "rings should flow left-to-right on the row: claude={claude_ring:?}, codex={codex_ring:?}, agy={agy_ring:?}"
         );
         assert!(
-            (claude_bar.size.width.0 - codex_bar.size.width.0).abs() < 0.5
-                && (codex_bar.size.width.0 - agy_bar.size.width.0).abs() < 0.5,
-            "all three bars should match width: claude={claude_bar:?}, codex={codex_bar:?}, agy={agy_bar:?}"
+            (claude_ring.size.width.0 - codex_ring.size.width.0).abs() < 0.5
+                && (codex_ring.size.width.0 - agy_ring.size.width.0).abs() < 0.5
+                && (claude_ring.size.width.0 - claude_ring.size.height.0).abs() < 0.5,
+            "all three rings should be equal squares: claude={claude_ring:?}, codex={codex_ring:?}, agy={agy_ring:?}"
         );
 
-        // Expand and verify Claude/GPT 5-hour (0%) and weekly limits appear in the expanded breakdown.
+        // Expand and verify Claude 5h (92%), Claude/GPT 5-hour (0%), and weekly limits appear in the expanded breakdown.
         app.press("id:quota-toggle").unwrap();
         app.wait_for("Claude/GPT \u{00b7} 5-hour").unwrap();
         app.wait_for("0%").unwrap();
-        app.wait_for("75%").unwrap();
+        app.wait_for("92%").unwrap();
         assert_eq!(app.screen().count("Spent").unwrap(), 0, "expanded view should render 0% instead of Spent");
+    }
+
+    #[test]
+    fn two_providers_collapsed_strip_shows_dual_rings_with_five_hour_and_weekly() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn PairRingsHarness() -> impl IntoElement {
+            let entries = move || {
+                vec![
+                    QuotaEntry {
+                        id: "claude".into(),
+                        name: "Claude Code".into(),
+                        glyph: Icon::Claude,
+                        quota: Some(AgentQuota {
+                            checked_ms: 1_000_000,
+                            windows: vec![
+                                QuotaWindow {
+                                    id: "5h".into(),
+                                    label: "5-hour".into(),
+                                    remaining_pct: 84,
+                                    window_mins: 300,
+                                    ..Default::default()
+                                },
+                                QuotaWindow {
+                                    id: "7d".into(),
+                                    label: "Weekly".into(),
+                                    remaining_pct: 68,
+                                    window_mins: 10_080,
+                                    ..Default::default()
+                                },
+                            ],
+                            ..AgentQuota::default()
+                        }),
+                        host: Some("ROCKYPC".into()),
+                    },
+                    QuotaEntry {
+                        id: "agy".into(),
+                        name: "Antigravity".into(),
+                        glyph: Icon::Antigravity,
+                        quota: Some(AgentQuota {
+                            checked_ms: 1_000_000,
+                            windows: vec![
+                                QuotaWindow {
+                                    id: "gemini-5h".into(),
+                                    label: "Gemini \u{00b7} 5-hour".into(),
+                                    remaining_pct: 93,
+                                    window_mins: 300,
+                                    pool: "Gemini".into(),
+                                    ..Default::default()
+                                },
+                                QuotaWindow {
+                                    id: "gemini-weekly".into(),
+                                    label: "Gemini \u{00b7} Weekly".into(),
+                                    remaining_pct: 74,
+                                    window_mins: 10_080,
+                                    pool: "Gemini".into(),
+                                    ..Default::default()
+                                },
+                            ],
+                            ..AgentQuota::default()
+                        }),
+                        host: None,
+                    },
+                ]
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<PairRingsHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quota-toggle").unwrap();
+        app.wait_for("84%").unwrap();
+        app.wait_for("68%").unwrap();
+        app.wait_for("93%").unwrap();
+        app.wait_for("74%").unwrap();
+        assert_eq!(app.screen().count("5h").unwrap(), 2);
+        assert_eq!(app.screen().count("7d").unwrap(), 2);
+
+        let claude_ring = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
+        let agy_ring = app.screen().layout("id:quota-meter-agy").unwrap().unwrap().bounds;
+        assert!((claude_ring.origin.y.0 - agy_ring.origin.y.0).abs() < 0.5);
+        assert!((claude_ring.size.width.0 - 38.0).abs() < 0.5);
+        assert!((agy_ring.size.width.0 - 38.0).abs() < 0.5);
     }
 
     #[test]
@@ -1435,6 +1764,7 @@ mod tests {
                         ],
                         ..AgentQuota::default()
                     }),
+                    host: None,
                 }]
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
@@ -1495,6 +1825,7 @@ mod tests {
                         ],
                         ..AgentQuota::default()
                     }),
+                    host: None,
                 }]
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
@@ -1526,6 +1857,7 @@ mod tests {
                 ],
                 ..AgentQuota::default()
             }),
+            host: None,
         };
         assert_eq!(quota_button_spoken(&[codex_entry]), "Agent quota: Codex 5-hour 100% left, weekly 60% left");
 
@@ -1581,12 +1913,14 @@ mod tests {
                         name: "Claude Code".into(),
                         glyph: Icon::Claude,
                         quota: Some(sample_quota(0, 1_000_000 + 3_600_000, None)),
+                        host: None,
                     },
                     QuotaEntry {
                         id: "agy".into(),
                         name: "Antigravity".into(),
                         glyph: Icon::Antigravity,
                         quota: Some(sample_quota(5, 1_000_000 + 7_200_000, Some(1))),
+                        host: None,
                     },
                 ]
             };
@@ -1636,14 +1970,16 @@ mod tests {
     }
 
     #[test]
-    fn pack_strip_rows_balances_more_than_three_providers() {
+    fn pack_strip_rows_balances_more_than_four_providers() {
         assert_eq!(pack_strip_rows(0), Vec::<Vec<usize>>::new());
         assert_eq!(pack_strip_rows(1), vec![vec![0]]);
         assert_eq!(pack_strip_rows(2), vec![vec![0, 1]]);
         assert_eq!(pack_strip_rows(3), vec![vec![0, 1, 2]]);
-        assert_eq!(pack_strip_rows(4), vec![vec![0, 1], vec![2, 3]]);
+        assert_eq!(pack_strip_rows(4), vec![vec![0, 1, 2, 3]]);
         assert_eq!(pack_strip_rows(5), vec![vec![0, 1, 2], vec![3, 4]]);
         assert_eq!(pack_strip_rows(6), vec![vec![0, 1, 2], vec![3, 4, 5]]);
+        assert_eq!(pack_strip_rows(7), vec![vec![0, 1, 2, 3], vec![4, 5, 6]]);
+        assert_eq!(pack_strip_rows(8), vec![vec![0, 1, 2, 3], vec![4, 5, 6, 7]]);
     }
 
     #[test]
@@ -1831,6 +2167,7 @@ mod tests {
                         credits: Some(QuotaCredits { unlimited: false, balance: "$2.9K".into() }),
                         spent: false,
                     }),
+                    host: None,
                 }]
             };
             view().flex_1().child(quota_sheet(entries, || 1_000_000.0, || false, || {}, || {}))
@@ -1876,7 +2213,13 @@ mod tests {
         #[component]
         fn FailedFetchHarness() -> impl IntoElement {
             let entries = move || {
-                vec![QuotaEntry { id: "claude".into(), name: "Claude Code".into(), glyph: Icon::Claude, quota: None }]
+                vec![QuotaEntry {
+                    id: "claude".into(),
+                    name: "Claude Code".into(),
+                    glyph: Icon::Claude,
+                    quota: None,
+                    host: None,
+                }]
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
@@ -1896,5 +2239,52 @@ mod tests {
         app.wait_for("Claude Code").unwrap();
         app.wait_for(UNKNOWN_NOTE).unwrap();
         app.wait_for("label:Refresh quota").unwrap();
+    }
+
+    #[test]
+    fn expanded_strip_shows_source_host_only_when_provided() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn FleetHostHarness() -> impl IntoElement {
+            let entries = move || {
+                vec![
+                    QuotaEntry {
+                        id: "claude-agent-acp".into(),
+                        name: "Claude Code".into(),
+                        glyph: Icon::Claude,
+                        quota: Some(sample_quota(64, 0, None)),
+                        host: Some("ROCKYPC".into()),
+                    },
+                    QuotaEntry {
+                        id: "agy".into(),
+                        name: "Antigravity".into(),
+                        glyph: Icon::Antigravity,
+                        quota: Some(sample_quota(95, 0, None)),
+                        host: None,
+                    },
+                ]
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FleetHostHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(300.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:quota-toggle").unwrap();
+        app.wait_for("64%").unwrap();
+        app.wait_for("95%").unwrap();
+        assert_eq!(app.screen().count("ROCKYPC").unwrap(), 0, "collapsed strip must stay clean without host names");
+
+        app.press("id:quota-toggle").unwrap();
+        app.wait_for("Claude Code").unwrap();
+        app.wait_for("Antigravity").unwrap();
+        app.wait_for("ROCKYPC").unwrap();
+        assert_eq!(app.screen().count("ROCKYPC").unwrap(), 1, "only remote-only provider should show host attribution");
     }
 }

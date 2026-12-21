@@ -484,16 +484,16 @@ pub(super) fn show_in_quota_strip(agent: &icebow_proto::AgentOffer) -> bool {
 }
 
 pub(super) fn quota_entries(desk: Desk) -> Vec<QuotaEntry> {
-    let Some(settings) = desk.current().settings() else { return Vec::new() };
-    settings
-        .agents
+    let several = desk.several();
+    desk.fleet_quota_agents()
         .into_iter()
-        .filter(show_in_quota_strip)
-        .map(|agent| QuotaEntry {
-            id: agent.id.into(),
-            glyph: Icon::of_agent(&agent.name),
-            name: agent.name.into(),
-            quota: agent.quota,
+        .filter(|entry| show_in_quota_strip(&entry.offer))
+        .map(|entry| QuotaEntry {
+            id: entry.offer.id.into(),
+            glyph: Icon::of_agent(&entry.offer.name),
+            name: entry.offer.name.into(),
+            quota: entry.offer.quota,
+            host: (several && !entry.on_current_host && !entry.source_host.is_empty()).then_some(entry.source_host),
         })
         .collect()
 }
@@ -507,8 +507,8 @@ pub(super) fn agents_quota(desk: Desk, upward: bool) -> impl IntoElement {
                 move || quota_entries(desk),
                 move || desk.current().now_ms(),
                 upward,
-                move || desk.current().checking_agents(),
-                move || desk.current().check_agents(),
+                move || desk.checking_fleet_agents(),
+                move || desk.check_fleet_agents(),
             )
         },
     )
@@ -518,8 +518,8 @@ pub(super) fn agents_quota_sheet(desk: Desk, on_close: impl Fn() + Copy + 'stati
     quota_sheet(
         move || quota_entries(desk),
         move || desk.current().now_ms(),
-        move || desk.current().checking_agents(),
-        move || desk.current().check_agents(),
+        move || desk.checking_fleet_agents(),
+        move || desk.check_fleet_agents(),
         on_close,
     )
 }

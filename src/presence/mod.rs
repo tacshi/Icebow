@@ -65,15 +65,28 @@ fn watch_widgets(desk: crate::desk::Desk) {
     let pending_write = stored(None::<widgets::QuotaSnapshot>);
     let writing = stored(false);
     effect(move || {
-        let host = desk.current();
-        let Some(settings) = host.settings() else { return };
-        let host_name = host.host_name().unwrap_or_default();
-        let connected = host.connected();
+        let current = desk.current();
+        let hosts: Vec<_> = desk.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
+        let any_settings = hosts.iter().fold(false, |acc, h| h.settings().is_some() || acc);
+        if !any_settings {
+            return;
+        }
+        let connected_hosts: Vec<_> = hosts.iter().copied().filter(|h| h.connected()).collect();
+        let connected = !connected_hosts.is_empty();
+        let host_name = match connected_hosts.as_slice() {
+            [only] => only.host_name().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| only.computer_name()),
+            [] => current.host_name().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| current.computer_name()),
+            many => SharedString::from(format!("{} computers", many.len())),
+        };
+        let agents = desk.fleet_quota_offers();
         let app_icon = desk.prefs().icon();
-        let sessions = host.sessions();
-        let snapshot = widgets::snapshot_from_context(
+        let mut sessions = Vec::new();
+        for host in &hosts {
+            sessions.extend(host.sessions());
+        }
+        let snapshot = widgets::snapshot_from_agents(
             &host_name,
-            &settings,
+            &agents,
             widgets::WidgetContext { connected, app_icon: app_icon.key(), sessions: &sessions },
             unix_ms().max(0.0) as u64,
         );
@@ -109,7 +122,8 @@ fn gather_tray_state_with_limit(desk: crate::desk::Desk, visible: bool, max_sess
     let hosts = desk.hosts();
     let connected = primary.connected() || hosts.iter().any(|h| h.elsewhere() && h.connected());
     let host_name = primary.host_name().unwrap_or_default();
-    let settings = primary.settings();
+    let keep_awake = primary.settings().map(|s| s.keep_awake).unwrap_or_default();
+    let agents = desk.fleet_quota_offers();
     let mut sessions = Vec::new();
     for host in hosts {
         let home = host.place().home().to_path_buf();
@@ -117,12 +131,13 @@ fn gather_tray_state_with_limit(desk: crate::desk::Desk, visible: bool, max_sess
             sessions.push((home.clone(), session));
         }
     }
-    tray::compute_state_with_limit(
+    tray::compute_state_with_agents(
         visible,
         &host_name,
         connected,
         own.is_some(),
-        settings.as_ref(),
+        keep_awake,
+        &agents,
         &sessions,
         unix_ms(),
         max_sessions,

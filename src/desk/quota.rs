@@ -1,0 +1,320 @@
+//! Fleet-wide provider quota aggregation and deduplication across paired computers.
+//!
+//! Combines available agents from all connected computers (falling back to cached peers only when
+//! every computer is offline) and deduplicates by provider `id`, picking the freshest live quota
+//! reading so the sidebar strip, phone quota sheet, desktop tray, and iOS widgets stay consistent.
+
+use std::collections::HashMap;
+
+use icebow_proto::AgentOffer;
+use nsh_core::prelude::SharedString;
+
+/// One host's contribution to fleet-wide quota aggregation.
+#[derive(Debug, Clone)]
+pub(crate) struct QuotaHost {
+    pub(crate) name: SharedString,
+    pub(crate) is_current: bool,
+    pub(crate) is_own: bool,
+    pub(crate) connected: bool,
+    pub(crate) agents: Vec<AgentOffer>,
+}
+
+/// A deduplicated provider offer chosen across the fleet, with attribution metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FleetQuotaAgent {
+    pub(crate) offer: AgentOffer,
+    /// Name of the computer whose snapshot won deduplication.
+    pub(crate) source_host: SharedString,
+    /// True when the current computer also has this provider signed in or reporting quota.
+    pub(crate) on_current_host: bool,
+}
+
+fn is_available(agent: &AgentOffer) -> bool {
+    agent.found && !agent.disabled && agent.signed_in != Some(false)
+}
+
+fn has_live_presence(agent: &AgentOffer) -> bool {
+    is_available(agent) && (agent.quota.is_some() || agent.signed_in == Some(true))
+}
+
+fn canonical_order(id: &str) -> usize {
+    match id {
+        "claude-agent-acp" | "claude" => 0,
+        "codex-acp" | "codex" => 1,
+        "agy" => 2,
+        "opencode" => 3,
+        "gemini" => 4,
+        "copilot" => 5,
+        "pi-acp" | "pi" => 6,
+        "droid" => 7,
+        "amp-acp" | "amp" => 8,
+        "traecli" | "trae" => 9,
+        "omp" => 10,
+        _ => usize::MAX,
+    }
+}
+
+fn has_quota_content(offer: &AgentOffer) -> bool {
+    offer.quota.as_ref().is_some_and(|q| !q.windows.is_empty() || q.credits.is_some() || q.spent)
+}
+
+/// Higher rank wins when deduplicating the same provider `id` across computers.
+fn candidate_rank(
+    host: &QuotaHost,
+    host_idx: usize,
+    offer: &AgentOffer,
+) -> (bool, u64, bool, bool, bool, bool, bool, usize) {
+    (
+        offer.quota.is_some(),
+        offer.quota.as_ref().map_or(0, |q| q.checked_ms),
+        has_quota_content(offer),
+        offer.quota_supported,
+        offer.signed_in == Some(true),
+        host.is_current,
+        host.is_own,
+        usize::MAX - host_idx,
+    )
+}
+
+/// Merges available providers across connected computers (falling back to cached hosts when none
+/// are connected), deduplicating by provider `id` with the freshest `checked_ms` winning.
+///
+/// Results are ordered canonically (`Claude Code`, `Codex`, `Antigravity`, …, custom/plugin
+/// providers alphabetically) so slots never jump when switching computers or reconnecting peers.
+pub(crate) fn merge_fleet_quota_agents(hosts: &[QuotaHost]) -> Vec<FleetQuotaAgent> {
+    let any_connected = hosts.iter().any(|h| h.connected);
+    let active_hosts: Vec<(usize, &QuotaHost)> =
+        hosts.iter().enumerate().filter(|(_, h)| !any_connected || h.connected).collect();
+
+    let mut on_current: HashMap<&str, bool> = HashMap::new();
+    for (_, host) in &active_hosts {
+        if host.is_current {
+            for agent in &host.agents {
+                if has_live_presence(agent) {
+                    on_current.insert(agent.id.as_str(), true);
+                }
+            }
+        }
+    }
+
+    let mut winners: HashMap<String, ((bool, u64, bool, bool, bool, bool, bool, usize), usize, usize, &AgentOffer)> =
+        HashMap::new();
+
+    for &(host_idx, host) in &active_hosts {
+        for (agent_idx, agent) in host.agents.iter().enumerate() {
+            if !is_available(agent) || agent.id.trim().is_empty() {
+                continue;
+            }
+            let rank = candidate_rank(host, host_idx, agent);
+            match winners.get(&agent.id) {
+                Some(&(best_rank, _, _, _)) if best_rank >= rank => {}
+                _ => {
+                    winners.insert(agent.id.clone(), (rank, host_idx, agent_idx, agent));
+                }
+            }
+        }
+    }
+
+    let mut entries: Vec<(usize, String, String, FleetQuotaAgent)> = winners
+        .into_values()
+        .map(|(_, host_idx, _, offer)| {
+            let host = &hosts[host_idx];
+            let order = canonical_order(&offer.id);
+            let name_key = offer.name.to_ascii_lowercase();
+            let id_key = offer.id.clone();
+            let entry = FleetQuotaAgent {
+                offer: offer.clone(),
+                source_host: host.name.clone(),
+                on_current_host: on_current.contains_key(offer.id.as_str()),
+            };
+            (order, name_key, id_key, entry)
+        })
+        .collect();
+
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    entries.into_iter().map(|(_, _, _, entry)| entry).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::{AgentQuota, QuotaWindow};
+
+    use super::*;
+
+    fn quota(pct: u8, checked_ms: u64) -> AgentQuota {
+        AgentQuota {
+            checked_ms,
+            windows: vec![QuotaWindow {
+                id: "5h".into(),
+                label: "5-hour".into(),
+                remaining_pct: pct,
+                window_mins: 300,
+                ..Default::default()
+            }],
+            ..AgentQuota::default()
+        }
+    }
+
+    fn offer(
+        id: &str,
+        name: &str,
+        found: bool,
+        disabled: bool,
+        signed_in: Option<bool>,
+        quota_supported: bool,
+        quota: Option<AgentQuota>,
+    ) -> AgentOffer {
+        AgentOffer {
+            id: id.into(),
+            name: name.into(),
+            found,
+            disabled,
+            signed_in,
+            quota_supported,
+            quota,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dedups_by_provider_id_picking_freshest_checked_ms_and_canonical_order() {
+        let mac = QuotaHost {
+            name: "RockyMac".into(),
+            is_current: true,
+            is_own: true,
+            connected: true,
+            agents: vec![
+                offer("agy", "Antigravity", true, false, Some(true), true, Some(quota(40, 1_000))),
+                offer("opencode", "OpenCode", true, false, Some(true), false, None),
+            ],
+        };
+        let pc = QuotaHost {
+            name: "ROCKYPC".into(),
+            is_current: false,
+            is_own: false,
+            connected: true,
+            agents: vec![
+                offer("codex-acp", "Codex", true, false, Some(true), true, Some(quota(82, 2_500))),
+                offer("agy", "Antigravity", true, false, Some(true), true, Some(quota(95, 3_000))),
+                offer("claude-agent-acp", "Claude Code", true, false, Some(true), true, Some(quota(64, 2_000))),
+            ],
+        };
+
+        let merged = merge_fleet_quota_agents(&[mac, pc]);
+        let ids: Vec<&str> = merged.iter().map(|e| e.offer.id.as_str()).collect();
+        assert_eq!(ids, vec!["claude-agent-acp", "codex-acp", "agy", "opencode"]);
+
+        // Antigravity existed on both: PC's fresher checked_ms (3_000 > 1_000) wins even with higher pct (e.g. post-reset).
+        let agy = &merged[2];
+        assert_eq!(agy.offer.quota.as_ref().unwrap().windows[0].remaining_pct, 95);
+        assert_eq!(agy.source_host, "ROCKYPC");
+        assert!(agy.on_current_host, "Antigravity is also active on the current computer");
+
+        // Claude and Codex exist only on ROCKYPC.
+        assert_eq!(merged[0].source_host, "ROCKYPC");
+        assert!(!merged[0].on_current_host);
+        assert_eq!(merged[1].source_host, "ROCKYPC");
+        assert!(!merged[1].on_current_host);
+        assert!(merged[3].on_current_host);
+    }
+
+    #[test]
+    fn prefers_live_quota_and_signed_in_over_failed_or_unsigned_local_copy() {
+        let mac = QuotaHost {
+            name: "RockyMac".into(),
+            is_current: true,
+            is_own: true,
+            connected: true,
+            agents: vec![
+                // Signed in on Mac, but fetch failed (`quota: None`).
+                offer("agy", "Antigravity", true, false, Some(true), true, None),
+                // Installed on Mac, never signed in.
+                offer("claude-agent-acp", "Claude Code", true, false, None, true, None),
+                // Signed out on Mac.
+                offer("codex-acp", "Codex", true, false, Some(false), true, Some(quota(10, 9_999))),
+            ],
+        };
+        let pc = QuotaHost {
+            name: "ROCKYPC".into(),
+            is_current: false,
+            is_own: false,
+            connected: true,
+            agents: vec![
+                offer("agy", "Antigravity", true, false, Some(true), true, Some(quota(77, 2_000))),
+                offer("claude-agent-acp", "Claude Code", true, false, Some(true), true, None),
+                offer("codex-acp", "Codex", true, false, Some(true), true, Some(quota(50, 1_500))),
+            ],
+        };
+
+        let merged = merge_fleet_quota_agents(&[mac, pc]);
+        assert_eq!(merged.len(), 3);
+
+        // Claude: PC's signed-in copy wins over Mac's unsigned copy, and is not live on Mac.
+        assert_eq!(merged[0].offer.id, "claude-agent-acp");
+        assert_eq!(merged[0].offer.signed_in, Some(true));
+        assert!(!merged[0].on_current_host);
+
+        // Codex: Mac's signed-out copy is ignored even though it had a higher checked_ms.
+        assert_eq!(merged[1].offer.id, "codex-acp");
+        assert_eq!(merged[1].offer.quota.as_ref().unwrap().windows[0].remaining_pct, 50);
+        assert!(!merged[1].on_current_host);
+
+        // Antigravity: PC's live reading wins over Mac's None, while Mac is still signed in.
+        assert_eq!(merged[2].offer.id, "agy");
+        assert_eq!(merged[2].offer.quota.as_ref().unwrap().windows[0].remaining_pct, 77);
+        assert!(merged[2].on_current_host);
+    }
+
+    #[test]
+    fn skips_offline_peers_while_online_but_falls_back_when_all_offline() {
+        let mac = QuotaHost {
+            name: "RockyMac".into(),
+            is_current: true,
+            is_own: true,
+            connected: true,
+            agents: vec![offer("agy", "Antigravity", true, false, Some(true), true, Some(quota(80, 1_000)))],
+        };
+        let pc_offline = QuotaHost {
+            name: "ROCKYPC".into(),
+            is_current: false,
+            is_own: false,
+            connected: false,
+            agents: vec![
+                offer("agy", "Antigravity", true, false, Some(true), true, Some(quota(10, 9_000))),
+                offer("claude-agent-acp", "Claude Code", true, false, Some(true), true, Some(quota(55, 9_000))),
+            ],
+        };
+
+        let online = merge_fleet_quota_agents(&[mac.clone(), pc_offline.clone()]);
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0].offer.id, "agy");
+        assert_eq!(online[0].offer.quota.as_ref().unwrap().windows[0].remaining_pct, 80);
+
+        let all_offline = merge_fleet_quota_agents(&[QuotaHost { connected: false, ..mac }, pc_offline]);
+        assert_eq!(all_offline.len(), 2);
+        assert_eq!(all_offline[0].offer.id, "claude-agent-acp");
+        assert_eq!(all_offline[1].offer.id, "agy");
+        assert_eq!(all_offline[1].offer.quota.as_ref().unwrap().windows[0].remaining_pct, 10);
+    }
+
+    #[test]
+    fn breaks_checked_ms_ties_in_favor_of_current_then_own_host() {
+        let peer = QuotaHost {
+            name: "Peer".into(),
+            is_current: false,
+            is_own: false,
+            connected: true,
+            agents: vec![offer("agy", "Antigravity", true, false, Some(true), true, Some(quota(50, 2_000)))],
+        };
+        let current = QuotaHost {
+            name: "Current".into(),
+            is_current: true,
+            is_own: false,
+            connected: true,
+            agents: vec![offer("agy", "Antigravity", true, false, Some(true), true, Some(quota(51, 2_000)))],
+        };
+        let merged = merge_fleet_quota_agents(&[peer, current]);
+        assert_eq!(merged[0].source_host, "Current");
+        assert_eq!(merged[0].offer.quota.as_ref().unwrap().windows[0].remaining_pct, 51);
+    }
+}

@@ -809,3 +809,111 @@ fn phone_cold_launch_with_cached_sessions_skips_connecting_wall() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn quota_strip_aggregates_and_dedups_across_connected_computers() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{AgentOffer, AgentQuota, HostSettings, QuotaWindow};
+    use nsh_core::{
+        geometry::{Points, Size},
+        prelude::*,
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    fn mk_quota(pct: u8, checked_ms: u64) -> AgentQuota {
+        AgentQuota {
+            checked_ms,
+            windows: vec![QuotaWindow {
+                id: "5h".into(),
+                label: "5-hour".into(),
+                remaining_pct: pct,
+                window_mins: 300,
+                ..Default::default()
+            }],
+            ..AgentQuota::default()
+        }
+    }
+
+    fn mk_agent(id: &str, name: &str, quota: Option<AgentQuota>) -> AgentOffer {
+        AgentOffer {
+            id: id.into(),
+            name: name.into(),
+            found: true,
+            signed_in: Some(true),
+            quota_supported: quota.is_some(),
+            quota,
+            ..AgentOffer::default()
+        }
+    }
+
+    #[component]
+    fn FleetQuotaHarness() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-fleet-quota-{}", std::process::id()));
+            let mac_home = root.join("mac");
+            let pc_home = root.join("pc");
+            let _ = std::fs::remove_dir_all(&root);
+            let _ = std::fs::create_dir_all(&mac_home);
+            let _ = std::fs::create_dir_all(&pc_home);
+
+            let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
+            let hosts = untracked(|| desk.hosts());
+            let (mac, pc) = (hosts[0], hosts[1]);
+
+            mac.hear_for_test(Update::Host("RockyMac".into()));
+            mac.hear_for_test(Update::Link(Link::Connected));
+            mac.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "RockyMac".into(),
+                agents: vec![
+                    mk_agent("agy", "Antigravity", Some(mk_quota(40, 1_000))),
+                    mk_agent("opencode", "OpenCode", None),
+                ],
+                ..HostSettings::default()
+            })));
+
+            pc.hear_for_test(Update::Host("ROCKYPC".into()));
+            pc.hear_for_test(Update::Link(Link::Connected));
+            pc.hear_for_test(Update::Settings(Box::new(HostSettings {
+                name: "ROCKYPC".into(),
+                agents: vec![
+                    mk_agent("claude-agent-acp", "Claude Code", Some(mk_quota(64, 2_000))),
+                    mk_agent("agy", "Antigravity", Some(mk_quota(95, 3_000))),
+                ],
+                ..HostSettings::default()
+            })));
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                mac.end();
+                pc.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            view().flex_1().child(super::sessions(desk))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<FleetQuotaHarness>());
+    cfg.viewport = Size::new(Points(1280.0), Points(860.0));
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+
+    // Collapsed sidebar strip shows Claude (from ROCKYPC) and deduped fresher Antigravity (95%, not 40%).
+    app.wait_for("id:quota-toggle")?;
+    app.wait_for("id:quota-meter-claude-agent-acp")?;
+    app.wait_for("id:quota-meter-agy")?;
+    app.wait_for("64%")?;
+    app.wait_for("95%")?;
+    assert_eq!(app.screen().count("40%")?, 0, "older duplicate Antigravity reading must be deduped away");
+    assert_eq!(app.screen().count("id:quota-meter-agy")?, 1, "Antigravity must appear only once");
+
+    // Expanding shows remote-only host attribution (ROCKYPC) for Claude Code.
+    app.press("id:quota-toggle")?;
+    app.wait_for("Claude Code")?;
+    app.wait_for("Antigravity")?;
+    app.wait_for("ROCKYPC")?;
+    Ok(())
+}

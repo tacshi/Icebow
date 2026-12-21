@@ -5,6 +5,7 @@ mod ios;
 pub(crate) mod order;
 pub(crate) mod plugins;
 pub(crate) mod projects;
+pub(crate) mod quota;
 pub(crate) mod routing;
 pub(crate) mod sign_in;
 mod tsnet;
@@ -28,6 +29,7 @@ pub(crate) use self::hosts::home_of;
 #[cfg(test)]
 use self::projects::matching_projects;
 pub(crate) use self::projects::{MergedProject, matching_project_note, merged_subtitle, other_computers_label};
+pub(crate) use self::quota::FleetQuotaAgent;
 pub(crate) use self::routing::FleetAgent;
 use self::{
     composer::{PASTED, clear_pasted},
@@ -1258,6 +1260,50 @@ impl Desk {
         let current = self.current();
         let (_, candidates) = self.routing_candidates();
         routing::merge_fleet_agents(&candidates, Some(current.place().home()))
+    }
+
+    /// Deduplicated provider offers and quotas across all connected computers (falling back to
+    /// cached peers when every computer is offline). Reads only host connection/settings signals
+    /// so streaming session updates never recompute quota views.
+    pub(crate) fn fleet_quota_agents(&self) -> Vec<FleetQuotaAgent> {
+        let current = self.current();
+        let own_home = self.own().map(|h| h.place().home().clone());
+        let hosts: Vec<quota::QuotaHost> = self
+            .hosts()
+            .into_iter()
+            .filter(|h| h.has_host() || *h == current)
+            .map(|h| quota::QuotaHost {
+                name: h.computer_name(),
+                is_current: h == current,
+                is_own: own_home.as_ref() == Some(h.place().home()),
+                connected: h.connected(),
+                agents: h.settings().map(|s| s.agents).unwrap_or_default(),
+            })
+            .collect();
+        quota::merge_fleet_quota_agents(&hosts)
+    }
+
+    /// Deduplicated `AgentOffer`s across the fleet for presence surfaces (tray, iOS widgets).
+    pub(crate) fn fleet_quota_offers(&self) -> Vec<icebow_proto::AgentOffer> {
+        self.fleet_quota_agents().into_iter().map(|entry| entry.offer).collect()
+    }
+
+    /// True while any connected computer (or `current` when all are offline) is refreshing agents.
+    pub(crate) fn checking_fleet_agents(&self) -> bool {
+        let current = self.current();
+        let hosts: Vec<Host> = self.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
+        let any_connected = hosts.iter().any(Host::connected);
+        hosts.into_iter().filter(|h| !any_connected || h.connected()).any(|h| h.checking_agents())
+    }
+
+    /// Refreshes agents and quotas on every connected computer (or `current` when all are offline).
+    pub(crate) fn check_fleet_agents(&self) {
+        let current = self.current();
+        let hosts: Vec<Host> = self.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
+        let any_connected = hosts.iter().any(Host::connected);
+        for host in hosts.into_iter().filter(|h| !any_connected || h.connected()) {
+            host.check_agents();
+        }
     }
 
     /// Merged enabled providers across connected computers that have a matching checkout of the
