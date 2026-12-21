@@ -10,7 +10,9 @@ use std::{
 };
 
 use anyhow::Result;
-use icebow_proto::{Canvas, CanvasScope, Event, PreviewCommand, RexListSnapshot, Seq, SessionId};
+use icebow_proto::{
+    BoardPost, Canvas, CanvasScope, Event, PreviewCommand, RexListSnapshot, Seq, SessionId, TeamSnapshot,
+};
 use tokio::sync::broadcast;
 
 use recent_shell::RecentShell;
@@ -42,6 +44,8 @@ pub(crate) enum Change {
     CanvasRemoved { scope: CanvasScope, producer: String, id: String },
     PreviewCommand { request_id: String, session: SessionId, command: PreviewCommand },
     RexList(Box<RexListSnapshot>),
+    Team(Box<TeamSnapshot>),
+    BoardPost { root: SessionId, post: BoardPost },
 }
 
 pub(super) struct Shared {

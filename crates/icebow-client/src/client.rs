@@ -1106,6 +1106,7 @@ impl Keeper {
                 emit(&self.hear, Update::ScreenControl(theirs.has(Feature::ScreenControl)));
                 emit(&self.hear, Update::ChoosesBranches(theirs.has(Feature::Branches)));
                 emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
+                emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     emit(&self.hear, Update::Home(home));
@@ -1457,6 +1458,8 @@ impl Keeper {
                 Frame::RexError { host_id, session_id, block_id, error } => {
                     emit(&self.hear, Update::RexError { host_id, session_id, block_id, error })
                 }
+                Frame::Team(snapshot) => emit(&self.hear, Update::Team(snapshot)),
+                Frame::BoardPost { root, post } => emit(&self.hear, Update::BoardPost { root, post }),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }
@@ -1606,6 +1609,11 @@ impl Keeper {
                     && let Some(from) = self.result_address(from)
                 {
                     emit(&self.hear, Update::Attached { session: SessionId(by.to_owned()), from, files });
+                }
+                if let Some(team) = value.get("team")
+                    && let Ok(team) = serde_json::from_value(team.clone())
+                {
+                    emit(&self.hear, Update::Team(Box::new(team)));
                 }
                 if let Some(patched) = value.get("patched")
                     && let Ok(patched) = serde_json::from_value(patched.clone())

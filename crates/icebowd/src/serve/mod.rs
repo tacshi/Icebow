@@ -159,6 +159,8 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::RexSend { .. }
             | Call::RexRead { .. }
             | Call::RexStart { .. }
+            | Call::TeamRead { .. }
+            | Call::BoardPost { from_user: false, author_session: None, .. }
     )
 }
 
@@ -929,7 +931,8 @@ impl Connection {
             .with(Feature::ScreenControl, screen::shown())
             .with(Feature::Jobs, true)
             .with(Feature::LightErrand, true)
-            .with(Feature::SaidOnce, true);
+            .with(Feature::SaidOnce, true)
+            .with(Feature::Board, true);
         let hello_wait =
             tokio::time::timeout(std::time::Duration::from_secs(15), Self::next(&mut self.read, &mut self.reader))
                 .await
@@ -1088,8 +1091,9 @@ impl Connection {
                                     self.errands.clone(),
                                     self.screen(),
                                 );
+                                let (agent_peer, ui_client) = (self.is_agent_peer(), self.shell.is_some());
                                 let handle = in_flight.spawn(async move {
-                                    (id, Self::answer_async(host, terminals, device, errands, screen, *call).await)
+                                    (id, Self::answer_async(host, terminals, device, errands, screen, agent_peer, ui_client, *call).await)
                                 });
                                 in_flight_ids.insert(handle.id(), id);
                             }
@@ -1177,6 +1181,11 @@ impl Connection {
                 | Call::Branches { .. }
                 | Call::OpenPr { .. }
                 | Call::Consult(_)
+                | Call::TeamRead { .. }
+                | Call::BoardPost { .. }
+                | Call::TeamDeliverRemote { .. }
+                | Call::TeamRemoteSync { .. }
+                | Call::TeamRegisterRemote { .. }
                 | Call::ProbeAgents {}
                 | Call::Kept { .. }
                 | Call::Find { .. }
@@ -1280,12 +1289,15 @@ impl Connection {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn answer_async(
         host: Arc<Host>,
         terminals: Arc<Terminals>,
         device: Option<DeviceId>,
         errands: Option<Arc<Errands>>,
         screen: Screen,
+        agent_peer: bool,
+        ui_client: bool,
         call: Call,
     ) -> Result<(Value, Option<TerminalId>)> {
         let errands_only = || match &errands {
@@ -1351,11 +1363,13 @@ impl Connection {
                 effort,
                 chosen,
                 branching,
+                report,
                 wait,
             } => {
                 let errands = errands_only()?;
                 host.reject_if_read_only_role(&session, "start_session")?;
-                let asked = Asked { computer, capability, to, folders, agent, model, effort, chosen, branching, text };
+                let asked =
+                    Asked { computer, capability, to, folders, agent, model, effort, chosen, branching, report, text };
                 let errand = errands.ask(&host, &session, asked)?;
                 Ok(json!({ "errand": errands.standing(&errand, wait).await? }))
             }
@@ -1421,6 +1435,10 @@ impl Connection {
                 errands_only()?;
                 host.answer_on(call, device.as_ref(), screen).await
             }
+            call @ (Call::TeamRead { .. } | Call::BoardPost { .. } | Call::TeamDeliverRemote { .. }
+            | Call::TeamRemoteSync { .. } | Call::TeamRegisterRemote { .. }) => {
+                host.answer_team_on(call, device.as_ref(), screen, agent_peer, ui_client).await
+            }
             call => host.answer_on(call, device.as_ref(), screen).await,
         }?;
         Ok((value, None))
@@ -1465,6 +1483,9 @@ impl Connection {
                             self.flush_batch(&mut batch, false).await?;
                         }
                     }
+                }
+                if let Ok(Some(team)) = self.host.team_snapshot_for(&session) {
+                    self.encode_frame(&Frame::Team(Box::new(team)), &mut batch)?;
                 }
                 self.flush_batch(&mut batch, true).await?;
                 self.watching.touch(session, last);
@@ -1660,6 +1681,16 @@ impl Connection {
                     self.send(&Frame::RexList(list)).await?;
                 }
             }
+            Change::Team(snapshot) => {
+                if self.shell.is_some() {
+                    self.send(&Frame::Team(snapshot)).await?;
+                }
+            }
+            Change::BoardPost { root, post } => {
+                if self.shell.is_some() {
+                    self.send(&Frame::BoardPost { root, post }).await?;
+                }
+            }
         }
         Ok(())
     }
@@ -1704,6 +1735,11 @@ impl Connection {
         let seq = snapshot.seq();
         self.shell = Some(seq);
         self.send(&Frame::Event(snapshot)).await?;
+        if let Ok(teams) = self.host.active_teams() {
+            for team in teams {
+                self.send(&Frame::Team(Box::new(team))).await?;
+            }
+        }
         Ok(seq)
     }
 
@@ -1847,6 +1883,23 @@ mod tests {
                 size: icebow_proto::Cells { cols: 80, rows: 24 },
                 tag: None,
             },
+            Call::BoardPost {
+                session: SessionId("w1".into()),
+                body: "spoofed user".into(),
+                from_user: true,
+                author_session: None,
+            },
+            Call::BoardPost {
+                session: SessionId("w1".into()),
+                body: "spoofed remote member".into(),
+                from_user: false,
+                author_session: Some(SessionId("w2".into())),
+            },
+            Call::TeamDeliverRemote {
+                session: SessionId("w2".into()),
+                prompt: "drive arbitrary session".into(),
+                from: None,
+            },
         ] {
             assert!(!is_allowed_agent_local_call(&forbidden), "must block {forbidden:?}");
         }
@@ -1858,6 +1911,13 @@ mod tests {
             Call::Survey { computer: None },
             Call::Terminals {},
             Call::RexList { host: None },
+            Call::TeamRead { session: SessionId("w1".into()), since_post: None },
+            Call::BoardPost {
+                session: SessionId("w1".into()),
+                body: "@root status update".into(),
+                from_user: false,
+                author_session: None,
+            },
         ] {
             assert!(is_allowed_agent_local_call(&allowed), "must allow {allowed:?}");
         }

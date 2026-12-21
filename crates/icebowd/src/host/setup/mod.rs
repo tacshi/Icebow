@@ -69,6 +69,8 @@ const OPTION_AT: &str = "option-at:";
 const MAX_SYNCED_OPTION_BYTES: usize = 256;
 const BRING_IN_NEW: &str = "bring_in_new";
 const ERRAND_DEFAULTS_ONLY: &str = "errand-defaults-only";
+const TEAM_MAX_LIVE: &str = "team_max_live";
+const TEAM_MAX_WAKES: &str = "team_max_wakes";
 const PREFER_GLOBAL_AGENTS: &str = "prefer_global_agents";
 const MACHINE_NOTE: &str = "machine_note";
 const MACHINE_NOTE_MAX: usize = 200;
@@ -1386,6 +1388,8 @@ impl Setup {
             },
             shared_config: Some(self.shared_config()),
             errand_defaults_only: self.errand_defaults_only(),
+            team_max_live: self.team_max_live(),
+            team_max_wakes: self.team_max_wakes(),
             prefer_managed_agents: !self.prefer_global_agents(),
             supports_plugins: true,
             plugins: self.plugins.get().map(|m| m.list()).unwrap_or_default(),
@@ -1397,6 +1401,20 @@ impl Setup {
 
     pub(super) fn errand_defaults_only(&self) -> bool {
         self.setting(ERRAND_DEFAULTS_ONLY).is_some_and(|v| v == "true" || v == "1" || v == "on")
+    }
+
+    pub(super) fn team_max_live(&self) -> u32 {
+        self.setting(TEAM_MAX_LIVE)
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map(|n| n.clamp(icebow_proto::MIN_TEAM_MAX_LIVE, icebow_proto::MAX_TEAM_MAX_LIVE))
+            .unwrap_or(icebow_proto::DEFAULT_TEAM_MAX_LIVE)
+    }
+
+    pub(super) fn team_max_wakes(&self) -> u32 {
+        self.setting(TEAM_MAX_WAKES)
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map(|n| n.clamp(icebow_proto::MIN_TEAM_MAX_WAKES, icebow_proto::MAX_TEAM_MAX_WAKES))
+            .unwrap_or(icebow_proto::DEFAULT_TEAM_MAX_WAKES)
     }
 
     pub(super) fn github(&self) -> bool {
@@ -1817,6 +1835,46 @@ impl Setup {
                     "true" | "1" | "on" => self.set_setting(ERRAND_DEFAULTS_ONLY, "true")?,
                     "false" | "0" | "off" | "" => self.unset_setting(ERRAND_DEFAULTS_ONLY)?,
                     other => bail!("Agent model guardrail must be on or off, not {other}."),
+                }
+                self.tell(Change::Settings);
+                Ok(())
+            }
+            TEAM_MAX_LIVE => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    self.unset_setting(TEAM_MAX_LIVE)?;
+                } else {
+                    let parsed: u32 = trimmed
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("Team live session limit must be a whole number."))?;
+                    if !(icebow_proto::MIN_TEAM_MAX_LIVE..=icebow_proto::MAX_TEAM_MAX_LIVE).contains(&parsed) {
+                        bail!(
+                            "Team live session limit must be between {} and {}.",
+                            icebow_proto::MIN_TEAM_MAX_LIVE,
+                            icebow_proto::MAX_TEAM_MAX_LIVE
+                        );
+                    }
+                    self.set_setting(TEAM_MAX_LIVE, &parsed.to_string())?;
+                }
+                self.tell(Change::Settings);
+                Ok(())
+            }
+            TEAM_MAX_WAKES => {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    self.unset_setting(TEAM_MAX_WAKES)?;
+                } else {
+                    let parsed: u32 = trimmed
+                        .parse()
+                        .map_err(|_| anyhow::anyhow!("Team automatic wake limit must be a whole number."))?;
+                    if !(icebow_proto::MIN_TEAM_MAX_WAKES..=icebow_proto::MAX_TEAM_MAX_WAKES).contains(&parsed) {
+                        bail!(
+                            "Team automatic wake limit must be between {} and {}.",
+                            icebow_proto::MIN_TEAM_MAX_WAKES,
+                            icebow_proto::MAX_TEAM_MAX_WAKES
+                        );
+                    }
+                    self.set_setting(TEAM_MAX_WAKES, &parsed.to_string())?;
                 }
                 self.tell(Change::Settings);
                 Ok(())

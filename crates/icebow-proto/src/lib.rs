@@ -55,6 +55,10 @@ pub use plugin::{
 };
 pub use session::error as session_error;
 pub use session::notice;
+pub use session::team::{
+    BoardPost, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, SessionTeam, TeamMember, TeamMemberState, TeamSnapshot,
+    parse_board_mentions,
+};
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
     ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, MAX_DRAFT_BYTES, Numeric, Opener, Patched,
@@ -63,14 +67,15 @@ pub use session::{
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,
-    DEFAULT_REX_PORT, EmbeddedTailscaleState, EmbeddedTailscaleStatus, Fetched, HostSettings, Instruction, KeepAwake,
-    KeptBy, KeptFolder, MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode, ProxySettings, QuotaCredits,
-    QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo, RexFloatingLayerInfo, RexHostConfig,
-    RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot, RexPaneSnapshot, RexSendOutcome,
-    RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome, RexWindowInfo, SignIn, TailscaleLoginRequest,
-    TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd, is_rex_agent_pane, is_rex_safe_reply_back_pane,
-    match_option_choice, rex_endpoint_is_local, rex_endpoint_matches_machine, rex_host_requires_tailscale,
-    rex_label_is_default_for_local_machine,
+    DEFAULT_REX_PORT, DEFAULT_TEAM_MAX_LIVE, DEFAULT_TEAM_MAX_WAKES, EmbeddedTailscaleState, EmbeddedTailscaleStatus,
+    Fetched, HostSettings, Instruction, KeepAwake, KeptBy, KeptFolder, MAX_TEAM_MAX_LIVE, MAX_TEAM_MAX_WAKES,
+    MIN_TEAM_MAX_LIVE, MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, OptionChoice, OptionKind, ProxyMode,
+    ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo,
+    RexFloatingLayerInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot,
+    RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome, RexWindowInfo,
+    SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd,
+    is_rex_agent_pane, is_rex_safe_reply_back_pane, match_option_choice, rex_endpoint_is_local,
+    rex_endpoint_matches_machine, rex_host_requires_tailscale, rex_label_is_default_for_local_machine,
 };
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,

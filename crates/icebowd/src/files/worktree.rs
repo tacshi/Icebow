@@ -129,6 +129,18 @@ impl Worktree {
     /// holds the one here, or from what the folder has checked out, and says by name where it
     /// started; it follows no other branch, so its first push makes a branch of its own name.
     pub(crate) fn make_from(&self, from: Base) -> Result<Option<String>> {
+        self.make_from_preferred_or(from, None)
+    }
+
+    /// Creates the worktree on `self.branch`. When `preferred_branch` is given with `Base::Trunk`
+    /// (for a cross-computer `start_session` child), starts from `preferred_branch` if this
+    /// repository has it locally or on `origin`, falling back to trunk otherwise so it never
+    /// inherits whatever unrelated branch this computer's checkout happens to have checked out.
+    pub(crate) fn make_from_preferred_or(
+        &self,
+        from: Base,
+        preferred_branch: Option<&str>,
+    ) -> Result<Option<String>> {
         validate_branch(&self.branch)?;
         if self.at.is_dir() {
             return Ok(None);
@@ -154,8 +166,14 @@ impl Worktree {
         }
         let (base, named) = match from {
             Base::Trunk => {
-                fetch_trunk(&self.origin);
-                (trunk_base(&self.origin), trunk(&self.origin))
+                if let Some((ref_name, branch_name)) =
+                    preferred_branch.and_then(|wanted| resolve_preferred_base(&self.origin, wanted))
+                {
+                    (Some(ref_name), Some(branch_name))
+                } else {
+                    fetch_trunk(&self.origin);
+                    (trunk_base(&self.origin), trunk(&self.origin))
+                }
             }
             Base::Current => (None, checked_out(&self.origin)),
         };
@@ -364,6 +382,36 @@ impl Worktree {
         let kept = format!("refs/heads/{}", self.branch);
         let head = word(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept])).ok()?;
         Some(Branch { name: self.branch.clone(), head })
+    }
+}
+
+/// Resolves a preferred starting branch name (such as a cross-computer parent session's branch)
+/// on `origin` if present locally or on `origin/<branch>`, returning `(git_ref, display_name)`.
+/// Returns `None` when the branch does not exist here or on `origin`, so callers fall back to trunk.
+fn resolve_preferred_base(origin: &Path, wanted: &str) -> Option<(String, String)> {
+    let wanted = wanted.trim();
+    if wanted.is_empty() || validate_branch(wanted).is_err() {
+        return None;
+    }
+    let local_ref = format!("refs/heads/{wanted}");
+    let remote_ref = format!("refs/remotes/origin/{wanted}");
+    if succeeds(git(origin).args(["remote", "get-url", "origin"])) {
+        let refspec = format!("+refs/heads/{wanted}:{remote_ref}");
+        let _ = out(git(origin).args(["fetch", "--quiet", "origin", &refspec]));
+    }
+    let has_local = succeeds(git(origin).args(["rev-parse", "--verify", "--quiet", &local_ref]));
+    let has_remote = succeeds(git(origin).args(["rev-parse", "--verify", "--quiet", &remote_ref]));
+    match (has_local, has_remote) {
+        (true, true) => {
+            if succeeds(git(origin).args(["merge-base", "--is-ancestor", &local_ref, &remote_ref])) {
+                Some((remote_ref, wanted.to_owned()))
+            } else {
+                Some((local_ref, wanted.to_owned()))
+            }
+        }
+        (true, false) => Some((local_ref, wanted.to_owned())),
+        (false, true) => Some((remote_ref, wanted.to_owned())),
+        (false, false) => None,
     }
 }
 
@@ -873,6 +921,55 @@ mod tests {
         assert!(stale.remove_settled(false), "empty leftover non-worktree directory is cleaned up");
         assert!(!stale.at.exists());
         assert!(!stale.at.parent().unwrap().exists());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn preferred_base_branch_uses_parent_branch_locally_or_on_origin_and_falls_back_to_trunk() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-pref-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (remote, repo) = (home.join("remote.git"), home.join("repo"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_owned()
+        };
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&repo, &["init", "--quiet"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "main base"]);
+        let main_sha = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+
+        // Push `feat/team` to origin, then delete it locally and check out an unrelated WIP branch.
+        run(&repo, &["switch", "--quiet", "-c", "feat/team"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "parent feature work"]);
+        let feat_sha = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["push", "--quiet", "origin", "feat/team"]);
+        run(&repo, &["switch", "--quiet", "-c", "unrelated-local-wip", "main"]);
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "unrelated wip"]);
+        let unrelated_sha = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["branch", "-D", "feat/team"]);
+        let _ = out(git(&repo).args(["update-ref", "-d", "refs/remotes/origin/feat/team"]));
+
+        // 1. Target computer has `feat/team` on origin -> fetches and branches from `feat/team`, NOT `unrelated-local-wip`.
+        let wt1 = Worktree::of(&home, "w101", "repo", repo.clone());
+        assert_eq!(wt1.make_from_preferred_or(Base::Trunk, Some("feat/team")).unwrap().as_deref(), Some("feat/team"));
+        assert_eq!(word(git(&wt1.at).args(["rev-parse", "HEAD"])).unwrap(), feat_sha);
+        assert_ne!(feat_sha, unrelated_sha);
+
+        // 2. Parent's branch is unpushed (`unpushed-mac-branch`) -> falls back to `main`, NOT `unrelated-local-wip`.
+        let wt2 = Worktree::of(&home, "w102", "repo", repo.clone());
+        assert_eq!(
+            wt2.make_from_preferred_or(Base::Trunk, Some("unpushed-mac-branch")).unwrap().as_deref(),
+            Some("main")
+        );
+        assert_eq!(word(git(&wt2.at).args(["rev-parse", "HEAD"])).unwrap(), main_sha);
         let _ = std::fs::remove_dir_all(home);
     }
 }

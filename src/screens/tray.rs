@@ -1440,6 +1440,7 @@ mod tests {
             paused: None,
             from: None,
             role: None,
+            team: None,
         }
     }
 

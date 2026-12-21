@@ -435,6 +435,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         paused: None,
         from: None,
         role: None,
+        team: None,
         pinned: false,
         context_usage: None,
         draft: None,

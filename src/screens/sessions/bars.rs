@@ -15,7 +15,7 @@ use super::chrome::{
     Showing, any_rex_shown, away_badge, away_badge_for, bar_title, beside, effective_sidebar_tab, list_away_badge,
     list_showing_connecting, nav_bar_tab_bar, new_session, new_session_label, quota_entries, showing, start_new_rex,
 };
-use super::{dock, files};
+use super::{dock, files, team};
 use crate::{
     desk::Desk,
     host::Host,
@@ -468,6 +468,7 @@ impl Bars {
             self.settings().shown_when(hidden),
             self.github().shown_when(hidden),
             self.apps().shown_when(hidden),
+            team::bar_button(desk),
             files::bar_button(desk),
             results,
             self.screen(),
@@ -507,7 +508,12 @@ impl Bars {
             place_subtitle(names, branch)
         });
         let results = tray::bar_button(desk, move || Some((host, id())));
-        PageBar::titled_with_subtitle(title, subtitle).trail([files::bar_button(desk), results, self.session_more()])
+        PageBar::titled_with_subtitle(title, subtitle).trail([
+            team::bar_button(desk),
+            files::bar_button(desk),
+            results,
+            self.session_more(),
+        ])
     }
 
     pub(super) fn rex_page(self) -> PageBar {

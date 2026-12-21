@@ -1,4 +1,5 @@
-//! Session-bound `@provider` sidecars (local and cross-host).
+//! Session-bound `@provider` sidecars and general session Teams & shared Boards.
 
 mod local;
 mod remote;
+mod team;

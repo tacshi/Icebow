@@ -260,6 +260,7 @@ mod tests {
             paused: None,
             from: None,
             role: None,
+            team: None,
             pinned: false,
             context_usage: None,
             draft: None,
