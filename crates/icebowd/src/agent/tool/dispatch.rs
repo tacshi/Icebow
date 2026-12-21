@@ -11,11 +11,11 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::{
-    ALLOW, BOARD, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, GH_APPROVAL, LINK_GITHUB,
-    LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE,
-    PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL,
-    RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT,
-    WATCH_BACKGROUND, WATCH_PR, call_id,
+    ALLOW, BOARD, BROWSE_MAIN_FILES, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW,
+    GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX,
+    PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF,
+    READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER,
+    START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -425,6 +425,35 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
+        READ_MAIN_DIFF => {
+            let file = maybe("file");
+            let project = given["project"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let turn = given["turn"].as_u64();
+            let answer = icebow_client::ask_once(
+                home,
+                Call::ReadMainDiff { session: session.clone(), file, project, turn, direct: false },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        READ_MAIN_FILE => {
+            let path = text("path")?;
+            let start_line = given["start_line"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let end_line = given["end_line"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let answer = icebow_client::ask_once(
+                home,
+                Call::ReadMainFile { session: session.clone(), path, start_line, end_line, direct: false },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
+        BROWSE_MAIN_FILES => {
+            let path = maybe("path");
+            let query = maybe("query");
+            let answer = icebow_client::ask_once(
+                home,
+                Call::BrowseMainFiles { session: session.clone(), path, query, direct: false },
+            )?;
+            Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
+        }
         PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),
         READ_PLUGIN_SKILL => plugin_mcp::invoke_read_plugin_skill(home, given),
         LINK_GITHUB => {
@@ -682,12 +711,8 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 }
                 "post" => {
                     let body = text("message")?;
-                    let call = Call::BoardPost {
-                        session: session.clone(),
-                        body,
-                        from_user: false,
-                        author_session: None,
-                    };
+                    let call =
+                        Call::BoardPost { session: session.clone(), body, from_user: false, author_session: None };
                     let answer = icebow_client::ask_once(home, call)?;
                     Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
                 }

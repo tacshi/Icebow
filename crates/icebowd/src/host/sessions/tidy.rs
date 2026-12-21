@@ -108,6 +108,18 @@ impl Sessions {
             return;
         }
         self.prune_empty_session_dirs(session);
+        let home = self.shared.home().to_path_buf();
+        let mirror_places = self.store().places(session).unwrap_or_default();
+        let mirrors_root = files::bundle::sidecar_mirrors_root(&home);
+        let mirrors_to_clean: Vec<PathBuf> =
+            mirror_places.into_iter().map(|p| p.path).filter(|p| p.starts_with(&mirrors_root)).collect();
+        if !mirrors_to_clean.is_empty() {
+            tokio::task::spawn_blocking(move || {
+                for dir in mirrors_to_clean {
+                    files::bundle::remove_sidecar_mirror(&home, &dir);
+                }
+            });
+        }
         let (has_wt, raw_made) = {
             let store = self.store();
             let wt = !store.worktrees_left(session).unwrap_or_default().is_empty();
@@ -523,9 +535,11 @@ impl Sessions {
             let _ = self.stage.clear(session);
             self.clear_worktrees(session);
             let session_id = session.0.clone();
+            let home = self.shared.home().to_path_buf();
             std::thread::spawn(move || {
                 for place in places {
                     files::prune_turn_refs(&place.path, &session_id);
+                    files::bundle::remove_sidecar_mirror(&home, &place.path);
                 }
             });
         }

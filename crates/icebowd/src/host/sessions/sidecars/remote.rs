@@ -1,22 +1,33 @@
 //! Cross-host `@provider` sidecar dispatch, peer proxying, and unified mention/reset handlers.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail};
-use icebow_proto::{Call, ConsultSidecar, HostId, Item, SessionId, SidecarAccess, SidecarContextMode};
+use icebow_proto::{Call, ConsultSidecar, HostId, Item, SessionId, SidecarAccess, SidecarContextMode, SidecarMirror};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{
     super::Sessions,
-    local::{BoundSidecar, MAX_CONSULT_WAIT_SECS, MAX_SIDECAR_INJECT_CHARS, SidecarBinding, truncate_chars},
+    local::{
+        BoundSidecar, MAX_CONSULT_WAIT_SECS, MAX_SIDECAR_INJECT_CHARS, SidecarBinding, repo_branch_base, truncate_chars,
+    },
 };
-use crate::host::shared::{Change, Screen, Settings, Shared};
+use crate::{
+    files,
+    host::shared::{Change, Screen, Settings, Shared},
+};
 
 const REMOTE_DISPATCH_TIMEOUT: Duration = Duration::from_secs(30);
 const REMOTE_READ_TIMEOUT: Duration = Duration::from_secs(12);
 const REMOTE_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_MENTION_TIMEOUT: Duration = Duration::from_millis(1_500);
+const REMOTE_MIRROR_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_MIRROR_REPOS: usize = 4;
 
 impl Sessions {
     fn resolve_paired_peer(home: &Path, query: &str) -> Option<(HostId, String)> {
@@ -504,7 +515,7 @@ impl Sessions {
         }
         let prompt = user_text.to_owned();
 
-        let (parent, mut existing_remote, mut initial_context, mut sync_plan, remote_repos) = {
+        let (parent, mut existing_remote, mut initial_context, mut sync_plan, remote_repos, folders) = {
             let sessions_bg = Arc::clone(self);
             let req_owned = req.clone();
             let prompt_clone = prompt.clone();
@@ -560,11 +571,11 @@ impl Sessions {
 
                 if let Some(binding) = existing {
                     let sync =
-                        sessions_bg.prepare_followup_for_binding(&binding, None, Some(req_owned.context_mode))?;
-                    Ok((parent, Some(binding.child), None, sync, remote_repos))
+                        sessions_bg.prepare_followup_for_binding(&binding, None, Some(req_owned.context_mode), true)?;
+                    Ok((parent, Some(binding.child), None, sync, remote_repos, folders))
                 } else {
-                    let pack = sessions_bg.build_sidecar_context_pack(&parent, req_owned.context_mode, &folders);
-                    Ok((parent, None, Some(pack), None, remote_repos))
+                    let pack = sessions_bg.build_sidecar_context_pack(&parent, req_owned.context_mode, &folders, true);
+                    Ok((parent, None, Some(pack), None, remote_repos, folders))
                 }
             })
             .await??
@@ -573,6 +584,12 @@ impl Sessions {
         let home = self.shared.home().to_path_buf();
         let own_host = icebow_link::own_host(&home);
         let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
+
+        let diff_unchanged =
+            existing_remote.is_some() && sync_plan.as_ref().is_some_and(|s| s.next_diff_hash.is_none());
+        let remote_mirrors = self
+            .prepare_remote_mirrors(&parent, &folders, peer_id, &own_name, existing_remote.as_ref(), diff_unchanged)
+            .await;
 
         let remote_context = if let Some(ref sync) = sync_plan {
             (!sync.addon.is_empty()).then(|| sync.addon.clone())
@@ -603,6 +620,7 @@ impl Sessions {
             remote_child: existing_remote.clone(),
             remote_context,
             remote_repos,
+            remote_mirrors,
         };
 
         let timeout = req.wait_seconds.map_or(REMOTE_DISPATCH_TIMEOUT, |wait| {
@@ -619,13 +637,21 @@ impl Sessions {
             let sessions_bg = Arc::clone(self);
             let parent_clone = parent.clone();
             let mode = req.context_mode;
-            let fresh_pack = tokio::task::spawn_blocking(move || -> Result<_> {
+            let (fresh_pack, fresh_folders) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let folders = sessions_bg.folders(&parent_clone)?;
-                Ok(sessions_bg.build_sidecar_context_pack(&parent_clone, mode, &folders))
+                let pack = sessions_bg.build_sidecar_context_pack(&parent_clone, mode, &folders, true);
+                Ok((pack, folders))
             })
             .await??;
+            let fresh_mirrors =
+                self.prepare_remote_mirrors(&parent, &fresh_folders, peer_id, &own_name, None, false).await;
             let retry_context = (!fresh_pack.0.is_empty()).then(|| fresh_pack.0.clone());
-            let retry_call = ConsultSidecar { remote_child: None, remote_context: retry_context, ..forwarded };
+            let retry_call = ConsultSidecar {
+                remote_child: None,
+                remote_context: retry_context,
+                remote_mirrors: fresh_mirrors,
+                ..forwarded
+            };
             invoked = crate::vouch::ask_timeout(&home, peer_id, own_name, Call::Consult(retry_call), timeout)
                 .await
                 .with_context(|| {
@@ -860,6 +886,419 @@ impl Sessions {
         }
         self.read_main(child_or_parent, include_history)
     }
+
+    fn remote_parent_of(&self, child: &SessionId) -> Result<Option<(HostId, SessionId)>> {
+        let home = self.shared.home();
+        let own_host = icebow_link::own_host(home);
+        let found = self.store().summary(child)?.and_then(|s| {
+            let role = s.role?;
+            let host = role.parent_host?;
+            (own_host.as_ref() != Some(&host)).then_some((host, role.parent))
+        });
+        Ok(found)
+    }
+
+    /// Unified handler for `Call::ReadMainDiff` (both local sidecars and cross-host proxying).
+    pub(in crate::host) async fn read_main_diff_async(
+        self: &Arc<Self>,
+        child_or_parent: &SessionId,
+        file: Option<String>,
+        project: Option<u32>,
+        turn: Option<u64>,
+        direct: bool,
+    ) -> Result<Value> {
+        if direct {
+            return self.read_main_diff_direct(child_or_parent, file, project, turn).await;
+        }
+        if let Some((parent_host, parent_id)) = self.remote_parent_of(child_or_parent)? {
+            let home = self.shared.home().to_path_buf();
+            let computer = Self::peer_display_name(&home, &parent_host);
+            let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
+            let primary = crate::vouch::ask_timeout(
+                &home,
+                &parent_host,
+                own_name.clone(),
+                Call::ReadMainDiff { session: parent_id.clone(), file: file.clone(), project, turn, direct: true },
+                REMOTE_READ_TIMEOUT,
+            )
+            .await;
+            return match primary {
+                Ok(val) => Ok(val),
+                Err(_) => {
+                    // Backward-compatible fallback for older parent daemons without `sessions.readMainDiff`.
+                    let mut fallback = crate::vouch::ask_timeout(
+                        &home,
+                        &parent_host,
+                        own_name,
+                        Call::Patch { session: parent_id, turn, all_turns: turn.is_none(), project, file },
+                        REMOTE_READ_TIMEOUT,
+                    )
+                    .await
+                    .with_context(|| format!("Could not reach {computer} to read the main session diff."))?;
+                    fallback["found"] = json!(true);
+                    Ok(fallback)
+                }
+            };
+        }
+        let Some(parent) = self.resolve_local_sidecar_parent(child_or_parent)? else {
+            return Ok(json!({
+                "found": false,
+                "message": "This session is not a sidecar bound to a main session.",
+            }));
+        };
+        self.read_main_diff_direct(&parent, file, project, turn).await
+    }
+
+    /// Unified handler for `Call::ReadMainFile` (both local sidecars and cross-host proxying).
+    pub(in crate::host) async fn read_main_file_async(
+        self: &Arc<Self>,
+        child_or_parent: &SessionId,
+        path: String,
+        start_line: Option<u32>,
+        end_line: Option<u32>,
+        direct: bool,
+    ) -> Result<Value> {
+        if direct {
+            return self.read_main_file_direct(child_or_parent, &path, start_line, end_line);
+        }
+        if let Some((parent_host, parent_id)) = self.remote_parent_of(child_or_parent)? {
+            let home = self.shared.home().to_path_buf();
+            let computer = Self::peer_display_name(&home, &parent_host);
+            let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
+            let primary = crate::vouch::ask_timeout(
+                &home,
+                &parent_host,
+                own_name.clone(),
+                Call::ReadMainFile {
+                    session: parent_id.clone(),
+                    path: path.clone(),
+                    start_line,
+                    end_line,
+                    direct: true,
+                },
+                REMOTE_READ_TIMEOUT,
+            )
+            .await;
+            return match primary {
+                Ok(val) => Ok(val),
+                Err(_) => {
+                    // Backward-compatible fallback for older parent daemons without `sessions.readMainFile`.
+                    let mut fallback = crate::vouch::ask_timeout(
+                        &home,
+                        &parent_host,
+                        own_name,
+                        Call::ReadFile { session: parent_id, path },
+                        REMOTE_READ_TIMEOUT,
+                    )
+                    .await
+                    .with_context(|| format!("Could not reach {computer} to read a file from the main session."))?;
+                    fallback["found"] = json!(true);
+                    Ok(fallback)
+                }
+            };
+        }
+        let Some(parent) = self.resolve_local_sidecar_parent(child_or_parent)? else {
+            return Ok(json!({
+                "found": false,
+                "message": "This session is not a sidecar bound to a main session.",
+            }));
+        };
+        self.read_main_file_direct(&parent, &path, start_line, end_line)
+    }
+
+    /// Unified handler for `Call::BrowseMainFiles` (both local sidecars and cross-host proxying).
+    pub(in crate::host) async fn browse_main_files_async(
+        self: &Arc<Self>,
+        child_or_parent: &SessionId,
+        path: Option<String>,
+        query: Option<String>,
+        direct: bool,
+    ) -> Result<Value> {
+        if direct {
+            return self.browse_main_files_direct(child_or_parent, path, query).await;
+        }
+        if let Some((parent_host, parent_id)) = self.remote_parent_of(child_or_parent)? {
+            let home = self.shared.home().to_path_buf();
+            let computer = Self::peer_display_name(&home, &parent_host);
+            let own_name = Settings::host_name(&self.shared).unwrap_or_else(|| "Another computer".to_owned());
+            let primary = crate::vouch::ask_timeout(
+                &home,
+                &parent_host,
+                own_name.clone(),
+                Call::BrowseMainFiles {
+                    session: parent_id.clone(),
+                    path: path.clone(),
+                    query: query.clone(),
+                    direct: true,
+                },
+                REMOTE_READ_TIMEOUT,
+            )
+            .await;
+            return match primary {
+                Ok(val) => Ok(val),
+                Err(_) => {
+                    // Backward-compatible fallback for older parent daemons.
+                    let call = if let Some(q) = query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+                        Call::Find { session: Some(parent_id), projects: Vec::new(), query: q.to_owned() }
+                    } else {
+                        Call::BrowseFiles {
+                            path: None,
+                            session: Some(parent_id),
+                            show_hidden: false,
+                            sort: icebow_proto::BrowseSort::Name,
+                        }
+                    };
+                    let mut fallback =
+                        crate::vouch::ask_timeout(&home, &parent_host, own_name, call, REMOTE_READ_TIMEOUT)
+                            .await
+                            .with_context(|| {
+                                format!("Could not reach {computer} to browse the main session's files.")
+                            })?;
+                    fallback["found"] = json!(true);
+                    Ok(fallback)
+                }
+            };
+        }
+        let Some(parent) = self.resolve_local_sidecar_parent(child_or_parent)? else {
+            return Ok(json!({
+                "found": false,
+                "message": "This session is not a sidecar bound to a main session.",
+            }));
+        };
+        self.browse_main_files_direct(&parent, path, query).await
+    }
+
+    /// Answers `Call::SidecarMirrorBase` on the remote peer: reports matching local repositories,
+    /// any existing mirror worktree HEAD for `child`, and known commit SHAs (`have`) so the parent
+    /// host can produce tiny incremental git bundles.
+    pub(in crate::host) fn sidecar_mirror_base(
+        &self,
+        _parent: &SessionId,
+        child: Option<&SessionId>,
+        repos: &[String],
+    ) -> Result<Value> {
+        let projects = self.store().projects().unwrap_or_default();
+        let mirror_root = files::bundle::sidecar_mirrors_root(self.shared.home());
+        let existing_mirrors: Vec<PathBuf> = child
+            .and_then(|id| self.store().places(id).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.path)
+            .filter(|p| p.starts_with(&mirror_root) && files::is_repository(p))
+            .collect();
+
+        let mut results = Vec::new();
+        for (idx, repo_key) in repos.iter().enumerate() {
+            let mut have: Vec<String> = Vec::new();
+            let mut mirror_head: Option<String> = None;
+
+            if let Some(mirror_dir) = existing_mirrors.get(idx) {
+                let tips = files::bundle::collect_repo_have_tips(mirror_dir);
+                mirror_head = tips.first().cloned();
+                for sha in tips {
+                    if !have.contains(&sha) {
+                        have.push(sha);
+                    }
+                }
+            }
+
+            let local_repo = (!repo_key.trim().is_empty())
+                .then(|| {
+                    projects
+                        .iter()
+                        .find(|p| p.canonical_repo_key().as_deref().is_some_and(|k| k.eq_ignore_ascii_case(repo_key)))
+                        .map(|p| PathBuf::from(&p.path))
+                })
+                .flatten();
+            let has_local = local_repo.as_deref().is_some_and(files::is_repository);
+            if let Some(ref local) = local_repo
+                && files::is_repository(local)
+            {
+                for sha in files::bundle::collect_repo_have_tips(local) {
+                    if !have.contains(&sha) {
+                        have.push(sha);
+                    }
+                }
+            }
+
+            results.push(json!({
+                "repo_key": repo_key,
+                "has_local": has_local,
+                "mirror_head": mirror_head,
+                "have": have,
+            }));
+        }
+        Ok(json!({ "repos": results }))
+    }
+
+    /// Probes the peer for known commit SHAs, packs minimal incremental git bundles + uncommitted
+    /// patches for the parent session's git folders, and uploads them to the peer. Never fails a
+    /// `@provider` consult — any error or unsupported older peer gracefully falls back to Layer 1+2.
+    async fn prepare_remote_mirrors(
+        self: &Arc<Self>,
+        parent: &SessionId,
+        folders: &[PathBuf],
+        peer_id: &HostId,
+        own_name: &str,
+        existing_child: Option<&SessionId>,
+        diff_unchanged: bool,
+    ) -> Vec<SidecarMirror> {
+        let projects = self.store().projects().unwrap_or_default();
+        let mut repo_targets: Vec<(PathBuf, String, String)> = Vec::new();
+        for folder in folders {
+            if !files::is_repository(folder) {
+                continue;
+            }
+            let path_str = folder.to_string_lossy();
+            let repo_key = projects
+                .iter()
+                .find(|p| p.path == path_str.as_ref())
+                .and_then(|p| p.canonical_repo_key())
+                .or_else(|| self.forge.detect_remote(folder).and_then(|r| Self::canonical_repo_key_from_remote(&r)))
+                .unwrap_or_default();
+            let name =
+                folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".to_owned());
+            repo_targets.push((folder.clone(), repo_key, name));
+            if repo_targets.len() >= MAX_MIRROR_REPOS {
+                break;
+            }
+        }
+        if repo_targets.is_empty() {
+            return Vec::new();
+        }
+
+        let home = self.shared.home().to_path_buf();
+        let repo_keys: Vec<String> = repo_targets.iter().map(|(_, k, _)| k.clone()).collect();
+        let probe = crate::vouch::ask_timeout(
+            &home,
+            peer_id,
+            own_name.to_owned(),
+            Call::SidecarMirrorBase { parent: parent.clone(), child: existing_child.cloned(), repos: repo_keys },
+            REMOTE_MIRROR_PROBE_TIMEOUT,
+        )
+        .await;
+        let Ok(probe_val) = probe else {
+            // Peer may be an older Icebow version without mirror support; gracefully degrade.
+            return Vec::new();
+        };
+        let peer_infos = probe_val["repos"].as_array().cloned().unwrap_or_default();
+
+        let peer_door = icebow_client::Host::Linked {
+            home: icebow_link::other(&home, peer_id),
+            code: None,
+            name: own_name.to_owned(),
+        };
+        let parent_id = parent.0.clone();
+        let stage_root = home.join("mirrors").join("stage").join(format!(
+            "{}-{}",
+            files::bundle::safe_mirror_segment(&parent_id),
+            std::process::id()
+        ));
+
+        tokio::task::spawn_blocking(move || -> Vec<SidecarMirror> {
+            let mut out = Vec::new();
+            for (idx, (folder, repo_key, name)) in repo_targets.into_iter().enumerate() {
+                let peer_info = peer_infos.get(idx);
+                let mirror_head = peer_info.and_then(|v| v["mirror_head"].as_str()).map(str::to_owned);
+                let have: Vec<String> = peer_info
+                    .and_then(|v| v["have"].as_array())
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+
+                let current_head = match files::git_output(&folder, &["rev-parse", "--verify", "HEAD"]) {
+                    Some(h) => h,
+                    None => continue,
+                };
+                // Skip uploading when the follow-up turn's diff & HEAD are already synced in the mirror.
+                if diff_unchanged && mirror_head.as_deref() == Some(current_head.as_str()) {
+                    continue;
+                }
+
+                let stage = stage_root.join(format!("r{idx}"));
+                let packed = match files::bundle::pack_incremental(
+                    &folder,
+                    &stage,
+                    &have,
+                    files::bundle::MAX_MIRROR_BUNDLE_BYTES,
+                ) {
+                    Ok(p) if !p.skipped_too_large => p,
+                    Ok(_) => {
+                        let _ = std::fs::remove_dir_all(&stage);
+                        continue;
+                    }
+                    Err(why) => {
+                        crate::host_log!("sidecar mirror pack skipped for {}: {why:#}", folder.display());
+                        let _ = std::fs::remove_dir_all(&stage);
+                        continue;
+                    }
+                };
+
+                let mut to_upload: Vec<PathBuf> = Vec::new();
+                let has_bundle = if let Some(ref b) = packed.bundle {
+                    to_upload.push(b.clone());
+                    true
+                } else {
+                    false
+                };
+                let has_patch = if let Some(ref p) = packed.patch {
+                    to_upload.push(p.clone());
+                    true
+                } else {
+                    false
+                };
+
+                let uploaded = if to_upload.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    icebow_client::attach_ids(&peer_door, &to_upload).map_err(anyhow::Error::msg)
+                };
+                let _ = std::fs::remove_dir_all(&stage);
+                let uploaded = match uploaded {
+                    Ok(u) => u,
+                    Err(why) => {
+                        crate::host_log!("sidecar mirror upload failed for {}: {why:#}", folder.display());
+                        continue;
+                    }
+                };
+
+                let mut cursor = 0usize;
+                let (bundle_id, bundle_name) = if has_bundle {
+                    let pair = uploaded.get(cursor).cloned();
+                    cursor += 1;
+                    match pair {
+                        Some((id, fname)) => (Some(id), Some(fname)),
+                        None => continue,
+                    }
+                } else {
+                    (None, None)
+                };
+                let (patch_id, patch_name) = if has_patch {
+                    match uploaded.get(cursor).cloned() {
+                        Some((id, fname)) => (Some(id), Some(fname)),
+                        None => continue,
+                    }
+                } else {
+                    (None, None)
+                };
+
+                let base = repo_branch_base(&folder);
+                out.push(SidecarMirror {
+                    repo_key,
+                    name,
+                    head: packed.head,
+                    base,
+                    bundle_id,
+                    bundle_name,
+                    patch_id,
+                    patch_name,
+                });
+            }
+            let _ = std::fs::remove_dir_all(&stage_root);
+            out
+        })
+        .await
+        .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -1049,5 +1488,102 @@ mod tests {
 
         drop(host);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn parent_workspace_tools_read_live_diff_file_and_browse_safely() {
+        let root = std::env::temp_dir().join(format!("icebow-sidecar-ws-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("src/main.rs"), "fn line1() {}\nfn line2() {}\nfn line3() {}\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "initial"]);
+
+        // Create feature branch with committed edit + untracked file.
+        git(&["checkout", "-q", "-b", "w-feat"]);
+        std::fs::write(
+            repo.join("src/main.rs"),
+            "fn line1() {}\nfn line2_updated() {}\nfn line3() {}\nfn line4() {}\n",
+        )
+        .unwrap();
+        git(&["add", "src/main.rs"]);
+        git(&["commit", "-q", "-m", "update line2"]);
+        std::fs::write(repo.join("src/new_mod.rs"), "pub fn brand_new() {}\n").unwrap();
+
+        let host = crate::host::Host::open(
+            &home,
+            Duration::ZERO,
+            None,
+            vec![],
+            vec![],
+            None,
+            Arc::new(crate::host::Terminals::default()),
+        )
+        .unwrap();
+        let sessions = &host.sessions;
+
+        let project_id = sessions.project_at(&repo.to_string_lossy()).unwrap();
+        let project = sessions.store().projects().unwrap().into_iter().find(|p| p.id == project_id).unwrap();
+        let ev = sessions
+            .store()
+            .start("Main work", "Ready", &[project], Taken { agent: "Antigravity", choice: "agy", hops: 0 }, None)
+            .unwrap();
+        let icebow_proto::Event::Session { session, .. } = ev else { panic!("expected session") };
+        let parent = session.id;
+
+        // 1. read_main_diff returns branch commit + untracked file even when tracked tree is clean.
+        let diff_all = sessions.read_main_diff_async(&parent, None, None, None, true).await.unwrap();
+        assert_eq!(diff_all["found"], true);
+        let folder0 = &diff_all["folders"][0];
+        assert_eq!(folder0["branch"], "w-feat");
+        assert!(folder0["commits"].as_array().unwrap().iter().any(|c| c.as_str().unwrap().contains("update line2")));
+        assert!(folder0["diff"].as_str().unwrap().contains("line2_updated"));
+        assert!(folder0["diff"].as_str().unwrap().contains("brand_new"));
+
+        // 2. read_main_diff for a single untracked file returns its contents.
+        let diff_one =
+            sessions.read_main_diff_async(&parent, Some("src/new_mod.rs".into()), None, None, true).await.unwrap();
+        assert!(diff_one["folders"][0]["diff"].as_str().unwrap().contains("pub fn brand_new()"));
+
+        // 3. read_main_file with line range slices cleanly.
+        let file_slice =
+            sessions.read_main_file_async(&parent, "src/main.rs".into(), Some(2), Some(3), true).await.unwrap();
+        assert_eq!(file_slice["found"], true);
+        assert_eq!(file_slice["content"], "2: fn line2_updated() {}\n3: fn line3() {}");
+
+        // 4. browse_main_files lists directories, supports query search, and rejects path traversal.
+        let browsed = sessions.browse_main_files_async(&parent, Some("src".into()), None, true).await.unwrap();
+        assert_eq!(browsed["found"], true);
+        let entry_names: Vec<&str> =
+            browsed["entries"].as_array().unwrap().iter().filter_map(|e| e["name"].as_str()).collect();
+        assert!(entry_names.contains(&"main.rs") && entry_names.contains(&"new_mod.rs"), "{entry_names:?}");
+
+        let searched = sessions.browse_main_files_async(&parent, None, Some("new_mod".into()), true).await.unwrap();
+        assert_eq!(searched["found"], true);
+        assert!(searched["matches"].to_string().contains("new_mod.rs"), "{searched}");
+
+        let escaped = sessions.browse_main_files_async(&parent, Some("..".into()), None, true).await;
+        assert!(escaped.is_err(), "browse_main_files must reject parent directory traversal");
+
+        // 5. sidecar_mirror_base reports local repo tips when canonical key matches.
+        let base_probe = sessions.sidecar_mirror_base(&parent, None, &["".into()]).unwrap();
+        assert_eq!(base_probe["repos"].as_array().unwrap().len(), 1);
+
+        drop(host);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

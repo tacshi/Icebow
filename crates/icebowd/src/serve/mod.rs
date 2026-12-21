@@ -144,6 +144,9 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::ListSidecars { .. }
             | Call::ReadSidecar { .. }
             | Call::ReadMain { .. }
+            | Call::ReadMainDiff { .. }
+            | Call::ReadMainFile { .. }
+            | Call::BrowseMainFiles { .. }
             | Call::GitHubLink { .. }
             | Call::GitHubWatchPr { .. }
             | Call::GitHubCiLogs { .. }
@@ -1435,8 +1438,11 @@ impl Connection {
                 errands_only()?;
                 host.answer_on(call, device.as_ref(), screen).await
             }
-            call @ (Call::TeamRead { .. } | Call::BoardPost { .. } | Call::TeamDeliverRemote { .. }
-            | Call::TeamRemoteSync { .. } | Call::TeamRegisterRemote { .. }) => {
+            call @ (Call::TeamRead { .. }
+            | Call::BoardPost { .. }
+            | Call::TeamDeliverRemote { .. }
+            | Call::TeamRemoteSync { .. }
+            | Call::TeamRegisterRemote { .. }) => {
                 host.answer_team_on(call, device.as_ref(), screen, agent_peer, ui_client).await
             }
             call => host.answer_on(call, device.as_ref(), screen).await,
