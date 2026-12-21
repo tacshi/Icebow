@@ -617,8 +617,13 @@ pub fn history(
                 let kept = stored(roles.clone());
                 let notice = move || {
                     let card = shown();
-                    let status = kept.get().and_then(|roles| (roles.status)(&card.child, card.host.as_ref()));
-                    role_notice(&card, status.as_ref())
+                    let roles = kept.get();
+                    let status = roles.as_ref().and_then(|roles| (roles.status)(&card.child, card.host.as_ref()));
+                    let reachable = match (&roles, card.host.as_ref()) {
+                        (Some(roles), Some(host)) => (roles.reachable)(host),
+                        _ => true,
+                    };
+                    role_notice(&card, status.as_ref(), reachable)
                 };
                 let open = roles.map(|roles| {
                     let open: Rc<dyn Fn()> = Rc::new(move || {

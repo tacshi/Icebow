@@ -746,20 +746,20 @@ impl Sessions {
         include_history: bool,
         direct: bool,
         from_child: Option<&SessionId>,
+        from_handle: Option<&str>,
     ) -> Result<Value> {
         if direct {
             let binding = from_child
                 .and_then(|child| Self::remote_sidecar_binding_by_child(&self.shared, child_or_parent, child).ok())
                 .flatten();
-            let handle = binding.as_ref().map(|b| b.role.as_str());
-            return self.read_main_direct(child_or_parent, handle, binding.as_ref(), include_history);
+            return self.read_main_direct(child_or_parent, from_handle, binding.as_ref(), include_history);
         }
         let remote_parent = self.store().summary(child_or_parent)?.and_then(|s| {
             let role = s.role?;
             let host = role.parent_host?;
-            Some((host, role.parent))
+            Some((host, role.parent, role.handle))
         });
-        if let Some((parent_host, parent_id)) = remote_parent {
+        if let Some((parent_host, parent_id, handle)) = remote_parent {
             let home = self.shared.home().to_path_buf();
             if icebow_link::own_host(&home).as_ref() != Some(&parent_host) {
                 let computer = Self::peer_display_name(&home, &parent_host);
@@ -773,6 +773,7 @@ impl Sessions {
                         include_history,
                         direct: true,
                         from_child: Some(child_or_parent.clone()),
+                        from_handle: Some(handle),
                     },
                     REMOTE_READ_TIMEOUT,
                 )
@@ -945,9 +946,23 @@ mod tests {
         let local_summary = sessions.store().summary(&local_child).unwrap().expect("local child summary");
         assert!(local_summary.archived, "displaced local sidecar must be archived when replaced by remote binding");
 
-        // Direct read_main from that remote child advances parent_seen_seq on the remote binding.
-        let main_val = sessions.read_main_async(&parent, false, true, Some(&remote_child)).await.unwrap();
+        // The user sent one of the remote sidecar's replies back to Main (quoted by `@handle`).
+        let quoted = Item::Said {
+            delivery: None,
+            text: "Thoughts?".into(),
+            about: vec![icebow_proto::Quote::sidecar("claude", "Use a mutex")],
+            from: None,
+            files: Vec::new(),
+        };
+        sessions.store().append_any(&parent, &quoted).unwrap();
+
+        // Direct read_main from that remote child advances parent_seen_seq on the remote binding
+        // and recognizes the sidecar's own quoted reply by its handle.
+        let main_val =
+            sessions.read_main_async(&parent, true, true, Some(&remote_child), Some("claude")).await.unwrap();
         assert_eq!(main_val["found"], true);
+        let history = main_val["history"].to_string();
+        assert!(history.contains("[Quoted your earlier reply]"), "{history}");
         let latest_seq = main_val["latest_seq"].as_u64().unwrap();
         assert!(latest_seq > 0);
         let updated = Sessions::remote_sidecar_binding_by_child(&sessions.shared, &parent, &remote_child)

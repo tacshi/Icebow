@@ -540,7 +540,13 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
     // MCP read_main returns Main's latest reply and history for a sidecar, and found:false for Main itself.
     let main_from_sidecar = icebow_client::ask_once(
         &home,
-        Call::ReadMain { session: child.clone(), include_history: true, direct: false, from_child: None },
+        Call::ReadMain {
+            session: child.clone(),
+            include_history: true,
+            direct: false,
+            from_child: None,
+            from_handle: None,
+        },
     )
     .unwrap();
     assert_eq!(main_from_sidecar["found"], true);
@@ -553,7 +559,13 @@ fn sidecar_syncs_main_followups_from_right_stage_and_supports_read_main() {
 
     let main_from_parent = icebow_client::ask_once(
         &home,
-        Call::ReadMain { session: parent.clone(), include_history: false, direct: false, from_child: None },
+        Call::ReadMain {
+            session: parent.clone(),
+            include_history: false,
+            direct: false,
+            from_child: None,
+            from_handle: None,
+        },
     )
     .unwrap();
     assert_eq!(main_from_parent["found"], false);
@@ -754,6 +766,8 @@ fn stale_remote_child_signals_retry_instead_of_spawning_contextless_thread() {
         Call::Consult(ConsultSidecar {
             agent: "second".into(),
             text: "Follow-up".into(),
+            // Wait mode is what MCP `consult` always uses; the stale signal must survive it.
+            wait_seconds: Some(30),
             remote_parent: Some(remote_parent.clone()),
             remote_parent_host: Some(remote_parent_host.clone()),
             remote_child: Some(child.clone()),

@@ -399,7 +399,13 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             let include_history = given["include_history"].as_bool().unwrap_or(false);
             let answer = icebow_client::ask_once(
                 home,
-                Call::ReadMain { session: session.clone(), include_history, direct: false, from_child: None },
+                Call::ReadMain {
+                    session: session.clone(),
+                    include_history,
+                    direct: false,
+                    from_child: None,
+                    from_handle: None,
+                },
             )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }

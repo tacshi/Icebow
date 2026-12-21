@@ -198,6 +198,10 @@ pub enum Call {
         /// parent host can advance that remote binding's `parent_seen_seq` watermark.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_child: Option<SessionId>,
+        /// `@handle` of that remote sidecar, so Main's history marks quotes of its own replies
+        /// as "[Quoted your earlier reply]" (Send to Main quotes by handle, not agent ID).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_handle: Option<String>,
     },
     /// Merges portable cross-device config (instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]

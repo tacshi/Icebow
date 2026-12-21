@@ -485,8 +485,10 @@ impl Host {
             Call::ReadSidecar { session, agent, include_history, child } => {
                 sessions.read_sidecar_async(&session, &agent, include_history, child.as_ref()).await
             }
-            Call::ReadMain { session, include_history, direct, from_child } => {
-                sessions.read_main_async(&session, include_history, direct, from_child.as_ref()).await
+            Call::ReadMain { session, include_history, direct, from_child, from_handle } => {
+                sessions
+                    .read_main_async(&session, include_history, direct, from_child.as_ref(), from_handle.as_deref())
+                    .await
             }
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::Describe { session } => sessions.describe(&session),
