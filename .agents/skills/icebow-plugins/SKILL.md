@@ -32,7 +32,7 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
     "env": { "LOG_LEVEL": "info" },
     "secret_env": { "SERVICE_API_KEY": "SERVICE_API_KEY" }
   },
-  "inject": ["canvas", "dock", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "jobs", "storage", "secrets"],
+  "inject": ["canvas", "dock", "haptics", "auth", "approvals", "tools", "sources", "triggers", "providers", "sessions.read", "sessions.wake", "jobs", "storage", "secrets"],
   "permissions": {
     "network": ["*"],
     "filesystem": "none",
@@ -110,6 +110,7 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `"secrets"`: `secrets.get` (`{ key }` must be in `permissions.secrets`)
 - `"canvas"`: `canvas.open` (accepts `display: "inline" | "stage"` and optional `height` for session-scoped canvases), `canvas.update`, `canvas.read`, `canvas.close`
 - `"dock"`: `dock.set_badge` (`{ id, count?, dot?, tone?, clear? }` on a declared `dock[].id`; cleared automatically on disable/crash/reload)
+- `"haptics"`: `haptics.play` (`{ target?: "auto" | "device" | "controller" | "all", style?: string, events?: [{ kind?: "transient" | "continuous" | "selection" | "success" | "warning" | "error", at_ms?, duration_ms?, intensity?, sharpness?, low_frequency?, high_frequency? }], intensity?, sharpness?, duration_ms?, low_frequency?, high_frequency? }` — plays arbitrary multi-event haptic timelines up to 128 events / 30 s or shorthand styles across connected device UI haptics over `icebow/2` and desktop game controllers), `haptics.set_trigger` (`{ side?: "left" | "right" | "both", mode?: "off" | "feedback" | "slope" | "weapon" | "vibration" | "zones" | "raw", start_position?, end_position?, strength?, start_strength?, end_strength?, frequency?, zone_strengths?: [0..1; <=10], raw_bytes?: [u8; <=11] }` — DualSense adaptive triggers on macOS; returns `controller_handled: false` on Windows/Linux), `haptics.stop` (`{ target? }`), `haptics.status` (`{}` -> live connected UI client & game controller capability flags). Controller support: macOS supports CoreHaptics for Xbox/DualSense/Switch Pro plus raw DualSense USB/Bluetooth rumble & adaptive triggers; Windows supports XInput rumble for Xbox controllers; Linux relays device haptics over `icebow/2`. Rate-limited to 60 commands / 10 s per plugin; physical actuators are shared (last writer wins per actuator), while `haptics.stop` and disable/reload/crash unwinds only reset actuators owned by that plugin.
 - `"auth"`: `auth.list_accounts` (`{ auth_id }`), `auth.get_token` (`{ auth_id, account_id?, scopes? }` — returns `{ account_id, access_token, credential, expires_at_ms, scopes }`, where `credential` is `"oauth"` for `Authorization: Bearer <token>` or `"api_key"` for a personal API key formatted per provider, e.g. bare `Authorization: <key>` for Linear, `X-Figma-Token: <key>` for Figma, `Authorization: Bot <key>` for Discord, `Authorization: Basic <base64(email:token)>` for Atlassian Cloud (or `Bearer` without `:`), and `Bearer` for Notion/Slack; refresh tokens stay on host)
 - `"approvals"`: `sessions.request_approval` (`{ session, title, summary?, fields?, confirm_label?, cancel_label?, wait_secs? }`)
 - `"tools"`: `tools.register`

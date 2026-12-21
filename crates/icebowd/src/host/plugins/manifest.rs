@@ -40,6 +40,7 @@ const KNOWN_FS_MODES: &[&str] = &["none", "worktree_read", "worktree_write", "ho
 const KNOWN_CAPABILITIES: &[&str] = &[
     "canvas",
     "dock",
+    "haptics",
     "auth",
     "approvals",
     "tools",

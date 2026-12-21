@@ -13,8 +13,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    AgentQuota, Canvas, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasPatch, CanvasScope, Item, JobId, JobState,
-    JobStatus, MAX_CANVAS_HTML, MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginAuthSpec,
+    AgentQuota, Canvas, CanvasDisplay, CanvasFocus, CanvasMcpApp, CanvasPatch, CanvasScope, HapticPlayRequest,
+    HapticStatus, HapticTarget, HapticTriggerMode, HapticTriggerRequest, Item, JobId, JobState, JobStatus,
+    MAX_CANVAS_HTML, MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginAuthSpec,
     PluginCardAction, PluginCardTone, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockBadgeTone,
     PluginLink, PluginToolApproval, PluginToolSpec, RequestDetail, SessionId, SessionSummary, clamp_canvas_height,
     valid_canvas_slug,
@@ -297,6 +298,22 @@ pub(crate) trait HostBridge: Send + Sync + 'static {
 
     fn on_settings_changed(&self) {}
 
+    fn haptics_play(&self, _plugin: &str, _req: HapticPlayRequest) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn haptics_set_trigger(&self, _plugin: &str, _req: HapticTriggerRequest) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn haptics_stop(&self, _plugin: &str, _target: HapticTarget) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn haptics_status(&self) -> HapticStatus {
+        HapticStatus::default()
+    }
+
     fn report_quota(&self, _plugin: &str, _agent_id: &str, _quota: AgentQuota) -> Result<()> {
         Ok(())
     }
@@ -524,9 +541,15 @@ impl PluginProcess {
             }
             child_handle.kill_and_wait().await;
             unregister_pgid(&read_pgids, child_pid);
-            let cleared_badges = read_scope.lock().unwrap_or_else(|p| p.into_inner()).clear_dock_badges();
+            let (cleared_badges, active_haptics) = {
+                let mut scope = read_scope.lock().unwrap_or_else(|p| p.into_inner());
+                (scope.clear_dock_badges(), scope.take_haptics_active())
+            };
             if cleared_badges {
                 read_bridge.on_settings_changed();
+            }
+            if let Some(target) = active_haptics {
+                let _ = read_bridge.haptics_stop(&read_plugin_id, target);
             }
             let _ = exit_tx.send(true);
             let drained: Vec<_> = read_pending.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
@@ -656,6 +679,7 @@ fn required_capability(method: &str) -> Option<&'static str> {
         "config.get" => Some(""),
         "canvas.open" | "canvas.update" | "canvas.read" | "canvas.close" => Some("canvas"),
         "dock.set_badge" => Some("dock"),
+        "haptics.play" | "haptics.set_trigger" | "haptics.stop" | "haptics.status" => Some("haptics"),
         "auth.list_accounts" | "auth.get_token" => Some("auth"),
         "sessions.request_approval" => Some("approvals"),
         "tools.register" => Some("tools"),
@@ -1046,6 +1070,64 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             ctx.bridge.on_settings_changed();
             Ok(json!({ "ok": true, "id": id, "badge": badge }))
         }
+        "haptics.play" => {
+            let req: HapticPlayRequest = if params.is_null() {
+                HapticPlayRequest::default()
+            } else {
+                serde_json::from_value(params.clone()).context("invalid `haptics.play` parameters")?
+            };
+            let req = req.sanitized();
+            let event_count = req.resolved_events().len();
+            {
+                let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+                scope.try_consume_haptic_budget(&ctx.plugin_id)?;
+                scope.mark_haptics_active(req.target);
+            }
+            let controller_handled = ctx.bridge.haptics_play(&ctx.plugin_id, req.clone())?;
+            Ok(json!({
+                "ok": true,
+                "target": req.target,
+                "style": req.style,
+                "event_count": event_count,
+                "controller_handled": controller_handled,
+            }))
+        }
+        "haptics.set_trigger" => {
+            let req: HapticTriggerRequest = if params.is_null() {
+                HapticTriggerRequest::default()
+            } else {
+                serde_json::from_value(params.clone()).context("invalid `haptics.set_trigger` parameters")?
+            };
+            let req = req.sanitized();
+            {
+                let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+                if req.mode != HapticTriggerMode::Off {
+                    scope.try_consume_haptic_budget(&ctx.plugin_id)?;
+                    scope.mark_haptics_active(HapticTarget::Controller);
+                }
+            }
+            let controller_handled = ctx.bridge.haptics_set_trigger(&ctx.plugin_id, req.clone())?;
+            Ok(json!({
+                "ok": true,
+                "side": req.side,
+                "mode": req.mode,
+                "controller_handled": controller_handled,
+            }))
+        }
+        "haptics.stop" => {
+            let target: HapticTarget = params
+                .get("target")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or(HapticTarget::All);
+            ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).clear_haptics_active(target);
+            let controller_handled = ctx.bridge.haptics_stop(&ctx.plugin_id, target)?;
+            Ok(json!({
+                "ok": true,
+                "target": target,
+                "controller_handled": controller_handled,
+            }))
+        }
+        "haptics.status" => Ok(serde_json::to_value(ctx.bridge.haptics_status())?),
         "tools.register" => {
             let name = params["name"].as_str().context("`tools.register` requires `name`")?.trim();
             let description = params["description"].as_str().unwrap_or_default().to_owned();

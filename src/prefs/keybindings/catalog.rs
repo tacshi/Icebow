@@ -1,10 +1,10 @@
-//! Complete catalog of bindable actions, scopes, groups, and core presets (Default, Gamepad)
+//! Complete catalog of bindable actions, scopes, groups, and core presets (Default)
 //! plus dynamic preset support for input plugins.
 
 use nsh_core::platform::Os;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::binding::{Binding, PadButton};
+use super::binding::Binding;
 
 /// Settings UI grouping for bindable actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,13 +66,12 @@ pub(crate) struct PluginPresetSpec {
     pub(crate) defaults: fn(ActionId, Os) -> Vec<Binding>,
 }
 
-/// Keybinding profile: core presets (`Default`, `Gamepad`) or a preset contributed by an enabled
+/// Keybinding profile: core `Default` preset or a preset contributed by an enabled
 /// input plugin (such as `"tv_remote"`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Preset {
     #[default]
     Default,
-    Gamepad,
     Plugin(String),
 }
 
@@ -84,15 +83,13 @@ impl Preset {
     pub(crate) fn key(&self) -> &str {
         match self {
             Self::Default => "default",
-            Self::Gamepad => "gamepad",
             Self::Plugin(key) => key.as_str(),
         }
     }
 
     pub(crate) fn from_key(key: &str) -> Self {
         match key.trim() {
-            "default" => Self::Default,
-            "gamepad" => Self::Gamepad,
+            "" | "default" | "gamepad" => Self::Default,
             other => Self::Plugin(other.to_owned()),
         }
     }
@@ -100,7 +97,6 @@ impl Preset {
     pub(crate) fn default_couch_mode(&self, plugin_presets: &[PluginPresetSpec]) -> bool {
         match self {
             Self::Default => false,
-            Self::Gamepad => true,
             Self::Plugin(key) => plugin_presets.iter().find(|p| p.key == key).is_some_and(|p| p.couch_mode),
         }
     }
@@ -675,11 +671,6 @@ impl ActionId {
         let keyboard = default_keyboard(self, os);
         match preset {
             Preset::Default => keyboard,
-            Preset::Gamepad => {
-                let mut pad = default_gamepad(self);
-                pad.extend(keyboard);
-                pad
-            }
             Preset::Plugin(key) => {
                 if let Some(spec) = plugin_presets.iter().find(|p| p.key == key) {
                     (spec.defaults)(self, os)
@@ -810,41 +801,6 @@ fn default_keyboard(action: ActionId, os: Os) -> Vec<Binding> {
     }
 }
 
-fn default_gamepad(action: ActionId) -> Vec<Binding> {
-    let p = Binding::pad;
-    let c = Binding::pad_chord;
-    match action {
-        ActionId::CardPrimary => vec![p(PadButton::South)],
-        ActionId::CardSecondary => vec![p(PadButton::North)],
-        ActionId::CardReject => vec![p(PadButton::East)],
-        ActionId::CardRejectAlways => vec![c(PadButton::Lb, PadButton::East)],
-        ActionId::CardInspect => vec![p(PadButton::West)],
-        ActionId::CardChoice1 => vec![c(PadButton::Lb, PadButton::South)],
-        ActionId::CardChoice2 => vec![c(PadButton::Lb, PadButton::East)],
-        ActionId::CardChoice3 => vec![c(PadButton::Lb, PadButton::West)],
-        ActionId::CardChoice4 => vec![c(PadButton::Lb, PadButton::North)],
-        ActionId::CardChoice5 => vec![c(PadButton::Rb, PadButton::South)],
-        ActionId::CardPrevPage => vec![p(PadButton::DpadLeft)],
-        ActionId::CardNextPage => vec![p(PadButton::DpadRight)],
-        ActionId::CardSkip => vec![c(PadButton::Lb, PadButton::Select)],
-        ActionId::CardPrevCard => vec![c(PadButton::Lt, PadButton::DpadUp)],
-        ActionId::CardNextCard => vec![c(PadButton::Lt, PadButton::DpadDown)],
-        ActionId::SessionNextWaiting => vec![p(PadButton::Rb)],
-        ActionId::SessionPrev => vec![p(PadButton::Lb)],
-        ActionId::SessionNext => vec![p(PadButton::Rt)],
-        ActionId::NavGlance => vec![p(PadButton::Start)],
-        ActionId::NavDismiss => vec![p(PadButton::East)],
-        ActionId::NavPaletteSessions => vec![p(PadButton::Select)],
-        ActionId::FeedScrollUp => vec![p(PadButton::DpadUp)],
-        ActionId::FeedScrollDown => vec![p(PadButton::DpadDown)],
-        ActionId::ComposerTalk => vec![p(PadButton::Lt)],
-        ActionId::ComposerStop => vec![c(PadButton::Lb, PadButton::Start)],
-        ActionId::StageToggleTerminal => vec![p(PadButton::L3)],
-        ActionId::StageClose => vec![p(PadButton::R3)],
-        _ => Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -857,7 +813,7 @@ mod tests {
         for action in ActionId::ALL {
             assert!(ids.insert(action.id()), "duplicate action id {}", action.id());
             assert_eq!(ActionId::from_id(action.id()), Some(action));
-            for preset in [Preset::Default, Preset::Gamepad] {
+            for preset in [Preset::Default] {
                 for os in [Os::MacOs, Os::Ios, Os::Windows, Os::Linux] {
                     for binding in action.defaults(&preset, os, &[]) {
                         assert_eq!(

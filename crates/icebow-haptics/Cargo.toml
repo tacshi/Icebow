@@ -1,0 +1,15 @@
+[package]
+name = "icebow-haptics"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Lazy native game controller haptics & DualSense adaptive triggers for Icebow plugins."
+
+[dependencies]
+icebow-proto = { path = "../icebow-proto" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

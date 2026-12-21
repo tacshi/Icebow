@@ -96,7 +96,7 @@ fn parts(desk: Desk) -> Vec<Part> {
             "Shortcuts",
             Icon::Keyboard,
             None,
-            "shortcuts keybindings hotkeys keys buttons cards gamepad controller xbox playstation dualsense switch nintendo tv remote couch",
+            "shortcuts keybindings hotkeys keys buttons cards tv remote couch",
         ));
     }
     let agents = Some("Agents");

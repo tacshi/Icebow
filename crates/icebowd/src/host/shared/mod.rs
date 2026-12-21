@@ -11,7 +11,8 @@ use std::{
 
 use anyhow::Result;
 use icebow_proto::{
-    BoardPost, Canvas, CanvasScope, Event, PreviewCommand, RexListSnapshot, Seq, SessionId, TeamSnapshot,
+    BoardPost, Canvas, CanvasScope, Event, PluginHapticCommand, PreviewCommand, RexListSnapshot, Seq, SessionId,
+    TeamSnapshot,
 };
 use tokio::sync::broadcast;
 
@@ -46,6 +47,7 @@ pub(crate) enum Change {
     RexList(Box<RexListSnapshot>),
     Team(Box<TeamSnapshot>),
     BoardPost { root: SessionId, post: BoardPost },
+    PluginHaptic(PluginHapticCommand),
 }
 
 pub(super) struct Shared {

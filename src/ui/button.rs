@@ -469,15 +469,8 @@ pub fn action_badge(
         move || badge().is_some(),
         move || {
             let text = move || badge().map(|b| b.label).unwrap_or_default();
-            let is_pad = move || badge().is_some_and(|b| b.is_gamepad);
             let plugin_icon = move || badge().and_then(|b| b.plugin_icon).map(Icon::of_input_plugin);
-            let is_hw = move || is_pad() || plugin_icon().is_some();
-            let pad_icon = when(is_pad, move || {
-                view()
-                    .flex_shrink_0()
-                    .text_color(move || if on_primary { theme().primary_foreground } else { theme().muted_foreground })
-                    .child(icon(Icon::Gamepad, 10.0))
-            });
+            let is_hw = move || plugin_icon().is_some();
             let plug_icon = dynamic(move || {
                 plugin_icon().map(|ic| {
                     view()
@@ -505,13 +498,11 @@ pub fn action_badge(
             if on_primary {
                 chip.border_color(|| theme().primary_foreground.opacity(0.35))
                     .bg(|| theme().primary_foreground.opacity(0.16))
-                    .child(pad_icon)
                     .child(plug_icon)
                     .child(mono(text, Type::Micro).text_color(|| theme().primary_foreground))
             } else {
                 chip.border_color(|| theme().border)
                     .bg(move || if is_hw() { theme().muted } else { theme().background.opacity(0.85) })
-                    .child(pad_icon)
                     .child(plug_icon)
                     .child(mono(text, Type::Micro).text_color(|| theme().muted_foreground))
             }

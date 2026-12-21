@@ -826,6 +826,534 @@ pub fn decode_plugin_tool_name(mcp_name: &str) -> Option<(&str, &str)> {
     (valid_plugin_id(plugin) && valid_plugin_tool_name(tool)).then_some((plugin, tool))
 }
 
+/// Maximum allowed duration for a single haptic event (milliseconds).
+pub const MAX_HAPTIC_DURATION_MS: u32 = 10_000;
+/// Maximum allowed timeline span for a multi-event haptic sequence (milliseconds).
+pub const MAX_HAPTIC_TIMELINE_MS: u32 = 30_000;
+/// Maximum number of events in one `haptics.play` sequence.
+pub const MAX_HAPTIC_EVENTS: usize = 128;
+
+/// Target surface(s) for a plugin haptic request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HapticTarget {
+    /// Play on connected game controllers and connected client devices (mobile/desktop).
+    #[default]
+    Auto,
+    /// Play only on connected client devices (iOS/Android/macOS UI haptics).
+    Device,
+    /// Play only on connected game controllers (DualSense / Xbox / Switch Pro rumble & triggers).
+    Controller,
+    /// Play on both connected game controllers and connected client devices.
+    All,
+    #[serde(other)]
+    Unknown,
+}
+
+impl HapticTarget {
+    pub fn includes_device(self) -> bool {
+        matches!(self, Self::Auto | Self::Device | Self::All)
+    }
+
+    pub fn includes_controller(self) -> bool {
+        matches!(self, Self::Auto | Self::Controller | Self::All)
+    }
+}
+
+/// Primitive kind for a single step in a programmable haptic sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HapticEventKind {
+    /// Short impulse / tap (CoreHaptics transient, short rumble burst, or device impact).
+    #[default]
+    Transient,
+    /// Sustained vibration over `duration_ms` (CoreHaptics continuous or dual-motor rumble).
+    Continuous,
+    /// Subtle tick / UI selection detent (`Haptic::Selection` on device).
+    Selection,
+    /// Semantic success notification cue (`HapticNotification::Success` on device + double tap on pad).
+    Success,
+    /// Semantic warning notification cue (`HapticNotification::Warning` on device + double pulse on pad).
+    Warning,
+    /// Semantic error notification cue (`HapticNotification::Error` on device + heavy pulse on pad).
+    Error,
+    #[serde(other)]
+    Unknown,
+}
+
+/// One programmable haptic event on a timeline (`haptics.play` `events` array), enabling plugins
+/// to compose arbitrary tactile experiences (heartbeats, engine revs, rain, detents, explosions,
+/// countdown ticks, asymmetric dual-motor rumbles, etc.).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HapticEvent {
+    #[serde(default)]
+    pub kind: HapticEventKind,
+    /// Offset from the start of the pattern in milliseconds (`0..=10_000`).
+    #[serde(default)]
+    pub at_ms: u32,
+    /// Duration in milliseconds (`0..=5_000`, primarily for `continuous` / timed rumble).
+    #[serde(default)]
+    pub duration_ms: u32,
+    /// Normalized intensity (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f32>,
+    /// Normalized sharpness (`0.0..=1.0`, CoreHaptics sharpness & high/low-frequency balance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<f32>,
+    /// Optional explicit low-frequency (left) rumble motor intensity (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_frequency: Option<f32>,
+    /// Optional explicit high-frequency (right) rumble motor intensity (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_frequency: Option<f32>,
+}
+
+fn opt_f32_eq(a: Option<f32>, b: Option<f32>) -> bool {
+    a.map(f32::to_bits) == b.map(f32::to_bits)
+}
+
+impl PartialEq for HapticEvent {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.at_ms == other.at_ms
+            && self.duration_ms == other.duration_ms
+            && opt_f32_eq(self.intensity, other.intensity)
+            && opt_f32_eq(self.sharpness, other.sharpness)
+            && opt_f32_eq(self.low_frequency, other.low_frequency)
+            && opt_f32_eq(self.high_frequency, other.high_frequency)
+    }
+}
+
+impl Eq for HapticEvent {}
+
+impl HapticEvent {
+    pub fn sanitized(mut self) -> Self {
+        let clamp01 = |v: Option<f32>| v.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
+        self.at_ms = self.at_ms.min(MAX_HAPTIC_TIMELINE_MS);
+        let max_dur = MAX_HAPTIC_TIMELINE_MS.saturating_sub(self.at_ms).min(MAX_HAPTIC_DURATION_MS);
+        self.duration_ms = self.duration_ms.min(max_dur);
+        self.intensity = clamp01(self.intensity);
+        self.sharpness = clamp01(self.sharpness);
+        self.low_frequency = clamp01(self.low_frequency);
+        self.high_frequency = clamp01(self.high_frequency);
+        self
+    }
+}
+
+/// Which DualSense adaptive trigger(s) to configure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HapticTriggerSide {
+    Left,
+    Right,
+    #[default]
+    Both,
+}
+
+/// DualSense adaptive trigger mode (`off`, `feedback`, `slope`, `weapon`, `vibration`, custom
+/// 10-zone `zones` curve, or direct 11-byte `raw` firmware payload).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HapticTriggerMode {
+    #[default]
+    Off,
+    /// Constant resistive feedback starting at `start_position` with `strength`.
+    Feedback,
+    /// Progressive slope resistance from `(start_position, start_strength)` to
+    /// `(end_position, end_strength)` (BridgeSense Drive brake/throttle feel).
+    Slope,
+    /// Weapon trigger break resistance between `start_position` and `end_position` with `strength`.
+    Weapon,
+    /// Trigger vibration starting at `start_position` with `strength` (amplitude) and `frequency`.
+    Vibration,
+    /// Arbitrary 10-zone resistance or vibration curve (`zone_strengths`, optional `frequency`).
+    Zones,
+    /// Direct 1..=11 byte DualSense trigger firmware effect payload (`raw_bytes`).
+    Raw,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Playable haptic payload for `haptics.play`.
+///
+/// Plugins can either pass a shorthand `style` name (e.g. `"selection"`, `"light"`, `"medium"`,
+/// `"heavy"`, `"soft"`, `"rigid"`, `"success"`, `"warning"`, `"error"`, `"pulse"`, `"drive"`,
+/// `"shoot"`, or any custom parameters) or compose an arbitrary multi-step timeline in `events`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HapticPlayRequest {
+    #[serde(default)]
+    pub target: HapticTarget,
+    /// Optional shorthand preset name (case-insensitive; ignored when `events` is non-empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// Optional programmable sequence of timed haptic events (up to 64 events over <= 10 s).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<HapticEvent>,
+    /// Shorthand normalized intensity (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f32>,
+    /// Shorthand normalized sharpness (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpness: Option<f32>,
+    /// Shorthand duration in milliseconds (`0..=5000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u32>,
+    /// Optional explicit low-frequency (left) rumble motor intensity (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_frequency: Option<f32>,
+    /// Optional explicit high-frequency (right) rumble motor intensity (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high_frequency: Option<f32>,
+}
+
+impl PartialEq for HapticPlayRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.style == other.style
+            && self.events == other.events
+            && opt_f32_eq(self.intensity, other.intensity)
+            && opt_f32_eq(self.sharpness, other.sharpness)
+            && self.duration_ms == other.duration_ms
+            && opt_f32_eq(self.low_frequency, other.low_frequency)
+            && opt_f32_eq(self.high_frequency, other.high_frequency)
+    }
+}
+
+impl Eq for HapticPlayRequest {}
+
+impl HapticPlayRequest {
+    pub fn sanitized(mut self) -> Self {
+        let clamp01 = |v: Option<f32>| v.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
+        self.style = self
+            .style
+            .map(|s| s.trim().to_ascii_lowercase().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty());
+        self.events.truncate(MAX_HAPTIC_EVENTS);
+        self.events = self.events.into_iter().map(HapticEvent::sanitized).collect();
+        self.events.sort_by_key(|ev| ev.at_ms);
+        self.intensity = clamp01(self.intensity);
+        self.sharpness = clamp01(self.sharpness);
+        self.duration_ms = self.duration_ms.map(|ms| ms.min(MAX_HAPTIC_DURATION_MS));
+        self.low_frequency = clamp01(self.low_frequency);
+        self.high_frequency = clamp01(self.high_frequency);
+        self
+    }
+
+    /// Expands this request into a normalized, time-ordered sequence of [`HapticEvent`]s.
+    /// When `events` is non-empty, returns them directly; otherwise expands shorthand `style`
+    /// and top-level parameters into an expressive event timeline.
+    pub fn resolved_events(&self) -> Vec<HapticEvent> {
+        let req = self.clone().sanitized();
+        if !req.events.is_empty() {
+            return req.events;
+        }
+        let scale = req.intensity.unwrap_or(1.0);
+        let style = req.style.as_deref().unwrap_or("");
+        match style {
+            "selection" => vec![HapticEvent {
+                kind: HapticEventKind::Selection,
+                at_ms: 0,
+                duration_ms: req.duration_ms.unwrap_or(0),
+                intensity: Some(req.intensity.unwrap_or(0.35)),
+                sharpness: Some(req.sharpness.unwrap_or(0.75)),
+                low_frequency: req.low_frequency,
+                high_frequency: req.high_frequency,
+            }],
+            "light" => vec![HapticEvent {
+                kind: HapticEventKind::Transient,
+                at_ms: 0,
+                duration_ms: req.duration_ms.unwrap_or(0),
+                intensity: Some(req.intensity.unwrap_or(0.45)),
+                sharpness: Some(req.sharpness.unwrap_or(0.55)),
+                low_frequency: req.low_frequency,
+                high_frequency: req.high_frequency,
+            }],
+            "soft" => vec![HapticEvent {
+                kind: HapticEventKind::Transient,
+                at_ms: 0,
+                duration_ms: req.duration_ms.unwrap_or(0),
+                intensity: Some(req.intensity.unwrap_or(0.35)),
+                sharpness: Some(req.sharpness.unwrap_or(0.20)),
+                low_frequency: req.low_frequency,
+                high_frequency: req.high_frequency,
+            }],
+            "rigid" => vec![HapticEvent {
+                kind: HapticEventKind::Transient,
+                at_ms: 0,
+                duration_ms: req.duration_ms.unwrap_or(0),
+                intensity: Some(req.intensity.unwrap_or(0.85)),
+                sharpness: Some(req.sharpness.unwrap_or(0.90)),
+                low_frequency: req.low_frequency,
+                high_frequency: req.high_frequency,
+            }],
+            "heavy" => vec![HapticEvent {
+                kind: HapticEventKind::Transient,
+                at_ms: 0,
+                duration_ms: req.duration_ms.unwrap_or(0),
+                intensity: Some(req.intensity.unwrap_or(1.0)),
+                sharpness: Some(req.sharpness.unwrap_or(0.25)),
+                low_frequency: req.low_frequency,
+                high_frequency: req.high_frequency,
+            }],
+            "success" => vec![
+                HapticEvent {
+                    kind: HapticEventKind::Success,
+                    at_ms: 0,
+                    duration_ms: 0,
+                    intensity: Some((0.55 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(req.sharpness.unwrap_or(0.65)),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 110,
+                    duration_ms: 0,
+                    intensity: Some((0.85 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(0.80),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+            ],
+            "warning" => vec![
+                HapticEvent {
+                    kind: HapticEventKind::Warning,
+                    at_ms: 0,
+                    duration_ms: 0,
+                    intensity: Some((0.75 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(req.sharpness.unwrap_or(0.55)),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 160,
+                    duration_ms: 0,
+                    intensity: Some((0.65 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(0.45),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+            ],
+            "error" => vec![
+                HapticEvent {
+                    kind: HapticEventKind::Error,
+                    at_ms: 0,
+                    duration_ms: 0,
+                    intensity: Some((0.90 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(req.sharpness.unwrap_or(0.70)),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 95,
+                    duration_ms: 0,
+                    intensity: Some((0.95 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(0.75),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 190,
+                    duration_ms: 0,
+                    intensity: Some((0.70 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(0.40),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+            ],
+            "pulse" => vec![HapticEvent {
+                kind: HapticEventKind::Transient,
+                at_ms: 0,
+                duration_ms: req.duration_ms.unwrap_or(0),
+                intensity: Some(req.intensity.unwrap_or(0.68)),
+                sharpness: Some(req.sharpness.unwrap_or(0.45)),
+                low_frequency: req.low_frequency,
+                high_frequency: req.high_frequency,
+            }],
+            "drive" | "engine" => {
+                let dur = req.duration_ms.unwrap_or(1_400).clamp(100, MAX_HAPTIC_DURATION_MS);
+                let mut out = vec![HapticEvent {
+                    kind: HapticEventKind::Continuous,
+                    at_ms: 0,
+                    duration_ms: dur,
+                    intensity: Some((0.36 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(req.sharpness.unwrap_or(0.18)),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                }];
+                for (at_ms, base_int, sharp) in [(180, 0.50, 0.20), (420, 0.48, 0.20), (700, 0.54, 0.24), (1000, 0.50, 0.20)] {
+                    if at_ms < dur {
+                        out.push(HapticEvent {
+                            kind: HapticEventKind::Transient,
+                            at_ms,
+                            duration_ms: 0,
+                            intensity: Some((base_int * scale).clamp(0.0, 1.0)),
+                            sharpness: Some(sharp),
+                            low_frequency: None,
+                            high_frequency: None,
+                        });
+                    }
+                }
+                out
+            }
+            "shoot" | "gunshot" => vec![
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 0,
+                    duration_ms: 0,
+                    intensity: Some(scale.clamp(0.0, 1.0)),
+                    sharpness: Some(req.sharpness.unwrap_or(0.92)),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                },
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 80,
+                    duration_ms: 0,
+                    intensity: Some((0.50 * scale).clamp(0.0, 1.0)),
+                    sharpness: Some(0.35),
+                    low_frequency: None,
+                    high_frequency: None,
+                },
+            ],
+            _ => {
+                let dur = req.duration_ms.unwrap_or(0);
+                let kind = if dur > 0 { HapticEventKind::Continuous } else { HapticEventKind::Transient };
+                vec![HapticEvent {
+                    kind,
+                    at_ms: 0,
+                    duration_ms: dur,
+                    intensity: Some(req.intensity.unwrap_or(0.70)),
+                    sharpness: Some(req.sharpness.unwrap_or(0.50)),
+                    low_frequency: req.low_frequency,
+                    high_frequency: req.high_frequency,
+                }]
+            }
+        }
+    }
+}
+
+/// Adaptive trigger configuration payload for `haptics.set_trigger` (DualSense).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HapticTriggerRequest {
+    #[serde(default)]
+    pub side: HapticTriggerSide,
+    #[serde(default)]
+    pub mode: HapticTriggerMode,
+    /// Normalized start position (`0.0..=1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_position: Option<f32>,
+    /// Normalized end position (`0.0..=1.0`) for `slope` / `weapon`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_position: Option<f32>,
+    /// Primary strength / amplitude (`0.0..=1.0`) for `feedback`, `weapon`, `vibration`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f32>,
+    /// Start strength (`0.0..=1.0`) for `slope`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_strength: Option<f32>,
+    /// End strength (`0.0..=1.0`) for `slope`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_strength: Option<f32>,
+    /// Normalized vibration frequency (`0.0..=1.0`) for `vibration` or oscillating `zones`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency: Option<f32>,
+    /// Arbitrary 10-zone resistance/amplitude curve (`0.0..=1.0` per travel zone) for `mode: "zones"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zone_strengths: Vec<f32>,
+    /// Direct DualSense trigger firmware effect bytes (`1..=11` bytes) for `mode: "raw"`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raw_bytes: Vec<u8>,
+}
+
+impl PartialEq for HapticTriggerRequest {
+    fn eq(&self, other: &Self) -> bool {
+        self.side == other.side
+            && self.mode == other.mode
+            && opt_f32_eq(self.start_position, other.start_position)
+            && opt_f32_eq(self.end_position, other.end_position)
+            && opt_f32_eq(self.strength, other.strength)
+            && opt_f32_eq(self.start_strength, other.start_strength)
+            && opt_f32_eq(self.end_strength, other.end_strength)
+            && opt_f32_eq(self.frequency, other.frequency)
+            && self.zone_strengths.len() == other.zone_strengths.len()
+            && self.zone_strengths.iter().zip(&other.zone_strengths).all(|(a, b)| a.to_bits() == b.to_bits())
+            && self.raw_bytes == other.raw_bytes
+    }
+}
+
+impl Eq for HapticTriggerRequest {}
+
+impl HapticTriggerRequest {
+    pub fn sanitized(mut self) -> Self {
+        let clamp01 = |v: Option<f32>| v.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0));
+        self.start_position = clamp01(self.start_position);
+        self.end_position = clamp01(self.end_position);
+        self.strength = clamp01(self.strength);
+        self.start_strength = clamp01(self.start_strength);
+        self.end_strength = clamp01(self.end_strength);
+        self.frequency = clamp01(self.frequency);
+        self.zone_strengths.truncate(10);
+        for s in &mut self.zone_strengths {
+            *s = if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 };
+        }
+        self.raw_bytes.truncate(11);
+        self
+    }
+}
+
+/// Live haptic command broadcast from `icebowd` to connected clients over `icebow/2`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum PluginHapticCommand {
+    Play {
+        plugin: String,
+        #[serde(flatten)]
+        request: HapticPlayRequest,
+        /// Set when the host daemon already drove a local game controller so a desktop client on
+        /// the same machine avoids double-firing controller haptics while device haptics still fire.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        controller_handled_on_host: bool,
+    },
+    SetTrigger {
+        plugin: String,
+        #[serde(flatten)]
+        request: HapticTriggerRequest,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        controller_handled_on_host: bool,
+    },
+    Stop {
+        plugin: String,
+        #[serde(default)]
+        target: HapticTarget,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        controller_handled_on_host: bool,
+    },
+}
+
+/// Connected game controller metadata reported by `haptics.status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HapticControllerInfo {
+    pub name: String,
+    /// Controller family: `"dualsense"`, `"xbox"`, `"switch_pro"`, or `"generic"`.
+    pub family: String,
+    pub haptics_available: bool,
+    pub adaptive_triggers_available: bool,
+}
+
+/// Snapshot returned by `haptics.status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HapticStatus {
+    pub device_haptics_available: bool,
+    pub controller_haptics_available: bool,
+    pub adaptive_triggers_available: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controllers: Vec<HapticControllerInfo>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,5 +1436,61 @@ mod tests {
         let decoded_conn: ConnectorAccountSummary =
             serde_json::from_str(&serde_json::to_string(&conn).unwrap()).unwrap();
         assert_eq!(decoded_conn, conn);
+
+        let play_cmd = PluginHapticCommand::Play {
+            plugin: "demo".into(),
+            request: HapticPlayRequest {
+                target: HapticTarget::All,
+                style: Some("drive".into()),
+                intensity: Some(1.5),
+                sharpness: Some(-0.2),
+                duration_ms: Some(99_999),
+                ..HapticPlayRequest::default()
+            }
+            .sanitized(),
+            controller_handled_on_host: true,
+        };
+        let wire = serde_json::to_string(&play_cmd).unwrap();
+        let decoded_cmd: PluginHapticCommand = serde_json::from_str(&wire).unwrap();
+        assert_eq!(decoded_cmd, play_cmd);
+        let PluginHapticCommand::Play { request, .. } = decoded_cmd else { unreachable!() };
+        assert_eq!(request.intensity, Some(1.0));
+        assert_eq!(request.sharpness, Some(0.0));
+        assert_eq!(request.duration_ms, Some(MAX_HAPTIC_DURATION_MS));
+        assert_eq!(request.resolved_events().len(), 5);
+
+        // Multi-event custom timeline sorts by `at_ms` and preserves arbitrary event kinds.
+        let heartbeat = HapticPlayRequest {
+            events: vec![
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 140,
+                    intensity: Some(0.55),
+                    sharpness: Some(0.2),
+                    ..HapticEvent::default()
+                },
+                HapticEvent {
+                    kind: HapticEventKind::Transient,
+                    at_ms: 0,
+                    intensity: Some(0.9),
+                    sharpness: Some(0.3),
+                    ..HapticEvent::default()
+                },
+            ],
+            ..HapticPlayRequest::default()
+        }
+        .resolved_events();
+        assert_eq!(heartbeat.len(), 2);
+        assert_eq!(heartbeat[0].at_ms, 0);
+        assert_eq!(heartbeat[1].at_ms, 140);
+
+        let zones_req = HapticTriggerRequest {
+            side: HapticTriggerSide::Right,
+            mode: HapticTriggerMode::Zones,
+            zone_strengths: vec![0.0, 0.2, 0.8, 0.2, 0.0, 0.0, 0.0, 0.9, 1.0, 1.0, 0.5],
+            ..HapticTriggerRequest::default()
+        }
+        .sanitized();
+        assert_eq!(zones_req.zone_strengths.len(), 10);
     }
 }

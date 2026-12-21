@@ -1463,6 +1463,10 @@ impl Connection {
                 Ok(json!({ "seq": seq }))
             }
             Call::SubscribeLight { session } => {
+                if !self.ui_registered {
+                    self.ui_registered = true;
+                    self.host.preview_ui_connected();
+                }
                 let snapshot = self.host.light_snapshot(session.as_ref())?;
                 let seq = snapshot.seq();
                 self.shell = Some(seq);
@@ -1695,6 +1699,11 @@ impl Connection {
             Change::BoardPost { root, post } => {
                 if self.shell.is_some() {
                     self.send(&Frame::BoardPost { root, post }).await?;
+                }
+            }
+            Change::PluginHaptic(command) => {
+                if self.shell.is_some() {
+                    self.send(&Frame::PluginHaptic(command)).await?;
                 }
             }
         }

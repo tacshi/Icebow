@@ -5,12 +5,16 @@ use std::{
 };
 
 use anyhow::{Result, bail};
-use icebow_proto::{Event, JobId, JobShell, JobStatus, JobSync, SessionId, SessionSummary};
+use icebow_proto::{
+    Event, HapticPlayRequest, HapticStatus, HapticTarget, HapticTriggerRequest, JobId, JobShell, JobStatus, JobSync,
+    PluginHapticCommand, SessionId, SessionSummary,
+};
 use serde_json::{Value, json};
 
 use super::{
     jobs::{Jobs, StartRequest},
     plugins::{self, CanvasMutation, CanvasUpsert, HostBridge, HostConnectors, PluginManager},
+    preview::PreviewHub,
     sessions::{self, Sessions},
     shared::{Change, Shared},
 };
@@ -19,8 +23,10 @@ pub(super) struct HostPluginBridge {
     shared: Arc<Shared>,
     stage: sessions::Stage,
     jobs: Arc<Jobs>,
+    preview: Arc<PreviewHub>,
     plugins: std::sync::OnceLock<std::sync::Weak<PluginManager>>,
     sessions: std::sync::OnceLock<std::sync::Weak<Sessions>>,
+    haptics: icebow_haptics::ControllerDispatcher,
 }
 
 impl HostPluginBridge {
@@ -170,6 +176,42 @@ impl HostBridge for HostPluginBridge {
         self.shared.tell(Change::Settings);
     }
 
+    fn haptics_play(&self, plugin: &str, req: HapticPlayRequest) -> Result<bool> {
+        let controller_handled_on_host = self.haptics.play(plugin, &req);
+        self.shared.tell(Change::PluginHaptic(PluginHapticCommand::Play {
+            plugin: plugin.to_owned(),
+            request: req,
+            controller_handled_on_host,
+        }));
+        Ok(controller_handled_on_host)
+    }
+
+    fn haptics_set_trigger(&self, plugin: &str, req: HapticTriggerRequest) -> Result<bool> {
+        let controller_handled_on_host = self.haptics.set_trigger(plugin, &req);
+        self.shared.tell(Change::PluginHaptic(PluginHapticCommand::SetTrigger {
+            plugin: plugin.to_owned(),
+            request: req,
+            controller_handled_on_host,
+        }));
+        Ok(controller_handled_on_host)
+    }
+
+    fn haptics_stop(&self, plugin: &str, target: HapticTarget) -> Result<bool> {
+        let controller_handled_on_host = self.haptics.stop(plugin, target);
+        self.shared.tell(Change::PluginHaptic(PluginHapticCommand::Stop {
+            plugin: plugin.to_owned(),
+            target,
+            controller_handled_on_host,
+        }));
+        Ok(controller_handled_on_host)
+    }
+
+    fn haptics_status(&self) -> HapticStatus {
+        let mut status = self.haptics.status();
+        status.device_haptics_available = self.preview.has_ui_clients();
+        status
+    }
+
     fn report_quota(&self, plugin: &str, agent_id: &str, quota: icebow_proto::AgentQuota) -> Result<()> {
         if let Some(mgr) = self.plugins.get().and_then(|w| w.upgrade()) {
             mgr.record_provider_quota(plugin, agent_id, quota)?;
@@ -276,13 +318,16 @@ pub(super) fn open_plugins_with_bridge(
     shared: &Arc<Shared>,
     jobs: Arc<Jobs>,
     connectors: Arc<HostConnectors>,
+    preview: Arc<PreviewHub>,
 ) -> Result<(Arc<PluginManager>, Arc<HostPluginBridge>)> {
     let bridge = Arc::new(HostPluginBridge {
         shared: shared.clone(),
         stage: sessions::Stage::new(shared.clone()),
         jobs,
+        preview,
         plugins: std::sync::OnceLock::new(),
         sessions: std::sync::OnceLock::new(),
+        haptics: icebow_haptics::ControllerDispatcher::default(),
     });
     let plugins = PluginManager::open(home, bridge.clone(), shared.clone(), connectors)?;
     let _ = bridge.plugins.set(Arc::downgrade(&plugins));
@@ -291,5 +336,12 @@ pub(super) fn open_plugins_with_bridge(
 
 #[cfg(test)]
 pub(in crate::host) fn open_plugins(home: &Path, shared: &Arc<Shared>) -> Result<Arc<PluginManager>> {
-    open_plugins_with_bridge(home, shared, Jobs::new(shared.clone()), HostConnectors::open(home)?).map(|(p, _)| p)
+    open_plugins_with_bridge(
+        home,
+        shared,
+        Jobs::new(shared.clone()),
+        HostConnectors::open(home)?,
+        Arc::new(PreviewHub::default()),
+    )
+    .map(|(p, _)| p)
 }

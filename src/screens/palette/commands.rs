@@ -155,8 +155,8 @@ pub(super) fn build_commands(
     if platform.desktop {
         items.push(cmd(
             "shortcuts",
-            "Customize Shortcuts & Controller",
-            "Define custom keys for buttons, cards, gamepads, and TV remotes",
+            "Customize Shortcuts",
+            "Define custom keys for buttons, cards, and TV remotes",
             "",
             Icon::Keyboard,
             CommandId::OpenShortcuts,

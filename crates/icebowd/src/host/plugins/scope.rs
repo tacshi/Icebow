@@ -7,8 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    CanvasScope, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginScorecard, PluginToolApproval,
-    PluginToolSpec, encode_plugin_tool_name, valid_plugin_tool_name,
+    CanvasScope, HapticTarget, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginScorecard,
+    PluginToolApproval, PluginToolSpec, encode_plugin_tool_name, valid_plugin_tool_name,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +20,8 @@ const MAX_PROJECT_CONFIG_ENTRIES: usize = 128;
 const LATENCY_WINDOW: usize = 32;
 const MAX_WAKES_PER_MINUTE: usize = 6;
 const WAKE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_HAPTICS_PER_WINDOW: usize = 60;
+const HAPTIC_WINDOW: Duration = Duration::from_secs(10);
 const MAX_OWNED_JOBS_RETAINED: usize = 32;
 pub(super) const MAX_CONCURRENT_PLUGIN_JOBS: usize = 2;
 pub(super) const BREAKER_THRESHOLD: u64 = 5;
@@ -47,6 +49,9 @@ pub(super) struct EffectScope {
     scorecard: PluginScorecard,
     latencies: VecDeque<u64>,
     wake_timestamps: VecDeque<Instant>,
+    haptic_timestamps: VecDeque<Instant>,
+    haptics_device_active: bool,
+    haptics_controller_active: bool,
     breaker_opened_at: Option<Instant>,
     breaker_gen: u64,
     probe_in_flight: bool,
@@ -57,6 +62,7 @@ pub(super) struct EffectScope {
 pub(super) struct UnwoundEffects {
     pub(super) canvases: Vec<(CanvasScope, String)>,
     pub(super) running_jobs: Vec<String>,
+    pub(super) haptics_target: Option<HapticTarget>,
 }
 
 impl EffectScope {
@@ -337,6 +343,56 @@ impl EffectScope {
         Ok(())
     }
 
+    /// Enforces a per-plugin sliding-window haptic rate budget so a misbehaving plugin cannot
+    /// continuously spam device or controller haptics.
+    pub(super) fn try_consume_haptic_budget(&mut self, plugin_id: &str) -> Result<()> {
+        let now = Instant::now();
+        while let Some(oldest) = self.haptic_timestamps.front() {
+            if now.duration_since(*oldest) >= HAPTIC_WINDOW {
+                self.haptic_timestamps.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.haptic_timestamps.len() >= MAX_HAPTICS_PER_WINDOW {
+            bail!(
+                "Plugin `{plugin_id}` exceeded the haptic rate limit (max {MAX_HAPTICS_PER_WINDOW} haptic commands per {}s).",
+                HAPTIC_WINDOW.as_secs()
+            );
+        }
+        self.haptic_timestamps.push_back(now);
+        Ok(())
+    }
+
+    pub(super) fn mark_haptics_active(&mut self, target: HapticTarget) {
+        if target.includes_device() {
+            self.haptics_device_active = true;
+        }
+        if target.includes_controller() {
+            self.haptics_controller_active = true;
+        }
+    }
+
+    pub(super) fn clear_haptics_active(&mut self, target: HapticTarget) {
+        if target.includes_device() {
+            self.haptics_device_active = false;
+        }
+        if target.includes_controller() {
+            self.haptics_controller_active = false;
+        }
+    }
+
+    pub(super) fn take_haptics_active(&mut self) -> Option<HapticTarget> {
+        let dev = std::mem::take(&mut self.haptics_device_active);
+        let ctrl = std::mem::take(&mut self.haptics_controller_active);
+        match (dev, ctrl) {
+            (true, true) => Some(HapticTarget::All),
+            (true, false) => Some(HapticTarget::Device),
+            (false, true) => Some(HapticTarget::Controller),
+            (false, false) => None,
+        }
+    }
+
     /// Records a newly started host job owned by this plugin.
     pub(super) fn track_job(&mut self, job_id: String) {
         self.running_jobs.insert(job_id.clone());
@@ -396,12 +452,14 @@ impl EffectScope {
         self.interceptors.clear();
         self.dock_badges.clear();
         self.wake_timestamps.clear();
+        self.haptic_timestamps.clear();
+        let haptics_target = self.take_haptics_active();
         self.owned_jobs.clear();
         self.reserved_job_slots = 0;
         let running_jobs = self.running_jobs.drain().collect();
         self.reset_breaker();
         let canvases = std::mem::take(&mut self.canvases).into_iter().collect();
-        UnwoundEffects { canvases, running_jobs }
+        UnwoundEffects { canvases, running_jobs, haptics_target }
     }
 }
 
