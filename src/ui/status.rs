@@ -659,7 +659,9 @@ fn corner(state: SessionState, ring: f32, surface: impl Fn() -> AdaptiveColor + 
     let mark = match state {
         SessionState::Running => {
             let turn = motion();
-            let _ = turn.play(MotionPreset::Spin);
+            if !reduce_motion() {
+                let _ = turn.play(MotionPreset::Spin);
+            }
             view().bind_motion(&turn).size(px(spin)).text_color(|| tokens::ink(Ink::Live)).child(icon(Icon::Arc, spin))
         }
         SessionState::Waiting => view().size(px(ring * 2.0 / 3.0)).rounded_full().bg(|| tokens::ink(Ink::Attention)),

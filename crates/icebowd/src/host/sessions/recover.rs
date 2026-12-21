@@ -232,7 +232,8 @@ impl Watch {
             | Did::Replayed(_)
             | Did::Next(_)
             | Did::Allowed(_)
-            | Did::ApprovedPreviewEval => {
+            | Did::ApprovedPreviewEval
+            | Did::ContextUsage(_) => {
                 self.heard = now;
                 self.heard_ms = ms;
                 return;
@@ -244,7 +245,9 @@ impl Watch {
         self.heard_ms = ms;
         self.steered = None;
         self.checked_in_at = None;
-        self.snoozed_until = None;
+        if self.snoozed_until.is_some_and(|until| now >= until) {
+            self.snoozed_until = None;
+        }
         for step in self.running.values_mut() {
             step.last_heard = now;
             step.last_heard_ms = ms;

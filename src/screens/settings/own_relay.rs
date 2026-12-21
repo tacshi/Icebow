@@ -58,8 +58,6 @@ fn styled_text_input(
     on_edit: impl Fn(&str) + Copy + 'static,
     on_enter: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    let height = if fingers() { 44.0 } else { 36.0 };
-    let text_px = if fingers() { 16.0 } else { 14.0 };
     input()
         .value(move || val.get())
         .on_change(on_edit)
@@ -72,9 +70,9 @@ fn styled_text_input(
         .label(field_label)
         .flex_1()
         .min_w_0()
-        .h(px(height))
+        .h(|| px(if fingers() { 44.0 } else { 36.0 }))
         .px_3()
-        .text_size(px(text_px))
+        .text_size(|| px(if fingers() { 16.0 } else { 14.0 }))
         .rounded(|| corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
@@ -87,6 +85,7 @@ pub(super) fn own_relay_panel(
 ) -> impl IntoElement {
     let initial = kept().to_string();
     let draft = signal(initial.clone());
+    let dirty = signal(false);
     let last_kept = stored(initial);
     let probe = signal(ProbeState::Idle);
     let probe_seq = signal(0_u64);
@@ -99,11 +98,15 @@ pub(super) fn own_relay_panel(
         let current = kept().to_string();
         untracked(|| {
             if last_kept.with(|prev| *prev != current) {
-                let changed_draft = draft.get_untracked().trim() != current.trim();
-                draft.set(current.clone());
-                last_kept.replace(current);
-                if changed_draft {
-                    probe.set(ProbeState::Idle);
+                last_kept.replace(current.clone());
+                let cur_draft = draft.get_untracked();
+                if !dirty.get_untracked() || cur_draft.trim().is_empty() || cur_draft.trim() == current.trim() {
+                    let changed_draft = cur_draft.trim() != current.trim();
+                    draft.set(current);
+                    dirty.set(false);
+                    if changed_draft {
+                        probe.set(ProbeState::Idle);
+                    }
                 }
             }
         });
@@ -118,6 +121,7 @@ pub(super) fn own_relay_panel(
     let save = move || {
         let value = draft.get_untracked().trim().to_owned();
         if !value.is_empty() && value != kept().as_str() {
+            dirty.set(false);
             on_keep(value);
         }
     };
@@ -149,6 +153,7 @@ pub(super) fn own_relay_panel(
         "Relay address",
         draft,
         move |text| {
+            dirty.set(true);
             draft.set(text.to_owned());
             if !matches!(probe.get_untracked(), ProbeState::Idle) {
                 probe.set(ProbeState::Idle);

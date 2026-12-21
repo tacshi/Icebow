@@ -55,21 +55,21 @@
       font-weight: 500;
     }
     .pill.fresh {
-      color: #22c55e;
+      color: light-dark(#15803d, #4ade80);
       border-color: rgba(34, 197, 94, 0.35);
-      background: rgba(34, 197, 94, 0.08);
+      background: rgba(34, 197, 94, 0.1);
       font-weight: 500;
     }
     .pill.stale {
-      color: #f59e0b;
+      color: light-dark(#b45309, #fbbf24);
       border-color: rgba(245, 158, 11, 0.35);
-      background: rgba(245, 158, 11, 0.08);
+      background: rgba(245, 158, 11, 0.1);
       font-weight: 500;
     }
     .pill.danger {
-      color: #ef4444;
+      color: light-dark(#b91c1c, #f87171);
       border-color: rgba(239, 68, 68, 0.35);
-      background: rgba(239, 68, 68, 0.08);
+      background: rgba(239, 68, 68, 0.1);
       font-weight: 500;
     }
     .plat-tag {
@@ -87,12 +87,12 @@
       margin-right: 6px;
     }
     .plat-tag.ios {
-      color: #3b82f6;
+      color: light-dark(#1d4ed8, #60a5fa);
       border-color: rgba(59, 130, 246, 0.35);
       background: rgba(59, 130, 246, 0.1);
     }
     .plat-tag.android {
-      color: #22c55e;
+      color: light-dark(#15803d, #4ade80);
       border-color: rgba(34, 197, 94, 0.35);
       background: rgba(34, 197, 94, 0.1);
     }
@@ -105,6 +105,11 @@
     }
     .dot.pulse {
       animation: pulse 1.2s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .dot.pulse {
+        animation: none;
+      }
     }
     @keyframes pulse {
       0%, 100% { opacity: 1; }
@@ -206,6 +211,10 @@
       outline: none;
       border-color: var(--icebow-accent);
     }
+    input:focus-visible, select:focus-visible, summary:focus-visible {
+      outline: 2px solid var(--icebow-accent);
+      outline-offset: 1px;
+    }
     input[type="text"] {
       flex: 1 1 200px;
       min-width: 0;
@@ -283,6 +292,10 @@
       appearance: none;
     }
     button:hover:not(:disabled) { opacity: 0.9; }
+    button:focus-visible {
+      outline: 2px solid var(--icebow-accent);
+      outline-offset: 1px;
+    }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.ghost {
       background: var(--icebow-muted);
@@ -295,7 +308,7 @@
     }
     button.danger {
       background: rgba(239, 68, 68, 0.14);
-      color: #ef4444;
+      color: light-dark(#b91c1c, #f87171);
       border-color: rgba(239, 68, 68, 0.35);
       height: 30px;
       padding: 0 10px;
@@ -341,7 +354,7 @@
     .error {
       font-size: 12px;
       line-height: 1.45;
-      color: #ef4444;
+      color: light-dark(#b91c1c, #f87171);
       padding: 8px 10px;
       border-radius: 7px;
       border: 1px solid rgba(239, 68, 68, 0.35);
@@ -456,7 +469,7 @@
       gap: 4px;
       font-size: 11px;
       font-weight: 600;
-      color: #22c55e;
+      color: light-dark(#15803d, #4ade80);
     }
     button.xs {
       height: 26px;
@@ -466,7 +479,7 @@
     }
     button.link-danger {
       background: transparent;
-      color: #ef4444;
+      color: light-dark(#b91c1c, #f87171);
       border-color: transparent;
       height: 28px;
       padding: 0 6px;
@@ -482,7 +495,7 @@
       width: 5px;
       height: 5px;
       border-radius: 999px;
-      background: #22c55e;
+      background: light-dark(#15803d, #22c55e);
       margin-left: 5px;
       vertical-align: middle;
     }
@@ -573,12 +586,12 @@
       white-space: nowrap;
     }
     .ac-badge.ipa {
-      color: #3b82f6;
+      color: light-dark(#1d4ed8, #60a5fa);
       border-color: rgba(59, 130, 246, 0.35);
       background: rgba(59, 130, 246, 0.08);
     }
     .ac-badge.apk {
-      color: #22c55e;
+      color: light-dark(#15803d, #4ade80);
       border-color: rgba(34, 197, 94, 0.35);
       background: rgba(34, 197, 94, 0.08);
     }
@@ -602,15 +615,14 @@
 </head>
 <body>
   <div class="header">
-    <div class="title">Mobile OTA Installer</div>
     <div class="badges" id="providers"></div>
   </div>
 
   <div class="card">
     <div class="row">
       <div class="seg" role="group" aria-label="Target platform">
-        <button type="button" id="platIos" class="active">iOS<span id="dotIos" class="cfg-dot" hidden></span></button>
-        <button type="button" id="platAndroid">Android<span id="dotAndroid" class="cfg-dot" hidden></span></button>
+        <button type="button" id="platIos" class="active" aria-pressed="true">iOS<span id="dotIos" class="cfg-dot" hidden></span></button>
+        <button type="button" id="platAndroid" aria-pressed="false">Android<span id="dotAndroid" class="cfg-dot" hidden></span></button>
       </div>
 
       <div class="select-wrap grow">
@@ -631,8 +643,8 @@
 
     <div class="row">
       <div class="seg" role="group" aria-label="Build mode">
-        <button type="button" id="modeDebug" class="active">Debug<span id="dotDebug" class="cfg-dot" hidden></span></button>
-        <button type="button" id="modeRelease">Release<span id="dotRelease" class="cfg-dot" hidden></span></button>
+        <button type="button" id="modeDebug" class="active" aria-pressed="true">Debug<span id="dotDebug" class="cfg-dot" hidden></span></button>
+        <button type="button" id="modeRelease" aria-pressed="false">Release<span id="dotRelease" class="cfg-dot" hidden></span></button>
       </div>
 
       <div class="select-wrap">
@@ -649,9 +661,9 @@
       </div>
 
       <div class="seg" role="group" aria-label="Link TTL">
-        <button type="button" data-ttl="15">15m</button>
-        <button type="button" data-ttl="30" class="active">30m</button>
-        <button type="button" data-ttl="60">60m</button>
+        <button type="button" data-ttl="15" aria-pressed="false">15m</button>
+        <button type="button" data-ttl="30" class="active" aria-pressed="true">30m</button>
+        <button type="button" data-ttl="60" aria-pressed="false">60m</button>
       </div>
     </div>
 
@@ -1130,7 +1142,9 @@
       selectedTtl = mins;
       if (fromUser) userSetTtl = true;
       for (const btn of ttlButtons) {
-        btn.classList.toggle('active', Number(btn.dataset.ttl) === mins);
+        const isActive = Number(btn.dataset.ttl) === mins;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', String(isActive));
       }
     }
 
@@ -1143,7 +1157,9 @@
         writeLocal(LAST_PLATFORM_STORAGE_KEY, next);
       }
       platIosBtn.classList.toggle('active', selectedPlatform === 'ios');
+      platIosBtn.setAttribute('aria-pressed', String(selectedPlatform === 'ios'));
       platAndroidBtn.classList.toggle('active', selectedPlatform === 'android');
+      platAndroidBtn.setAttribute('aria-pressed', String(selectedPlatform === 'android'));
       optLan.disabled = selectedPlatform !== 'android';
       optLan.hidden = selectedPlatform !== 'android';
       if (selectedPlatform !== 'android' && providerSelect.value === 'lan') {
@@ -1164,7 +1180,9 @@
     function setMode(mode) {
       selectedMode = mode === 'release' ? 'release' : 'debug';
       modeDebugBtn.classList.toggle('active', selectedMode === 'debug');
+      modeDebugBtn.setAttribute('aria-pressed', String(selectedMode === 'debug'));
       modeReleaseBtn.classList.toggle('active', selectedMode === 'release');
+      modeReleaseBtn.setAttribute('aria-pressed', String(selectedMode === 'release'));
       updateProjectControls();
     }
 
@@ -1263,19 +1281,35 @@
         release_build_command: values[spec.releaseKey] || '',
         output_rel_path: values[spec.pathKey] || '',
       };
-      const globalCfg = (currentState && currentState.config) || {};
-      const hasOwn = Boolean(nextOwn.build_command || nextOwn.release_build_command || nextOwn.output_rel_path);
-      sub.ownConfig = nextOwn;
-      sub.buildCommand = nextOwn.build_command || globalCfg[spec.debugKey] || '';
-      sub.releaseBuildCommand = nextOwn.release_build_command || globalCfg[spec.releaseKey] || '';
-      sub.outputRelPath = nextOwn.output_rel_path || globalCfg[spec.pathKey] || '';
-      sub.hasDebugCommand = Boolean(sub.buildCommand);
-      sub.hasReleaseCommand = Boolean(sub.releaseBuildCommand);
-      sub.hasBuildScript = sub.hasDebugCommand || sub.hasReleaseCommand;
-      sub.configSource = hasOwn ? 'project' : (sub.buildCommand || sub.releaseBuildCommand || sub.outputRelPath ? 'global' : 'none');
       if (savedResult && savedResult.project_config && typeof savedResult.project_config === 'object') {
         currentState.projectConfigs = savedResult.project_config;
       }
+      const inheritedCfg =
+        (sub.configInheritedFrom &&
+          currentState &&
+          currentState.projectConfigs &&
+          currentState.projectConfigs[sub.configInheritedFrom]) ||
+        {};
+      const globalCfg = (currentState && currentState.config) || {};
+      const hasOwn = Boolean(nextOwn.build_command || nextOwn.release_build_command || nextOwn.output_rel_path);
+      sub.ownConfig = nextOwn;
+      sub.buildCommand = nextOwn.build_command || inheritedCfg[spec.debugKey] || globalCfg[spec.debugKey] || '';
+      sub.releaseBuildCommand =
+        nextOwn.release_build_command || inheritedCfg[spec.releaseKey] || globalCfg[spec.releaseKey] || '';
+      sub.outputRelPath = nextOwn.output_rel_path || inheritedCfg[spec.pathKey] || globalCfg[spec.pathKey] || '';
+      sub.hasDebugCommand = Boolean(sub.buildCommand);
+      sub.hasReleaseCommand = Boolean(sub.releaseBuildCommand);
+      sub.hasBuildScript = sub.hasDebugCommand || sub.hasReleaseCommand;
+      const hasInherited = Boolean(
+        inheritedCfg[spec.debugKey] || inheritedCfg[spec.releaseKey] || inheritedCfg[spec.pathKey],
+      );
+      sub.configSource = hasOwn
+        ? 'project'
+        : hasInherited
+          ? 'worktree'
+          : sub.buildCommand || sub.releaseBuildCommand || sub.outputRelPath
+            ? 'global'
+            : 'none';
       currentState.selectedProject = proj.path;
     }
 
@@ -1498,6 +1532,7 @@
     }
 
     async function triggerBuildAndServe(forceRebuild = false) {
+      if (busy) return;
       showError('');
       const proj = selectedProject();
       const sub = platData(proj);
@@ -1530,7 +1565,8 @@
       }
     }
 
-    async function serveFile(fileOverride, ttlOverride) {
+    async function serveFile(fileOverride, ttlOverride, triggerBtn = null) {
+      if (busy) return;
       showError('');
       const file = (fileOverride || pkgPathInput.value || '').trim();
       let provider = providerSelect.value;
@@ -1544,6 +1580,7 @@
       }
       busy = true;
       serveBtn.disabled = true;
+      if (triggerBtn) triggerBtn.disabled = true;
       updateProjectControls();
       try {
         await window.icebow.call('serve', { file, provider, ttl_minutes });
@@ -1552,23 +1589,45 @@
       } finally {
         busy = false;
         serveBtn.disabled = false;
+        if (triggerBtn) triggerBtn.disabled = false;
         updateProjectControls();
       }
     }
 
-    async function stopShare(id) {
+    async function stopShare(id, triggerBtn = null) {
       showError('');
-      try { await window.icebow.call('stop', { id }); } catch (err) { showError(err.message || String(err)); }
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        await window.icebow.call('stop', { id });
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
     }
 
-    async function cancelBuild(jobId) {
+    async function cancelBuild(jobId, triggerBtn = null) {
       showError('');
-      try { await window.icebow.call('cancel_build', { job_id: jobId }); } catch (err) { showError(err.message || String(err)); }
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        await window.icebow.call('cancel_build', { job_id: jobId });
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
     }
 
-    async function dismissBuild() {
+    async function dismissBuild(triggerBtn = null) {
       showError('');
-      try { await window.icebow.call('dismiss_build', {}); } catch (err) { showError(err.message || String(err)); }
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        await window.icebow.call('dismiss_build', {});
+      } catch (err) {
+        showError(err.message || String(err));
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
     }
 
     async function refreshStatus() {
@@ -1672,6 +1731,10 @@
       const wrap = inputEl && inputEl.closest('.ac-wrap');
       const menuEl = wrap ? wrap.querySelector('.ac-menu') : null;
       if (!inputEl || !menuEl) return;
+      const menuId = menuEl.id || `${inputEl.id || 'ac'}-menu`;
+      menuEl.id = menuId;
+      inputEl.setAttribute('role', 'combobox');
+      inputEl.setAttribute('aria-controls', menuId);
 
       let items = [];
       let activeIndex = -1;
@@ -1691,6 +1754,7 @@
         menuEl.hidden = true;
         menuEl.innerHTML = '';
         inputEl.setAttribute('aria-expanded', 'false');
+        inputEl.removeAttribute('aria-activedescendant');
       }
       autocompleteClosers.push(close);
 
@@ -1705,12 +1769,18 @@
 
       function updateActiveHighlight() {
         const btns = menuEl.querySelectorAll('.ac-item');
+        let activeId = '';
         btns.forEach((btn, idx) => {
           const isActive = idx === activeIndex;
           btn.classList.toggle('active', isActive);
           btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
-          if (isActive) btn.scrollIntoView({ block: 'nearest' });
+          if (isActive) {
+            activeId = btn.id;
+            btn.scrollIntoView({ block: 'nearest' });
+          }
         });
+        if (activeId) inputEl.setAttribute('aria-activedescendant', activeId);
+        else inputEl.removeAttribute('aria-activedescendant');
       }
 
       function applySuggestion(item) {
@@ -1749,6 +1819,8 @@
           const item = items[i];
           const btn = document.createElement('button');
           btn.type = 'button';
+          btn.id = `${menuId}-opt-${i}`;
+          btn.tabIndex = -1;
           btn.className = 'ac-item';
           btn.setAttribute('role', 'option');
           btn.setAttribute('aria-selected', 'false');
@@ -1926,6 +1998,12 @@
     });
     refreshBtn.addEventListener('click', refreshStatus);
     serveBtn.addEventListener('click', () => serveFile());
+    pkgPathInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing && !serveBtn.disabled) {
+        ev.preventDefault();
+        serveFile();
+      }
+    });
 
     function makePlatTag(platform) {
       const tag = document.createElement('span');
@@ -1990,7 +2068,7 @@
         cancelBtn.className = 'danger';
         cancelBtn.type = 'button';
         cancelBtn.textContent = 'Cancel Build';
-        cancelBtn.onclick = () => cancelBuild(build.jobId);
+        cancelBtn.onclick = () => cancelBuild(build.jobId, cancelBtn);
         right.appendChild(cancelBtn);
       } else if (!isRunning) {
         if (build.status === 'failed' || build.status === 'stopped') {
@@ -1998,14 +2076,36 @@
           retryBtn.className = 'ghost';
           retryBtn.type = 'button';
           retryBtn.textContent = 'Retry';
-          retryBtn.onclick = () => triggerBuildAndServe(true);
+          retryBtn.onclick = async () => {
+            if (busy) return;
+            showError('');
+            busy = true;
+            retryBtn.disabled = true;
+            updateProjectControls();
+            try {
+              await window.icebow.call('build_and_serve', {
+                platform: build.platform || selectedPlatform,
+                project: build.projectDir || (selectedProject()?.path || ''),
+                mode: build.mode || selectedMode,
+                force_rebuild: true,
+                provider: providerSelect.value,
+                ttl_minutes: selectedTtl,
+              });
+            } catch (err) {
+              showError(err.message || String(err));
+            } finally {
+              busy = false;
+              retryBtn.disabled = false;
+              updateProjectControls();
+            }
+          };
           right.appendChild(retryBtn);
         }
         const dismissBtn = document.createElement('button');
         dismissBtn.className = 'ghost';
         dismissBtn.type = 'button';
         dismissBtn.textContent = 'Dismiss';
-        dismissBtn.onclick = dismissBuild;
+        dismissBtn.onclick = () => dismissBuild(dismissBtn);
         right.appendChild(dismissBtn);
       }
       top.appendChild(right);
@@ -2140,7 +2240,7 @@
         stopBtn.className = 'ghost';
         stopBtn.type = 'button';
         stopBtn.textContent = 'Stop';
-        stopBtn.onclick = () => stopShare(item.id);
+        stopBtn.onclick = () => stopShare(item.id, stopBtn);
         top.appendChild(info);
         top.appendChild(stopBtn);
         card.appendChild(top);
@@ -2286,7 +2386,8 @@
           reserveBtn.className = 'ghost';
           reserveBtn.type = 'button';
           reserveBtn.textContent = `Re-serve (${selectedTtl}m)`;
-          reserveBtn.onclick = () => serveFile(item.file, selectedTtl);
+          reserveBtn.disabled = busy;
+          reserveBtn.onclick = () => serveFile(item.file, selectedTtl, reserveBtn);
           btns.appendChild(reserveBtn);
 
           if (selectedTtl !== 60) {
@@ -2294,7 +2395,8 @@
             oneHourBtn.className = 'ghost';
             oneHourBtn.type = 'button';
             oneHourBtn.textContent = '60m';
-            oneHourBtn.onclick = () => serveFile(item.file, 60);
+            oneHourBtn.disabled = busy;
+            oneHourBtn.onclick = () => serveFile(item.file, 60, oneHourBtn);
             btns.appendChild(oneHourBtn);
           }
 

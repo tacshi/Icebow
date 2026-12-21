@@ -1,6 +1,6 @@
 //! Translating incoming MCP `tools/call` payloads into Icebow host calls and formatting replies.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use icebow_proto::{
     Base, Branching, CANVAS_PRODUCER_AGENT, Call, CanvasDisplay, CanvasFocus, CanvasPatch, Chosen, ConsultSidecar,
@@ -22,6 +22,10 @@ use super::{
     },
     plugin_mcp,
 };
+
+fn client_timeout_for_wait(wait_secs: u64) -> Duration {
+    Duration::from_secs(wait_secs.saturating_add(30).max(120))
+}
 
 pub(super) fn retain_project_sessions(computers: &mut [Described], project: &str) {
     let needle = project.trim().trim_end_matches(['/', '\\']);
@@ -135,7 +139,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     return Err(format!("{name}: unknown worktree `{other}` (use \"share\" or \"new\")."));
                 }
             };
-            errand(icebow_client::ask_once(
+            errand(icebow_client::ask_once_with_timeout(
                 home,
                 asked(
                     text("request")?,
@@ -148,6 +152,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     chosen,
                     branching,
                 ),
+                client_timeout_for_wait(wait),
             )?)
         }
         MESSAGE => {
@@ -156,12 +161,17 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             if target_here && to == *session {
                 return Err("message_session cannot target its own session; reply directly instead.".to_owned());
             }
-            errand(icebow_client::ask_once(
+            errand(icebow_client::ask_once_with_timeout(
                 home,
                 asked(text("message")?, None, Some(to), Vec::new(), None, None, None, Vec::new(), None),
+                client_timeout_for_wait(wait),
             )?)
         }
-        WAIT => errand(icebow_client::ask_once(home, Call::AwaitErrand { errand: text("errand")?, wait })?),
+        WAIT => errand(icebow_client::ask_once_with_timeout(
+            home,
+            Call::AwaitErrand { errand: text("errand")?, wait },
+            client_timeout_for_wait(wait),
+        )?),
         CLAIM => {
             let claim = Call::Claim {
                 session: session.clone(),
@@ -169,7 +179,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 why: maybe("why").unwrap_or_default(),
                 wait,
             };
-            Ok((words(icebow_client::ask_once(home, claim)?), None))
+            Ok((words(icebow_client::ask_once_with_timeout(home, claim, client_timeout_for_wait(wait))?), None))
         }
         RELEASE => {
             let release = Call::ReleaseClaim { session: session.clone(), what: maybe("what") };
@@ -182,7 +192,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 why: maybe("why").unwrap_or_default(),
                 wait,
             };
-            Ok((words(icebow_client::ask_once(home, need)?), None))
+            Ok((words(icebow_client::ask_once_with_timeout(home, need, client_timeout_for_wait(wait))?), None))
         }
         DRAW => {
             let draw = Call::Draw { session: session.clone(), title: text("title")?, svg: text("svg")? };
@@ -362,9 +372,10 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 })?,
             };
             let reset = given["reset"].as_bool().unwrap_or(false);
-            let wait_seconds = Some(given["seconds"].as_u64().unwrap_or(50).clamp(1, 600));
+            let wait_secs = given["seconds"].as_u64().unwrap_or(50).clamp(1, 600);
+            let wait_seconds = Some(wait_secs);
             let target_host = maybe("computer").map(icebow_proto::HostId);
-            let answer = icebow_client::ask_once(
+            let answer = icebow_client::ask_once_with_timeout(
                 home,
                 Call::Consult(ConsultSidecar {
                     session: Some(session.clone()),
@@ -379,6 +390,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     target_host,
                     ..ConsultSidecar::default()
                 }),
+                client_timeout_for_wait(wait_secs),
             )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
@@ -518,7 +530,11 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 other => return Err(format!("{name}: unknown action `{other}`.")),
             };
             let call = Call::GitHubRequestApproval { session: session.clone(), approval, wait };
-            Ok((words(icebow_client::ask_once(home, call)?), None))
+            let effective_wait = if wait == 0 { 50 } else { wait.min(600) };
+            Ok((
+                words(icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(effective_wait))?),
+                None,
+            ))
         }
         RUN_ON_COMPUTER => {
             let shell = match maybe("shell").as_deref() {
@@ -547,7 +563,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 timeout_secs,
                 wait,
             };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait))?;
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
             Ok((told_job(&job), None))
         }
@@ -558,7 +574,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 Some("stop") => Call::StopRemoteJob { job: job_id, session: Some(session.clone()) },
                 Some(other) => return Err(format!("{name}: unknown action `{other}`.")),
             };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait))?;
             let job: RemoteJob = serde_json::from_value(answer["remote_job"].clone()).map_err(|e| e.to_string())?;
             Ok((told_job(&job), None))
         }
@@ -598,7 +614,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 ready_pattern: maybe("ready_pattern"),
                 wait: wait_secs,
             };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait_secs))?;
             Ok((told_dev_server_started(&answer), None))
         }
         STOP_DEV_SERVER => {
@@ -612,6 +628,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         MESSAGE_REX => {
+            let wait_seconds = wait.min(90);
             let call = Call::RexSend {
                 host: maybe("host").unwrap_or_default(),
                 session: text("session")?,
@@ -621,9 +638,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 notify_on_done: given["notify_on_done"].as_bool().unwrap_or(true),
                 include_reply_hint: given["include_reply_hint"].as_bool().unwrap_or(false),
                 from_session: Some(session.clone()),
-                wait_seconds: wait.min(90),
+                wait_seconds,
             };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait_seconds))?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_REX => {
@@ -637,6 +654,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         START_REX => {
+            let wait_seconds = wait.min(90);
             let call = Call::RexStart {
                 host: maybe("host").unwrap_or_default(),
                 label: maybe("label"),
@@ -645,9 +663,9 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 notify_on_done: given["notify_on_done"].as_bool().unwrap_or(true),
                 include_reply_hint: given["include_reply_hint"].as_bool().unwrap_or(true),
                 from_session: Some(session.clone()),
-                wait_seconds: wait.min(90),
+                wait_seconds,
             };
-            let answer = icebow_client::ask_once(home, call)?;
+            let answer = icebow_client::ask_once_with_timeout(home, call, client_timeout_for_wait(wait_seconds))?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         other => plugin_mcp::invoke(home, session, other, given),

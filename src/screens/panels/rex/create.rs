@@ -24,17 +24,18 @@ pub(super) struct FolderChoice {
     pub display: String,
 }
 
+#[derive(Clone, Copy)]
+struct NewPaneDrafts {
+    chosen_host: Signal<String>,
+    label_draft: Signal<String>,
+    cwd_draft: Signal<String>,
+    cmd_draft: Signal<String>,
+    browsing_folders: Signal<bool>,
+}
+
 pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host: Option<String>) -> View {
-    let state = computed(move || {
-        let folders: Vec<FolderChoice> = host
-            .projects_by_recent()
-            .into_iter()
-            .map(|(p, _)| {
-                let display = host.written(&p.path).to_string();
-                FolderChoice { name: p.name, path: p.path, display }
-            })
-            .collect();
-        let hosts: Vec<(String, String, Option<String>)> = host.rex_list().with(|list| {
+    let hosts_memo = computed(move || {
+        host.rex_list().with(|list| {
             list.as_ref()
                 .map(|l| {
                     l.hosts
@@ -51,18 +52,57 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
                             );
                             (h.id.clone(), display_label, effective_icon)
                         })
-                        .collect()
+                        .collect::<Vec<_>>()
                 })
                 .unwrap_or_default()
-        });
-        host.rex_cache().with(|r| (hosts, folders, r.starting, r.start_error.clone()))
+        })
+    });
+    let folders_memo = computed(move || {
+        host.projects_by_recent()
+            .into_iter()
+            .map(|(p, _)| {
+                let display = host.written(&p.path).to_string();
+                FolderChoice { name: p.name, path: p.path, display }
+            })
+            .collect::<Vec<_>>()
+    });
+    let starting_memo = computed(move || host.rex_cache().with(|r| r.starting));
+    let start_error_memo = computed(move || host.rex_cache().with(|r| r.start_error.clone()));
+
+    let initial_default = untracked(|| {
+        let hosts = hosts_memo.get();
+        initial_rex_host
+            .as_ref()
+            .filter(|want| hosts.iter().any(|(id, _, _)| id == *want))
+            .cloned()
+            .or_else(|| hosts.first().map(|(id, _, _)| id.clone()))
+            .unwrap_or_default()
+    });
+    let drafts = NewPaneDrafts {
+        chosen_host: signal(initial_default),
+        label_draft: signal(String::new()),
+        cwd_draft: signal(String::new()),
+        cmd_draft: signal(String::new()),
+        browsing_folders: signal(false),
+    };
+    let initial_pref = stored(initial_rex_host);
+    effect(move || {
+        let hosts = hosts_memo.get();
+        let cur = drafts.chosen_host.get_untracked();
+        if (cur.is_empty() || !hosts.iter().any(|(id, _, _)| id == &cur))
+            && let Some(next) = initial_pref
+                .with(|want| want.as_ref().filter(|w| hosts.iter().any(|(id, _, _)| id == *w)).cloned())
+                .or_else(|| hosts.first().map(|(id, _, _)| id.clone()))
+        {
+            drafts.chosen_host.set(next);
+        }
     });
 
     let use_remote_browser = !is_desktop() || host.elsewhere();
+    let has_hosts = computed(move || hosts_memo.with(|h| !h.is_empty()));
 
     view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bg(|| theme().background).child(dynamic(move || {
-        let (hosts, folders, starting, start_error) = state.get();
-        if hosts.is_empty() {
+        if !has_hosts.get() {
             return empty_state_with_action(
                 "Connect a Rex server first before starting a new pane.",
                 "Open Network settings",
@@ -89,23 +129,26 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
                 }));
             }) as Rc<dyn Fn(Signal<String>)>
         });
-        new_pane_form(
-            hosts,
-            initial_rex_host.clone(),
-            folders,
-            starting,
-            start_error,
-            pick_local,
-            remote_browser.map(|b| (b.listing, b.on_open)),
-            move || open.close(),
-            move |rex_host, label, cwd, command| {
-                host.rex_start_pane(rex_host, label, cwd, command);
-            },
-        )
-        .into_element()
+        untracked(|| {
+            new_pane_form_reactive(
+                move || hosts_memo.get(),
+                move || folders_memo.get(),
+                move || starting_memo.get(),
+                move || start_error_memo.get(),
+                drafts,
+                pick_local,
+                remote_browser.map(|b| (b.listing, b.on_open)),
+                move || open.close(),
+                move |rex_host, label, cwd, command| {
+                    host.rex_start_pane(rex_host, label, cwd, command);
+                },
+            )
+            .into_element()
+        })
     }))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn new_pane_form<Said, BrowseOpen>(
     hosts: Vec<(String, String, Option<String>)>,
@@ -126,11 +169,50 @@ where
         .filter(|want| hosts.iter().any(|(id, _, _)| id == want))
         .or_else(|| hosts.first().map(|(id, _, _)| id.clone()))
         .unwrap_or_default();
-    let chosen_host = signal(default_host);
-    let label_draft = signal(String::new());
-    let cwd_draft = signal(String::new());
-    let cmd_draft = signal(String::new());
-    let browsing_folders = signal(false);
+    let drafts = NewPaneDrafts {
+        chosen_host: signal(default_host),
+        label_draft: signal(String::new()),
+        cwd_draft: signal(String::new()),
+        cmd_draft: signal(String::new()),
+        browsing_folders: signal(false),
+    };
+    let hosts_stored = stored(hosts);
+    let folders_stored = stored(folders);
+    let err_stored = stored(start_error);
+    new_pane_form_reactive(
+        move || hosts_stored.get(),
+        move || folders_stored.get(),
+        move || starting,
+        move || err_stored.get(),
+        drafts,
+        pick_local_folder,
+        remote_browser,
+        on_cancel,
+        on_submit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn new_pane_form_reactive<HostsFn, FoldersFn, StartingFn, ErrFn, Said, BrowseOpen>(
+    hosts_fn: HostsFn,
+    folders_fn: FoldersFn,
+    starting_fn: StartingFn,
+    start_error_fn: ErrFn,
+    drafts: NewPaneDrafts,
+    pick_local_folder: Option<Rc<dyn Fn(Signal<String>)>>,
+    remote_browser: Option<(Said, BrowseOpen)>,
+    on_cancel: impl Fn() + Clone + 'static,
+    on_submit: impl Fn(String, Option<String>, Option<String>, Option<String>) + Clone + 'static,
+) -> impl IntoElement
+where
+    HostsFn: Fn() -> Vec<(String, String, Option<String>)> + Copy + 'static,
+    FoldersFn: Fn() -> Vec<FolderChoice> + Copy + 'static,
+    StartingFn: Fn() -> bool + Copy + 'static,
+    ErrFn: Fn() -> Option<String> + Copy + 'static,
+    Said: Fn() -> Option<Listing> + Copy + 'static,
+    BrowseOpen: Fn(Option<SharedString>) + Copy + 'static,
+{
+    let NewPaneDrafts { chosen_host, label_draft, cwd_draft, cmd_draft, browsing_folders } = drafts;
 
     let btn_size = if is_desktop() { Size::Sm } else { Size::Md };
     let input_height = if is_desktop() { 36.0 } else { 44.0 };
@@ -164,6 +246,9 @@ where
             .test_id(test_id_str)
             .value(move || value.get())
             .placeholder(placeholder)
+            .placeholder_color(|| color(theme().muted_foreground))
+            .caret_color(|| color(theme().ring))
+            .label(caption)
             .on_change(move |text: &str| value.set(text.to_owned()))
             .text_size(px(14.0))
             .text_color(|| theme().foreground);
@@ -182,51 +267,58 @@ where
         )
     };
 
-    let host_picker = if hosts.len() > 1 {
-        let pills = hosts.into_iter().map(move |(id, host_label, host_icon_name)| {
-            let id_cmp = id.clone();
-            let id_set = id.clone();
-            let id_nav = id;
-            let text = SharedString::from(host_label);
-            let glyph = host_icon(host_icon_name.as_deref());
-            let active = computed(move || chosen_host.with(|cur| cur == &id_cmp));
-            pressable()
+    let host_picker = dynamic(move || {
+        let hosts = hosts_fn();
+        if hosts.len() > 1 {
+            let pills = hosts.into_iter().map(move |(id, host_label, host_icon_name)| {
+                let id_cmp = id.clone();
+                let id_set = id.clone();
+                let id_nav = id;
+                let text = SharedString::from(host_label);
+                let glyph = host_icon(host_icon_name.as_deref());
+                let active = computed(move || chosen_host.with(|cur| cur == &id_cmp));
+                pressable()
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_3()
+                    .py_1p5()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(move || if active.get() { theme().ring } else { theme().border })
+                    .bg(move || if active.get() { theme().muted } else { theme().card })
+                    .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+                    .on_press(move || chosen_host.set(id_set.clone()))
+                    .nav_focus_in_scope(1, 10, false, move || {
+                        chosen_host.set(id_nav.clone());
+                        true
+                    })
+                    .child(view().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
+                    .child(
+                        label(move || text.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground),
+                    )
+                    .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
+            });
+            view()
+                .gap_1p5()
+                .child(label("Server", Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+                .child(view().flex_row().flex_wrap().gap_2().children(pills))
+        } else {
+            let host_name = SharedString::from(hosts.first().map(|(_, l, _)| l.clone()).unwrap_or_default());
+            view()
                 .flex_row()
                 .items_center()
-                .gap_1p5()
-                .px_3()
-                .py_1p5()
-                .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .border_color(move || if active.get() { theme().ring } else { theme().border })
-                .bg(move || if active.get() { theme().muted } else { theme().card })
-                .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
-                .on_press(move || chosen_host.set(id_set.clone()))
-                .nav_focus_in_scope(1, 10, false, move || {
-                    chosen_host.set(id_nav.clone());
-                    true
-                })
-                .child(view().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
-                .child(label(move || text.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
-                .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
-        });
-        view()
-            .gap_1p5()
-            .child(label("Server", Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
-            .child(view().flex_row().flex_wrap().gap_2().children(pills))
-    } else {
-        let host_name = SharedString::from(hosts.first().map(|(_, l, _)| l.clone()).unwrap_or_default());
-        view()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(label("Server:", Type::Meta).text_color(|| theme().muted_foreground))
-            .child(gh_meta_pill(host_name.to_string()))
-    };
+                .gap_2()
+                .child(label("Server:", Type::Meta).text_color(|| theme().muted_foreground))
+                .child(gh_meta_pill(host_name.to_string()))
+        }
+    });
 
-    let error_banner = start_error.filter(|e| !e.trim().is_empty()).map(|err| {
-        let msg = SharedString::from(err);
-        note(move || msg.clone())
+    let error_banner = dynamic(move || {
+        start_error_fn().filter(|e| !e.trim().is_empty()).map(|err| {
+            let msg = SharedString::from(err);
+            note(move || msg.clone())
+        })
     });
 
     let has_browse = pick_local_folder.is_some() || remote_browser.is_some();
@@ -278,6 +370,9 @@ where
                             .test_id("rex-new-cwd")
                             .value(move || cwd_draft.get())
                             .placeholder("Optional (e.g. ~/code/app)")
+                            .placeholder_color(|| color(theme().muted_foreground))
+                            .caret_color(|| color(theme().ring))
+                            .label("Working folder")
                             .on_change(move |text: &str| cwd_draft.set(text.to_owned()))
                             .text_size(px(14.0))
                             .text_color(|| theme().foreground),
@@ -286,44 +381,49 @@ where
             .child(browse_btn)
     };
 
-    let folder_chips = (!folders.is_empty()).then(|| {
-        let pills = folders.into_iter().enumerate().map(move |(idx, folder)| {
-            let path_cmp = folder.path.clone();
-            let path_set = folder.path.clone();
-            let path_nav = folder.path;
-            let chip_name = SharedString::from(folder.name);
-            let tip_path = SharedString::from(folder.display);
-            let active = computed(move || cwd_draft.with(|cur| cur.trim() == path_cmp));
-            pressable()
-                .test_id(&format!("rex-new-cwd-choice-{idx}"))
-                .flex_row()
-                .items_center()
-                .gap_1p5()
-                .px_2p5()
-                .py_1()
-                .rounded(|| corner(Corner::Medium))
-                .border_1()
-                .border_color(move || if active.get() { theme().ring } else { theme().border })
-                .bg(move || if active.get() { theme().muted } else { theme().card })
-                .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
-                .on_press(move || {
-                    let already = cwd_draft.with_untracked(|cur| cur.trim() == path_set);
-                    cwd_draft.set(if already { String::new() } else { path_set.clone() });
-                    browsing_folders.set(false);
-                })
-                .nav_focus_in_scope(3, 10 + (idx.min(99) as u16), false, move || {
-                    let already = cwd_draft.with_untracked(|cur| cur.trim() == path_nav);
-                    cwd_draft.set(if already { String::new() } else { path_nav.clone() });
-                    browsing_folders.set(false);
-                    true
-                })
-                .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 13.0)))
-                .child(
-                    label(move || chip_name.clone(), Type::Meta).font_weight(STRONG).text_color(|| theme().foreground),
-                )
-                .child(hint_on(move || tip_path.clone(), Placement::Bottom))
-        });
-        view().flex_row().flex_wrap().gap_1p5().pt_1().children(pills)
+    let folder_chips = dynamic(move || {
+        let folders = folders_fn();
+        (!folders.is_empty()).then(|| {
+            let pills = folders.into_iter().enumerate().map(move |(idx, folder)| {
+                let path_cmp = folder.path.clone();
+                let path_set = folder.path.clone();
+                let path_nav = folder.path;
+                let chip_name = SharedString::from(folder.name);
+                let tip_path = SharedString::from(folder.display);
+                let active = computed(move || cwd_draft.with(|cur| cur.trim() == path_cmp));
+                pressable()
+                    .test_id(&format!("rex-new-cwd-choice-{idx}"))
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2p5()
+                    .py_1()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(move || if active.get() { theme().ring } else { theme().border })
+                    .bg(move || if active.get() { theme().muted } else { theme().card })
+                    .hover(|s| s.bg(|| theme().muted.opacity(0.7)))
+                    .on_press(move || {
+                        let already = cwd_draft.with_untracked(|cur| cur.trim() == path_set);
+                        cwd_draft.set(if already { String::new() } else { path_set.clone() });
+                        browsing_folders.set(false);
+                    })
+                    .nav_focus_in_scope(3, 10 + (idx.min(99) as u16), false, move || {
+                        let already = cwd_draft.with_untracked(|cur| cur.trim() == path_nav);
+                        cwd_draft.set(if already { String::new() } else { path_nav.clone() });
+                        browsing_folders.set(false);
+                        true
+                    })
+                    .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 13.0)))
+                    .child(
+                        label(move || chip_name.clone(), Type::Meta)
+                            .font_weight(STRONG)
+                            .text_color(|| theme().foreground),
+                    )
+                    .child(hint_on(move || tip_path.clone(), Placement::Bottom))
+            });
+            view().flex_row().flex_wrap().gap_1p5().pt_1().children(pills)
+        })
     });
 
     let folder_browser_panel = remote_browser.map(|(listing, on_open)| {
@@ -404,13 +504,13 @@ where
                             let on_cancel_nav = on_cancel.clone();
                             button(Variant::Default, btn_size, "Cancel")
                                 .test_id("rex-new-cancel")
-                                .disabled(move || starting)
+                                .disabled(starting_fn)
                                 .on_press(on_cancel)
                                 .nav_focus_in_scope_when(
                                     5,
                                     10,
                                     false,
-                                    move || !starting,
+                                    move || !starting_fn(),
                                     move || {
                                         on_cancel_nav();
                                         true
@@ -419,20 +519,22 @@ where
                         })
                         .child({
                             let submit_nav = submit_action.clone();
-                            button(Variant::Primary, btn_size, if starting { "Starting\u{2026}" } else { "Start pane" })
-                                .test_id("rex-new-submit")
-                                .disabled(move || starting || chosen_host.with(|h| h.is_empty()))
-                                .on_press(submit_action)
-                                .nav_focus_in_scope_when(
-                                    5,
-                                    20,
-                                    true,
-                                    move || !starting && !chosen_host.with(|h| h.is_empty()),
-                                    move || {
-                                        submit_nav();
-                                        true
-                                    },
-                                )
+                            button(Variant::Primary, btn_size, move || {
+                                if starting_fn() { "Starting\u{2026}" } else { "Start pane" }
+                            })
+                            .test_id("rex-new-submit")
+                            .disabled(move || starting_fn() || chosen_host.with(|h| h.is_empty()))
+                            .on_press(submit_action)
+                            .nav_focus_in_scope_when(
+                                5,
+                                20,
+                                true,
+                                move || !starting_fn() && !chosen_host.with(|h| h.is_empty()),
+                                move || {
+                                    submit_nav();
+                                    true
+                                },
+                            )
                         }),
                 ),
         ),

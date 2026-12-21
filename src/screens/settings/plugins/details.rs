@@ -236,14 +236,11 @@ pub(super) fn plugin_details(
         when(show_owner, move || {
             let choices = move || {
                 item.with(|m| {
-                    let mut opts: Vec<Pick> = Vec::new();
-                    if m.schedule_host.as_deref().is_none_or(str::is_empty) {
-                        opts.push(Pick {
-                            key: SharedString::default(),
-                            name: SharedString::from("Every computer"),
-                            about: SharedString::default(),
-                        });
-                    }
+                    let mut opts: Vec<Pick> = vec![Pick {
+                        key: SharedString::default(),
+                        name: SharedString::from("Every computer"),
+                        about: SharedString::default(),
+                    }];
                     for h in &m.hosts {
                         if h.host_id.is_empty() {
                             continue;
@@ -257,7 +254,16 @@ pub(super) fn plugin_details(
                     opts
                 })
             };
-            let selected = move || SharedString::from(item.with(|m| m.schedule_host.clone().unwrap_or_default()));
+            let selected = move || {
+                item.with(|m| {
+                    let id = m.schedule_host.clone().unwrap_or_default();
+                    if id.is_empty() || m.hosts.iter().any(|h| h.host_id == id) {
+                        SharedString::from(id)
+                    } else {
+                        SharedString::default()
+                    }
+                })
+            };
             let owner_warning = move || {
                 item.with(|m| {
                     let owner_id = m.schedule_host.as_deref().unwrap_or_default();
@@ -265,7 +271,9 @@ pub(super) fn plugin_details(
                         return SharedString::default();
                     }
                     let Some(owner) = m.hosts.iter().find(|h| h.host_id == owner_id) else {
-                        return SharedString::default();
+                        return SharedString::from(
+                            "Schedules won't run anywhere because the assigned computer is no longer paired. Choose another computer.",
+                        );
                     };
                     if matches!(owner.sync_state, Some(PluginSyncState::UnsupportedPlatform)) {
                         SharedString::from(format!(

@@ -392,6 +392,8 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
         .duration(motion::INSTANT)
         .ease_out()
         .hover(move |s| if can_swap { s.bg(|| theme().muted) } else { s })
+        .disabled(move || !can_swap)
+        .disabled_style(|s| s)
         .focus_visible(focus_ring)
         .test_id("errand-spec-strip")
         .accessibility_label(move || {

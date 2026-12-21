@@ -580,13 +580,31 @@ fn opened_feed_live(
                 }
                 true
             });
+            let show_ask_agent =
+                move || stall_warning.with(|w| w.as_ref().is_some_and(|w| w.can_nudge && !w.checked_in && !w.steered));
             if let Some(kb) = current_keybindings() {
+                let secondary_handler: Rc<dyn Fn() -> bool> = {
+                    let ask = do_ask_agent.clone();
+                    let restart = do_restart.clone();
+                    Rc::new(move || if untracked(show_ask_agent) { ask() } else { restart() })
+                };
+                let choice_2 = secondary_handler.clone();
+                let choice_3: Rc<dyn Fn() -> bool> = {
+                    let restart = do_restart.clone();
+                    let stop = do_stop.clone();
+                    Rc::new(move || if untracked(show_ask_agent) { restart() } else { stop() })
+                };
+                let choice_4: Rc<dyn Fn() -> bool> = {
+                    let stop = do_stop.clone();
+                    Rc::new(move || if untracked(show_ask_agent) { stop() } else { false })
+                };
                 let card_id = kb.register_card(
                     CardPriority::Offer,
                     CardHandlers {
                         primary: Some(do_keep_waiting.clone()),
+                        secondary: Some(secondary_handler),
                         reject: Some(do_keep_waiting.clone()),
-                        choices: vec![do_keep_waiting.clone(), do_restart.clone(), do_stop.clone()],
+                        choices: vec![do_keep_waiting.clone(), choice_2, choice_3, choice_4],
                         ..CardHandlers::default()
                     },
                 );
@@ -621,33 +639,38 @@ fn opened_feed_live(
                     move || do_keep_waiting_nav(),
                 ),
             );
-            let show_ask_agent =
-                move || stall_warning.with(|w| w.as_ref().is_some_and(|w| w.can_nudge && !w.checked_in && !w.steered));
             let ask_agent_btn = when(show_ask_agent, move || {
                 let do_ask_agent = do_ask_agent.clone();
                 let do_ask_agent_nav = do_ask_agent_nav.clone();
-                button(Variant::Default, Size::Sm, move || {
-                    SharedString::from(if asking_agent.get() { "Asking\u{2026}" } else { "Ask agent" })
-                })
-                .test_id("stall-ask-agent")
-                .accessibility_label(move || {
-                    Some(SharedString::from(if asking_agent.get() {
-                        "Asking agent for status"
-                    } else {
-                        "Ask agent for a status update"
-                    }))
-                })
-                .disabled(move || busy_action.get())
-                .on_press(move || {
-                    let _ = do_ask_agent();
-                })
-                .nav_focus_scoped_when(
-                    NavZone::Session,
-                    10,
-                    15,
-                    false,
-                    move || !busy_action.get(),
-                    move || do_ask_agent_nav(),
+                bindable(
+                    ActionId::CardSecondary,
+                    action_button(
+                        Variant::Default,
+                        Size::Sm,
+                        move || SharedString::from(if asking_agent.get() { "Asking\u{2026}" } else { "Ask agent" }),
+                        ActionId::CardSecondary,
+                        active,
+                    )
+                    .test_id("stall-ask-agent")
+                    .accessibility_label(move || {
+                        Some(SharedString::from(if asking_agent.get() {
+                            "Asking agent for status"
+                        } else {
+                            "Ask agent for a status update"
+                        }))
+                    })
+                    .disabled(move || busy_action.get())
+                    .on_press(move || {
+                        let _ = do_ask_agent();
+                    })
+                    .nav_focus_scoped_when(
+                        NavZone::Session,
+                        10,
+                        15,
+                        false,
+                        move || !busy_action.get(),
+                        move || do_ask_agent_nav(),
+                    ),
                 )
             });
             let restart_btn = button(Variant::Default, Size::Sm, move || {
@@ -1016,10 +1039,8 @@ fn opened_feed_live(
                 None => host,
             };
             desk.ask_about(&parent_host, &role.parent, icebow_proto::Quote::sidecar(&role.handle, trimmed));
+            desk.stage().reveal_main_composer();
             field.focus();
-            if !panes() {
-                desk.stage().close();
-            }
         }),
     });
     let draft_hint = when(
@@ -1045,8 +1066,20 @@ fn opened_feed_live(
             move || blocks.with(|blocks| Rc::clone(&blocks.0)),
             Some(Rc::new(Known::in_session(desk, host, id))),
             move |quote| {
-                let target = untracked(of).role.map(|r| r.parent).unwrap_or_else(id);
-                desk.ask_about(&host, &target, quote);
+                let (target_host, target) = match untracked(of).role {
+                    Some(role) => {
+                        let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
+                            host.say("Main runs on another computer this device can't reach right now.");
+                            return;
+                        };
+                        (parent_host, role.parent)
+                    }
+                    None => (host, id()),
+                };
+                desk.ask_about(&target_host, &target, quote);
+                if in_stage {
+                    desk.stage().reveal_main_composer();
+                }
                 field.focus();
             },
             move |all, first| host.show_pictures(all, first, Some(id())),

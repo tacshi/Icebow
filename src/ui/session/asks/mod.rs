@@ -54,7 +54,7 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                 .gap_2()
                 .px_2p5()
                 .py_1p5()
-                .min_h(px(if tokens::fingers() { tokens::small() } else { 28.0 }))
+                .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 28.0 }))
                 .rounded(|| tokens::corner(Corner::Small))
                 .bg(|| theme().card)
                 .border_1()
@@ -81,14 +81,21 @@ pub(super) fn request_details(details: Vec<RequestDetail>) -> View {
                         .gap_1p5()
                         .min_w_0()
                         .flex_1()
-                        .child(view().text_color(|| theme().muted_foreground).child(icon_of(
+                        .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(
                             move || if open.get() { Icon::ChevronDown } else { Icon::ChevronRight },
                             13.0,
                         )))
-                        .child(label(move || title.get(), Type::Meta).font_weight(STRONG)),
+                        .child(
+                            label(move || title.get(), Type::Meta)
+                                .font_weight(STRONG)
+                                .number_of_lines(1)
+                                .flex_1()
+                                .min_w_0(),
+                        ),
                 )
                 .child(
                     label(move || SharedString::from(if open.get() { "Hide" } else { "Show" }), Type::Micro)
+                        .flex_shrink_0()
                         .text_color(|| theme().muted_foreground),
                 );
             let expanded = when(

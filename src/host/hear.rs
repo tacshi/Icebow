@@ -202,6 +202,9 @@ impl Host {
             }
         });
         self.pending_artifact_open.replace(None);
+        self.read_file_in_flight.replace(0);
+        self.browse_queue.with(VecDeque::clear);
+        self.tree.update(FileTree::clear_inflight);
         if self.github.with_untracked(|g| {
             g.list_loading
                 || g.detail_loading
@@ -228,8 +231,9 @@ impl Host {
         }
         if let Some(opened) = self.opened_file.get_untracked()
             && opened.loaded.is_none()
+            && self.ask(Call::ReadFile { session: opened.session, path: opened.path })
         {
-            self.ask(Call::ReadFile { session: opened.session, path: opened.path });
+            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
         }
         if let Some(files) = self.files.get_untracked() {
             self.ask(files.asks());
@@ -330,9 +334,24 @@ impl Host {
         if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !Self::is_session_known(sessions, id))) {
             self.saved.update(|all| all.retain(|(id, _, _), _| Self::is_session_known(sessions, id)));
         }
+        if self.saved_linked.with_untracked(|all| all.keys().any(|(id, _)| !Self::is_session_known(sessions, id))) {
+            self.saved_linked.update(|all| all.retain(|(id, _), _| Self::is_session_known(sessions, id)));
+        }
         if self.artifacts.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
             self.artifacts.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
         }
+        self.session_by_id.with(|all| {
+            all.retain(|id, sig| {
+                let keep = Self::is_session_known(sessions, id) || open_now.as_ref() == Some(id);
+                if !keep && sig.with_untracked(Option::is_some) {
+                    sig.set(None);
+                }
+                keep
+            });
+        });
+        self.timeline_rev.with(|all| {
+            all.retain(|id, _| Self::is_session_known(sessions, id) || open_now.as_ref() == Some(id));
+        });
         let starting_id = self.starting.with_untracked(|s| s.as_ref().map(|p| p.summary.id.clone()));
         let keep_pending = |id: &SessionId| {
             (starting_id.is_some() && id.0 == STARTING_ID)
@@ -791,6 +810,18 @@ impl Host {
     }
 
     fn hear_file_read(&self, session: SessionId, file: ShownFile, from: Option<String>) {
+        let superseded = self.read_file_in_flight.with(|in_flight| {
+            if *in_flight > 1 {
+                *in_flight -= 1;
+                true
+            } else {
+                *in_flight = 0;
+                false
+            }
+        });
+        if superseded {
+            return;
+        }
         let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
         if matches {
             if from.is_none()
@@ -857,21 +888,34 @@ impl Host {
         });
     }
 
-    fn clear_unloaded_views(&self, why: &str) {
+    fn clear_unloaded_views(&self, why: &str) -> bool {
+        let mut cleared = false;
         if self.looking.with_untracked(|looking| looking.as_ref().is_some_and(|l| l.waiting() && l.size().is_none())) {
             let msg = SharedString::from(why.to_owned());
             self.looking.update(|looking| looking.iter_mut().for_each(|looking| looking.refuse(msg.clone())));
+            cleared = true;
         }
         if self.shown.with_untracked(|shown| shown.as_ref().is_some_and(|shown| !shown.loaded)) {
             self.shown.set(None);
+            cleared = true;
         }
-        self.pending_artifact_open.replace(None);
+        if self.pending_artifact_open.replace(None).is_some() {
+            cleared = true;
+        }
         if self.files.with_untracked(|files| files.as_ref().is_some_and(|files| files.from.is_none())) {
             self.files.set(None);
+            cleared = true;
         }
         if self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.loaded.is_none())) {
+            self.read_file_in_flight.with(|n| *n = n.saturating_sub(1));
             self.opened_file.set(None);
+            cleared = true;
         }
+        if self.browse_queue.with(|q| q.pop_front().is_some()) {
+            cleared = true;
+        }
+        self.tree.update(FileTree::clear_inflight);
+        cleared
     }
 
     fn hear_preview_command(&self, request_id: String, session: SessionId, command: icebow_proto::PreviewCommand) {
@@ -887,13 +931,46 @@ impl Host {
 
     fn hear_rex_list(&self, mut list: icebow_proto::RexListSnapshot) {
         self.apply_pending_rex_ops(&mut list);
+        let live_blocks: Vec<(&str, &str, &str, &str)> = list
+            .hosts
+            .iter()
+            .flat_map(|h| {
+                h.sessions.iter().flat_map(move |s| {
+                    s.blocks
+                        .iter()
+                        .map(move |b| (h.id.as_str(), h.label.as_str(), s.session_id.as_str(), b.block_id.as_str()))
+                })
+            })
+            .collect();
+        let matches_live_or_target = |key: &(String, String, String), target: Option<&(String, String, String)>| {
+            target.is_some_and(|(th, ts, tb)| {
+                (*th == key.0 || th.eq_ignore_ascii_case(&key.0)) && *ts == key.1 && *tb == key.2
+            }) || live_blocks.iter().any(|(hid, hlabel, sid, bid)| {
+                (*hid == key.0 || hid.eq_ignore_ascii_case(&key.0) || hlabel.eq_ignore_ascii_case(&key.0))
+                    && *sid == key.1
+                    && *bid == key.2
+            })
+        };
         if self.rex_list.with_untracked(|cur| cur.as_ref() != Some(&list)) {
-            self.rex_list.set(Some(list));
+            self.rex_list.set(Some(list.clone()));
         }
-        if self.rex.with_untracked(|r| r.list_loading || r.list_error.is_some()) {
+        let needs_rex_update = self.rex.with_untracked(|r| {
+            let target = r.pane_target.as_ref();
+            r.list_loading
+                || r.list_error.is_some()
+                || r.panes.keys().any(|k| !matches_live_or_target(k, target))
+                || r.pane_errors.keys().any(|k| !matches_live_or_target(k, target))
+                || r.pane_exited_keys.iter().any(|k| !matches_live_or_target(k, target))
+        });
+        if needs_rex_update {
             self.rex.update(|r| {
                 r.list_loading = false;
                 r.list_error = None;
+                let target = r.pane_target.clone();
+                let t_ref = target.as_ref();
+                r.panes.retain(|k, _| matches_live_or_target(k, t_ref));
+                r.pane_errors.retain(|k, _| matches_live_or_target(k, t_ref));
+                r.pane_exited_keys.retain(|k| matches_live_or_target(k, t_ref));
             });
         }
     }
@@ -1055,33 +1132,51 @@ impl Host {
         });
     }
 
-    fn fail_rex_loading(&self, why: &str) {
-        self.rex.update(|r| {
-            if r.list_loading {
-                r.list_error = Some(why.to_owned());
-            }
-            if r.pane_loading {
-                r.pane_error = Some(why.to_owned());
-            }
-            if r.starting {
-                r.start_error = Some(why.to_owned());
-            }
-            r.list_loading = false;
-            r.pane_loading = false;
-            r.sending = false;
-            r.starting = false;
-            r.adding_pane = false;
-        });
+    fn fail_rex_loading(&self, why: &str) -> bool {
+        let was_loading =
+            self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.sending || r.starting || r.adding_pane);
+        if was_loading {
+            self.rex.update(|r| {
+                if r.list_loading {
+                    r.list_error = Some(why.to_owned());
+                }
+                if r.pane_loading {
+                    r.pane_error = Some(why.to_owned());
+                }
+                if r.starting {
+                    r.start_error = Some(why.to_owned());
+                }
+                r.list_loading = false;
+                r.pane_loading = false;
+                r.sending = false;
+                r.starting = false;
+                r.adding_pane = false;
+            });
+        }
+        was_loading
     }
 
     fn hear_refused(&self, why: String) {
+        let was_trying = self.trying.get_untracked();
+        let was_adding = self.adding.get_untracked();
+        let was_gh_loading = self.github.with_untracked(|g| {
+            g.list_loading
+                || g.detail_loading
+                || g.asked.is_some()
+                || g.check_log_loading.is_some()
+                || g.pull_files_loading.is_some()
+        });
         self.trying.set(false);
         self.adding.set(false);
-        self.fail_github_loading(&why);
-        self.fail_rex_loading(&why);
-        self.drafts.hold_for_fork(None);
-        self.simulators.refused(&why);
-        self.clear_unloaded_views(&why);
+        if was_gh_loading {
+            self.fail_github_loading(&why);
+        }
+        let was_rex_loading = self.fail_rex_loading(&why);
+        let was_forking = self.drafts.clear_fork_hold();
+        let was_view_loading = self.clear_unloaded_views(&why);
+        if !(was_trying || was_adding || was_gh_loading || was_rex_loading || was_forking || was_view_loading) {
+            self.simulators.refused(&why);
+        }
         self.say(why);
     }
 }

@@ -269,6 +269,65 @@ impl FolderTab {
     pub(super) fn body(&self) -> AnyElement {
         let tab = *self;
         let stage = tab.desk.stage();
+        let attached_count = computed(move || {
+            let (host, session) = stage.opened_folder()?;
+            let count = host.session(&session)?.attached?.files;
+            (count > 0).then_some(count)
+        });
+        let attached_row = when(
+            move || attached_count.with(Option::is_some),
+            move || {
+                let open_attached = move || {
+                    if let Some((host, session)) = untracked(|| stage.opened_folder()) {
+                        host.open_files(&session, true);
+                    }
+                };
+                let count_text = move || SharedString::from(attached_count.get().unwrap_or(0).to_string());
+                let spoken =
+                    move || Some(SharedString::from(format!("Attached, {}", attached_count.get().unwrap_or(0))));
+                view().px_1p5().pt_1p5().pb_1().border_b_1().border_color(|| theme().border.opacity(0.6)).child(
+                    crate::ui::pressable()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .min_h(px(if is_desktop() { 30.0 } else { 38.0 }))
+                        .px_2p5()
+                        .py_1()
+                        .rounded(|| corner(Corner::Small))
+                        .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
+                        .active(|s| s.bg(|| theme().border))
+                        .accessibility_label(spoken)
+                        .test_id("files-attached-row")
+                        .on_press(open_attached)
+                        .nav_focus_scoped(NavZone::Stage, 0, 498, false, move || {
+                            open_attached();
+                            true
+                        })
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| theme().muted_foreground)
+                                .child(icon(Icon::Attach, 14.0)),
+                        )
+                        .child(label("Attached", Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .rounded_full()
+                                .bg(|| theme().muted)
+                                .text_color(|| theme().muted_foreground)
+                                .child(label(count_text, Type::Micro).tabular_nums().font_weight(crate::ui::STRONG)),
+                        )
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| theme().muted_foreground)
+                                .child(icon(Icon::ChevronRight, 12.0)),
+                        ),
+                )
+            },
+        );
         let tree = computed(move || tab.host().map(|host| host.file_tree()).unwrap_or_default());
         let shown = computed(move || tree.with(|tree| tab.open.with(|open| lines(tree, open))));
         let roots_known = move || tree.with(|tree| tree.roots.is_some());
@@ -376,9 +435,16 @@ impl FolderTab {
             .min_h(px(0.0))
             .relative()
             .test_id("folder-tree")
-            .child(scroll().flex_1().min_h(px(0.0)).label("Folder").child(view().px_1p5().py_1p5().child(rows)))
-            .child(when(move || !roots_known(), || waiting("Listing\u{2026}")))
-            .child(when(empty, || view().p_4().child(note("This session works in no folder."))))
+            .child(attached_row)
+            .child(
+                view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .relative()
+                    .child(scroll().flex_1().min_h(px(0.0)).label("Folder").child(view().px_1p5().py_1p5().child(rows)))
+                    .child(when(move || !roots_known(), || waiting("Listing\u{2026}")))
+                    .child(when(empty, || view().p_4().child(note("This session works in no folder.")))),
+            )
             .child(foot)
             .into_element()
     }

@@ -161,10 +161,10 @@ impl Host {
     pub(super) fn offered(&self, offered: Invitation) {
         self.invited.set(Some(offered.clone()));
         let invited = self.invited;
-        spawn(async move {
+        self.task(async move {
             timer(OFFER_LASTS).await;
             if invited.get_untracked().as_ref() == Some(&offered) {
-                invited.set(None);
+                let _ = invited.try_set(None);
             }
         });
     }
@@ -772,7 +772,9 @@ impl Host {
         // The open session rides along at any depth, not only at the quick places, so the host
         // can serve pictured entries' previews from that session's door.
         let session = self.open.get_untracked();
-        if !self.ask(Call::BrowseFiles { path, session, show_hidden, sort }) {
+        if self.ask(Call::BrowseFiles { path, session, show_hidden, sort }) {
+            self.browse_queue.with(|q| q.push_back(super::tree::BrowseTarget::Picker));
+        } else {
             self.say("The host did not hear that.");
         }
     }
@@ -1147,7 +1149,7 @@ impl Host {
             return self.give(said(where_they_are(&local_files), Vec::new()), outgoing);
         }
         let address = self.place().host();
-        self.sending.set(true);
+        let sending = self.begin_sending();
         if crosses {
             self.say(if local_files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
         }
@@ -1155,7 +1157,7 @@ impl Host {
         self.task(async move {
             let fetched =
                 off_thread(move || Self::fetch_remote_send_inputs(crosses, &address, &local_files, &there)).await;
-            host.sending.set(false);
+            drop(sending);
             match fetched {
                 Some(Ok((files, brought))) => {
                     if starts {

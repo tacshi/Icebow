@@ -68,6 +68,7 @@ export const PROVIDERS = Object.freeze({
     tokenUrl: "https://api.notion.com/v1/oauth/token",
     tokenAuth: "basic_json",
     extraAuthorize: [["owner", "user"]],
+    extraTokenHeaders: [["notion-version", "2022-06-28"]],
   },
   atlassian: {
     envPrefix: "ATLASSIAN",
@@ -97,8 +98,8 @@ function nonEmpty(value) {
 
 function providerCreds(env, provider) {
   const clientId = nonEmpty(env?.[`${provider.envPrefix}_CLIENT_ID`]);
-  if (!clientId) return null;
   const clientSecret = nonEmpty(env?.[`${provider.envPrefix}_CLIENT_SECRET`]);
+  if (!clientId || !clientSecret) return null;
   return { clientId, clientSecret };
 }
 
@@ -111,10 +112,14 @@ export function isValidReturnTo(raw) {
   return Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
-function b64urlEncode(bytes) {
+function b64Encode(bytes) {
   let bin = "";
   for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(bin);
+}
+
+function b64urlEncode(bytes) {
+  return b64Encode(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 function b64urlDecode(str) {
@@ -163,19 +168,28 @@ async function verifyState(secret, token) {
   }
 }
 
-function constantTimeEqual(a, b) {
-  const ab = encoder.encode(a);
-  const bb = encoder.encode(b);
-  if (ab.length !== bb.length) return false;
-  let diff = 0;
-  for (let i = 0; i < ab.length; i += 1) diff |= ab[i] ^ bb[i];
-  return diff === 0;
-}
-
-function authorized(request, expected) {
+async function authorized(request, expected) {
+  if (typeof expected !== "string") return false;
+  const cleanExpected = expected.trim();
+  if (!cleanExpected) return false;
   const header = request.headers.get("authorization") || "";
-  if (!header.toLowerCase().startsWith("bearer ")) return false;
-  return constantTimeEqual(header.slice(7).trim(), expected);
+  const match = header.match(/^bearer\s+(.+)$/i);
+  if (!match) return false;
+  const cleanGiven = match[1].trim();
+  if (!cleanGiven) return false;
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(cleanGiven)),
+    crypto.subtle.digest("SHA-256", encoder.encode(cleanExpected)),
+  ]);
+  if (typeof crypto.subtle.timingSafeEqual === "function") {
+    return crypto.subtle.timingSafeEqual(digestA, digestB);
+  }
+  const a = new Uint8Array(digestA);
+  const b = new Uint8Array(digestB);
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) diff |= a[i] ^ b[i];
+  return diff === 0;
 }
 
 async function checkRateLimit(request, env) {
@@ -185,9 +199,35 @@ async function checkRateLimit(request, env) {
   return success !== false;
 }
 
+async function readBoundedText(request, limit) {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > limit) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return decoder.decode(merged);
+}
+
 async function readBoundedJson(request, limit) {
-  const text = await request.text();
-  if (encoder.encode(text).length > limit) {
+  const text = await readBoundedText(request, limit);
+  if (text === null) {
     return { error: Response.json({ error: "request body too large" }, { status: 413 }) };
   }
   try {
@@ -226,12 +266,12 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
         return Response.json({ error: "rate limit exceeded" }, { status: 429 });
       }
 
-      const authToken = nonEmpty(env?.AUTH_TOKEN);
+      const hasAuthToken = env?.AUTH_TOKEN !== undefined && env?.AUTH_TOKEN !== null;
       const stateSecret = nonEmpty(env?.STATE_SECRET);
 
       if (parts.length === 2 && parts[1] === "providers") {
         if (request.method !== "GET") return Response.json({ error: "GET only" }, { status: 405 });
-        if (authToken && !authorized(request, authToken)) {
+        if (hasAuthToken && (typeof env.AUTH_TOKEN !== "string" || !(await authorized(request, env.AUTH_TOKEN)))) {
           return Response.json({ error: "unauthorized" }, { status: 401 });
         }
         const providers = stateSecret
@@ -291,31 +331,35 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
         if (!stateSecret) return htmlError("Unavailable", "OAuth broker is not initialized.", 503);
         const outer = url.searchParams.get("state") || "";
         const payload = await verifyState(stateSecret, outer);
+        const age = typeof payload?.t === "number" ? Date.now() - payload.t : Number.NaN;
         if (
           !payload ||
           payload.p !== id ||
           typeof payload.s !== "string" ||
           !isValidReturnTo(payload.r) ||
-          typeof payload.t !== "number" ||
-          Math.abs(Date.now() - payload.t) > STATE_TTL_MS
+          !Number.isFinite(age) ||
+          age < -60_000 ||
+          age > STATE_TTL_MS
         ) {
           return htmlError("Sign-in expired", "This sign-in link is invalid or expired. Start again in Icebow.");
         }
         const code = nonEmpty(url.searchParams.get("code"));
         const err = nonEmpty(url.searchParams.get("error"));
+        const errDesc = nonEmpty(url.searchParams.get("error_description"));
         const back = new URL(payload.r);
         back.searchParams.set("state", payload.s);
         if (code && !err) {
           back.searchParams.set("code", code);
         } else {
           back.searchParams.set("error", err || "access_denied");
+          if (errDesc) back.searchParams.set("error_description", errDesc.slice(0, 512));
         }
         return Response.redirect(back.toString(), 302);
       }
 
       if (action === "token") {
         if (request.method !== "POST") return Response.json({ error: "POST only" }, { status: 405 });
-        if (authToken && !authorized(request, authToken)) {
+        if (hasAuthToken && (typeof env.AUTH_TOKEN !== "string" || !(await authorized(request, env.AUTH_TOKEN)))) {
           return Response.json({ error: "unauthorized" }, { status: 401 });
         }
         const parsed = await readBoundedJson(request, MAX_BODY);
@@ -341,10 +385,13 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
         }
 
         const headers = { accept: "application/json", "user-agent": "Icebow-Auth" };
+        if (Array.isArray(provider.extraTokenHeaders)) {
+          for (const [k, v] of provider.extraTokenHeaders) headers[k] = v;
+        }
         const useBasic =
           (provider.tokenAuth === "basic_form" || provider.tokenAuth === "basic_json") && creds.clientSecret;
         if (useBasic) {
-          headers.authorization = `Basic ${btoa(`${creds.clientId}:${creds.clientSecret}`)}`;
+          headers.authorization = `Basic ${b64Encode(encoder.encode(`${creds.clientId}:${creds.clientSecret}`))}`;
         } else {
           params.set("client_id", creds.clientId);
           if (creds.clientSecret) params.set("client_secret", creds.clientSecret);
@@ -365,6 +412,7 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
             headers,
             body: upstreamBody,
             redirect: "manual",
+            signal: AbortSignal.timeout(15_000),
           });
         } catch {
           return Response.json({ error: "upstream token endpoint unreachable" }, { status: 502 });
@@ -373,6 +421,14 @@ export function createHandler(fetchImpl = (...args) => globalThis.fetch(...args)
           return Response.json({ error: "upstream token endpoint attempted redirect" }, { status: 502 });
         }
         const text = await upstreamResp.text();
+        try {
+          JSON.parse(text);
+        } catch {
+          return Response.json(
+            { error: "upstream token endpoint returned non-JSON response", status: upstreamResp.status },
+            { status: upstreamResp.status >= 400 ? upstreamResp.status : 502, headers: { "cache-control": "no-store" } },
+          );
+        }
         return new Response(text, {
           status: upstreamResp.status,
           headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },

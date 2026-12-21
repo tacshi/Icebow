@@ -651,48 +651,61 @@ impl PaneFeed {
             StreamPhase::AwaitingSnapshot { buf, nonce } => {
                 buf.extend_from_slice(data);
                 let nonce = *nonce;
-                match api.restore_snapshot(buf) {
-                    Ok(Some(consumed)) => {
-                        let snap_size = api.grid_size();
-                        let trailing = buf[consumed..].to_vec();
-                        let mut apc = RexApcFilter::new(nonce);
-                        let pieces = apc.push_pieces(&trailing);
-                        self.phase = StreamPhase::Streaming { apc };
-                        self.record_server_size(snap_size, false);
-                        if !self.ready {
-                            self.ready = true;
-                            delta.bump_stream_state_rev = true;
-                        }
-                        if is_active {
-                            delta.ready = Some(true);
-                        }
-                        delta.bump_text_rev = true;
-                        self.apply_pieces(api, pieces, is_active, delta);
+                if buf.len() > MAX_BUFFERED_BYTES {
+                    buf.clear();
+                    if !self.unsupported {
+                        self.unsupported = true;
+                        delta.bump_stream_state_rev = true;
                     }
-                    Ok(None) => {}
-                    Err(()) => {
-                        if !buf.starts_with(SNAPSHOT_MAGIC) {
-                            let raw = std::mem::take(buf);
-                            if let Some((cols, rows)) = self.viewport_size() {
-                                api.set_grid_size(cols, rows);
-                                self.record_server_size((cols, rows), false);
-                            }
-                            api.reset();
+                    if is_active {
+                        delta.unsupported = Some(true);
+                    }
+                    delta.bump_text_rev = true;
+                    self.phase = StreamPhase::Unsupported;
+                } else {
+                    match api.restore_snapshot(buf) {
+                        Ok(Some(consumed)) => {
+                            let snap_size = api.grid_size();
+                            let trailing = buf[consumed..].to_vec();
                             let mut apc = RexApcFilter::new(nonce);
-                            let pieces = apc.push_pieces(&raw);
+                            let pieces = apc.push_pieces(&trailing);
                             self.phase = StreamPhase::Streaming { apc };
-                            self.apply_pieces(api, pieces, is_active, delta);
-                        } else {
-                            buf.clear();
-                            if !self.unsupported {
-                                self.unsupported = true;
+                            self.record_server_size(snap_size, false);
+                            if !self.ready {
+                                self.ready = true;
                                 delta.bump_stream_state_rev = true;
                             }
                             if is_active {
-                                delta.unsupported = Some(true);
+                                delta.ready = Some(true);
                             }
                             delta.bump_text_rev = true;
-                            self.phase = StreamPhase::Unsupported;
+                            self.apply_pieces(api, pieces, is_active, delta);
+                        }
+                        Ok(None) => {}
+                        Err(()) => {
+                            if !buf.starts_with(SNAPSHOT_MAGIC) {
+                                let raw = std::mem::take(buf);
+                                if let Some((cols, rows)) = self.viewport_size() {
+                                    api.set_grid_size(cols, rows);
+                                    self.record_server_size((cols, rows), false);
+                                }
+                                api.reset();
+                                let mut apc = RexApcFilter::new(nonce);
+                                let pieces = apc.push_pieces(&raw);
+                                self.phase = StreamPhase::Streaming { apc };
+                                self.apply_pieces(api, pieces, is_active, delta);
+                            } else {
+                                buf.clear();
+                                if !self.unsupported {
+                                    self.unsupported = true;
+                                    delta.bump_stream_state_rev = true;
+                                }
+                                if is_active {
+                                    delta.unsupported = Some(true);
+                                }
+                                delta.bump_text_rev = true;
+                                self.phase = StreamPhase::Unsupported;
+                            }
                         }
                     }
                 }
@@ -751,23 +764,30 @@ pub(crate) struct RexTerminalFeed {
     next_mount_id: u64,
 }
 
+fn canonical_rex_key(key: &RexKey) -> RexKey {
+    (key.0.to_ascii_lowercase(), key.1.clone(), key.2.clone())
+}
+
 fn keys_match(a: &RexKey, host_id: &str, session_id: &str, block_id: &str) -> bool {
     (a.0 == host_id || a.0.eq_ignore_ascii_case(host_id)) && a.1 == session_id && a.2 == block_id
 }
 
 impl RexTerminalFeed {
     pub(crate) fn set_targets(&mut self, active: Option<RexKey>, watched: &[RexKey], force_reset: bool) -> bool {
-        let wanted_set: HashSet<&RexKey> = watched.iter().collect();
+        let active = active.as_ref().map(canonical_rex_key);
+        let watched_norm: Vec<RexKey> = watched.iter().map(canonical_rex_key).collect();
+        let wanted_set: HashSet<&RexKey> = watched_norm.iter().collect();
         let mut changed = self.active_target != active;
         self.active_target = active;
 
         for (key, pane) in &mut self.panes {
-            if pane.set_watched(wanted_set.contains(key), force_reset) {
+            let norm = canonical_rex_key(key);
+            if pane.set_watched(wanted_set.contains(&norm), force_reset) {
                 changed = true;
             }
         }
-        for key in watched {
-            if !self.panes.contains_key(key) {
+        for key in &watched_norm {
+            if !self.panes.keys().any(|existing| keys_match(existing, &key.0, &key.1, &key.2)) {
                 self.panes.insert(key.clone(), PaneFeed::new_watched());
                 changed = true;
             }
@@ -792,7 +812,7 @@ impl RexTerminalFeed {
         let Some(key) = self.active_target.as_ref() else {
             return (false, false);
         };
-        self.panes.get(key).map_or((false, false), |p| (p.ready, p.unsupported))
+        self.pane_for(key).map_or((false, false), |p| (p.ready, p.unsupported))
     }
 
     fn pane_for(&self, key: &RexKey) -> Option<&PaneFeed> {
@@ -836,10 +856,13 @@ impl RexTerminalFeed {
     }
 
     pub(crate) fn mount(&mut self, key: RexKey, view: ComponentRef<Terminal>) -> u64 {
+        let key = canonical_rex_key(&key);
         self.next_mount_id = self.next_mount_id.wrapping_add(1).max(1);
         let id = self.next_mount_id;
         let is_new_active = self.active_target.is_none();
-        let entry = self.panes.entry(key.clone()).or_default();
+        let existing_key =
+            self.panes.keys().find(|k| keys_match(k, &key.0, &key.1, &key.2)).cloned().unwrap_or_else(|| key.clone());
+        let entry = self.panes.entry(existing_key).or_default();
         if is_new_active {
             self.active_target = Some(key);
             entry.mark_watched();

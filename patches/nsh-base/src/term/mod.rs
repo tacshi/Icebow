@@ -92,13 +92,16 @@ impl CursorBlink {
     }
 
     fn is_active(self) -> bool {
-        self.run.with(|run| run.is_some())
+        self.run.try_with(|run| run.is_some()).unwrap_or(false)
     }
 
     /// Stops blinking and restores the cursor to full opacity so unfocused or
     /// steady cursors are never left hidden mid-cycle.
     fn stop(self) {
-        if let Some(run) = self.run.replace(None) {
+        let Some(prev) = self.run.try_with(Option::take) else {
+            return;
+        };
+        if let Some(run) = prev {
             run.stop();
         }
         self.opacity.set(1.0);

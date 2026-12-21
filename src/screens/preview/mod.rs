@@ -1163,18 +1163,35 @@ impl Surface for PreviewSurface {
                                 .unwrap_or_default();
                             if !errors.is_empty() {
                                 let quote = format_errors_quote(&errors, &logical_url);
-                                desk.ask_about(&host, &session, quote);
+                                let (target_host, target_session) =
+                                    match untracked(|| host.session(&session).and_then(|s| s.role)) {
+                                        Some(role) => {
+                                            let Some(ph) = untracked(|| desk.resolve_sidecar_parent_host(host, &role))
+                                            else {
+                                                host.say(
+                                                    "Main runs on another computer this device can't reach right now.",
+                                                );
+                                                return;
+                                            };
+                                            (ph, role.parent)
+                                        }
+                                        None => (host, session),
+                                    };
+                                desk.ask_about(&target_host, &target_session, quote);
                                 after_quote(ctx);
                             }
                         }
                     }));
                 };
+                let v_slop = if is_desktop() { 0.0 } else { 11.0 };
+                let h_slop = if is_desktop() { 0.0 } else { 6.0 };
                 crate::ui::pressable()
                     .flex_row()
                     .items_center()
                     .gap_1()
                     .h(px(22.0))
                     .px_1p5()
+                    .hit_slop(EdgeInsets { top: px(v_slop), right: px(h_slop), bottom: px(v_slop), left: px(h_slop) })
                     .rounded(|| corner(Corner::Small))
                     .bg(|| theme().destructive.opacity(0.14))
                     .text_color(|| theme().destructive)
@@ -1619,7 +1636,22 @@ impl Surface for PreviewSurface {
                                             open.session.clone().or_else(|| open.host.open_session().map(|s| s.id))
                                     {
                                         let quote = format_picked_quote(&parsed["element"], &open.logical_url);
-                                        desk.ask_about(&open.host, &session, quote);
+                                        let (target_host, target_session) =
+                                            match untracked(|| open.host.session(&session).and_then(|s| s.role)) {
+                                                Some(role) => {
+                                                    let Some(ph) = untracked(|| {
+                                                        desk.resolve_sidecar_parent_host(open.host, &role)
+                                                    }) else {
+                                                        open.host.say(
+                                                            "Main runs on another computer this device can't reach right now.",
+                                                        );
+                                                        return;
+                                                    };
+                                                    (ph, role.parent)
+                                                }
+                                                None => (open.host, session),
+                                            };
+                                        desk.ask_about(&target_host, &target_session, quote);
                                         after_quote(ctx);
                                     }
                                 }

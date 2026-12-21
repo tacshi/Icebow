@@ -742,6 +742,9 @@ impl Desk {
             {
                 let preferred = untracked(|| host.preferred());
                 self.chat_on(&target);
+                if let Some((prev_home, prev_session)) = untracked(|| self.drafts.speak_to(target.line_of())) {
+                    self.flush_draft_for(&prev_home, &prev_session);
+                }
                 target.choose_agent(requested);
                 for chosen in preferred {
                     self.drafts.prefer(&chosen.id, &chosen.value);
@@ -762,31 +765,47 @@ impl Desk {
         if let Some((matched_token, body)) = naming::leading_role(&text, &tokens)
             && let Some(offer) = Self::match_provider(matched_token, &providers)
         {
+            let body = body.to_owned();
             let draft = untracked(|| self.sidecar_draft_for(&offer.agent.id));
             self.sidecar_draft.set(None);
             if let Some(target_host_id) = offer.remote_host.clone() {
                 // On a blank New Session, route directly onto the peer when it can host this
-                // session natively (`No project` or a matching checkout of the chosen project).
+                // session natively (`No project` or a matching checkout of every chosen project,
+                // without host-local attachments pinned to another computer).
                 if untracked(|| host.open_session().is_none())
                     && let Some(target) = untracked(|| self.host_by_id(&target_host_id))
                 {
                     let can_host_natively = untracked(|| {
+                        if self.remote_attachment_host().is_some_and(|h| h != *target.place().home()) {
+                            return false;
+                        }
                         if host.chose_none() {
                             return true;
                         }
                         let chosen = host.chosen_projects();
                         let target_projects: Vec<_> = target.projects().into_iter().map(|(p, _)| p).collect();
-                        !super::projects::matching_projects(&chosen, &target_projects).is_empty()
+                        !chosen.is_empty()
+                            && super::projects::matching_projects(&chosen, &target_projects).len() == chosen.len()
                     });
                     if can_host_natively {
+                        let branching_choice = untracked(|| host.can_branch().then(|| host.branching()));
                         if untracked(|| host.chose_none()) {
                             self.chat_on(&target);
                         } else {
                             self.work_on(&target);
+                            if let Some(b) = branching_choice
+                                && untracked(|| target.can_branch())
+                            {
+                                target.choose_branching(b);
+                            }
+                        }
+                        if let Some((prev_home, prev_session)) = untracked(|| self.drafts.speak_to(target.line_of())) {
+                            self.flush_draft_for(&prev_home, &prev_session);
                         }
                         target.consult_sidecar(
+                            text,
                             &offer.agent.id,
-                            body.to_owned(),
+                            body,
                             draft.model,
                             draft.effort,
                             draft.access,
@@ -797,8 +816,9 @@ impl Desk {
                     }
                 }
                 host.consult_sidecar(
+                    text,
                     &offer.agent.id,
-                    body.to_owned(),
+                    body,
                     draft.model,
                     draft.effort,
                     SidecarAccess::ReadOnly,
@@ -808,8 +828,9 @@ impl Desk {
                 return;
             }
             host.consult_sidecar(
+                text,
                 &offer.agent.id,
-                body.to_owned(),
+                body,
                 draft.model,
                 draft.effort,
                 draft.access,
@@ -913,6 +934,7 @@ impl Desk {
         if made.is_empty() {
             return;
         }
+        let target_line = untracked(|| self.current().line_of());
         let mut taken = self.names_taken();
         let mut named = Vec::new();
         for file in made {
@@ -923,7 +945,7 @@ impl Desk {
         let (desk, folder) = (*self, self.home.with(|home| home.join(PASTED)));
         let keeps = async move {
             match off_thread(move || keep_pasted(&folder, named)).await {
-                Some(Ok(files)) => desk.drafts.attach(files),
+                Some(Ok(files)) => desk.drafts.attach_to(&target_line, files),
                 Some(Err(why)) => desk.current().say(why),
                 None => desk.current().say("What was added could not be kept to attach it."),
             }
@@ -933,9 +955,10 @@ impl Desk {
 
     fn choose(&self, asks: OpenDialog) {
         let desk = *self;
+        let target_line = untracked(|| self.current().line_of());
         let chooses = async move {
             match pick_paths(asks.multiple(true).button_label("Attach")).await {
-                Ok(Some(files)) => desk.drafts.attach(files),
+                Ok(Some(files)) => desk.drafts.attach_to(&target_line, files),
                 Ok(None) => {}
                 Err(why) => desk.current().say(format!("The file chooser could not open: {why}")),
             }
@@ -957,12 +980,13 @@ impl Desk {
             AttachKind::Folder => self.choose(OpenDialog::folders().title("Attach folders")),
             AttachKind::Photos => {
                 let desk = *self;
+                let target_line = untracked(|| self.current().line_of());
                 let folder = self.home.with(|home| home.join(PASTED));
                 let taken = self.names_taken();
                 let look = self.prefs.look();
                 let chooses = async move {
                     match choose_gallery(folder, taken, look).await {
-                        Ok(Some(files)) => desk.drafts.attach(files),
+                        Ok(Some(files)) => desk.drafts.attach_to(&target_line, files),
                         Ok(None) => {}
                         Err(why) => desk.current().say(why),
                     }

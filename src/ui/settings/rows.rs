@@ -126,11 +126,11 @@ fn setting_row<C>(
     if let Some(status) = status {
         words = words.child(status);
     }
-    if tokens::compact() {
-        view().py_3().gap_2().child(words).child(view().child(control))
-    } else {
-        view().py_3().flex_row().items_center().gap_6().child(words).child(view().flex_shrink_0().child(control))
-    }
+    view()
+        .py_3()
+        .style_with(|s| if tokens::compact() { s.flex_col().gap_2() } else { s.flex_row().items_center().gap_6() })
+        .child(words)
+        .child(view().style_when(|| !tokens::compact(), |s| s.flex_shrink_0()).child(control))
 }
 
 /// A row of Settings: `name` and `about` beside `control`, or stacked above `control` when
@@ -416,9 +416,9 @@ pub fn card_status_header<C>(
         )
     });
     let heading = if grouped() {
-        label(title, Type::Body).font_weight(STRONG).number_of_lines(1)
+        label(title, Type::Body).font_weight(STRONG).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
     } else {
-        label(title, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1)
+        label(title, Type::Body).font_weight(FontWeight::MEDIUM).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0))
     };
     let top = view()
         .flex_row()

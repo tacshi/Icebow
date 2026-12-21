@@ -9,10 +9,28 @@ const pendingHostCalls = new Map();
 let cachedConfig = { site_url: '' };
 let cachedResources = null;
 
-function hostCall(method, params) {
+function hostCall(method, params, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
+    if (stdinClosed) {
+      reject(new Error('Host stdin closed'));
+      return;
+    }
     const id = nextRpcId++;
-    pendingHostCalls.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (pendingHostCalls.delete(id)) {
+        reject(new Error(`Host RPC ${method} timed out`));
+      }
+    }, timeoutMs);
+    pendingHostCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
 }
@@ -31,16 +49,29 @@ async function refreshConfig() {
 function configuredSiteUrl() {
   const raw = String(process.env.ATLASSIAN_SITE_URL || cachedConfig.site_url || '').trim().replace(/\/+$/, '');
   if (!raw) return '';
-  const lower = raw.toLowerCase();
-  if (!lower.startsWith('https://') && !lower.startsWith('http://127.0.0.1:') && !lower.startsWith('http://localhost:')) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Atlassian Site URL is not a valid URL.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Atlassian Site URL must not include embedded credentials.');
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isLocalHttp =
+    parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+  if (!isHttps && !isLocalHttp) {
     throw new Error('Atlassian Site URL must start with https://.');
   }
-  return raw;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  return `${parsed.origin}${cleanPath}`;
 }
 
-async function requireAuth() {
+async function requireAuth(scopes = []) {
   try {
-    const res = await hostCall('auth.get_token', { auth_id: 'atlassian' });
+    const params = scopes.length > 0 ? { auth_id: 'atlassian', scopes } : { auth_id: 'atlassian' };
+    const res = await hostCall('auth.get_token', params);
     const token = typeof res?.access_token === 'string' ? res.access_token.trim() : '';
     if (!token) throw new Error(NOT_CONNECTED_MSG);
     if (res.credential === 'api_key') {
@@ -48,14 +79,15 @@ async function requireAuth() {
         const idx = token.indexOf(':');
         const email = token.slice(0, idx).trim();
         const secret = token.slice(idx + 1).trim();
-        return { header: `Basic ${Buffer.from(`${email}:${secret}`, 'utf8').toString('base64')}`, isOAuth: false, token };
+        return { header: `Basic ${Buffer.from(`${email}:${secret}`, 'utf8').toString('base64')}`, isOAuth: false, isBearerPat: false, token };
       }
-      return { header: `Bearer ${token}`, isOAuth: false, token };
+      return { header: `Bearer ${token}`, isOAuth: false, isBearerPat: true, token };
     }
-    return { header: `Bearer ${token}`, isOAuth: true, token };
+    return { header: `Bearer ${token}`, isOAuth: true, isBearerPat: false, token };
   } catch (err) {
-    if (err instanceof Error && err.message === NOT_CONNECTED_MSG) throw err;
-    throw new Error(NOT_CONNECTED_MSG);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === NOT_CONNECTED_MSG || msg.includes('No connected ')) throw new Error(NOT_CONNECTED_MSG);
+    throw err instanceof Error ? err : new Error(msg);
   }
 }
 
@@ -75,8 +107,16 @@ async function resolveBases(auth) {
   }
   let chosen = null;
   if (configured) {
-    const want = configured.toLowerCase();
-    chosen = sites.find((s) => String(s.url || '').trim().replace(/\/+$/, '').toLowerCase() === want);
+    let wantOrigin = configured.toLowerCase();
+    try {
+      wantOrigin = new URL(configured).origin.toLowerCase();
+    } catch {
+      // Already validated in configuredSiteUrl.
+    }
+    chosen = sites.find((s) => {
+      const candidate = String(s.url || '').trim().replace(/\/+$/, '').toLowerCase();
+      return candidate === configured.toLowerCase() || candidate === wantOrigin;
+    });
     if (!chosen) {
       throw new Error(`Atlassian Site URL ${configured} is not among the sites authorized for this connection.`);
     }
@@ -149,10 +189,21 @@ function toAdf(text) {
 
 async function handleTool(tool, args = {}) {
   await refreshConfig();
-  const auth = await requireAuth();
+  const toolScopes =
+    tool === 'create_issue'
+      ? ['write:jira-work']
+      : tool === 'search_confluence'
+        ? ['search:confluence']
+        : ['read:jira-work'];
+  const auth = await requireAuth(toolScopes);
   const bases = await resolveBases(auth);
   if (tool === 'search_issues') {
-    const jql = String(args.jql || 'ORDER BY updated DESC').trim();
+    const rawJql = String(args.jql || '').trim();
+    const jql = !rawJql
+      ? 'updated >= -30d ORDER BY updated DESC'
+      : /^order\s+by\b/i.test(rawJql)
+        ? `updated >= -30d ${rawJql}`
+        : rawJql;
     const max = Math.min(50, Math.max(1, Number.parseInt(args.max_results ?? 20, 10) || 20));
     const data = await atlassianRequest(
       bases.jira,
@@ -207,16 +258,22 @@ async function handleTool(tool, args = {}) {
     const query = String(args.query || '').trim();
     const cql = rawCql || (query ? `text ~ "${query.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : 'type = page ORDER BY lastmodified DESC');
     const limit = Math.min(50, Math.max(1, Number.parseInt(args.limit ?? 15, 10) || 15));
-    const data = await atlassianRequest(
-      bases.confluence,
-      auth.header,
-      'GET',
-      `/wiki/rest/api/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}`,
-    );
+    const searchQuery = `cql=${encodeURIComponent(cql)}&limit=${limit}`;
+    let data;
+    try {
+      data = await atlassianRequest(bases.confluence, auth.header, 'GET', `/wiki/rest/api/content/search?${searchQuery}`);
+    } catch (err) {
+      if (auth.isBearerPat && String(err?.message || '').includes('HTTP 404')) {
+        data = await atlassianRequest(bases.confluence, auth.header, 'GET', `/rest/api/content/search?${searchQuery}`);
+      } else {
+        throw err;
+      }
+    }
     const results = Array.isArray(data?.results) ? data.results : [];
     if (results.length === 0) return { text: 'No matching Confluence pages found.' };
+    const linkBase = String(data?._links?.base || `${bases.web}/wiki`).replace(/\/+$/, '');
     const lines = results.map((r) => {
-      const link = r?._links?.webui ? ` — ${bases.web}/wiki${r._links.webui}` : '';
+      const link = r?._links?.webui ? ` — ${linkBase}${r._links.webui}` : '';
       return `- ${r.title || 'Untitled'} (${r.id})${link}`;
     });
     return { text: lines.join('\n') };
@@ -227,15 +284,23 @@ async function handleTool(tool, args = {}) {
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let inFlight = 0;
 let stdinClosed = false;
+const rejectAllPendingHostCalls = () => {
+  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
+    pendingHostCalls.delete(id);
+    pending.reject(new Error('Host stdin closed'));
+  }
+};
 const maybeExit = () => {
   if (stdinClosed && inFlight === 0) process.exit(0);
 };
 rl.on('close', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExit();
 });
 process.stdin.on('end', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExit();
 });
 
@@ -247,16 +312,22 @@ rl.on('line', async (line) => {
   } catch {
     return;
   }
-  if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
-    const pending = pendingHostCalls.get(frame.id);
-    pendingHostCalls.delete(frame.id);
-    if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-    else pending.resolve(frame.result);
+  if (!frame.method) {
+    if (frame.id != null && pendingHostCalls.has(frame.id)) {
+      const pending = pendingHostCalls.get(frame.id);
+      pendingHostCalls.delete(frame.id);
+      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+      else pending.resolve(frame.result);
+    }
     return;
   }
   inFlight += 1;
-  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
-  const fail = (err) =>
+  const hasId = frame.id !== undefined && frame.id !== null;
+  const reply = (result) => {
+    if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+  };
+  const fail = (err) => {
+    if (!hasId) return;
     process.stdout.write(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -264,6 +335,7 @@ rl.on('line', async (line) => {
         error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
       }) + '\n',
     );
+  };
   try {
     if (frame.method === 'plugin.initialize') {
       if (frame.params?.config) cachedConfig = { ...cachedConfig, ...frame.params.config };

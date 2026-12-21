@@ -18,8 +18,8 @@ use crate::{
     host::Host,
     keybindings::{ActionId, NavMode, NavZone, current_keybindings, focus_scope},
     stage::{
-        GitHubSurfaceProbe, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface,
-        SurfaceBadge, SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
+        GitHubSurfaceProbe, MIN_SPLIT_TOTAL_HEIGHT, MIN_STAGE_WIDTH, Presentation, Shown, Stage, Surface, SurfaceBadge,
+        SurfaceContext, SurfaceId, clamp_split_ratio, clamp_stage_width, should_close_github_surface,
         should_close_session_surface, should_park_side,
     },
     ui::{
@@ -132,6 +132,7 @@ fn session_is_settled(host: Host, id: &icebow_proto::SessionId) -> bool {
 /// not match the newly active `(host, session)`. Closing the last open surface automatically
 /// closes the Stage while leaving unrelated surfaces (Terminal, Simulator, etc.) open.
 fn close_settled_surfaces(
+    desk: Desk,
     stage: Stage,
     prev: Option<&(Host, icebow_proto::SessionId)>,
     active: Option<&(Host, icebow_proto::SessionId)>,
@@ -173,7 +174,12 @@ fn close_settled_surfaces(
         }
 
         if let Some((host, files)) = stage.opened_handed_files()
-            && should_close_session_surface(&host, &files.session, session_is_settled(host, &files.session), active_pair)
+            && should_close_session_surface(
+                &host,
+                &files.session,
+                session_is_settled(host, &files.session),
+                active_pair,
+            )
         {
             stage.close_opened_handed_files();
         }
@@ -200,6 +206,20 @@ fn close_settled_surfaces(
             && should_close_session_surface(&preview.host, owner, session_is_settled(preview.host, owner), active_pair)
         {
             stage.close_opened_preview();
+        }
+
+        if let Some((host, session)) = stage.beside() {
+            let summary = host.session(&session);
+            let resolved_parent = summary
+                .as_ref()
+                .and_then(|s| s.role.as_ref())
+                .and_then(|r| desk.resolve_sidecar_parent_host(host, r).map(|ph| (ph, r.parent.clone())));
+            let parent_settled = resolved_parent.as_ref().is_some_and(|(ph, pid)| session_is_settled(*ph, pid));
+            let beside_settled = summary.is_some_and(|s| s.settled || s.archived) || parent_settled;
+            let parent_is_active = resolved_parent.as_ref().is_some_and(|(ph, pid)| active_pair == Some((ph, pid)));
+            if !parent_is_active && should_close_session_surface(&host, &session, beside_settled, active_pair) {
+                stage.close_beside();
+            }
         }
     });
 }
@@ -275,7 +295,7 @@ pub(crate) fn controller(desk: Desk) {
         let prev_session = prev.1.map(|id| (prev.0, id));
         let next_session = now.1.map(|id| (now.0, id));
         untracked(|| {
-            close_settled_surfaces(stage, prev_session.as_ref(), next_session.as_ref());
+            close_settled_surfaces(desk, stage, prev_session.as_ref(), next_session.as_ref());
             if let Some((host, session)) = &next_session
                 && stage.is_surface_open(&SurfaceId::files())
             {
@@ -703,11 +723,24 @@ fn switcher_bar(
                 field,
             );
             let tab_surface = surface.clone();
+            let tab_icon_fn = surface.as_ref().and_then(|s| s.tab_icon());
             let tab_chosen = chosen.clone();
             let standard_tab = move || {
                 let switch_to = tab_chosen.clone();
                 let switch_remote = tab_chosen.clone();
+                let tab_icon_fn = tab_icon_fn.clone();
                 let tab_test_id = format!("stage-tab-{}", tab_chosen.as_str());
+                let status_dot = when(
+                    move || matches!(badge.get(), Some(SurfaceBadge::Attention | SurfaceBadge::Live)),
+                    move || {
+                        let dot_color = move || match badge.get() {
+                            Some(SurfaceBadge::Attention) => ink(Ink::Attention),
+                            Some(SurfaceBadge::Live) => ink(Ink::Live),
+                            _ => theme().muted_foreground,
+                        };
+                        view().size(px(6.0)).rounded_full().flex_shrink_0().bg(dot_color)
+                    },
+                );
                 let count_badge = when(
                     move || matches!(badge.get(), Some(SurfaceBadge::Count(n)) if n > 0),
                     move || {
@@ -735,12 +768,7 @@ fn switcher_bar(
                     .pl(px(if desktop { 8.0 } else { 10.0 }))
                     .pr(px(if desktop { 4.0 } else { 6.0 }))
                     .rounded(|| corner(Corner::Small))
-                    .hit_slop(EdgeInsets {
-                        top: px(tab_v_slop),
-                        right: px(0.0),
-                        bottom: px(tab_v_slop),
-                        left: px(0.0),
-                    })
+                    .hit_slop(EdgeInsets { top: px(tab_v_slop), right: px(0.0), bottom: px(tab_v_slop), left: px(0.0) })
                     .transition_colors()
                     .duration(INSTANT)
                     .text_color(move || if selected.get() { theme().foreground } else { theme().muted_foreground })
@@ -755,26 +783,22 @@ fn switcher_bar(
                         stage.focus_surface(switch_remote.clone());
                         true
                     })
-                    .child(view().flex_shrink_0().child(icon_of(move || glyph, tab_icon_size)))
                     .child(
-                        label(move || title.get(), tab_text_type)
-                            .number_of_lines(1)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0)),
+                        view()
+                            .flex_shrink_0()
+                            .child(icon_of(move || tab_icon_fn.as_ref().map_or(glyph, |f| f()), tab_icon_size)),
                     )
+                    .child(label(move || title.get(), tab_text_type).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+                    .child(status_dot)
                     .child(count_badge)
                     .into_element()
             };
             let leading = dynamic(move || {
                 let is_selected = selected.get();
-                untracked(|| {
-                    if is_selected
-                        && let Some(custom) = tab_surface.as_ref().and_then(|s| s.active_tab_content(tab_ctx))
-                    {
-                        return custom;
-                    }
-                    standard_tab()
-                })
+                if is_selected && let Some(custom) = tab_surface.as_ref().and_then(|s| s.active_tab_content(tab_ctx)) {
+                    return custom;
+                }
+                untracked(&standard_tab)
             });
 
             view()
@@ -827,29 +851,13 @@ fn switcher_bar(
             if surface.needs_sub_header() {
                 return view().into_element();
             }
-            let ctx = surface_context(
-                glancing,
-                stage,
-                shown,
-                id,
-                panes_active,
-                split_active,
-                show_switcher,
-                field,
-            );
+            let ctx = surface_context(glancing, stage, shown, id, panes_active, split_active, show_switcher, field);
             let Some(tools) = surface.header_tools(ctx) else {
                 return view().into_element();
             };
             let surface_vis = surface.clone();
             let divider = when(move || surface_vis.header_tools_visible(ctx), header_divider);
-            view()
-                .flex_row()
-                .flex_shrink_0()
-                .items_center()
-                .gap_1()
-                .child(tools)
-                .child(divider)
-                .into_element()
+            view().flex_row().flex_shrink_0().items_center().gap_1().child(tools).child(divider).into_element()
         })
     });
 
@@ -959,16 +967,7 @@ fn surface_pane(
     let id_close = id.clone();
     let keep_alive = spec.keep_alive;
 
-    let ctx = surface_context(
-        glancing,
-        stage,
-        shown,
-        id.clone(),
-        panes_active,
-        split_active,
-        show_switcher,
-        field,
-    );
+    let ctx = surface_context(glancing, stage, shown, id.clone(), panes_active, split_active, show_switcher, field);
     let active = ctx.active;
     let presentation = ctx.presentation;
 
@@ -1001,7 +1000,7 @@ fn surface_pane(
         });
     }
 
-    let pane_view = view()
+    view()
         .element_ref(&pane_ref)
         .absolute()
         .left(px(0.0))
@@ -1154,22 +1153,22 @@ fn surface_pane(
                     when(move || active.get(), move || surface_body.body(ctx)).into_element()
                 };
 
+                let body_wrap = view()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .relative()
+                    .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
+                    .child(body_content);
+                let body_wrap = if owns_phone_sheet { body_wrap } else { body_wrap.test_id(id_test.as_str()) };
+
                 view()
                     .flex_1()
                     .min_h(px(0.0))
                     .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
                     .child(header)
-                    .child(
-                        view()
-                            .flex_1()
-                            .min_h(px(0.0))
-                            .relative()
-                            .style_when(move || owns_chrome.get(), |s| s.pointer_events(PointerEvents::BoxNone))
-                            .child(body_content),
-                    )
+                    .child(body_wrap)
             },
-        ));
-    if owns_phone_sheet { pane_view } else { pane_view.test_id(id_test.as_str()) }
+        ))
 }
 
 /// Shared body of the Stage (switcher bar + mounted surfaces + optional vertical split handle).

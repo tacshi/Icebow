@@ -46,7 +46,10 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     });
     let open = computed(move || desk.current().open_session().map(|session| (desk.current(), session.id)));
     let made = dynamic(move || match open.get() {
-        Some((host, id)) => untracked(|| tray::running(host, gh, id, !fingers())).into_element(),
+        Some((host, id)) => {
+            let wrap = !fingers();
+            untracked(|| tray::running(host, gh, id, wrap)).into_element()
+        }
         None => view().into_element(),
     });
     let meter = context_meter(desk);
@@ -64,7 +67,7 @@ fn scope(desk: Desk, gh: github::Open) -> impl IntoElement {
     view()
         .flex_1()
         .flex_row()
-        .when(!fingers(), |row| row.flex_wrap())
+        .style_when(|| !fingers(), |row| row.flex_wrap())
         .min_w(px(0.0))
         .overflow_hidden()
         .items_center()

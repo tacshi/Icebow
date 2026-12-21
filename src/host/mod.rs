@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     rc::Rc,
     sync::{
@@ -45,6 +45,18 @@ const TROUBLE_SHOWS: Duration = Duration::from_secs(5);
 const LOOK_AFTER: Duration = Duration::from_millis(40);
 const CLIPBOARD_STATUS_SHOWS: Duration = Duration::from_secs(2);
 
+static TROUBLE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub(super) struct SendingGuard(Signal<usize>);
+
+impl Drop for SendingGuard {
+    fn drop(&mut self) {
+        if let Some(n) = untracked(|| self.0.try_get()) {
+            let _ = self.0.try_set(n.saturating_sub(1));
+        }
+    }
+}
+
 /// What was said and is on its way to the host, kept to be put back in the Line it was said in
 /// if it is not sent, with where the new session it starts was to work.
 struct Outgoing {
@@ -59,8 +71,7 @@ pub(crate) struct Shared {
     shown_host: Signal<PathBuf>,
     pictures: Signal<Option<Pictures>>,
     drafts: Drafts,
-    trouble: Signal<Option<SharedString>>,
-    sending: Signal<bool>,
+    trouble: Signal<Option<(u64, SharedString)>>,
     side_by_side: Signal<Option<bool>>,
     wrap_lines: Signal<Option<bool>>,
     changes_full_screen: Signal<bool>,
@@ -73,7 +84,6 @@ impl Shared {
             pictures: signal(None),
             drafts: Drafts::new(),
             trouble: signal(None),
-            sending: signal(false),
             side_by_side: signal(None),
             wrap_lines: signal(None),
             changes_full_screen: signal(false),
@@ -85,7 +95,7 @@ impl Shared {
     }
 
     pub(crate) fn trouble(&self) -> Option<SharedString> {
-        self.trouble.get()
+        self.trouble.with(|slot| slot.as_ref().map(|(_, msg)| msg.clone()))
     }
 }
 
@@ -383,6 +393,7 @@ pub(crate) struct Host {
     listing: Signal<Option<FolderListing>>,
     file_listing: Signal<Option<FileListing>>,
     tree: Signal<FileTree>,
+    browse_queue: Stored<VecDeque<tree::BrowseTarget>>,
     rex_peers: Signal<Vec<icebow_proto::TailscalePeer>>,
     rex_peers_loading: Signal<bool>,
     rex_list: Signal<Option<icebow_proto::RexListSnapshot>>,
@@ -424,8 +435,8 @@ pub(crate) struct Host {
     /// start, so `shown_page()` stays `ShownPage::Started(seq)` after `starting` clears.
     started_view: Signal<Option<(SessionId, u64)>>,
     drafts: Drafts,
-    trouble: Signal<Option<SharedString>>,
-    sending: Signal<bool>,
+    trouble: Signal<Option<(u64, SharedString)>>,
+    sending_count: Signal<usize>,
     outgoing: Stored<HashMap<Said, Outgoing>>,
     /// Resting existing sessions with a follow-up send in flight, so the composer immediately
     /// drops stale prompt predictions and shows the working placeholder before `Update::Sessions`.
@@ -442,6 +453,7 @@ pub(crate) struct Host {
     reviewing: Signal<Option<Reviewing>>,
     /// A linked file open to display in Icebow.
     opened_file: Signal<Option<OpenedFile>>,
+    read_file_in_flight: Stored<usize>,
     saved_linked: Signal<HashMap<(SessionId, String), Saved>>,
     /// Cached user-facing artifacts per session, ordered most recently modified first.
     artifacts: Signal<HashMap<SessionId, Vec<ArtifactFile>>>,
@@ -564,9 +576,11 @@ impl Host {
             });
             let client = stored(client);
             let link = signal(Link::Connecting);
+            let ended = signal(false);
+            let owner = Owner::current();
             let host = Self {
                 shells: Shells::new(client, link, !elsewhere),
-                simulators: Simulators::new(client),
+                simulators: Simulators::new(client, ended, owner),
                 canvases: signal(Vec::new()),
                 pending_canvases: signal(Vec::new()),
                 plugin_answers: signal(Vec::new()),
@@ -602,6 +616,7 @@ impl Host {
                 listing: signal(None),
                 file_listing: signal(None),
                 tree: signal(FileTree::default()),
+                browse_queue: stored(VecDeque::new()),
                 rex_peers: signal(Vec::new()),
                 rex_peers_loading: signal(false),
                 rex_list: signal(None),
@@ -629,7 +644,7 @@ impl Host {
                 open: signal(None),
                 drafts: shared.drafts,
                 trouble: shared.trouble,
-                sending: shared.sending,
+                sending_count: signal(0),
                 outgoing: stored(HashMap::new()),
                 pending_sends: signal(HashMap::new()),
                 quiet_sends: stored(Vec::new()),
@@ -642,6 +657,7 @@ impl Host {
                 shown: signal(None),
                 reviewing: signal(None),
                 opened_file: signal(None),
+                read_file_in_flight: stored(0),
                 saved_linked: signal(HashMap::new()),
                 artifacts: signal(HashMap::new()),
                 pending_artifact_open: stored(None),
@@ -680,8 +696,8 @@ impl Host {
                 tunnels: signal(Vec::new()),
                 tunnel_watch: stored(tunnels::TunnelWatch::default()),
                 client,
-                ended: signal(false),
-                owner: Owner::current(),
+                ended,
+                owner,
                 root_owner,
             };
             if listen {
@@ -774,8 +790,10 @@ impl Host {
         }
         self.cache_dirty.replace(true);
         let next_gen = self.cache_gen.with(|g| g.fetch_add(1, Ordering::AcqRel).wrapping_add(1));
-        set_timeout(cache::CACHE_WRITE_DEBOUNCE, move || {
-            self.flush_cache_if_current(next_gen);
+        self.owner.run(|| {
+            set_timeout(cache::CACHE_WRITE_DEBOUNCE, move || {
+                self.flush_cache_if_current(next_gen);
+            });
         });
     }
 
@@ -832,6 +850,12 @@ impl Host {
     fn forget_sessions_and_drafts(&self) {
         self.sessions.set(Vec::new());
         self.sync_session_signals(&[]);
+        self.session_by_id.with(|all| {
+            for sig in all.values() {
+                sig.set(None);
+            }
+            all.clear();
+        });
         self.sessions_heard.set(false);
         self.projects.set(Vec::new());
         self.chosen.set(Vec::new());
@@ -868,6 +892,7 @@ impl Host {
         self.open_as(None);
         self.starting.set(None);
         self.started_view.set(None);
+        self.sending_count.set(0);
         self.outgoing.with(HashMap::clear);
         self.pending_sends.set(HashMap::new());
         self.quiet_sends.with(Vec::clear);
@@ -878,6 +903,9 @@ impl Host {
         self.github.set(GitHubCache::default());
         self.adding.set(false);
         self.listing.set(None);
+        self.file_listing.set(None);
+        self.tree.set(FileTree::default());
+        self.browse_queue.with(VecDeque::clear);
         self.kept.set(None);
         self.found.set(None);
         self.found_query.replace(None);
@@ -887,12 +915,18 @@ impl Host {
         self.canvases.set(Vec::new());
         self.pending_canvases.set(Vec::new());
         self.plugin_answers.set(Vec::new());
+        self.plugin_update_preview.set(None);
+        self.preview_commands.set(Vec::new());
         self.source_items.set(None);
         self.source_query_seq.set(0);
         self.role_invoked.set(None);
         self.shown.set(None);
         self.reviewing.set(None);
         self.opened_file.set(None);
+        self.read_file_in_flight.replace(0);
+        self.saved_linked.set(HashMap::new());
+        self.artifacts.set(HashMap::new());
+        self.pending_artifact_open.replace(None);
         self.files.set(None);
         self.saved.set(HashMap::new());
     }
@@ -916,6 +950,18 @@ impl Host {
         self.devices.set(Vec::new());
         self.computers.set(Vec::new());
         self.invited.set(None);
+        self.rex_peers.set(Vec::new());
+        self.rex_peers_loading.set(false);
+        self.rex_list.set(None);
+        self.rex.set(RexCache::default());
+        self.rex_feed.with(|f| {
+            f.set_targets(None, &[], true);
+        });
+        self.rex_pending_ops.with(|q| *q = Default::default());
+        self.rex_stream_ready.set(false);
+        self.rex_stream_unsupported.set(false);
+        self.simulators.forget();
+        self.shells.forget();
         self.stop_all_forwards();
     }
 
@@ -963,14 +1009,20 @@ impl Host {
         }
     }
 
+    pub(super) fn begin_sending(&self) -> SendingGuard {
+        self.sending_count.update(|n| *n = n.saturating_add(1));
+        SendingGuard(self.sending_count)
+    }
+
     pub(crate) fn say(&self, trouble: impl Into<SharedString>) {
         let trouble = trouble.into();
-        self.trouble.set(Some(trouble.clone()));
+        let seq = TROUBLE_SEQ.fetch_add(1, Ordering::Relaxed);
+        self.trouble.set(Some((seq, trouble)));
         let shown = self.trouble;
         self.task(async move {
             timer(TROUBLE_SHOWS).await;
-            if shown.with_untracked(|now| now.as_ref() == Some(&trouble)) {
-                shown.set(None);
+            if shown.with_untracked(|now| now.as_ref().is_some_and(|(id, _)| *id == seq)) {
+                let _ = shown.try_set(None);
             }
         });
     }
@@ -999,21 +1051,23 @@ impl Host {
             return;
         }
         let _ = self.reconnecting_quietly.try_set(true);
-        set_timeout(RECONNECT_QUIET, move || {
-            if self.offline_gen.try_with(|g| *g == epoch) == Some(true) {
-                let _ = self.reconnecting_quietly.try_set(false);
-            }
-        });
-        set_timeout(OFFLINE_SETTLE_DELAY, move || {
-            let still_current = self.offline_gen.try_with(|g| *g == epoch) == Some(true);
-            let active = still_current
-                && !self.ended.get_untracked()
-                && self
-                    .link
-                    .with_untracked(|link| matches!(link, Link::Connecting | Link::Unreachable | Link::Lost(_)));
-            if active {
-                let _ = self.offline_settled.try_set(true);
-            }
+        self.owner.run(|| {
+            set_timeout(RECONNECT_QUIET, move || {
+                if self.offline_gen.try_with(|g| *g == epoch) == Some(true) {
+                    let _ = self.reconnecting_quietly.try_set(false);
+                }
+            });
+            set_timeout(OFFLINE_SETTLE_DELAY, move || {
+                let still_current = self.offline_gen.try_with(|g| *g == epoch) == Some(true);
+                let active = still_current
+                    && !self.ended.get_untracked()
+                    && self
+                        .link
+                        .with_untracked(|link| matches!(link, Link::Connecting | Link::Unreachable | Link::Lost(_)));
+                if active {
+                    let _ = self.offline_settled.try_set(true);
+                }
+            });
         });
     }
 
@@ -1054,7 +1108,7 @@ impl Host {
     }
 
     pub(crate) fn can_send(&self) -> bool {
-        self.looks_connected() && !self.sending.get() && !self.start_unanswered()
+        self.looks_connected() && self.sending_count.get() == 0 && !self.start_unanswered()
     }
 
     /// A session was sent for and the host has not said it started yet.
@@ -1280,6 +1334,7 @@ impl Host {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn consult_sidecar(
         &self,
+        raw_text: String,
         agent: &str,
         body: String,
         model: Option<String>,
@@ -1288,24 +1343,48 @@ impl Host {
         context_mode: SidecarContextMode,
         target_host: Option<HostId>,
     ) {
-        let open = self.open.get_untracked();
+        let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let starts = open.is_none();
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
-        let Unsent { draft: text, attached, .. } = self.take_role_draft(body, starts);
-        let home = self.place().home().clone();
+        let chose = self.branching.get_untracked();
+        let taken = self.take_role_draft(raw_text, starts);
+        let outgoing = Outgoing {
+            line: (home.clone(), open.clone()),
+            said: taken.clone(),
+            branching: chose,
+            optimistic_follow_up: false,
+        };
+        let mut text = body;
+        if !taken.quotes.is_empty() {
+            let mut prefix = String::new();
+            for quote in &taken.quotes {
+                for line in quote.words.lines() {
+                    prefix.push_str("> ");
+                    prefix.push_str(line);
+                    prefix.push('\n');
+                }
+                if !quote.reply.trim().is_empty() {
+                    prefix.push_str(quote.reply.trim());
+                    prefix.push('\n');
+                }
+                prefix.push('\n');
+            }
+            text = format!("{prefix}{text}");
+        }
         let mut local_files = Vec::new();
         let mut host_files = Vec::new();
-        for item in attached {
+        for item in taken.attached {
             match item {
                 crate::drafts::DraftAttachment::Local(path) => local_files.push(path),
                 crate::drafts::DraftAttachment::Remote(remote) => {
                     if remote.host != home {
-                        self.say(format!(
+                        let why = format!(
                             "Remove files from {} before asking @{} on {}.",
                             remote.host_name,
                             agent,
                             self.computer_name()
-                        ));
+                        );
+                        self.put_back(outgoing, why);
                         return;
                     }
                     host_files.push(remote.path);
@@ -1337,23 +1416,34 @@ impl Host {
             })
         };
         if !(self.elsewhere && !local_files.is_empty()) {
-            self.command(make_call(where_they_are(&local_files)));
+            if !self.ask(make_call(where_they_are(&local_files))) {
+                self.put_back(outgoing, "The host did not hear that.");
+            }
             return;
         }
-        self.upload_role_files(local_files, make_call);
+        self.upload_role_files(local_files, outgoing, make_call);
     }
 
-    fn upload_role_files(&self, files: Vec<PathBuf>, make_call: impl FnOnce(Vec<String>) -> Call + 'static) {
+    fn upload_role_files(
+        &self,
+        files: Vec<PathBuf>,
+        outgoing: Outgoing,
+        make_call: impl FnOnce(Vec<String>) -> Call + 'static,
+    ) {
         let address = self.place().host();
-        self.sending.set(true);
+        let sending = self.begin_sending();
         let host = *self;
         self.task(async move {
             let uploaded = off_thread(move || icebow_client::attach(&address, &files)).await;
-            host.sending.set(false);
+            drop(sending);
             match uploaded {
-                Some(Ok(files)) => host.command(make_call(files)),
-                Some(Err(why)) => host.say(why),
-                None => host.say("That could not be sent."),
+                Some(Ok(files)) => {
+                    if !host.ask(make_call(files)) {
+                        host.put_back(outgoing, "The host did not hear that.");
+                    }
+                }
+                Some(Err(why)) => host.put_back(outgoing, why),
+                None => host.put_back(outgoing, "That could not be sent."),
             }
         });
     }
@@ -1686,7 +1776,9 @@ impl Host {
             loaded: None,
             from: None,
         }));
-        if !self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
+        if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
+            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
+        } else {
             self.opened_file.set(None);
             self.say("The host did not hear that.");
         }

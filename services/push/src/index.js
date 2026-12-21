@@ -51,13 +51,27 @@ export default {
     if (wrong) {
       return Response.json({ error: wrong }, { status: 400 });
     }
+    if (
+      typeof env?.APNS_KEY !== "string" ||
+      !env.APNS_KEY.trim() ||
+      typeof env?.APNS_KEY_ID !== "string" ||
+      !env.APNS_KEY_ID.trim() ||
+      typeof env?.APNS_TEAM_ID !== "string" ||
+      !env.APNS_TEAM_ID.trim()
+    ) {
+      return Response.json({ error: "push service is not configured" }, { status: 503 });
+    }
     const ip = request.headers.get("cf-connecting-ip") ?? "local";
-    if (env.RATE_LIMITER && typeof env.RATE_LIMITER.limit === "function") {
-      const byIp = await env.RATE_LIMITER.limit({ key: `ip:${ip.toLowerCase()}` });
+    const ipLimiter = env.IP_RATE_LIMITER ?? env.RATE_LIMITER;
+    const tokenLimiter = env.TOKEN_RATE_LIMITER ?? env.RATE_LIMITER;
+    if (ipLimiter && typeof ipLimiter.limit === "function") {
+      const byIp = await ipLimiter.limit({ key: `ip:${ip.toLowerCase()}` });
       if (!byIp?.success) {
         return Response.json({ error: "too many push requests" }, { status: 429 });
       }
-      const byToken = await env.RATE_LIMITER.limit({ key: `tok:${notice.token.slice(0, 32).toLowerCase()}` });
+    }
+    if (tokenLimiter && typeof tokenLimiter.limit === "function") {
+      const byToken = await tokenLimiter.limit({ key: `tok:${notice.token.slice(0, 32).toLowerCase()}` });
       if (!byToken?.success) {
         return Response.json({ error: "too many push requests for this token" }, { status: 429 });
       }
@@ -250,11 +264,7 @@ async function deliver(env, { token, sandbox, payload, collapse }) {
     signal: AbortSignal.timeout(10_000),
   });
   const reason = sent.ok ? undefined : (await sent.json().catch(() => ({}))).reason;
-  if (
-    sent.status === 403 &&
-    (reason === "ExpiredProviderToken" || reason === "InvalidProviderToken" || !reason) &&
-    signed.token === jwt
-  ) {
+  if (sent.status === 403 && reason === "ExpiredProviderToken" && signed.token === jwt) {
     signed = { untilMs: 0, cacheKey: "", token: "", inflight: null };
   }
   if (!sent.ok) console.log(`APNs answered ${sent.status} ${reason ?? ""}`);

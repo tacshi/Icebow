@@ -776,15 +776,27 @@ export function resolveProjectPlatformSettings(projectDir, platform, { config = 
   };
 }
 
-function candidatePenalty(filePath, platform) {
-  if (platform !== 'android') return 0;
+function candidatePenalty(filePath, platform, mode = '') {
+  const normalized = filePath.replace(/\\/g, '/').toLowerCase();
   const base = path.basename(filePath).toLowerCase();
-  if (base.includes('androidtest') || base.includes('-test.apk')) return 2;
-  if (base.includes('unsigned')) return 1;
-  return 0;
+  let penalty = 0;
+  if (platform === 'android') {
+    if (base.includes('androidtest') || base.includes('-test.apk')) penalty += 10;
+    if (base.includes('unsigned')) penalty += 1;
+  }
+  if (mode === 'release') {
+    if (normalized.includes('/debug/') || base.includes('debug')) penalty += 4;
+  } else if (mode === 'debug') {
+    if (normalized.includes('/release/') || base.includes('release')) penalty += 4;
+  }
+  return penalty;
 }
 
-export function findPackageInProject(projectDir, platform, { outputRelPath = '', overridePath = '' } = {}) {
+export function findPackageInProject(
+  projectDir,
+  platform,
+  { outputRelPath = '', overridePath = '', mode = '', minMtimeMs = 0 } = {},
+) {
   const plat = normalizePlatform(platform);
   const spec = PLATFORMS[plat];
   const ext = spec.ext;
@@ -850,12 +862,22 @@ export function findPackageInProject(projectDir, platform, { outputRelPath = '',
   }
 
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => {
-    const penDiff = candidatePenalty(a.filePath, plat) - candidatePenalty(b.filePath, plat);
+  let pool = candidates;
+  if (minMtimeMs > 0) {
+    const fresh = candidates.filter((c) => c.mtimeMs >= minMtimeMs);
+    if (fresh.length > 0) {
+      pool = fresh;
+    } else if (!overridePath && !outputRelPath) {
+      return null;
+    }
+  }
+  const wantMode = mode === 'release' ? 'release' : mode === 'debug' ? 'debug' : '';
+  pool.sort((a, b) => {
+    const penDiff = candidatePenalty(a.filePath, plat, wantMode) - candidatePenalty(b.filePath, plat, wantMode);
     if (penDiff !== 0) return penDiff;
     return b.mtimeMs - a.mtimeMs;
   });
-  return candidates[0];
+  return pool[0];
 }
 
 export function inspectProjectGit(projectDir) {
@@ -891,21 +913,22 @@ export function inspectProjectGit(projectDir) {
   const branch = (runGit(['rev-parse', '--abbrev-ref', 'HEAD']) || '').trim();
   const commitSec = Number((runGit(['log', '-1', '--format=%ct']) || '').trim());
   const commitEpochMs = Number.isFinite(commitSec) && commitSec > 0 ? commitSec * 1000 : 0;
-  const porcelain = runGit(['status', '--porcelain=v1', '-uall']) || '';
-  const lines = porcelain
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .filter(Boolean);
+  const porcelain = runGit(['-c', 'core.quotePath=false', 'status', '--porcelain=v1', '-z', '-uall']) || '';
+  const entries = porcelain.split('\0').filter(Boolean);
 
   const hash = crypto.createHash('sha256');
   let maxDirtyMtimeMs = 0;
   let dirtyCount = 0;
 
-  for (const line of lines) {
-    const code = line.slice(0, 2);
-    let rel = line.slice(3).trim();
-    if (rel.includes(' -> ')) rel = rel.split(' -> ').pop().trim();
-    if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    let rel = entry.slice(3);
+    // In `-z` format, renames/copies (`R`/`C`) emit the destination path first followed by the source path in the next NUL record.
+    if (code[0] === 'R' || code[0] === 'C' || code[1] === 'R' || code[1] === 'C') {
+      i += 1;
+    }
     const norm = rel.replace(/\\/g, '/');
     if (
       norm.startsWith('build/') ||
@@ -985,7 +1008,15 @@ export function computeFreshness({ filePath, fileMtimeMs, git, receipt, mode = '
 function buildPlatformSummary(projectDir, platform, { config, projectConfigs, buildReceipts, git, inspectPackage }) {
   const settings = resolveProjectPlatformSettings(projectDir, platform, { config, projectConfigs });
   const hasBuildScript = Boolean(settings.buildCommand || settings.releaseBuildCommand);
-  const found = findPackageInProject(projectDir, platform, { outputRelPath: settings.outputRelPath });
+  const foundDebug = findPackageInProject(projectDir, platform, {
+    outputRelPath: settings.outputRelPath,
+    mode: 'debug',
+  });
+  const foundRelease = findPackageInProject(projectDir, platform, {
+    outputRelPath: settings.outputRelPath,
+    mode: 'release',
+  });
+  const found = foundDebug || foundRelease;
   let meta = null;
   if (found && typeof inspectPackage === 'function') {
     try {
@@ -996,16 +1027,16 @@ function buildPlatformSummary(projectDir, platform, { config, projectConfigs, bu
   }
   const receipt = buildReceipts[receiptKey(projectDir, platform)] || null;
   const debugFresh = computeFreshness({
-    filePath: found?.filePath || '',
-    fileMtimeMs: found?.mtimeMs || 0,
+    filePath: foundDebug?.filePath || '',
+    fileMtimeMs: foundDebug?.mtimeMs || 0,
     git,
     receipt,
     mode: 'debug',
     platform,
   });
   const releaseFresh = computeFreshness({
-    filePath: found?.filePath || '',
-    fileMtimeMs: found?.mtimeMs || 0,
+    filePath: foundRelease?.filePath || '',
+    fileMtimeMs: foundRelease?.mtimeMs || 0,
     git,
     receipt,
     mode: 'release',
@@ -1169,7 +1200,15 @@ export function refreshProjectSummariesConfig(
         ownConfig: settings.own,
       };
       if ((prev.outputRelPath || '') !== (settings.outputRelPath || '')) {
-        const found = findPackageInProject(proj.path, plat, { outputRelPath: settings.outputRelPath });
+        const foundDebug = findPackageInProject(proj.path, plat, {
+          outputRelPath: settings.outputRelPath,
+          mode: 'debug',
+        });
+        const foundRelease = findPackageInProject(proj.path, plat, {
+          outputRelPath: settings.outputRelPath,
+          mode: 'release',
+        });
+        const found = foundDebug || foundRelease;
         let meta = null;
         if (found && typeof inspectPackage === 'function') {
           try {
@@ -1180,16 +1219,16 @@ export function refreshProjectSummariesConfig(
         }
         const receipt = buildReceipts[receiptKey(proj.path, plat)] || null;
         const debugFresh = computeFreshness({
-          filePath: found?.filePath || '',
-          fileMtimeMs: found?.mtimeMs || 0,
+          filePath: foundDebug?.filePath || '',
+          fileMtimeMs: foundDebug?.mtimeMs || 0,
           git,
           receipt,
           mode: 'debug',
           platform: plat,
         });
         const releaseFresh = computeFreshness({
-          filePath: found?.filePath || '',
-          fileMtimeMs: found?.mtimeMs || 0,
+          filePath: foundRelease?.filePath || '',
+          fileMtimeMs: foundRelease?.mtimeMs || 0,
           git,
           receipt,
           mode: 'release',
@@ -1228,11 +1267,33 @@ export function resolveTargetProject(
   config = {},
   projectConfigs = {},
   preferredProject = '',
+  { allowedRoots = [], buildReceipts = {}, inspectPackage } = {},
 ) {
   if (rawProject && String(rawProject).trim()) {
-    const resolved = fs.realpathSync(String(rawProject).trim());
+    const input = String(rawProject).trim();
+    let resolved;
+    try {
+      resolved = fs.realpathSync(input);
+    } catch {
+      throw new Error(`Project folder does not exist: ${input}`);
+    }
+    let stat;
+    try {
+      stat = fs.statSync(resolved);
+    } catch {
+      stat = null;
+    }
+    if (!stat || !stat.isDirectory()) {
+      throw new Error(`Project path is not a directory: ${resolved}`);
+    }
     const matched = projects.find((p) => p.path === resolved);
     if (matched) return matched;
+    if (Array.isArray(allowedRoots) && allowedRoots.length > 0) {
+      const allowed = allowedRoots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+      if (!allowed) {
+        throw new Error(`Access denied: ${resolved} is outside the permitted workspace folders.`);
+      }
+    }
     const git = inspectProjectGit(resolved);
     return {
       name: path.basename(resolved),
@@ -1241,8 +1302,8 @@ export function resolveTargetProject(
       shortHead: git.shortHead,
       dirty: git.dirty,
       dirtyCount: git.dirtyCount,
-      ios: buildPlatformSummary(resolved, 'ios', { config, projectConfigs, buildReceipts: {}, git }),
-      android: buildPlatformSummary(resolved, 'android', { config, projectConfigs, buildReceipts: {}, git }),
+      ios: buildPlatformSummary(resolved, 'ios', { config, projectConfigs, buildReceipts, git, inspectPackage }),
+      android: buildPlatformSummary(resolved, 'android', { config, projectConfigs, buildReceipts, git, inspectPackage }),
     };
   }
   if (rawFile && String(rawFile).trim()) {

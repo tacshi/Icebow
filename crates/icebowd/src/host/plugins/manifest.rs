@@ -695,13 +695,23 @@ impl PluginManifest {
                         self.runtime.url.as_deref().map(str::trim).filter(|s| !s.is_empty()).with_context(|| {
                             format!("Streamable HTTP MCP plugin `{}` requires `runtime.url`.", self.id)
                         })?;
-                    let lower = url.to_ascii_lowercase();
-                    if !lower.starts_with("https://")
-                        && !lower.starts_with("http://127.0.0.1:")
-                        && !lower.starts_with("http://localhost:")
-                    {
+                    let authority_has_userinfo = url
+                        .split_once("://")
+                        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+                        .is_some_and(|auth| auth.contains('@'));
+                    let valid = !authority_has_userinfo
+                        && reqwest::Url::parse(url).ok().is_some_and(|parsed| {
+                            parsed.username().is_empty()
+                                && parsed.password().is_none()
+                                && match parsed.scheme() {
+                                    "https" => parsed.host_str().is_some(),
+                                    "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
+                                    _ => false,
+                                }
+                        });
+                    if !valid {
                         bail!(
-                            "Streamable HTTP MCP plugin `{}` `runtime.url` must use `https://` (or loopback `http://127.0.0.1`).",
+                            "Streamable HTTP MCP plugin `{}` `runtime.url` must use `https://` (or loopback `http://127.0.0.1`) without embedded credentials.",
                             self.id
                         );
                     }
@@ -1245,5 +1255,14 @@ mod tests {
         .unwrap();
         assert!(PluginManifest::load(&dir).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_url_syntax_rejects_embedded_userinfo_and_private_hosts() {
+        assert!(validate_url_syntax("https://user:pass@example.com/plugin.json", FetchPolicy::Strict).is_err());
+        assert!(validate_url_syntax("https://attacker.com@127.0.0.1/plugin.json", FetchPolicy::Strict).is_err());
+        assert!(validate_url_syntax("https://[::1]/plugin.json", FetchPolicy::Strict).is_err());
+        assert!(validate_url_syntax("http://[::1]:8080/plugin.json", FetchPolicy::AllowLoopbackHttp).is_ok());
+        assert!(validate_url_syntax("https://plugins.example.com/manifest.json", FetchPolicy::Strict).is_ok());
     }
 }

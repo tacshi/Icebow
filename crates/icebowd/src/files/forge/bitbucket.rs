@@ -321,13 +321,13 @@ impl ForgeProvider for BitbucketProvider {
                 .api_json(
                     &remote.host,
                     reqwest::Method::GET,
-                    &format!("/repositories/{ws}/{slug}/pullrequests?state=OPEN&state=MERGED&q={q}&pagelen=5"),
+                    &format!("/repositories/{ws}/{slug}/pullrequests?state=OPEN&state=MERGED&q={q}&pagelen=20"),
                     None,
                     API_TIMEOUT,
                 )
                 .await
                 .ok()?;
-            let newest = list["values"].as_array()?.first();
+            let newest = list["values"].as_array()?.iter().find(|pr| !pr_is_fork(pr));
             Some(parse_branch_pr(newest))
         })
     }
@@ -341,7 +341,7 @@ impl ForgeProvider for BitbucketProvider {
                 .api_json(
                     &remote.host,
                     reqwest::Method::GET,
-                    &format!("/repositories/{ws}/{slug}/pullrequests?state=MERGED&q={q}&pagelen=1"),
+                    &format!("/repositories/{ws}/{slug}/pullrequests?state=MERGED&q={q}&pagelen=20"),
                     None,
                     API_TIMEOUT,
                 )
@@ -349,7 +349,9 @@ impl ForgeProvider for BitbucketProvider {
             else {
                 return false;
             };
-            let Some(pr) = list["values"].as_array().and_then(|a| a.first()) else { return false };
+            let Some(pr) = list["values"].as_array().and_then(|a| a.iter().find(|pr| !pr_is_fork(pr))) else {
+                return false;
+            };
             let Some(merged) = self.merged_branch_from_pr(&remote, pr).await else { return false };
             if merged.fork {
                 return false;
@@ -876,6 +878,9 @@ fn parse_statuses(statuses: &[Value]) -> Vec<CheckItem> {
 
 fn parse_branch_pr(newest: Option<&Value>) -> BranchPr {
     let Some(pr) = newest else { return BranchPr::None };
+    if pr_is_fork(pr) {
+        return BranchPr::None;
+    }
     let number = pr["id"].as_u64();
     let url = pr["links"]["html"]["href"].as_str().unwrap_or_default().to_owned();
     let head = pr_head_sha(pr);

@@ -58,7 +58,7 @@ pub(super) struct Composer {
     /// Whether live spelling and grammar checking is enabled (default `true` when omitted).
     pub spell_check: Option<Rc<dyn Fn() -> bool>>,
     /// Whether a prompt prediction is currently shown in the blank composer.
-    pub has_prediction: Signal<bool>,
+    pub has_prediction: Memo<bool>,
     /// Incremented when a desktop double-click on the blank composer accepts the prediction.
     pub accepted_prediction: Signal<u64>,
 }
@@ -793,6 +793,7 @@ struct SubmitOnEnter {
     /// Lists of offers showing: a software return picks from them rather than adding a line.
     offering: Signal<u32>,
     soft_picked: Signal<u64>,
+    spell_menu: Signal<Option<SpellMenu>>,
 }
 
 impl PluginSpec for SubmitOnEnter {
@@ -802,8 +803,15 @@ impl PluginSpec for SubmitOnEnter {
 
     fn handle_key_down(&self, _state: &EditorState, event: &KeyEvent, _dispatch: &mut dyn FnMut(Transaction)) -> bool {
         let plain = !(event.mod_key || event.ctrl || event.alt || event.meta || event.shift);
+        if event.key == "Escape" && plain && self.spell_menu.with_untracked(Option::is_some) {
+            self.spell_menu.set(None);
+            return true;
+        }
         if event.key != "Enter" || !plain {
             return false;
+        }
+        if self.spell_menu.with_untracked(Option::is_some) {
+            self.spell_menu.set(None);
         }
         if !event.soft {
             self.returned.update(|times| *times += 1);
@@ -820,7 +828,7 @@ impl PluginSpec for SubmitOnEnter {
 }
 
 struct AcceptOnDoubleClick {
-    has_prediction: Signal<bool>,
+    has_prediction: Memo<bool>,
     accepted: Signal<u64>,
 }
 
@@ -849,8 +857,9 @@ fn session(
     returned: Signal<u64>,
     offers: (Signal<u32>, Signal<u64>),
     chose_files: Signal<u64>,
-    accept_on_double_click: Option<(Signal<bool>, Signal<u64>)>,
+    accept_on_double_click: Option<(Memo<bool>, Signal<u64>)>,
     typed_space: Arc<AtomicBool>,
+    spell_menu: Signal<Option<SpellMenu>>,
 ) -> EditorSession {
     let kit = as_typed();
     let schema = kit.schema().clone();
@@ -858,7 +867,7 @@ fn session(
         kit.keymap().into_iter().filter(|(key, _)| key == "Enter").map(|(_, command)| command).collect();
     let bindings = vec![("Mod-u".to_owned(), counts(chose_files)), ("Shift-Enter".to_owned(), chain_commands(enters))];
     let mut plugins: Vec<Plugin> = vec![
-        Arc::new(SubmitOnEnter { returned, offering: offers.0, soft_picked: offers.1 }),
+        Arc::new(SubmitOnEnter { returned, offering: offers.0, soft_picked: offers.1, spell_menu }),
         Arc::new(WatchTypedSpace { flag: typed_space }),
         keymap(bindings),
         spell::plugin(),
@@ -994,18 +1003,19 @@ impl Composer {
         let chip_layout = ChipSurface::provide();
         let accept_on_double_click = is_desktop().then_some((has_prediction, accepted_prediction));
         let typed_space = Arc::new(AtomicBool::new(false));
+        let spell_menu = signal(None::<SpellMenu>);
         let session = session(
             returned,
             (handle.offering, handle.soft_picked),
             chose_files,
             accept_on_double_click,
             typed_space.clone(),
+            spell_menu,
         );
         let checker = Rc::new(spell::Checker::new());
         let alive = Rc::new(Cell::new(true));
         let spell_gen = Rc::new(Cell::new(0u64));
         let full_gen = Rc::new(Cell::new(0u64));
-        let spell_menu = signal(None::<SpellMenu>);
 
         let spell_enabled = {
             let checker = checker.clone();
@@ -1151,6 +1161,9 @@ impl Composer {
             let Some(text) = draft.with(|text| (*wanted.borrow() != *text).then(|| text.clone())) else { return };
             *wanted.borrow_mut() = text.clone();
             untracked(|| {
+                if spell_menu.with_untracked(Option::is_some) {
+                    spell_menu.set(None);
+                }
                 put(&into, handle, &text, naming_put.as_ref());
                 asked_after_put();
                 after_put();

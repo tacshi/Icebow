@@ -637,13 +637,20 @@ impl Tabs {
         self.slots().iter().any(|slot| slot.shell.as_ref() == Some(shell))
     }
 
+    #[cfg(test)]
     fn waiting(&self) -> bool {
         self.slots().iter().any(|slot| slot.shell.is_none())
     }
 
     /// Takes in the shells the host lists, and the agent's of the session in view only: an agent
     /// shown in its tab is followed there by the next session's.
+    #[cfg(test)]
     pub(crate) fn known(&mut self, shells: &[Shell], scope: Option<&SessionId>) -> bool {
+        let waiting = self.waiting();
+        self.known_with_waiting(shells, scope, waiting)
+    }
+
+    pub(crate) fn known_with_waiting(&mut self, shells: &[Shell], scope: Option<&SessionId>, waiting: bool) -> bool {
         let before = self.clone();
         let on_agent = self.tabs.get(self.shown).is_some_and(|tab| tab.pinned);
         let here: Vec<&Shell> = shells.iter().filter(|shell| in_scope(shell, scope)).collect();
@@ -656,7 +663,6 @@ impl Tabs {
         for pane in gone {
             self.close(pane);
         }
-        let waiting = self.waiting();
         let new: Vec<&Shell> =
             here.into_iter().filter(|shell| !self.holds(&shell.id) && (shell.agent || !waiting)).collect();
         for shell in new {

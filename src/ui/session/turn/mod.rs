@@ -658,11 +658,14 @@ pub fn history(
                         card.here.then(|| kept.get().and_then(|roles| (roles.status)(&card.child, None))).flatten();
                     spawned_notice(&card, status.as_ref())
                 };
-                let open = roles.and_then(|roles| {
-                    untracked(shown).here.then(|| {
-                        let open: Rc<dyn Fn()> = Rc::new(move || (roles.open)(&untracked(shown).child, None));
-                        open
-                    })
+                let open = roles.map(|roles| {
+                    let open: Rc<dyn Fn()> = Rc::new(move || {
+                        let card = untracked(shown);
+                        if card.here {
+                            (roles.open)(&card.child, None);
+                        }
+                    });
+                    open
                 });
                 automated_card(notice, on_ask, view(), signal(false), open).into_element()
             }

@@ -297,12 +297,7 @@ impl FilesSurface {
                         .test_id("stage-tab-files")
                         .on_press(move || stage.focus_surface(SurfaceId::files()))
                         .child(view().flex_shrink_0().child(icon_of(|| Icon::Folder, tab_icon_size)))
-                        .child(
-                            label("Files", tab_text_type)
-                                .number_of_lines(1)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0)),
-                        )
+                        .child(label("Files", tab_text_type).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
                         .into_element();
                 }
                 let strip = items.into_iter().enumerate().map(|(at, item)| inline_tab(item, at, stage, choose));
@@ -457,7 +452,10 @@ impl Surface for FilesSurface {
     }
 
     fn active_tab_content(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
-        Some(Self::switcher_tab_content(self.desk))
+        if Self::changed_files(self.desk) == 0 {
+            return None;
+        }
+        Some(untracked(|| Self::switcher_tab_content(self.desk)))
     }
 
     fn header_leading(&self, ctx: SurfaceContext) -> Option<AnyElement> {
@@ -496,13 +494,12 @@ impl Surface for FilesSurface {
 
     fn header_tools_visible(&self, ctx: SurfaceContext) -> bool {
         let stage = self.desk.stage();
-        let part = if stage.shows_folder_file() && !Self::wide(ctx) { Part::File } else { Part::Tab(stage.files_tab()) };
+        let part =
+            if stage.shows_folder_file() && !Self::wide(ctx) { Part::File } else { Part::Tab(stage.files_tab()) };
         match part {
             Part::File => !ctx.in_switcher.get(),
             Part::Tab(FilesTab::Folder) => true,
-            Part::Tab(FilesTab::Changes) => {
-                stage.opened_changes().is_some_and(|(_, shown)| !shown.openers.is_empty())
-            }
+            Part::Tab(FilesTab::Changes) => stage.opened_changes().is_some_and(|(_, shown)| !shown.openers.is_empty()),
         }
     }
 
@@ -564,10 +561,9 @@ fn changed_count(desk: Desk) -> u32 {
         .map_or(0, |changes| changes.files)
 }
 
-fn showing(desk: Desk, tab: FilesTab) -> bool {
+fn is_files_open(desk: Desk) -> bool {
     let stage = desk.stage();
     stage.is_surface_visible(&SurfaceId::files())
-        && stage.files_tab() == tab
         && spoken_to(desk).is_some_and(|open| stage.opened_folder() == Some(open))
 }
 
@@ -584,20 +580,24 @@ fn toggle(desk: Desk, field: Option<LineField>, tab: FilesTab) -> bool {
     true
 }
 
+fn toggle_files_surface(desk: Desk, field: Option<LineField>) -> bool {
+    let stage = desk.stage();
+    if untracked(|| is_files_open(desk)) {
+        stage.close_surface(&SurfaceId::files());
+        if is_desktop()
+            && let Some(field) = field
+        {
+            field.focus();
+        }
+        return true;
+    }
+    toggle(desk, field, FilesTab::Folder)
+}
+
 /// Lets the Files shortcut show or put away the open session's folders from anywhere.
 pub(super) fn bind_toggle(desk: Desk, field: LineField) {
     if let Some(kb) = crate::keybindings::current_keybindings() {
-        kb.register_action(ActionId::StageToggleFiles, move || {
-            let stage = desk.stage();
-            if untracked(|| stage.is_surface_visible(&SurfaceId::files())) {
-                stage.close_surface(&SurfaceId::files());
-                if is_desktop() {
-                    field.focus();
-                }
-                return true;
-            }
-            toggle(desk, Some(field), FilesTab::Folder)
-        });
+        kb.register_action(ActionId::StageToggleFiles, move || toggle_files_surface(desk, Some(field)));
     }
 }
 
@@ -605,17 +605,25 @@ pub(super) fn bind_toggle(desk: Desk, field: LineField) {
 /// session changed.
 pub(super) fn buttons(desk: Desk, field: LineField) -> impl IntoElement {
     let has_session = move || spoken_to(desk).is_some();
+    let base_name = move || {
+        let count = changed_count(desk);
+        SharedString::from(match count {
+            0 => "Files".to_owned(),
+            1 => "Changes: 1 file".to_owned(),
+            count => format!("Changes: {count} files"),
+        })
+    };
     let files = move || {
         bindable(
             ActionId::StageToggleFiles,
-            tool_button(Icon::Folder, action_tooltip(|| "Files".into(), ActionId::StageToggleFiles), move || {
-                showing(desk, FilesTab::Folder)
+            tool_button(Icon::Folder, action_tooltip(base_name, ActionId::StageToggleFiles), move || {
+                is_files_open(desk)
             })
             .test_id("files-button")
             .on_press(move || {
-                toggle(desk, Some(field), FilesTab::Folder);
+                toggle_files_surface(desk, Some(field));
             })
-            .nav_focus_scoped(NavZone::Session, 0, 280, false, move || toggle(desk, Some(field), FilesTab::Folder)),
+            .nav_focus_scoped(NavZone::Session, 0, 280, false, move || toggle_files_surface(desk, Some(field))),
         )
     };
     view().flex_row().items_center().gap_0p5().child(when(has_session, files))
@@ -632,7 +640,7 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
         })
     };
     BarButton::new("files-button", Icon::Folder, "folder", name, move || {
-        toggle(desk, None, FilesTab::Folder);
+        toggle_files_surface(desk, None);
     })
     .shown_when(move || spoken_to(desk).is_some())
     .open_while(move || desk.stage().is_surface_open(&SurfaceId::files()), "folder.fill")

@@ -686,12 +686,15 @@ pub fn pane_minimized_floating_bar(
                 .test_id(bar_test_id)
                 .child(
                     view()
+                        .max_w(relative(0.94))
                         .flex_row()
+                        .flex_wrap()
+                        .justify_center()
                         .items_center()
                         .gap_1p5()
                         .px_2()
                         .py_1()
-                        .rounded_full()
+                        .rounded(px(18.0))
                         .border_1()
                         .border_color(|| theme().border.opacity(0.8))
                         .bg(|| theme().card.opacity(0.95))
@@ -703,8 +706,10 @@ pub fn pane_minimized_floating_bar(
                             let restore_cb = restore.clone();
                             let close_cb = close.clone();
                             let lead = match chip.status_dot {
-                                Some(dot) => view().size(px(6.0)).rounded_full().bg(move || dot).into_element(),
-                                None => icon(Icon::FloatPane, 12.0).into_element(),
+                                Some(dot) => {
+                                    view().size(px(6.0)).flex_shrink_0().rounded_full().bg(move || dot).into_element()
+                                }
+                                None => view().flex_shrink_0().child(icon(Icon::FloatPane, 12.0)).into_element(),
                             };
                             let desktop = is_desktop();
                             let chip_h = if desktop { 24.0 } else { 38.0 };
@@ -713,6 +718,8 @@ pub fn pane_minimized_floating_bar(
                             view()
                                 .flex_row()
                                 .items_center()
+                                .min_w(px(0.0))
+                                .flex_shrink(1.0)
                                 .gap_0p5()
                                 .rounded_full()
                                 .bg(|| theme().muted.opacity(0.65))
@@ -725,6 +732,8 @@ pub fn pane_minimized_floating_bar(
                                     nsh_base::button()
                                         .flex_row()
                                         .items_center()
+                                        .min_w(px(0.0))
+                                        .flex_shrink(1.0)
                                         .gap_1p5()
                                         .h_full()
                                         .hit_slop(EdgeInsets {
@@ -748,6 +757,8 @@ pub fn pane_minimized_floating_bar(
                                                 if desktop { Type::Micro } else { Type::Meta },
                                             )
                                             .font_weight(STRONG)
+                                            .min_w(px(0.0))
+                                            .flex_shrink(1.0)
                                             .max_w(px(140.0))
                                             .number_of_lines(1_u32),
                                         )

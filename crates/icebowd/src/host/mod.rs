@@ -968,13 +968,15 @@ impl Host {
             }
             Call::GitHubMerge { project, number, expected_head_sha, method, session } => {
                 let folder = self.github.project_folder(&project)?;
-                let mut to_settle = self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
+                let (merged_sha, mut to_settle) =
+                    self.github.merge_in(&folder, number, &expected_head_sha, method).await?;
                 if let Some(s) = session
                     && !to_settle.contains(&s)
                     && self.shared.store().open_pull_links(&s).is_empty()
                 {
                     to_settle.push(s);
                 }
+                let hook_sha = if merged_sha.is_empty() { expected_head_sha } else { merged_sha };
                 for s in &to_settle {
                     self.ci.landed(s);
                     self.plugins.emit_hook(
@@ -984,7 +986,7 @@ impl Host {
                             "session": s.0,
                             "kind": "merged",
                             "pr": number,
-                            "head_sha": expected_head_sha,
+                            "head_sha": hook_sha,
                         }),
                     );
                 }

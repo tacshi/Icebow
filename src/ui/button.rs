@@ -795,11 +795,13 @@ pub fn hint_with_detail(
 }
 
 pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
+    let scale = motion::press_scale(true);
     square(nsh_base::button())
         .accessibility_label(name)
         .child(hint(name))
         .text_color(|| theme().muted_foreground)
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale))
         .child(icon(glyph, 18.0))
 }
 
@@ -807,11 +809,13 @@ pub fn icon_button_of(
     glyph: impl Fn() -> Icon + Copy + 'static,
     name: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
+    let scale = motion::press_scale(true);
     square(nsh_base::button())
         .accessibility_label(move || Some(name()))
         .child(hint(name))
         .text_color(|| theme().muted_foreground)
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .active(move |s| s.bg(|| theme().border).text_color(|| theme().foreground).scale(scale))
         .child(icon_of(glyph, 18.0))
 }
 
@@ -907,12 +911,25 @@ pub fn foot_icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 's
         .child(icon(glyph, 16.0))
 }
 
-fn dock_badge_bg(tone: icebow_proto::PluginDockBadgeTone) -> AdaptiveColor {
+pub(crate) fn dock_badge_bg(tone: icebow_proto::PluginDockBadgeTone) -> AdaptiveColor {
     match tone {
         icebow_proto::PluginDockBadgeTone::Live => tokens::ink(Ink::Live),
         icebow_proto::PluginDockBadgeTone::Attention => tokens::ink(Ink::Attention),
         icebow_proto::PluginDockBadgeTone::Danger => theme().destructive,
         icebow_proto::PluginDockBadgeTone::Neutral | icebow_proto::PluginDockBadgeTone::Unknown => theme().primary,
+    }
+}
+
+pub(crate) fn dock_badge_fg(tone: icebow_proto::PluginDockBadgeTone) -> AdaptiveColor {
+    match tone {
+        icebow_proto::PluginDockBadgeTone::Attention => tokens::ink(Ink::AttentionForeground),
+        icebow_proto::PluginDockBadgeTone::Danger if os() == nsh_core::platform::Os::Ios => {
+            tokens::ink(Ink::ScrimForeground)
+        }
+        icebow_proto::PluginDockBadgeTone::Live
+        | icebow_proto::PluginDockBadgeTone::Danger
+        | icebow_proto::PluginDockBadgeTone::Neutral
+        | icebow_proto::PluginDockBadgeTone::Unknown => theme().primary_foreground,
     }
 }
 
@@ -961,7 +978,7 @@ fn dock_badge_overlay(badge: impl Fn() -> Option<icebow_proto::PluginDockBadge> 
                             label(text, Type::Micro)
                                 .tabular_nums()
                                 .font_weight(STRONG)
-                                .text_color(|| theme().primary_foreground),
+                                .text_color(move || dock_badge_fg(tone)),
                         )
                         .into_element()
                 }
@@ -1266,6 +1283,7 @@ pub fn commit_icon_button(
     name: impl Fn() -> &'static str + 'static,
 ) -> ButtonElement {
     let side = commit_side();
+    let scale = motion::press_scale(true);
     square(nsh_base::button())
         .size(px(side))
         .rounded(move || px(side / 2.0))
@@ -1273,6 +1291,7 @@ pub fn commit_icon_button(
         .bg(|| theme().primary)
         .text_color(|| theme().primary_foreground)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
+        .active(move |s| s.bg(|| tokens::ink(Ink::PrimaryHover)).opacity(0.88).scale(scale))
         .disabled_style(|s| s.bg(|| theme().muted).text_color(|| theme().muted_foreground))
         .child(icon_of(glyph, commit_glyph()))
 }
@@ -1532,5 +1551,27 @@ mod target_tests {
                 assert!(hit_w >= minimum && hit_h >= minimum, "{os:?} {id} hit target: {hit_w}x{hit_h}");
             }
         }
+    }
+
+    #[test]
+    fn dock_badge_fg_uses_dark_ink_on_amber_and_white_on_ios_danger_pill() {
+        use icebow_proto::PluginDockBadgeTone;
+
+        #[component]
+        fn BadgeProbe() -> impl IntoElement {
+            tokens::take_the_systems_colours();
+            let att = dock_badge_fg(PluginDockBadgeTone::Attention);
+            let danger = dock_badge_fg(PluginDockBadgeTone::Danger);
+            let neutral = dock_badge_fg(PluginDockBadgeTone::Neutral);
+            assert_ne!(att.light, neutral.light, "amber attention badge must use dark foreground ink");
+            assert_ne!(danger.dark, neutral.dark, "iOS dark-mode red danger badge must stay white, not black");
+            view().size(px(20.0)).test_id("badge-probe")
+        }
+
+        let theme = nsh_base::Theme::from_json(include_str!("../../theme.json")).unwrap();
+        let mut config = EngineConfig::new(Root::of::<BadgeProbe>().tokens(theme.into_tokens()));
+        config.environment.os = Os::Ios;
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:badge-probe").unwrap();
     }
 }

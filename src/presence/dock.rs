@@ -7,7 +7,7 @@ use nsh_core::element::desktop::MenuItem;
 
 use super::tray::{TraySession, TrayState};
 
-const MAX_DOCK_SESSIONS: usize = 6;
+pub(super) const MAX_DOCK_SESSIONS: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct DockSnapshot {

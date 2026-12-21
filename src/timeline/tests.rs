@@ -922,3 +922,17 @@ fn busy_matching_running_step_says_waiting_on_and_exposes_detail() {
         assert_eq!(work.doing_detail(), None, "must not attach detail for {non_matching:?}");
     }
 }
+
+#[test]
+fn duplicate_attachment_across_first_and_second_turn_keeps_one_copy_on_first_turn() {
+    let dup = HandedFile { name: "screen.png".into(), bytes: 512, at: "att".into(), place: String::new() };
+    let extra = HandedFile { name: "notes.txt".into(), bytes: 64, at: "att".into(), place: String::new() };
+    let attached =
+        Attached { from: "http://127.0.0.1:9999/".into(), files: vec![dup.clone(), extra.clone(), dup.clone()] };
+    let mut turn2 = step(By::Person, "Same screenshot again", 2_000);
+    turn2.files = vec![dup.clone()];
+    let steps = [step(By::Answer, "Checked.", 1_000), turn2];
+
+    let first_files: Vec<HandedFile> = attached.first(&steps).cloned().collect();
+    assert_eq!(first_files, vec![extra, dup]);
+}

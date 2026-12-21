@@ -126,6 +126,8 @@ struct SyncSlot {
     synced_text: String,
     /// True when the local draft diverged from `synced_text` and has not yet been pushed.
     dirty: bool,
+    /// Newer peer draft received while an IME composition was active on the shown composer.
+    pending_remote: Option<String>,
 }
 
 /// The Line's drafts: the one shown, and the others kept aside by where they were written.
@@ -138,6 +140,7 @@ pub(crate) struct Drafts {
     preferred: Signal<Vec<Chosen>>,
     aside: Stored<HashMap<Slot, Unsent>>,
     preferred_aside: Stored<HashMap<PathBuf, Vec<Chosen>>>,
+    pre_edit: Stored<HashMap<Slot, (String, Vec<Quote>)>>,
     shown: Stored<Option<LineOf>>,
     forked: Stored<Option<String>>,
     origin: Stored<String>,
@@ -159,6 +162,7 @@ impl Drafts {
             preferred: signal(Vec::new()),
             aside: stored(HashMap::new()),
             preferred_aside: stored(HashMap::new()),
+            pre_edit: stored(HashMap::new()),
             shown: stored(None),
             forked: stored(None),
             origin: stored(origin.into()),
@@ -281,12 +285,18 @@ impl Drafts {
     /// Line empty.
     pub(crate) fn take(&self, words: String) -> Unsent {
         let said = Unsent { draft: words, ..self.written() };
-        if let Some((home, Some(session))) = self.shown.get() {
-            self.sync.with(|all| {
-                let slot = all.entry((home, session)).or_default();
-                slot.dirty = false;
-                slot.synced_text.clear();
+        if let Some(shown) = self.shown.get() {
+            self.pre_edit.with(|all| {
+                all.remove(&Slot::of(&shown));
             });
+            if let (home, Some(session)) = shown {
+                self.sync.with(|all| {
+                    let slot = all.entry((home, session)).or_default();
+                    slot.dirty = false;
+                    slot.synced_text.clear();
+                    slot.pending_remote = None;
+                });
+            }
         }
         self.write(Unsent::default());
         said
@@ -357,6 +367,14 @@ impl Drafts {
 
     /// Makes what is written a change of the earlier message `said`, starting from its words.
     pub(crate) fn edit(&self, said: u64, words: &str) {
+        if self.editing.get_untracked().is_none()
+            && let Some(shown) = self.shown.get()
+        {
+            let prev = (self.draft.get_untracked(), self.quotes.get_untracked());
+            self.pre_edit.with(|all| {
+                all.insert(Slot::of(&shown), prev);
+            });
+        }
         batch(|| {
             self.quotes.set(Vec::new());
             self.editing.set(Some(said));
@@ -364,24 +382,61 @@ impl Drafts {
         });
     }
 
-    /// Cancels rewind-editing of an earlier message and restores any synced draft text for the
-    /// shown session.
+    /// Cancels rewind-editing of an earlier message and restores any unsent draft text & quotes
+    /// from before editing began (falling back to the latest synced draft text).
     pub(crate) fn cancel_edit(&self) {
-        let restored = match self.shown.get() {
-            Some((home, Some(session))) => {
-                self.sync.with(|all| all.get(&(home, session)).map(|s| s.synced_text.clone()).unwrap_or_default())
+        let shown = self.shown.get();
+        let saved = shown.as_ref().and_then(|line| self.pre_edit.with(|all| all.remove(&Slot::of(line))));
+        let (restored_text, restored_quotes) = match saved {
+            Some(pair) => pair,
+            None => {
+                let synced = match &shown {
+                    Some((home, Some(session))) => self
+                        .sync
+                        .with(|all| all.get(&(home.clone(), session.clone())).map(|s| s.synced_text.clone()))
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                (synced, Vec::new())
             }
-            _ => String::new(),
         };
+        if let Some((home, Some(session))) = shown {
+            self.sync.with(|all| {
+                let slot = all.entry((home, session)).or_default();
+                slot.dirty = restored_text != slot.synced_text && restored_text.len() <= MAX_DRAFT_BYTES;
+            });
+        }
         batch(|| {
             self.editing.set(None);
-            self.draft.set(restored);
+            self.quotes.set(restored_quotes);
+            self.draft.set(restored_text);
         });
     }
 
     /// Records whether the visible composer currently has an active IME composition.
     pub(crate) fn set_composing(&self, active: bool) {
-        self.composing.replace(active);
+        let was = self.composing.replace(active);
+        if was
+            && !active
+            && self.editing.get_untracked().is_none()
+            && let Some((home, Some(session))) = self.shown.get()
+        {
+            let deferred = self.sync.with(|all| {
+                let slot = all.get_mut(&(home, session))?;
+                let remote = slot.pending_remote.take()?;
+                if slot.dirty {
+                    None
+                } else {
+                    slot.synced_text = remote.clone();
+                    Some(remote)
+                }
+            });
+            if let Some(remote_text) = deferred
+                && self.draft.get_untracked() != remote_text
+            {
+                self.draft.set(remote_text);
+            }
+        }
     }
 
     /// Returns the currently shown existing session, if any.
@@ -489,9 +544,15 @@ impl Drafts {
                 }
                 if is_shown {
                     let editing = self.editing.get_untracked().is_some();
-                    if composing || editing || slot.dirty {
+                    if composing && !editing && !slot.dirty {
+                        slot.synced_text = remote.text.clone();
+                        slot.pending_remote = Some(remote.text.clone());
+                        return false;
+                    }
+                    if editing || slot.dirty {
                         let local = self.draft.get_untracked();
                         slot.synced_text = remote.text.clone();
+                        slot.pending_remote = None;
                         if !editing {
                             slot.dirty = local != remote.text;
                         }
@@ -518,6 +579,7 @@ impl Drafts {
                     }
                 }
                 slot.synced_text = remote.text.clone();
+                slot.pending_remote = None;
                 slot.dirty = false;
                 true
             });
@@ -545,12 +607,42 @@ impl Drafts {
     /// Drops draft sync state and off-screen session drafts belonging to `home` (e.g. on unpair).
     pub(crate) fn forget_host(&self, home: &Path) {
         self.sync.with(|all| all.retain(|(at, _), _| at != home));
-        self.aside.with(|all| {
+        self.preferred_aside.with(|all| {
+            all.remove(home);
+        });
+        self.pre_edit.with(|all| {
             all.retain(|slot, _| match slot {
                 Slot::New => true,
                 Slot::Session(at, _) => at != home,
             });
         });
+        let strip_remote = |items: &mut Vec<DraftAttachment>| {
+            items.retain(|item| !matches!(item, DraftAttachment::Remote(r) if r.host == home));
+        };
+        if self
+            .attached
+            .with_untracked(|items| items.iter().any(|i| matches!(i, DraftAttachment::Remote(r) if r.host == home)))
+        {
+            self.attached.update(strip_remote);
+        }
+        self.aside.with(|all| {
+            all.retain(|slot, unsent| match slot {
+                Slot::New => {
+                    strip_remote(&mut unsent.attached);
+                    *unsent != Unsent::default()
+                }
+                Slot::Session(at, _) => at != home,
+            });
+        });
+        if self.shown.with(|shown| shown.as_ref().is_some_and(|(at, _)| at == home)) {
+            let was_session = self.shown.with(|shown| shown.as_ref().is_some_and(|(_, s)| s.is_some()));
+            self.shown.replace(None);
+            if was_session {
+                self.write(Unsent::default());
+            } else {
+                self.preferred.set(Vec::new());
+            }
+        }
     }
 
     fn session_draft_state(&self, home: &Path, session: &SessionId) -> (String, bool) {
@@ -570,6 +662,10 @@ impl Drafts {
 
     pub(crate) fn hold_for_fork(&self, words: Option<String>) {
         self.forked.replace(words);
+    }
+
+    pub(crate) fn clear_fork_hold(&self) -> bool {
+        self.forked.replace(None).is_some()
     }
 
     pub(crate) fn fork_opened(&self) {
@@ -595,6 +691,25 @@ impl Drafts {
                 }
             }
         });
+    }
+
+    pub(crate) fn attach_to(&self, line: &LineOf, files: Vec<PathBuf>) {
+        let target_slot = Slot::of(line);
+        let is_shown =
+            self.shown.with(|shown| shown.is_none() || shown.as_ref().map(Slot::of).as_ref() == Some(&target_slot));
+        if is_shown {
+            self.attach(files);
+        } else {
+            self.aside.with(|all| {
+                let entry = all.entry(target_slot).or_default();
+                for file in files {
+                    let item = DraftAttachment::Local(file);
+                    if !entry.attached.contains(&item) {
+                        entry.attached.push(item);
+                    }
+                }
+            });
+        }
     }
 
     pub(crate) fn attach_remote(&self, items: Vec<RemoteAttachment>) {
@@ -1013,5 +1128,51 @@ mod tests {
         drafts.clear_preferred_option(&mac, "mode");
         drafts.speak_to((mac, None));
         assert!(drafts.preferred().is_empty());
+    }
+
+    #[test]
+    fn cancel_edit_restores_local_draft_and_quotes_and_composing_defers_remote_sync() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let drafts = Drafts::new();
+        let home = PathBuf::from("mac");
+        let w1 = SessionId("w1".into());
+        drafts.speak_to((home.clone(), Some(w1.clone())));
+
+        // Type unsent local draft + add a quote, enter rewind-edit, then cancel.
+        drafts.draft().set("unsent local work".into());
+        assert_eq!(drafts.note_local_edit(), Some((home.clone(), w1.clone())));
+        let q = Quote { words: "selected line".into(), reply: "looks right".into() };
+        drafts.quote(q.clone());
+        drafts.edit(3, "earlier message");
+        assert_eq!(drafts.draft().get_untracked(), "earlier message");
+        assert!(drafts.quotes().get_untracked().is_empty());
+
+        drafts.cancel_edit();
+        assert_eq!(drafts.editing().get_untracked(), None);
+        assert_eq!(drafts.draft().get_untracked(), "unsent local work");
+        assert_eq!(drafts.quotes().get_untracked(), vec![q]);
+        let (pushed, _) = drafts.take_pending_push(&home, &w1).expect("unsent pre-edit draft stays dirty");
+        assert_eq!(pushed, "unsent local work");
+        drafts.mark_pushed(&home, &w1, &pushed);
+
+        // Remote draft update arriving mid-IME composition defers until composition ends.
+        drafts.set_composing(true);
+        drafts.apply_remote(
+            &home,
+            &[summary_with_draft(
+                "w1",
+                Some(icebow_proto::SessionDraft {
+                    text: "from ipad".into(),
+                    rev: 2,
+                    updated_ms: 99,
+                    origin: "ipad-1".into(),
+                }),
+            )],
+        );
+        assert_eq!(drafts.draft().get_untracked(), "unsent local work");
+        drafts.set_composing(false);
+        assert_eq!(drafts.draft().get_untracked(), "from ipad");
+        assert!(drafts.take_pending_push(&home, &w1).is_none(), "remote sync must not mark local slot dirty");
     }
 }

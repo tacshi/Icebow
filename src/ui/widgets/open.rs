@@ -63,7 +63,8 @@ pub fn open_in(
         });
     let list = move || {
         let place = move |place: ReadSignal<Place>, idx: ReadSignal<usize>| {
-            let (key, name) = place.get_untracked();
+            let key = place.with_untracked(|(key, _)| key.clone());
+            let name = move || place.with(|(_, name)| name.clone());
             let key_remote = key.clone();
             let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
             let initial_first = untracked(first).is_some_and(|(first, _)| first == key);

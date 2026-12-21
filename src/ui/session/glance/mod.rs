@@ -216,6 +216,10 @@ where
         came_from.set(from);
         reaches.focused.set(at.or_else(|| (!all.is_empty()).then_some(0)));
         shown.set(true);
+        if reduce_motion() {
+            under.set(true);
+            return;
+        }
         let landing = at.map(|at| Grid::of(pane_frame().width).frame(at, 0.0));
         let went = match landing.filter(|frame| in_sight(*frame, pane_frame().height)) {
             Some(frame) => zoom.play(motion::shrinks_into(motion::onto(pane_frame(), frame))),
@@ -228,6 +232,14 @@ where
         }));
     };
     let leave = move || {
+        if reduce_motion() {
+            zoom.reset();
+            sinking.reset();
+            under.set(false);
+            shown.set(false);
+            came_from.set(None);
+            return;
+        }
         let all = tiles();
         let at = open().and_then(|key| all.iter().position(|one| *one == key));
         let grid = Grid::of(pane_frame().width);

@@ -521,7 +521,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                                     )
                                     .child(when(
                                         move || is_viewed,
-                                        || text("\u{2713}").text_size(px(11.0)).text_color(|| ink(Ink::Live)),
+                                        || view().text_color(|| ink(Ink::Live)).child(icon(Icon::Check, 11.0)),
                                     )),
                             )
                             .into_element()
@@ -813,19 +813,22 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
     };
     let add_button = move |range: &DiffLineRange| {
         let range = *range;
-        view()
-            .w(px(18.0))
-            .h(px(18.0))
+        let reach = if is_desktop() { 3.0 } else { 13.0 };
+        crate::ui::pressable()
+            .size(px(18.0))
+            .hit_slop(EdgeInsets::all(px(reach)))
             .items_center()
             .justify_center()
             .rounded(px(4.0))
             .bg(|| theme().primary)
             .text_color(|| theme().primary_foreground)
+            .hover(|s| s.opacity(0.9))
+            .accessibility_label("Comment on selected lines")
             .on_press(move || {
                 comment_text.set(String::new());
                 commenting.set(Some(range));
             })
-            .child(text("+").text_size(px(12.0)))
+            .child(icon(Icon::Plus, 11.0))
     };
     let comment_box = move |_ann: &DiffAnnotation| {
         let range = commenting.get_untracked();

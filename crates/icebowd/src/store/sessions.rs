@@ -296,9 +296,19 @@ impl Store {
         if !has_said_at_seq(&self.conversation(session)?, to) {
             bail!("That message is no longer in the conversation.")
         }
+        let history = self.items_after(session, None)?;
+        let mut surviving_attached = initial_attachments(self.attached(session)?, &history);
+        for timed in as_it_stands(history) {
+            if timed.seq.0 < to
+                && let Item::Said { files, .. } = timed.item
+            {
+                surviving_attached.extend(files);
+            }
+        }
+        let attached_json = serde_json::to_string(&surviving_attached)?;
         let id = self.row(session)?;
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("UPDATE sessions SET recovery = NULL WHERE id = ?1 AND recovery IS NOT NULL", [id])?;
+        tx.execute("UPDATE sessions SET attached = ?2, recovery = NULL WHERE id = ?1", params![id, attached_json])?;
         let added = add(&tx, id, &Item::Rewound { to })?;
         tx.commit()?;
         Ok(added)
@@ -815,16 +825,16 @@ fn apply_cleared_worktree(tx: &Transaction<'_>, at: &str, origin: &str, branch_g
     if !branch_gone {
         return Ok(Vec::new());
     }
-    // The session keeps its folder: its agent's conversation is kept by the folder it began in, and
-    // going on makes the worktree there again, on a branch of the session's own from the trunk.
-    let own = "(SELECT COALESCE(sessions.public_id, 'w' || sessions.id) FROM sessions
-                WHERE sessions.id = session_projects.session_id)";
+    // The session keeps its folder and origin: its agent's conversation is kept by the folder it
+    // began in, and going on makes the worktree there again on a branch of the session's own from
+    // the trunk. Clearing `branch` while settled drops the deleted branch from summaries and skips
+    // redundant tidy/poll passes until the session goes on.
     let mut sessions: Vec<i64> = tx
-        .prepare(&format!(
-            "UPDATE session_projects SET branch = {own}, made = 1
-             WHERE path = ?1 AND origin = ?2 AND NOT (made = 1 AND branch IS {own})
-             RETURNING session_id"
-        ))?
+        .prepare(
+            "UPDATE session_projects SET branch = NULL, made = 1
+             WHERE path = ?1 AND origin = ?2 AND branch IS NOT NULL
+             RETURNING session_id",
+        )?
         .query_map(params![at, origin], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     sessions.sort_unstable();

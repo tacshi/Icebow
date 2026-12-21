@@ -105,7 +105,7 @@ pub(super) fn is_local_rex_endpoint(raw_host: &str) -> bool {
 }
 
 fn strip_scheme<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
-    (s.len() >= scheme.len() && s[..scheme.len()].eq_ignore_ascii_case(scheme)).then(|| &s[scheme.len()..])
+    s.get(..scheme.len()).filter(|prefix| prefix.eq_ignore_ascii_case(scheme)).map(|_| &s[scheme.len()..])
 }
 
 fn split_host_port(authority: &str) -> (&str, Option<u16>) {
@@ -420,4 +420,19 @@ pub(in crate::screens) fn collect_rex_blocked_count(desk: Desk) -> usize {
         }
     }
     dedup_blocked_fallback(&[], candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rex_endpoint_helpers_handle_multibyte_utf8_without_panicking() {
+        for raw in ["日本語", "🚀", "äöü.example.com", "http://日本語:8080", "ssh://user@äöü.ts.net"] {
+            assert!(!is_local_rex_endpoint(raw), "{raw}");
+            assert!(canonical_remote_endpoint(raw, 4096, None).is_some(), "{raw}");
+        }
+        assert!(is_local_rex_endpoint("unix:///tmp/rex.sock"));
+        assert!(is_local_rex_endpoint("http://127.0.0.1:4096"));
+    }
 }

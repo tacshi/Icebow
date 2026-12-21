@@ -106,7 +106,12 @@ pub fn agent_list<B: IntoElement + 'static>(
         let key = stored(agent.with_untracked(|agent| agent.key.clone()));
         let opened = computed(move || open.with(|open| open.as_ref() == Some(&key.get())));
         let row = move || agent.get();
-        let glance = move || dynamic(move || untracked(move || agent.with(AgentRow::glance)));
+        let glance = move || {
+            dynamic(move || {
+                let current = agent.get();
+                untracked(|| current.glance())
+            })
+        };
         let words = view()
             .flex_1()
             .min_w(px(0.0))
@@ -291,7 +296,10 @@ pub fn agent_split<B: IntoElement + 'static>(
             .gap_1p5()
             .child(when(move || agent.with(|agent| agent.usual), || pill("Default", false)))
             .child(when(off(agent), || pill("Off", true)))
-            .child(dynamic(move || untracked(move || agent.with(AgentRow::glance))))
+            .child(dynamic(move || {
+                let current = agent.get();
+                untracked(|| current.glance())
+            }))
             .child(when(
                 move || agent.with(|agent| !agent.usual && !agent.disabled && agent.quota.is_none()),
                 move || {

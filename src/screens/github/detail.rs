@@ -308,10 +308,21 @@ fn request_pull_files(host: Host, project: ProjectId, repo: String, number: u64,
     }
 }
 
-fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64) -> View {
+fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64, comment_count: Memo<usize>) -> View {
     let draft = signal(String::new());
     let proj = stored(project);
     let asked_now = asked(host);
+    let pending_baseline: Stored<Option<usize>> = stored(None);
+    effect(move || {
+        let is_posting = asked_now() == Some(GitHubAct::Comment);
+        let count = comment_count.get();
+        if !is_posting
+            && let Some(baseline) = pending_baseline.replace(None)
+            && count > baseline
+        {
+            draft.set(String::new());
+        }
+    });
     gh_comment_composer(
         move || draft.get(),
         move || asked_now() == Some(GitHubAct::Comment),
@@ -322,6 +333,7 @@ fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64) ->
             if body.trim().is_empty() {
                 return;
             }
+            pending_baseline.replace(Some(comment_count.get_untracked()));
             act(host, GitHubAct::Comment, Call::GitHubComment { project: proj.get(), kind, number, body });
         },
     )
@@ -490,7 +502,8 @@ fn issue_detail_view(
     issue: Memo<Option<IssueDetail>>,
 ) -> View {
     let proj_stored = stored(project.clone());
-    let comment_composer = comment_box(host, project, GitHubKind::Issue, number);
+    let issue_comment_count = computed(move || issue.with(|d| d.as_ref().map_or(0, |i| i.comments.len())));
+    let comment_composer = comment_box(host, project, GitHubKind::Issue, number, issue_comment_count);
 
     let head = (!mode.is_stage()).then(|| {
         let head_key = computed(move || {
@@ -970,7 +983,9 @@ fn pull_detail_view(
                     .child(resolved_section)
                     .into_element()
             });
-            let comment_composer = comment_box(host, proj_stored.get(), GitHubKind::PullRequest, number);
+            let pr_comment_count = computed(move || pull.with(|p| p.as_ref().map_or(0, |d| d.comments.len())));
+            let comment_composer =
+                comment_box(host, proj_stored.get(), GitHubKind::PullRequest, number, pr_comment_count);
             detail_column(mode, view().gap_4().child(content).child(comment_composer))
         },
     );
@@ -1056,6 +1071,23 @@ fn pull_detail_view(
     });
 
     let files_meta = computed(move || pull.with(|p| p.as_ref().map(|d| (d.additions, d.deletions, d.threads.clone()))));
+    let pull_files_state = computed(move || {
+        let key = files_key.get()?;
+        let state = host.github().with(|g| {
+            if let Some(files) = g.pull_files.get(&key) {
+                Ok(Some(files.clone()))
+            } else if g.pull_files_loading.as_ref() == Some(&key) {
+                Ok(None)
+            } else if let Some(err) = g.pull_files_errors.get(&key) {
+                Err(err.clone())
+            } else {
+                Ok(None)
+            }
+        });
+        Some((key, state))
+    });
+    let expanded_map: Signal<std::collections::HashSet<String>> = signal(std::collections::HashSet::new());
+    let seeded_files_key: Stored<Option<(String, u64, String)>> = stored(None);
     let files_body = focus_scope(
         zone,
         move || active_tab.get() == "files",
@@ -1063,23 +1095,11 @@ fn pull_detail_view(
         None,
         move || {
             dynamic(move || {
-                let Some(key) = files_key.get() else {
+                let Some((key, state)) = pull_files_state.get() else {
                     return view().into_element();
                 };
                 let (total_add, total_del, threads_snapshot) = files_meta.get().unwrap_or((0, 0, Vec::new()));
                 let all_threads = stored(threads_snapshot);
-                let now_ms = host.now_ms();
-                let state = host.github().with(|g| {
-                    if let Some(files) = g.pull_files.get(&key) {
-                        Ok(Some(files.clone()))
-                    } else if g.pull_files_loading.as_ref() == Some(&key) {
-                        Ok(None)
-                    } else if let Some(err) = g.pull_files_errors.get(&key) {
-                        Err(err.clone())
-                    } else {
-                        Ok(None)
-                    }
-                });
                 match state {
                     Ok(None) => {
                         detail_column(mode, view().child(quiet("Loading changed files\u{2026}"))).into_element()
@@ -1110,16 +1130,18 @@ fn pull_detail_view(
                     Ok(Some(files)) => {
                         let count = files.len();
                         let auto_expand_all = count <= 5;
-                        let expanded_map: Signal<std::collections::HashSet<String>> = signal(
-                            files
+                        if seeded_files_key.with(|prev| prev.as_ref() != Some(&key)) {
+                            let initial: std::collections::HashSet<String> = files
                                 .iter()
                                 .filter(|f| {
                                     auto_expand_all
                                         || all_threads.with(|ts| ts.iter().any(|t| !t.resolved && t.path == f.path))
                                 })
                                 .map(|f| f.path.clone())
-                                .collect(),
-                        );
+                                .collect();
+                            seeded_files_key.replace(Some(key));
+                            untracked(|| expanded_map.set(initial));
+                        }
                         let all_paths = stored(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
                         let all_open = move || expanded_map.with(|set| set.len() == count);
                         let toggle_all = (count > 1).then(|| {
@@ -1183,8 +1205,9 @@ fn pull_detail_view(
                                     });
                                 };
                                 let build_threads = move || {
+                                    let now = host.now_ms();
                                     threads_stored
-                                        .with(|ts| ts.iter().map(|t| review_thread_card(host, now_ms, t)).collect())
+                                        .with(|ts| ts.iter().map(|t| review_thread_card(host, now, t)).collect())
                                 };
                                 gh_file_diff_card(
                                     f.path,

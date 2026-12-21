@@ -1610,6 +1610,7 @@ fn select_program_status_prefers_finished_root_over_stale_child_blocked_and_fall
 }
 
 #[tokio::test]
+#[allow(clippy::result_large_err)]
 async fn rex_write_terminal_serializes_and_coalesces_rapid_keystrokes_in_order() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::{

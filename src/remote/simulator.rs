@@ -95,6 +95,8 @@ fn newest_started(was: &[Simulator], now: &[Simulator]) -> Option<SimulatorId> {
 #[derive(Clone, Copy)]
 pub(crate) struct Simulators {
     client: Stored<Client>,
+    ended: Signal<bool>,
+    owner: Owner,
     running: Signal<Vec<Simulator>>,
     chosen: Signal<Option<SimulatorId>>,
     seen: Signal<Seen>,
@@ -103,15 +105,24 @@ pub(crate) struct Simulators {
 }
 
 impl Simulators {
-    pub(crate) fn new(client: Stored<Client>) -> Self {
+    pub(crate) fn new(client: Stored<Client>, ended: Signal<bool>, owner: Owner) -> Self {
         Self {
             client,
+            ended,
+            owner,
             running: signal(Vec::new()),
             chosen: signal(None),
             seen: signal(Seen::default()),
             active: signal(false),
             width: stored(FIRST_WIDTH),
         }
+    }
+
+    pub(crate) fn forget(&self) {
+        self.active.set(false);
+        self.running.set(Vec::new());
+        self.chosen.set(None);
+        self.seen.set(Seen::default());
     }
 
     fn ask(&self, call: Call) -> bool {
@@ -272,7 +283,7 @@ impl Simulators {
     }
 
     fn look(&self) {
-        if !self.active.get_untracked() {
+        if !self.active.get_untracked() || self.ended.get_untracked() {
             return;
         }
         let ready = self.seen.with_untracked(|seen| !seen.waiting && seen.refused.is_none());
@@ -285,9 +296,13 @@ impl Simulators {
 
     fn look_in(&self, wait: Duration) {
         let simulators = *self;
-        spawn(async move {
-            timer(wait).await;
-            simulators.look();
+        self.owner.run(|| {
+            drop(spawn(async move {
+                timer(wait).await;
+                if !simulators.ended.get_untracked() {
+                    simulators.look();
+                }
+            }));
         });
     }
 }

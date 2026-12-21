@@ -325,10 +325,20 @@ impl Attached {
         loads_at(&self.from, address)
     }
 
-    /// The files sent with the first message: those attached that no later message sent.
+    /// The files sent with the first message: multiset difference `self.files \ later_person_files`
+    /// so attaching the same filename on Turn 1 and Turn 2 keeps one copy on Turn 1.
     fn first<'a>(&'a self, steps: &'a [Step]) -> impl Iterator<Item = &'a HandedFile> {
-        let later = |file: &HandedFile| steps.iter().any(|step| step.by == By::Person && step.files.contains(file));
-        self.files.iter().filter(move |file| !later(file))
+        let mut later: Vec<&HandedFile> =
+            steps.iter().filter(|step| step.by == By::Person).flat_map(|step| step.files.iter()).collect();
+        let mut kept = Vec::new();
+        for file in &self.files {
+            if let Some(pos) = later.iter().position(|other| *other == file) {
+                later.swap_remove(pos);
+            } else {
+                kept.push(file);
+            }
+        }
+        kept.into_iter()
     }
 }
 

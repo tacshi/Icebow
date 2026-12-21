@@ -329,12 +329,17 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                                     open.set(false);
                                     filter.set(String::new());
                                     match &target {
-                                        ActivityTarget::Session(id) => desk.open_on(&host, id),
+                                        ActivityTarget::Session(id) => {
+                                            rex_open.close();
+                                            desk.open_on(&host, id);
+                                        }
                                         ActivityTarget::Rex(session) => rex_open.pick_session(desk, host, session),
                                     }
                                 });
                                 let pick_press = Rc::clone(&pick_item);
                                 let pick_remote = Rc::clone(&pick_item);
+                                let row_a11y =
+                                    SharedString::from(format!("{}, {}, {}", item.title, item.kind.text(), place));
                                 let row = crate::ui::pressable()
                                     .flex_row()
                                     .items_center()
@@ -344,6 +349,7 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                                     .rounded(|| corner(Corner::Medium))
                                     .hover(|s| s.bg(|| theme().muted))
                                     .active(|s| s.bg(|| theme().border))
+                                    .accessibility_label(row_a11y)
                                     .on_press(move || pick_press())
                                     .nav_focus_scoped(NavZone::Session, row_idx, 0, row_idx == 0, move || {
                                         pick_remote();
@@ -382,7 +388,8 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                             .rounded(|| corner(Corner::Large))
                             .border_1()
                             .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .bg(|| theme().popover)
+                            .text_color(|| theme().popover_foreground)
                             .shadow_lg()
                             .test_id("activity-popover")
                             .child(header)

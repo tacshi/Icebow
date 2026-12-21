@@ -6,23 +6,43 @@ const NOT_CONNECTED_MSG = 'Figma is not connected. Connect your Figma account in
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
 
-function hostCall(method, params) {
+function hostCall(method, params, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
+    if (stdinClosed) {
+      reject(new Error('Host stdin closed'));
+      return;
+    }
     const id = nextRpcId++;
-    pendingHostCalls.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (pendingHostCalls.delete(id)) {
+        reject(new Error(`Host RPC ${method} timed out`));
+      }
+    }, timeoutMs);
+    pendingHostCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
 }
 
-async function requireAuthHeaders() {
+async function requireAuthHeaders(scopes = []) {
   try {
-    const res = await hostCall('auth.get_token', { auth_id: 'figma' });
+    const params = scopes.length > 0 ? { auth_id: 'figma', scopes } : { auth_id: 'figma' };
+    const res = await hostCall('auth.get_token', params);
     const token = typeof res?.access_token === 'string' ? res.access_token.trim() : '';
     if (!token) throw new Error(NOT_CONNECTED_MSG);
     return res.credential === 'api_key' ? { 'x-figma-token': token } : { authorization: `Bearer ${token}` };
   } catch (err) {
-    if (err instanceof Error && err.message === NOT_CONNECTED_MSG) throw err;
-    throw new Error(NOT_CONNECTED_MSG);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === NOT_CONNECTED_MSG || msg.includes('No connected ')) throw new Error(NOT_CONNECTED_MSG);
+    throw err instanceof Error ? err : new Error(msg);
   }
 }
 
@@ -49,7 +69,10 @@ async function figmaRequest(authHeaders, method, path, body) {
 
 function extractFileKey(raw) {
   const trimmed = String(raw || '').trim();
-  const match = trimmed.match(/figma\.com\/(?:file|design|board|proto)\/([A-Za-z0-9]+)/i);
+  const branchMatch = trimmed.match(
+    /figma\.com\/(?:file|design|board|proto|slides|deck)\/[A-Za-z0-9_-]+\/branch\/([A-Za-z0-9_-]+)/i,
+  );
+  const match = branchMatch || trimmed.match(/figma\.com\/(?:file|design|board|proto|slides|deck)\/([A-Za-z0-9_-]+)/i);
   const key = match ? match[1] : trimmed;
   if (!key || key.length > 128 || !/^[A-Za-z0-9_-]+$/.test(key)) {
     throw new Error('Invalid Figma file key or URL.');
@@ -65,20 +88,28 @@ function cleanId(raw, label) {
   return id;
 }
 
-function summarizeNodes(nodes, indent = 0, lines = []) {
+function summarizeNodes(nodes, indent = 0, maxIndent = 1, lines = []) {
   if (!Array.isArray(nodes)) return lines;
   const pad = '  '.repeat(indent);
   for (const node of nodes.slice(0, 60)) {
     lines.push(`${pad}- ${node.name || '(unnamed)'} [${node.type || 'NODE'}] (${node.id || ''})`);
-    if (Array.isArray(node.children) && node.children.length > 0 && indent < 2) {
-      summarizeNodes(node.children, indent + 1, lines);
+    if (Array.isArray(node.children) && node.children.length > 0 && indent < maxIndent) {
+      summarizeNodes(node.children, indent + 1, maxIndent, lines);
     }
   }
   return lines;
 }
 
 async function handleTool(tool, args = {}) {
-  const auth = await requireAuthHeaders();
+  const toolScopes =
+    tool === 'get_comments'
+      ? ['file_comments:read']
+      : tool === 'post_comment'
+        ? ['file_comments:write']
+        : tool === 'get_team_projects' || tool === 'get_project_files'
+          ? ['projects:read']
+          : ['file_content:read'];
+  const auth = await requireAuthHeaders(toolScopes);
   if (tool === 'get_file') {
     const key = extractFileKey(args.file_key);
     const depth = Math.min(4, Math.max(1, Number.parseInt(args.depth ?? 2, 10) || 2));
@@ -91,7 +122,7 @@ async function handleTool(tool, args = {}) {
     ]
       .filter(Boolean)
       .join('\n');
-    const tree = summarizeNodes(file?.document?.children);
+    const tree = summarizeNodes(file?.document?.children, 0, Math.max(0, depth - 1));
     return { text: tree.length > 0 ? `${header}\n\nPages & nodes:\n${tree.join('\n')}` : header };
   }
   if (tool === 'get_comments') {
@@ -140,15 +171,23 @@ async function handleTool(tool, args = {}) {
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let inFlight = 0;
 let stdinClosed = false;
+const rejectAllPendingHostCalls = () => {
+  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
+    pendingHostCalls.delete(id);
+    pending.reject(new Error('Host stdin closed'));
+  }
+};
 const maybeExit = () => {
   if (stdinClosed && inFlight === 0) process.exit(0);
 };
 rl.on('close', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExit();
 });
 process.stdin.on('end', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExit();
 });
 
@@ -160,16 +199,22 @@ rl.on('line', async (line) => {
   } catch {
     return;
   }
-  if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
-    const pending = pendingHostCalls.get(frame.id);
-    pendingHostCalls.delete(frame.id);
-    if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-    else pending.resolve(frame.result);
+  if (!frame.method) {
+    if (frame.id != null && pendingHostCalls.has(frame.id)) {
+      const pending = pendingHostCalls.get(frame.id);
+      pendingHostCalls.delete(frame.id);
+      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+      else pending.resolve(frame.result);
+    }
     return;
   }
   inFlight += 1;
-  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
-  const fail = (err) =>
+  const hasId = frame.id !== undefined && frame.id !== null;
+  const reply = (result) => {
+    if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+  };
+  const fail = (err) => {
+    if (!hasId) return;
     process.stdout.write(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -177,6 +222,7 @@ rl.on('line', async (line) => {
         error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
       }) + '\n',
     );
+  };
   try {
     if (frame.method === 'plugin.initialize') {
       reply({ protocol: 'icebow-plugin/1' });

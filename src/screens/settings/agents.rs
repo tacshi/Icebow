@@ -1434,23 +1434,6 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         };
         setting(name, about, pick(PickStyle::Standard, name, all, chosen, || false, choose), false)
     };
-    let unheard_yet = when(
-        move || options().is_empty() && (startable() || usual()),
-        move || {
-            note(move || {
-                let settings = settings();
-                let agent = offer().unwrap_or_default();
-                SharedString::from(match () {
-                    _ if agent.signed_in == Some(false) => {
-                        "What it lets you choose, such as its model, shows here once it is signed in.".to_owned()
-                    }
-                    _ if usual() => unheard(&named(), settings.asking, &settings.unheard),
-                    _ => "What it lets you choose, such as its model, shows here once Icebow has heard from it."
-                        .to_owned(),
-                })
-            })
-        },
-    );
     let confirming_ticket: Signal<Option<String>> = signal(None);
     let quota = when(
         move || !custom && startable(),
@@ -1487,12 +1470,41 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
             )
         },
     );
-    let own = view().gap_3().child(rule()).child(
-        view()
-            .gap_1()
-            .child(label("Its own settings", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground))
-            .child(unheard_yet)
-            .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row))),
+    let own_settings = when(
+        move || startable() || (usual() && !disabled()),
+        move || {
+            let unheard_yet = when(
+                move || options().is_empty() && (startable() || usual()),
+                move || {
+                    note(move || {
+                        let settings = settings();
+                        let agent = offer().unwrap_or_default();
+                        SharedString::from(match () {
+                            _ if agent.signed_in == Some(false) => {
+                                "What it lets you choose, such as its model, shows here once it is signed in."
+                                    .to_owned()
+                            }
+                            _ if usual() => unheard(&named(), settings.asking, &settings.unheard),
+                            _ => {
+                                "What it lets you choose, such as its model, shows here once Icebow has heard from it."
+                                    .to_owned()
+                            }
+                        })
+                    })
+                },
+            );
+            view().gap_3().child(rule()).child(
+                view()
+                    .gap_1()
+                    .child(
+                        label("Its own settings", Type::Meta)
+                            .font_weight(STRONG)
+                            .text_color(|| theme().muted_foreground),
+                    )
+                    .child(unheard_yet)
+                    .child(view().child(each(options, |option: &AgentOption| option.id.clone(), row))),
+            )
+        },
     );
     view()
         .gap_3()
@@ -1501,7 +1513,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
         .child(start)
         .child(signing)
         .child(quota)
-        .child(when(move || startable() || (usual() && !disabled()), move || own.clone()))
+        .child(own_settings)
         .child(install_source)
         .child(managed_copy)
 }

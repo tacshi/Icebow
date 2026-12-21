@@ -146,7 +146,8 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
                     .rounded(|| corner(Corner::Large))
                     .border_1()
                     .border_color(|| theme().border)
-                    .bg(|| theme().card)
+                    .bg(|| theme().popover)
+                    .text_color(|| theme().popover_foreground)
                     .shadow_lg()
                     .child(label("Screen", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
                     .child(each(computers, |host: &Host| host.key(), row))
@@ -325,7 +326,13 @@ fn screen_status(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> 
                 .p_4()
                 .bg(|| theme().muted)
                 .test_id("screen-status")
-                .child(label(words, Type::Meta).text_center().text_color(|| theme().muted_foreground))
+                .child(
+                    label(words, Type::Meta)
+                        .max_w(px(360.0))
+                        .text_center()
+                        .text_pretty()
+                        .text_color(|| theme().muted_foreground),
+                )
                 .child(when(refused, move || {
                     button(Variant::Default, Size::Sm, "Try again")
                         .test_id("screen-try-again")

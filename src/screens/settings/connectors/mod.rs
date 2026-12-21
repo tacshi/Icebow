@@ -145,6 +145,7 @@ struct ConnectorsState {
     /// watch, whose button is replaced by the code view) runs under this instead.
     owner: Owner,
     modal: Signal<Option<Modal>>,
+    modal_seq: Signal<u64>,
     busy: Signal<bool>,
     discover_busy: Signal<bool>,
     error: Signal<Option<String>>,
@@ -166,6 +167,7 @@ struct ConnectorsState {
     /// GitHub device sign-in in progress: (one-time code, approval page).
     gh_code: Signal<Option<(String, String)>>,
     gh_busy: Signal<bool>,
+    gh_seq: Signal<u64>,
     selected_scopes: Signal<BTreeSet<String>>,
     pending_auth: Signal<Option<StartedConnectorAuth>>,
     accounts_before: Signal<BTreeSet<String>>,
@@ -180,6 +182,7 @@ impl ConnectorsState {
             desk,
             owner: Owner::current(),
             modal: signal(None),
+            modal_seq: signal(0),
             busy: signal(false),
             discover_busy: signal(false),
             error: signal(None),
@@ -200,6 +203,7 @@ impl ConnectorsState {
             copied_cmd: signal(false),
             gh_code: signal(None),
             gh_busy: signal(false),
+            gh_seq: signal(0),
             selected_scopes: signal(BTreeSet::new()),
             pending_auth: signal(None),
             accounts_before: signal(BTreeSet::new()),
@@ -210,6 +214,8 @@ impl ConnectorsState {
     }
 
     fn clear_form(self) {
+        self.modal_seq.update(|n| *n = n.wrapping_add(1));
+        self.gh_seq.update(|n| *n = n.wrapping_add(1));
         self.busy.set(false);
         self.discover_busy.set(false);
         self.error.set(None);
@@ -315,6 +321,10 @@ impl ConnectorsState {
         self.show_update_key.set(true);
     }
 
+    fn key_draft_is_empty(self) -> bool {
+        self.key_draft.with(|k| k.trim().is_empty())
+    }
+
     fn is_replacing_key(self) -> bool {
         self.show_update_key.get()
     }
@@ -395,6 +405,7 @@ impl ConnectorsState {
     }
 
     fn clear_gh_code(self) {
+        self.gh_seq.update(|n| *n = n.wrapping_add(1));
         self.gh_code.set(None);
     }
 
@@ -486,6 +497,9 @@ impl ConnectorsState {
 
     /// Saves a pasted personal API key for an app connector (such as Linear).
     fn save_connector_key(self, provider: String, close_on_success: bool) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let key = self.key_draft.get_untracked().trim().to_owned();
         if key.is_empty() {
             self.error.set(Some("Paste your API key to continue.".to_owned()));
@@ -496,6 +510,7 @@ impl ConnectorsState {
             return;
         };
         let asker = host.asker();
+        let seq = self.modal_seq.get_untracked();
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
@@ -504,6 +519,9 @@ impl ConnectorsState {
                 Ok::<(), String>(())
             })
             .await;
+            if self.modal_seq.try_get() != Some(seq) {
+                return;
+            }
             self.busy.set(false);
             match outcome {
                 Some(Ok(())) => {
@@ -523,6 +541,9 @@ impl ConnectorsState {
 
     /// Saves the pasted key for the code host at `raw_host`.
     fn save_forge(self, kind: ForgeKind, raw_host: String, close_on_success: bool) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let host_text = raw_host.trim().to_owned();
         let key_text = self.key_draft.get_untracked().trim().to_owned();
         if host_text.is_empty() {
@@ -538,6 +559,7 @@ impl ConnectorsState {
             return;
         };
         let asker = host.asker();
+        let seq = self.modal_seq.get_untracked();
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
@@ -559,6 +581,9 @@ impl ConnectorsState {
                 Ok::<(), String>(())
             })
             .await;
+            if self.modal_seq.try_get() != Some(seq) {
+                return;
+            }
             self.busy.set(false);
             match outcome {
                 Some(Ok(())) => {
@@ -577,11 +602,15 @@ impl ConnectorsState {
     }
 
     fn import_cli(self, kind: ForgeKind, raw_host: String) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.error.set(Some("No paired computer is currently online.".to_owned()));
             return;
         };
         let asker = host.asker();
+        let seq = self.modal_seq.get_untracked();
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
@@ -590,6 +619,9 @@ impl ConnectorsState {
                 Ok::<(), String>(())
             })
             .await;
+            if self.modal_seq.try_get() != Some(seq) {
+                return;
+            }
             self.busy.set(false);
             match outcome {
                 Some(Ok(())) => {
@@ -603,11 +635,15 @@ impl ConnectorsState {
     }
 
     fn remove_forge(self, kind: ForgeKind, raw_host: String) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.error.set(Some("No paired computer is currently online.".to_owned()));
             return;
         };
         let asker = host.asker();
+        let seq = self.modal_seq.get_untracked();
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
@@ -616,6 +652,9 @@ impl ConnectorsState {
                 Ok::<(), String>(())
             })
             .await;
+            if self.modal_seq.try_get() != Some(seq) {
+                return;
+            }
             self.busy.set(false);
             match outcome {
                 Some(Ok(())) => {
@@ -629,6 +668,9 @@ impl ConnectorsState {
     }
 
     fn start_oauth(self, provider: String, scopes: Vec<String>, configure_app: bool) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.error.set(Some("No paired computer is currently online.".to_owned()));
             return;
@@ -658,6 +700,7 @@ impl ConnectorsState {
             .map(|a| a.id)
             .collect();
         self.accounts_before.set(before);
+        let seq = self.modal_seq.get_untracked();
         self.busy.set(true);
         self.error.set(None);
         self.callback_draft.set(String::new());
@@ -686,6 +729,9 @@ impl ConnectorsState {
                     .map_err(|why| format!("Unexpected sign-in response: {why}"))
             })
             .await;
+            if self.modal_seq.try_get() != Some(seq) {
+                return;
+            }
             self.busy.set(false);
             match outcome {
                 Some(Ok(started)) => {
@@ -724,6 +770,9 @@ impl ConnectorsState {
     }
 
     fn finish_auth(self, code: String, state_val: String) {
+        if self.callback_busy.get_untracked() {
+            return;
+        }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.callback_error.set(Some("No paired computer is currently online.".to_owned()));
             return;
@@ -752,11 +801,15 @@ impl ConnectorsState {
     }
 
     fn remove_account(self, id: String) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.error.set(Some("No paired computer is currently online.".to_owned()));
             return;
         };
         let asker = host.asker();
+        let seq = self.modal_seq.get_untracked();
         self.busy.set(true);
         self.error.set(None);
         spawn(async move {
@@ -768,6 +821,9 @@ impl ConnectorsState {
                 Ok::<(), String>(())
             })
             .await;
+            if self.modal_seq.try_get() != Some(seq) {
+                return;
+            }
             self.busy.set(false);
             match outcome {
                 Some(Ok(())) => {
@@ -781,6 +837,9 @@ impl ConnectorsState {
     }
 
     fn discover_custom_oauth(self) {
+        if self.discover_busy.get_untracked() {
+            return;
+        }
         let issuer = self.issuer_draft.get_untracked().trim().to_owned();
         if issuer.is_empty() {
             self.error.set(Some("Enter the service domain first.".to_owned()));
@@ -791,6 +850,7 @@ impl ConnectorsState {
             return;
         };
         let asker = host.asker();
+        let seq = self.modal_seq.get_untracked();
         self.discover_busy.set(true);
         self.error.set(None);
         spawn(async move {
@@ -806,6 +866,9 @@ impl ConnectorsState {
                 Ok::<(String, String), String>((auth, token))
             })
             .await;
+            if self.modal_seq.try_get() != Some(seq) {
+                return;
+            }
             self.discover_busy.set(false);
             match outcome {
                 Some(Ok((auth, token))) => {
@@ -824,11 +887,15 @@ impl ConnectorsState {
 
     /// Signs GitHub CLI out on the online computer and refreshes what it reports.
     fn sign_out_github(self) {
+        if self.busy.get_untracked() {
+            return;
+        }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.error.set(Some("No paired computer is currently online.".to_owned()));
             return;
         };
         let asker = host.asker();
+        let seq = self.modal_seq.get_untracked();
         self.busy.set(true);
         self.error.set(None);
         self.gh_code.set(None);
@@ -841,11 +908,16 @@ impl ConnectorsState {
                     serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
                 })
                 .await;
+                if let Some(Ok(list)) = &outcome {
+                    host.set_forge_clis(list.clone());
+                }
+                if self.modal_seq.try_get() != Some(seq) {
+                    return;
+                }
                 let _ = self.busy.try_set(false);
                 match outcome {
-                    Some(Ok(list)) => {
+                    Some(Ok(_)) => {
                         let _ = self.confirming_disconnect.try_set(false);
-                        host.set_forge_clis(list);
                     }
                     Some(Err(why)) => {
                         let _ = self.error.try_set(Some(why));
@@ -861,11 +933,16 @@ impl ConnectorsState {
     /// Starts GitHub CLI's browser sign-in on the online computer, shows its one-time code, and
     /// watches until GitHub CLI reports signed in (or the dialog closes, or 15 minutes pass).
     fn start_github_login(self) {
+        if self.gh_busy.get_untracked() {
+            return;
+        }
         let Some(host) = untracked(|| primary_host(self.desk)).filter(|h| h.connected()) else {
             self.error.set(Some("No paired computer is currently online.".to_owned()));
             return;
         };
         let asker = host.asker();
+        self.gh_seq.update(|n| *n = n.wrapping_add(1));
+        let login_seq = self.gh_seq.get_untracked();
         self.gh_busy.set(true);
         self.error.set(None);
         // Under the page's owner: the button's view is disposed once the code view replaces it,
@@ -888,6 +965,9 @@ impl ConnectorsState {
                     Ok::<(String, String), String>((code, url))
                 })
                 .await;
+                if self.gh_seq.try_get() != Some(login_seq) {
+                    return;
+                }
                 let _ = self.gh_busy.try_set(false);
                 match outcome {
                     Some(Ok((code, url))) => {
@@ -898,7 +978,7 @@ impl ConnectorsState {
                         }
                         for _ in 0..360 {
                             let _ = off_thread(|| std::thread::sleep(Duration::from_millis(2500))).await;
-                            if self.gh_code.try_get().flatten().is_none() {
+                            if self.gh_seq.try_get() != Some(login_seq) || self.gh_code.try_get().flatten().is_none() {
                                 return;
                             }
                             let signed_in = host.forge_clis_untracked().is_some_and(|list| {
@@ -911,7 +991,13 @@ impl ConnectorsState {
                             }
                             host.refresh_forge_clis();
                         }
-                        let _ = self.gh_code.try_set(None);
+                        if self.gh_seq.try_get() == Some(login_seq) {
+                            let _ = self.gh_code.try_set(None);
+                            let _ = self.error.try_set(Some(
+                                "The sign-in code expired before GitHub confirmed it. Start again for a fresh code."
+                                    .to_owned(),
+                            ));
+                        }
                     }
                     Some(Err(why)) => {
                         let _ = self.error.try_set(Some(why));
@@ -1146,7 +1232,8 @@ fn forge_who(kind: ForgeKind, host: &str, account: &str) -> String {
 }
 
 fn needs_sign_in(acc: &MergedAccount) -> bool {
-    !acc.syncing && matches!(acc.status, ConnectorStatus::NeedsReauth | ConnectorStatus::Error)
+    !acc.syncing
+        && matches!(acc.status, ConnectorStatus::NeedsReauth | ConnectorStatus::Error | ConnectorStatus::Unknown)
 }
 
 fn connected_group(st: ConnectorsState) -> AnyElement {
@@ -1244,9 +1331,11 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
         } else {
             "Nothing yet. Add GitHub, GitLab, Linear, Slack, and more."
         };
-        rows = rows.child(view().py_2().child(note(message)));
+        rows = rows.child(view().py_2().child(note(message))).child(crate::ui::rule());
+    } else {
+        rows = rows.child(rule_inset());
     }
-    rows = rows.child(rule_inset()).child(add_row(st, 300));
+    rows = rows.child(add_row(st, 300));
     group_of("Connected", rows).into_element()
 }
 

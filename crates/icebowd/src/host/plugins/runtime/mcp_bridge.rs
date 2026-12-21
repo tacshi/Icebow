@@ -701,6 +701,9 @@ pub(in crate::host::plugins) struct StreamableHttpMcpClient {
     next_id: AtomicU64,
     session: Mutex<HttpSession>,
     orig_tool_names: Mutex<HashMap<String, String>>,
+    app_tool_names: Mutex<HashMap<String, String>>,
+    tool_ui: Mutex<HashMap<String, McpToolUi>>,
+    server_name: Mutex<Option<String>>,
 }
 
 /// What the server settled when it was initialized, told to it again with each request.
@@ -738,6 +741,9 @@ impl StreamableHttpMcpClient {
             next_id: AtomicU64::new(1),
             session: Mutex::default(),
             orig_tool_names: Mutex::new(HashMap::new()),
+            app_tool_names: Mutex::new(HashMap::new()),
+            tool_ui: Mutex::new(HashMap::new()),
+            server_name: Mutex::new(None),
         });
         client.initialize().await?;
         client.refresh_tools(&ctx).await?;
@@ -763,10 +769,33 @@ impl StreamableHttpMcpClient {
         };
         let mut fresh_specs = Vec::new();
         let mut name_map = HashMap::new();
+        let mut app_map = HashMap::new();
+        let mut ui_map = HashMap::new();
         for item in arr {
             let Some(raw_name) = item["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
             let normalized = normalize_mcp_tool_slug(raw_name);
+            let (visible_to_model, visible_to_app) = parse_tool_visibility(item);
+            if visible_to_app {
+                app_map.insert(raw_name.to_owned(), raw_name.to_owned());
+                if !normalized.is_empty() {
+                    app_map.insert(normalized.clone(), raw_name.to_owned());
+                }
+            }
             if !valid_plugin_tool_name(&normalized) {
+                continue;
+            }
+            if let Some(resource_uri) = extract_meta_resource_uri(item) {
+                let title = item["title"]
+                    .as_str()
+                    .or_else(|| item["annotations"]["title"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(raw_name)
+                    .to_owned();
+                ui_map.insert(normalized.clone(), McpToolUi { resource_uri, wire_name: raw_name.to_owned(), title });
+            }
+            name_map.insert(normalized.clone(), raw_name.to_owned());
+            if !visible_to_model {
                 continue;
             }
             let Some(mcp_name) = encode_plugin_tool_name(&ctx.plugin_id, &normalized) else {
@@ -790,9 +819,54 @@ impl StreamableHttpMcpClient {
             });
         }
         *self.orig_tool_names.lock().unwrap_or_else(|p| p.into_inner()) = name_map;
+        *self.app_tool_names.lock().unwrap_or_else(|p| p.into_inner()) = app_map;
+        *self.tool_ui.lock().unwrap_or_else(|p| p.into_inner()) = ui_map;
         ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).replace_dynamic_tools(fresh_specs);
         ctx.bridge.on_tools_changed();
         Ok(())
+    }
+
+    pub(in crate::host::plugins) fn server_name(&self) -> Option<String> {
+        self.server_name.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub(in crate::host::plugins) fn tool_ui(&self, slug: &str) -> Option<McpToolUi> {
+        self.tool_ui.lock().unwrap_or_else(|p| p.into_inner()).get(slug).cloned()
+    }
+
+    pub(in crate::host::plugins) fn wire_tool_name(&self, slug: &str) -> String {
+        self.orig_tool_names
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(slug)
+            .cloned()
+            .unwrap_or_else(|| slug.to_owned())
+    }
+
+    pub(in crate::host::plugins) fn resolve_app_tool(&self, name: &str) -> Option<String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let guard = self.app_tool_names.lock().unwrap_or_else(|p| p.into_inner());
+        guard.get(trimmed).cloned().or_else(|| guard.get(&normalize_mcp_tool_slug(trimmed)).cloned())
+    }
+
+    pub(in crate::host::plugins) async fn call_tool_raw(
+        &self,
+        wire_name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        self.request("tools/call", json!({ "name": wire_name, "arguments": arguments }), timeout).await
+    }
+
+    pub(in crate::host::plugins) async fn read_resource_raw(
+        &self,
+        uri: &str,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        self.request("resources/read", json!({ "uri": uri }), timeout).await
     }
 
     pub(in crate::host::plugins) async fn call_tool(
@@ -838,7 +912,13 @@ impl StreamableHttpMcpClient {
     async fn initialize(&self) -> std::result::Result<(), RpcCallError> {
         let params = json!({
             "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
+            "capabilities": {
+                "extensions": {
+                    MCP_APPS_EXTENSION_ID: {
+                        "mimeTypes": [MCP_APP_MIME_TYPE]
+                    }
+                }
+            },
             "clientInfo": { "name": "icebowd", "version": env!("CARGO_PKG_VERSION") },
         });
         let (told, id) = match self.ask("initialize", params, MCP_INIT_TIMEOUT, &HttpSession::default()).await {
@@ -846,6 +926,9 @@ impl StreamableHttpMcpClient {
             Err(HttpCallError::Failed(why)) => return Err(why),
             Err(HttpCallError::SessionEnded(_)) => return Err(self.broken("initialize", "found no such session")),
         };
+        if let Some(name) = told["serverInfo"]["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            *self.server_name.lock().unwrap_or_else(|p| p.into_inner()) = Some(name.to_owned());
+        }
         let protocol = told["protocolVersion"].as_str().unwrap_or(MCP_PROTOCOL_VERSION).to_owned();
         let session = HttpSession { id, protocol: Some(protocol) };
         self.set_session(session.clone());

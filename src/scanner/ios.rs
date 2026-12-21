@@ -52,6 +52,7 @@ struct Ivars {
     context: ComponentContext,
     preview: RefCell<Option<Retained<AVCaptureVideoPreviewLayer>>>,
     session: RefCell<Option<Retained<AVCaptureSession>>>,
+    output: RefCell<Option<Retained<AVCaptureMetadataOutput>>>,
     stopped: Cell<bool>,
 }
 
@@ -82,6 +83,9 @@ define_class!(
             objects: &NSArray<AVMetadataObject>,
             _connection: &AVCaptureConnection,
         ) {
+            if self.ivars().stopped.get() {
+                return;
+            }
             for object in objects {
                 let Ok(code) = object.downcast::<AVMetadataMachineReadableCodeObject>() else { continue };
                 if let Some(text) = unsafe { code.stringValue() } {
@@ -94,8 +98,13 @@ define_class!(
 
 impl ScannerView {
     fn new(context: ComponentContext, mtm: MainThreadMarker) -> Retained<Self> {
-        let ivars =
-            Ivars { context, preview: RefCell::new(None), session: RefCell::new(None), stopped: Cell::new(false) };
+        let ivars = Ivars {
+            context,
+            preview: RefCell::new(None),
+            session: RefCell::new(None),
+            output: RefCell::new(None),
+            stopped: Cell::new(false),
+        };
         let this = Self::alloc(mtm).set_ivars(ivars);
         let view: Retained<Self> =
             unsafe { msg_send![super(this), initWithFrame: CGRect::new(CGPoint::ZERO, CGSize::ZERO)] };
@@ -168,12 +177,16 @@ impl ScannerView {
         preview.setFrame(self.bounds());
         self.layer().addSublayer(&preview);
         *self.ivars().preview.borrow_mut() = Some(preview);
+        *self.ivars().output.borrow_mut() = Some(output);
         Running(session.clone()).start();
         *self.ivars().session.borrow_mut() = Some(session);
     }
 
     fn stop(&self) {
         self.ivars().stopped.set(true);
+        if let Some(output) = self.ivars().output.borrow_mut().take() {
+            unsafe { output.setMetadataObjectsDelegate_queue(None, None) };
+        }
         if let Some(preview) = self.ivars().preview.borrow_mut().take() {
             preview.removeFromSuperlayer();
         }

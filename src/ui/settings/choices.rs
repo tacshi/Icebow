@@ -186,8 +186,7 @@ pub fn scope_pick(
     chosen: impl Fn() -> SharedString + Copy + 'static,
     on_choose: impl Fn(&SharedString) + Copy + 'static,
 ) -> View {
-    let limit = if tokens::compact() { 3 } else { 4 };
-    let wide = computed(move || all().len() > limit);
+    let wide = computed(move || all().len() > if tokens::compact() { 3 } else { 4 });
     let control = dynamic(move || {
         if wide.get() {
             let picker = pick(PickStyle::Standard, move || SharedString::from(name), all, chosen, || false, on_choose);
@@ -522,11 +521,17 @@ pub fn pick(
                     .text_color(|| theme().muted_foreground),
             )
             .child(view().flex_shrink_0().child(icon(Icon::ChevronDown, 14.0)));
-        return system_menu(spoken, items, choose, trigger).into_element();
+        return system_menu(spoken, items, choose, trigger)
+            .disabled(disabled)
+            .disabled_style(|s| s.opacity(0.5))
+            .into_element();
     }
     let trigger = pick_trigger(style, says, spoken, listed, disabled);
     if style == PickStyle::Compact && !is_desktop() {
-        return system_menu(spoken, items, choose, trigger).into_element();
+        return system_menu(spoken, items, choose, trigger)
+            .disabled(disabled)
+            .disabled_style(|s| s.opacity(0.5))
+            .into_element();
     }
     pick_popover(style, trigger, listed, name, all, chosen, disabled, on_pick)
 }

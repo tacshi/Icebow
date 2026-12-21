@@ -60,6 +60,10 @@ fn watch_widgets(desk: crate::desk::Desk) {
     if !cfg!(target_os = "ios") {
         return;
     }
+    const WIDGET_HEARTBEAT_MS: u64 = 60_000;
+    let last_synced = stored(None::<widgets::QuotaSnapshot>);
+    let pending_write = stored(None::<widgets::QuotaSnapshot>);
+    let writing = stored(false);
     effect(move || {
         let host = desk.current();
         let Some(settings) = host.settings() else { return };
@@ -73,31 +77,65 @@ fn watch_widgets(desk: crate::desk::Desk) {
             widgets::WidgetContext { connected, app_icon: app_icon.key(), sessions: &sessions },
             unix_ms().max(0.0) as u64,
         );
-        widgets::sync(&snapshot);
+        let unchanged = last_synced.with(|prev| {
+            prev.as_ref().is_some_and(|prev| {
+                prev.same_content(&snapshot)
+                    && snapshot.updated_ms.saturating_sub(prev.updated_ms) < WIDGET_HEARTBEAT_MS
+            })
+        });
+        if unchanged {
+            return;
+        }
+        last_synced.replace(Some(snapshot.clone()));
+        pending_write.replace(Some(snapshot));
+        if writing.replace(true) {
+            return;
+        }
+        spawn(async move {
+            loop {
+                let Some(next) = pending_write.try_with(Option::take).flatten() else {
+                    let _ = writing.try_with(|w| *w = false);
+                    break;
+                };
+                let _ = crate::host::off_thread(move || widgets::sync(&next)).await;
+            }
+        });
     });
 }
 
-fn gather_tray_state(desk: crate::desk::Desk, visible: bool) -> tray::TrayState {
+fn gather_tray_state_with_limit(desk: crate::desk::Desk, visible: bool, max_sessions: usize) -> tray::TrayState {
     let own = desk.own();
     let primary = own.unwrap_or_else(|| desk.current());
-    let connected = primary.connected();
+    let hosts = desk.hosts();
+    let connected = primary.connected() || hosts.iter().any(|h| h.elsewhere() && h.connected());
     let host_name = primary.host_name().unwrap_or_default();
     let settings = primary.settings();
     let mut sessions = Vec::new();
-    for host in desk.hosts() {
+    for host in hosts {
         let home = host.place().home().to_path_buf();
         for session in host.sessions() {
             sessions.push((home.clone(), session));
         }
     }
-    tray::compute_state(visible, &host_name, connected, own.is_some(), settings.as_ref(), &sessions, unix_ms())
+    tray::compute_state_with_limit(
+        visible,
+        &host_name,
+        connected,
+        own.is_some(),
+        settings.as_ref(),
+        &sessions,
+        unix_ms(),
+        max_sessions,
+    )
 }
 
 fn watch_dock(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     if os() != Os::MacOs || !is_desktop() {
         return;
     }
-    let snapshot = computed(move || dock::DockSnapshot::from_tray(&gather_tray_state(desk, true)));
+    let snapshot = computed(move || {
+        dock::DockSnapshot::from_tray(&gather_tray_state_with_limit(desk, true, dock::MAX_DOCK_SESSIONS))
+    });
     effect(move || {
         let current = snapshot.get();
         let items = dock::build_menu(&current, move |action| match action {
@@ -140,7 +178,7 @@ fn watch_tray(desk: crate::desk::Desk, show: impl Fn() + Copy + 'static) {
     effect(move || {
         let _ = tick.get();
         let visible = desk.prefs().tray_icon();
-        tray::update(gather_tray_state(desk, visible));
+        tray::update(gather_tray_state_with_limit(desk, visible, tray::MAX_MENU_SESSIONS));
     });
     if let Some(mut actions) = tray::take_actions() {
         spawn(async move {

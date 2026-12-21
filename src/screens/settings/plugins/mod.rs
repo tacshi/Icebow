@@ -63,6 +63,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
     let expanded: Signal<Option<String>> = signal(None);
     let installing: Signal<Option<String>> = signal(None);
     let checking_updates = signal(false);
+    let check_updates_seq = stored(0_u64);
     let previewing_update: Signal<Option<String>> = signal(None);
     let applying_update: Signal<Option<String>> = signal(None);
 
@@ -366,11 +367,18 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
             view().pb_2().pl(px(15.0)).child(label(trouble, Type::Micro).text_color(|| theme().destructive))
         });
 
+        let id_for_rule = stored(id.clone());
         let details = when(is_open, move || {
             plugin_details(desk, open, connect, item, id_stored.get(), expanded, previewing_update, applying_update)
         });
+        let is_last_plugin = move || plugins().last().is_some_and(|p| p.id == id_for_rule.get());
 
-        view().child(header).child(row_body).child(trouble_banner).child(details).child(rule())
+        view()
+            .child(header)
+            .child(row_body)
+            .child(trouble_banner)
+            .child(details)
+            .child(when(move || !is_last_plugin(), rule))
     };
 
     // 5. Optional and removed built-in plugins available to install in one tap
@@ -478,7 +486,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
         move || {
             let caption = move || {
                 if checking_updates.get() {
-                    SharedString::from("Checking")
+                    SharedString::from("Checking\u{2026}")
                 } else {
                     SharedString::from("Check for updates")
                 }
@@ -493,24 +501,36 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                     sent |= h.ask(Call::CheckPluginUpdates { plugin: None });
                 }
                 if sent {
+                    let seq = check_updates_seq.with(|n| {
+                        *n = n.wrapping_add(1);
+                        *n
+                    });
                     checking_updates.set(true);
+                    drop(spawn(async move {
+                        timer(std::time::Duration::from_secs(4)).await;
+                        if check_updates_seq.try_with(|cur| *cur == seq).unwrap_or(false) {
+                            let _ = checking_updates.try_set(false);
+                        }
+                    }));
                 }
             };
-            view().flex_row().items_center().justify_end().pt_2().child(
-                button(Variant::Soft, Size::Xs, caption)
-                    .test_id("plugins-check-updates")
-                    .disabled(move || checking_updates.get())
-                    .on_press(check_updates)
-                    .nav_focus_in_trap_when(
-                        2,
-                        185,
-                        false,
-                        move || !checking_updates.get(),
-                        move || {
-                            check_updates();
-                            true
-                        },
-                    ),
+            view().child(rule()).child(
+                view().flex_row().items_center().justify_end().pt_2().child(
+                    button(Variant::Soft, Size::Xs, caption)
+                        .test_id("plugins-check-updates")
+                        .disabled(move || checking_updates.get())
+                        .on_press(check_updates)
+                        .nav_focus_in_trap_when(
+                            2,
+                            185,
+                            false,
+                            move || !checking_updates.get(),
+                            move || {
+                                check_updates();
+                                true
+                            },
+                        ),
+                ),
             )
         },
     );

@@ -300,12 +300,24 @@ pub(in crate::screens::panels::rex) fn top_bar_panes_strip(
 
 /// Builds the mobile `•••` pane menu sections (session pane switcher plus pane actions, including
 /// split controls and **Continue in Icebow** so every action stays reachable without crowding chrome).
+#[cfg(test)]
 pub(in crate::screens::panels::rex) fn mobile_pane_menu_items(
     panes: &[RexPaneRow],
     active_block: &str,
     loading: bool,
     is_split: bool,
     is_zoomed: bool,
+) -> Vec<MenuButtonItem> {
+    mobile_pane_menu_items_with(panes, active_block, loading, is_split, is_zoomed, true)
+}
+
+pub(in crate::screens::panels::rex) fn mobile_pane_menu_items_with(
+    panes: &[RexPaneRow],
+    active_block: &str,
+    loading: bool,
+    is_split: bool,
+    is_zoomed: bool,
+    show_continue: bool,
 ) -> Vec<MenuButtonItem> {
     let titles = disambiguate_pane_titles(panes);
     let mut sections = Vec::new();
@@ -315,12 +327,15 @@ pub(in crate::screens::panels::rex) fn mobile_pane_menu_items(
         });
         sections.push(MenuButtonItem::section("Panes", entries).single_selection(true));
     }
-    let mut actions = vec![
-        MenuButtonItem::new("act:continue", "Continue in Icebow").icon("arrow.up.right.square"),
+    let mut actions = Vec::new();
+    if show_continue {
+        actions.push(MenuButtonItem::new("act:continue", "Continue in Icebow").icon("arrow.up.right.square"));
+    }
+    actions.extend([
         MenuButtonItem::new("act:add", "New tab").icon("plus"),
         MenuButtonItem::new("act:split-right", "Split right").icon("rectangle.split.2x1"),
         MenuButtonItem::new("act:split-down", "Split down").icon("rectangle.split.1x2"),
-    ];
+    ]);
     if is_split || is_zoomed {
         actions.push(
             MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" }).icon(if is_zoomed {
@@ -618,7 +633,14 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
             || "Pane actions".into(),
             move || {
                 let panes = session_tabs.get();
-                mobile_pane_menu_items(&panes, &active_block_for_items, loading, is_split, is_zoomed)
+                mobile_pane_menu_items_with(
+                    &panes,
+                    &active_block_for_items,
+                    loading,
+                    is_split,
+                    is_zoomed,
+                    show_continue,
+                )
             },
             move |picked| {
                 if let Some(rest) = picked.strip_prefix("pane:")
@@ -895,6 +917,9 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                             .test_id("rex-reply-input")
                             .value(move || reply_draft.get())
                             .placeholder("Reply to pane\u{2026}")
+                            .placeholder_color(|| color(theme().muted_foreground))
+                            .caret_color(|| color(theme().ring))
+                            .label("Reply to pane")
                             .on_change(move |text: &str| reply_draft.set(text.to_owned()))
                             .on_submit(move |_: &str| submit_enter())
                             .text_size(px(14.0))

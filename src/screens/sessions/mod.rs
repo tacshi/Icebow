@@ -714,7 +714,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         ));
     let kb = desk.keybindings();
     kb.set_open_shortcuts_handler(move || {
-        open.set(Some(settings::SHORTCUTS));
+        let _ = open.try_set(Some(settings::SHORTCUTS));
     });
     kb.set_blur_empty_composer(move || {
         if desk.drafts().draft().with_untracked(|text| text.trim().is_empty()) {
@@ -736,10 +736,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     );
     rex::bind_keys(desk, ways.rex);
     if is_desktop() {
-        let wake_win = nsh_core::element::desktop::current_window();
-        kb.set_wake_app_handler(move || {
-            wake_win.focus();
-        });
         plugins.register_actions();
         kb.register_action(ActionId::NavCycleMode, move || {
             let _ = plugins.dismiss_overlay();
@@ -856,15 +852,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         let covered_open = computed(move || ways.covered());
         effect(move || {
             if covered_open.get() {
-                untracked(|| {
-                    let close = KeyOptions { when: When::NotEditing, ..KeyOptions::default() };
-                    on_key_with("escape", close, move |_| ways.escape());
-                });
-            }
-        });
-        let settings_open = computed(move || open.with(Option::is_some));
-        effect(move || {
-            if settings_open.get() {
                 untracked(|| {
                     let close = KeyOptions { when: When::NotEditing, ..KeyOptions::default() };
                     on_key_with("escape", close, move |_| ways.escape());

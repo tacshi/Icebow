@@ -435,6 +435,10 @@ impl Scanner {
 
     /// Runs `grant` on Android's main Looper so `TextureView.setTransform()` is invoked on the UI thread.
     fn grant_on_main(shared: &Arc<Shared>) {
+        static FINISHED_SCANNER_PROXIES: Mutex<Vec<Proxy>> = Mutex::new(Vec::new());
+        if let Ok(mut done) = FINISHED_SCANNER_PROXIES.lock() {
+            done.clear();
+        }
         let shared_cb = Arc::clone(shared);
         let holder: Arc<Mutex<Option<Proxy>>> = Arc::new(Mutex::new(None));
         let holder_cb = Arc::clone(&holder);
@@ -443,8 +447,10 @@ impl Scanner {
                 if method == "run" {
                     shared_cb.state().granted = true;
                     shared_cb.start(env);
-                    if let Ok(mut slot) = holder_cb.lock() {
-                        slot.take();
+                    if let Some(proxy) = holder_cb.lock().ok().and_then(|mut slot| slot.take())
+                        && let Ok(mut done) = FINISHED_SCANNER_PROXIES.lock()
+                    {
+                        done.push(proxy);
                     }
                 }
                 Ok(None)

@@ -58,6 +58,7 @@ const WATCHDOG_NS: i64 = 1_500_000_000;
 const FINISH_TIMEOUT_NS: i64 = 1_500_000_000;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static FINISHING_GEN: AtomicU64 = AtomicU64::new(0);
 
 struct Active {
     generation: u64,
@@ -94,44 +95,47 @@ pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
 /// its final transcript cleanly before closing. A second call while already finishing stops
 /// immediately.
 pub(super) fn finish() {
+    let target_gen = GENERATION.load(Ordering::SeqCst);
+    FINISHING_GEN.store(target_gen, Ordering::SeqCst);
     DispatchQueue::main().exec_async(|| {
-        let should_stop_now = ACTIVE.with_borrow(|slot| {
-            let Some(active) = slot.as_ref() else {
-                return false;
-            };
-            if active.finishing.swap(true, Ordering::AcqRel) {
-                return true;
-            }
-            let generation = active.generation;
-            log::info!(
-                "voice(ios): finishing gen={generation} tap_buffers={}",
-                active.tap_buffers.load(Ordering::Relaxed)
-            );
-            unsafe {
-                let input_node: Option<Retained<AnyObject>> = msg_send![&*active.engine, inputNode];
-                if let Some(node) = input_node {
-                    let _: () = msg_send![&*node, removeTapOnBus: 0_usize];
-                }
-                let _: () = msg_send![&*active.engine, stop];
-                let _: () = msg_send![&*active.request, endAudio];
-                let _: () = msg_send![&*active.task, finish];
-            }
-            let when = DispatchTime::NOW.time(FINISH_TIMEOUT_NS);
-            let _ = DispatchQueue::main().after(when, move || {
-                let still_finishing = ACTIVE.with_borrow(|cur| {
-                    cur.as_ref().is_some_and(|a| a.generation == generation && a.finishing.load(Ordering::Acquire))
-                });
-                if still_finishing {
-                    log::info!("voice(ios): finish timeout reached for gen={generation}; stopping");
-                    stop_on_main(true);
-                }
-            });
-            false
-        });
-        if should_stop_now {
-            stop_on_main(true);
-        }
+        finish_active_on_main();
     });
+}
+
+fn finish_active_on_main() {
+    let should_stop_now = ACTIVE.with_borrow(|slot| {
+        let Some(active) = slot.as_ref() else {
+            return false;
+        };
+        if active.finishing.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        let generation = active.generation;
+        log::info!("voice(ios): finishing gen={generation} tap_buffers={}", active.tap_buffers.load(Ordering::Relaxed));
+        unsafe {
+            let input_node: Option<Retained<AnyObject>> = msg_send![&*active.engine, inputNode];
+            if let Some(node) = input_node {
+                let _: () = msg_send![&*node, removeTapOnBus: 0_usize];
+            }
+            let _: () = msg_send![&*active.engine, stop];
+            let _: () = msg_send![&*active.request, endAudio];
+            let _: () = msg_send![&*active.task, finish];
+        }
+        let when = DispatchTime::NOW.time(FINISH_TIMEOUT_NS);
+        let _ = DispatchQueue::main().after(when, move || {
+            let still_finishing = ACTIVE.with_borrow(|cur| {
+                cur.as_ref().is_some_and(|a| a.generation == generation && a.finishing.load(Ordering::Acquire))
+            });
+            if still_finishing {
+                log::info!("voice(ios): finish timeout reached for gen={generation}; stopping");
+                stop_on_main(true);
+            }
+        });
+        false
+    });
+    if should_stop_now {
+        stop_on_main(true);
+    }
 }
 
 pub(super) fn stop() {
@@ -458,6 +462,9 @@ fn begin_recording(generation: u64, session: &AnyObject, tx: UnboundedSender<Eve
     });
 
     schedule_audio_watchdog(generation, tap_buffers);
+    if FINISHING_GEN.load(Ordering::SeqCst) == generation {
+        finish_active_on_main();
+    }
     Ok(())
 }
 

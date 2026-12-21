@@ -77,6 +77,21 @@ impl Surface for GitHubSurface {
         }
     }
 
+    fn tab_icon(&self) -> Option<std::rc::Rc<dyn Fn() -> Icon>> {
+        let stage = self.desk.stage();
+        Some(std::rc::Rc::new(move || {
+            let Some(item) = stage.opened_github_item() else { return Icon::PullRequest };
+            let repo = project_repo_slug(item.host, &item.project);
+            let detail = item.host.github().with(|g| lookup_detail(g, &repo, item.kind, item.number));
+            match detail {
+                Some(GitHubDetail::Pull(p)) => pr_glyph_tone(&p.summary.state, p.summary.draft).0,
+                Some(GitHubDetail::Issue(_)) => Icon::Issue,
+                None if item.kind == GitHubKind::Issue => Icon::Issue,
+                None => Icon::PullRequest,
+            }
+        }))
+    }
+
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let stage = self.desk.stage();
         let current = computed(move || {

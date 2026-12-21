@@ -292,7 +292,8 @@ fn rex_server_menu(
                 .rounded(|| corner(Corner::Medium))
                 .border_1()
                 .border_color(|| theme().border)
-                .bg(|| theme().card)
+                .bg(|| theme().popover)
+                .text_color(|| theme().popover_foreground)
                 .shadow_lg()
                 .child(toggle_item)
                 .child(copy_cli_item)
@@ -725,15 +726,9 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         },
     );
 
-    let host_list = dynamic(move || {
-        let hosts = rex_hosts();
-        if hosts.is_empty() {
-            return view();
-        }
-        let ts_on = tsnet_running();
-        let mut col = view();
-        let resolved_titles: std::collections::HashMap<String, String> = hosts
-            .iter()
+    let resolved_titles = computed(move || {
+        rex_hosts()
+            .into_iter()
             .map(|h| {
                 let (title, _, _) = rex_host_presentation(
                     own,
@@ -745,89 +740,107 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                 );
                 (h.label.to_ascii_lowercase(), title)
             })
-            .collect();
-        for (idx, host_item) in hosts.into_iter().enumerate() {
-            let id_toggle = stored(host_item.id.clone());
-            let id_notify = stored(host_item.id.clone());
-            let id_remove = stored(host_item.id.clone());
-            let enabled = host_item.enabled;
-            let notify_blocked = host_item.notify_blocked;
-            let (tone, status_tag, error_detail) = rex_host_compact_status(&host_item, ts_on);
-            let base_endpoint = if host_item.port == DEFAULT_REX_PORT || host_item.host.contains("://") {
-                host_item.host.clone()
-            } else {
-                format!("{}:{}", host_item.host, host_item.port)
-            };
-            let endpoint = match host_item.discovered_from.as_deref() {
-                Some(parent) => {
-                    let parent_display =
-                        resolved_titles.get(&parent.to_ascii_lowercase()).map(String::as_str).unwrap_or(parent);
-                    format!("{base_endpoint} \u{00b7} via {parent_display}")
-                }
-                None => base_endpoint,
-            };
-            let can_remove = host_item.discovered_from.is_none();
-            let title = rex_host_presentation(
-                own,
-                &host_item.host,
-                &host_item.label,
-                host_item.icon.as_deref(),
-                host_item.discovered_from.as_deref(),
-                host_item.is_local,
-            )
-            .0;
-            let connected_label = (enabled && host_item.state == RexHostState::Connected)
-                .then(|| host_item.client_label.clone().unwrap_or_else(|| "icebow".to_owned()));
-            let cli_command = connected_label.as_ref().map(|label| format!("rex -C {label} actions"));
-            let mcp_config = connected_label.as_deref().map(rex_mcp_config_snippet);
-            let menu = rex_server_menu(
-                title.clone(),
-                enabled,
-                can_remove,
-                cli_command,
-                mcp_config,
-                move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
-                move || id_remove.with(|id| own.rex_remove_host(id)),
-            );
-            let bell = enabled.then(|| {
-                let bell_spoken = SharedString::from(if notify_blocked {
-                    format!("Phone alerts on for {title}")
-                } else {
-                    format!("Phone alerts off for {title}")
-                });
-                let bell_test_id = format!("rex-alerts-{}", host_item.id);
-                let btn = rex_settings_icon_button(
-                    move || if notify_blocked { Icon::Bell } else { Icon::BellOff },
-                    move || notify_blocked,
-                    move || bell_spoken.clone(),
-                )
-                .test_id(&bell_test_id)
-                .on_press(move || id_notify.with(|id| own.rex_set_notify_blocked(id, !notify_blocked)))
-                .nav_focus_in_trap(2, 59, false, move || {
-                    id_notify.with(|id| own.rex_set_notify_blocked(id, !notify_blocked));
-                    true
-                });
-                if is_desktop() {
-                    let tip = SharedString::from(if notify_blocked { "Phone alerts on" } else { "Phone alerts muted" });
-                    btn.child(hint_on(move || tip.clone(), Placement::Top)).into_element()
-                } else {
-                    btn.into_element()
-                }
-            });
-            let actions = view().flex_row().items_center().gap_1p5().child(bell).child(menu);
-            let divider = if idx == 0 { rule() } else { rule_inset() };
-            col = col.child(divider).child(rex_settings_server_row(
-                Icon::Terminal,
-                title,
-                status_tag,
-                endpoint,
-                tone,
-                error_detail,
-                actions,
-            ));
-        }
-        col
+            .collect::<std::collections::HashMap<String, String>>()
     });
+    let host_list = when(
+        move || !rex_hosts().is_empty(),
+        move || {
+            each(
+                rex_hosts,
+                |h: &RexHostStatus| h.id.clone(),
+                move |item: ReadSignal<RexHostStatus>, idx: ReadSignal<usize>| {
+                    let id = item.with_untracked(|h| h.id.clone());
+                    let id_toggle = stored(id.clone());
+                    let id_notify = stored(id.clone());
+                    let id_remove = stored(id);
+                    dynamic(move || {
+                        let host_item = item.get();
+                        let idx = idx.get();
+                        let ts_on = tsnet_running();
+                        let enabled = host_item.enabled;
+                        let notify_blocked = host_item.notify_blocked;
+                        let (tone, status_tag, error_detail) = rex_host_compact_status(&host_item, ts_on);
+                        let base_endpoint = if host_item.port == DEFAULT_REX_PORT || host_item.host.contains("://") {
+                            host_item.host.clone()
+                        } else {
+                            format!("{}:{}", host_item.host, host_item.port)
+                        };
+                        let endpoint = match host_item.discovered_from.as_deref() {
+                            Some(parent) => resolved_titles.with(|titles| {
+                                let parent_display =
+                                    titles.get(&parent.to_ascii_lowercase()).map(String::as_str).unwrap_or(parent);
+                                format!("{base_endpoint} \u{00b7} via {parent_display}")
+                            }),
+                            None => base_endpoint,
+                        };
+                        let can_remove = host_item.discovered_from.is_none();
+                        let title = rex_host_presentation(
+                            own,
+                            &host_item.host,
+                            &host_item.label,
+                            host_item.icon.as_deref(),
+                            host_item.discovered_from.as_deref(),
+                            host_item.is_local,
+                        )
+                        .0;
+                        let connected_label = (enabled && host_item.state == RexHostState::Connected)
+                            .then(|| host_item.client_label.clone().unwrap_or_else(|| "icebow".to_owned()));
+                        let cli_command = connected_label.as_ref().map(|label| format!("rex -C {label} actions"));
+                        let mcp_config = connected_label.as_deref().map(rex_mcp_config_snippet);
+                        let menu = rex_server_menu(
+                            title.clone(),
+                            enabled,
+                            can_remove,
+                            cli_command,
+                            mcp_config,
+                            move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
+                            move || id_remove.with(|id| own.rex_remove_host(id)),
+                        );
+                        let bell = enabled.then(|| {
+                            let bell_spoken = SharedString::from(if notify_blocked {
+                                format!("Phone alerts on for {title}")
+                            } else {
+                                format!("Phone alerts off for {title}")
+                            });
+                            let bell_test_id = format!("rex-alerts-{}", host_item.id);
+                            let btn = rex_settings_icon_button(
+                                move || if notify_blocked { Icon::Bell } else { Icon::BellOff },
+                                move || notify_blocked,
+                                move || bell_spoken.clone(),
+                            )
+                            .test_id(&bell_test_id)
+                            .on_press(move || id_notify.with(|id| own.rex_set_notify_blocked(id, !notify_blocked)))
+                            .nav_focus_in_trap(2, 59, false, move || {
+                                id_notify.with(|id| own.rex_set_notify_blocked(id, !notify_blocked));
+                                true
+                            });
+                            if is_desktop() {
+                                let tip = SharedString::from(if notify_blocked {
+                                    "Phone alerts on"
+                                } else {
+                                    "Phone alerts muted"
+                                });
+                                btn.child(hint_on(move || tip.clone(), Placement::Top)).into_element()
+                            } else {
+                                btn.into_element()
+                            }
+                        });
+                        let actions = view().flex_row().items_center().gap_1p5().child(bell).child(menu);
+                        let divider = if idx == 0 { rule() } else { rule_inset() };
+                        view().child(divider).child(rex_settings_server_row(
+                            Icon::Terminal,
+                            title,
+                            status_tag,
+                            endpoint,
+                            tone,
+                            error_detail,
+                            actions,
+                        ))
+                    })
+                },
+            )
+        },
+    );
 
     let group_title = move || -> SharedString {
         if remote_host {

@@ -385,6 +385,7 @@ pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>,
         rex_open.close();
         rex_open.set_sidebar_tab(rex::SidebarTab::Sessions);
         let before = desk.current();
+        let was_in_session = before.shown_session().is_some();
         let open_projects =
             before.open_session().map(|session| before.session_project_ids(&session)).unwrap_or_default();
         if !before.connected()
@@ -393,10 +394,16 @@ pub(super) fn new_session(desk: Desk, field: LineField, composing: Signal<bool>,
             desk.work_on(&connected);
         }
         let target = desk.current();
-        if target.chose_none() && !target.chose_none_explicit() {
-            if target == before && !open_projects.is_empty() {
-                target.work_in_projects(open_projects);
-            } else if let Some((latest, _)) = target.projects_by_recent().into_iter().next() {
+        if !target.chose_none_explicit() {
+            if was_in_session {
+                if let Some((latest, _)) = target.projects_by_recent().into_iter().next() {
+                    target.work_in(&latest.id);
+                } else if target == before && !open_projects.is_empty() {
+                    target.work_in_projects(open_projects);
+                }
+            } else if target.chose_none()
+                && let Some((latest, _)) = target.projects_by_recent().into_iter().next()
+            {
                 target.work_in(&latest.id);
             }
         }

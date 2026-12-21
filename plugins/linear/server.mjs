@@ -48,10 +48,28 @@ const STATE_NAME_TO_TYPE = {
   cancelled: 'canceled',
 };
 
-function hostCall(method, params) {
+function hostCall(method, params, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
+    if (stdinClosed) {
+      reject(new Error('Host stdin closed'));
+      return;
+    }
     const id = nextRpcId++;
-    pendingHostCalls.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (pendingHostCalls.delete(id)) {
+        reject(new Error(`Host RPC ${method} timed out`));
+      }
+    }, timeoutMs);
+    pendingHostCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
 }
@@ -101,6 +119,9 @@ async function requireAuth(scope = 'read') {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (scope === 'write' && msg.includes('not granted')) throw new Error(NO_WRITE_MSG);
+    if (msg !== NOT_CONNECTED_MSG && !msg.includes('No connected ')) {
+      throw err instanceof Error ? err : new Error(msg);
+    }
   }
   throw new Error(NOT_CONNECTED_MSG);
 }
@@ -175,16 +196,24 @@ function isIssueIdentifier(raw) {
 async function fetchIssueById(auth, idOrKey) {
   const clean = String(idOrKey || '').trim();
   if (!clean) return null;
-  const data = await linearGraphQL(
-    auth,
-    `query IssueById($id: String!) {
-      issue(id: $id) {
-        ${ISSUE_FIELDS}
-      }
-    }`,
-    { id: clean },
-  );
-  return data.issue ? normalizeIssue(data.issue) : null;
+  try {
+    const data = await linearGraphQL(
+      auth,
+      `query IssueById($id: String!) {
+        issue(id: $id) {
+          ${ISSUE_FIELDS}
+        }
+      }`,
+      { id: clean },
+    );
+    return data.issue ? normalizeIssue(data.issue) : null;
+  } catch (err) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('entity not found') || msg.includes('not found')) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 async function fetchIssues(auth, queryText = '') {
@@ -234,22 +263,36 @@ async function fetchIssues(auth, queryText = '') {
   return nodes.map(normalizeIssue);
 }
 
-async function listIssues(queryText = '', { strict = false } = {}) {
+async function listIssues(queryText = '', { strict = false, updateBoard = true } = {}) {
   await refreshConfig();
+  const q = String(queryText || '').trim();
+  const shouldSyncBoard = updateBoard && q === '';
   const teamKey = normalizedTeamKey();
-  const auth = await readAuth();
+  const auth = strict ? await requireAuth('read').catch((err) => {
+    if (shouldSyncBoard) {
+      const isUnconn = err?.message === NOT_CONNECTED_MSG;
+      void syncBoard({ issues: [], mode: isUnconn ? 'unconfigured' : 'error', team_key: teamKey, error: err?.message || String(err) });
+    }
+    throw err;
+  }) : await readAuth();
   if (!auth) {
-    await syncBoard({ issues: [], mode: 'unconfigured', team_key: teamKey, error: NOT_CONNECTED_MSG });
+    if (shouldSyncBoard) {
+      await syncBoard({ issues: [], mode: 'unconfigured', team_key: teamKey, error: NOT_CONNECTED_MSG });
+    }
     if (strict) throw new Error(NOT_CONNECTED_MSG);
     return { issues: [], mode: 'unconfigured', error: NOT_CONNECTED_MSG };
   }
   try {
-    const issues = await fetchIssues(auth, queryText);
-    await syncBoard({ issues, mode: 'linear_api', team_key: teamKey, error: '' });
+    const issues = await fetchIssues(auth, q);
+    if (shouldSyncBoard) {
+      await syncBoard({ issues, mode: 'linear_api', team_key: teamKey, error: '' });
+    }
     return { issues, mode: 'linear_api' };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    await syncBoard({ mode: 'error', team_key: teamKey, error: msg });
+    if (shouldSyncBoard) {
+      await syncBoard({ issues: [], mode: 'error', team_key: teamKey, error: msg });
+    }
     throw err;
   }
 }
@@ -425,7 +468,15 @@ async function dispatch(method, args, session) {
     return listIssues(args?.query || '', { strict: false });
   }
   if (method === 'search_issues') {
-    return listIssues(args?.query || '', { strict: true });
+    const { issues } = await listIssues(args?.query || '', { strict: true, updateBoard: false });
+    if (issues.length === 0) {
+      return { text: 'No matching Linear issues found.' };
+    }
+    const lines = issues.map((i) => {
+      const urlPart = i.url ? ` — ${i.url}` : '';
+      return `- ${i.id}: ${i.title} [${i.state} · ${i.priority}]${urlPart}`;
+    });
+    return { text: lines.join('\n') };
   }
   if (method === 'create_issue') {
     return createIssue(args || {});
@@ -450,6 +501,13 @@ const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let inFlight = 0;
 let stdinClosed = false;
 
+function rejectAllPendingHostCalls() {
+  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
+    pendingHostCalls.delete(id);
+    pending.reject(new Error('Host stdin closed'));
+  }
+}
+
 function maybeExitOnEof() {
   if (stdinClosed && inFlight === 0) {
     process.exit(0);
@@ -458,10 +516,12 @@ function maybeExitOnEof() {
 
 rl.on('close', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExitOnEof();
 });
 process.stdin.on('end', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExitOnEof();
 });
 
@@ -474,19 +534,23 @@ rl.on('line', async (line) => {
     return;
   }
 
-  if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
-    const pending = pendingHostCalls.get(frame.id);
-    pendingHostCalls.delete(frame.id);
-    if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-    else pending.resolve(frame.result);
+  if (!frame.method) {
+    if (frame.id != null && pendingHostCalls.has(frame.id)) {
+      const pending = pendingHostCalls.get(frame.id);
+      pendingHostCalls.delete(frame.id);
+      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+      else pending.resolve(frame.result);
+    }
     return;
   }
 
   inFlight += 1;
+  const hasId = frame.id !== undefined && frame.id !== null;
   const reply = (result) => {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+    if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
   };
   const fail = (err) => {
+    if (!hasId) return;
     process.stdout.write(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -503,6 +567,7 @@ rl.on('line', async (line) => {
     } else if (frame.method === 'plugin.config_changed') {
       if (frame.params?.config) cachedConfig = { ...cachedConfig, ...frame.params.config };
       reply({ ok: true });
+      void listIssues('', { strict: false, updateBoard: true }).catch(() => {});
     } else if (frame.method === 'plugin.call') {
       reply(await dispatch(frame.params?.method, frame.params?.params, frame.params?.session));
     } else if (frame.method === 'plugin.tool_call') {
@@ -513,7 +578,7 @@ rl.on('line', async (line) => {
         reply({ items: [] });
         return;
       }
-      const { issues } = await listIssues(frame.params?.query || '', { strict: true });
+      const { issues } = await listIssues(frame.params?.query || '', { strict: true, updateBoard: false });
       reply({
         items: issues.map((i) => ({
           id: i.id,
@@ -545,11 +610,13 @@ rl.on('line', async (line) => {
         lines.push(`Recent comments:\n- ${found.comments.join('\n- ')}`);
       }
       reply({
-        title: `${found.id} · ${found.title}`,
-        kind_label: 'Linear',
-        url: found.url || '',
-        canvas: 'board',
-        context: lines.join('\n'),
+        prepend_context: lines.join('\n'),
+        link: {
+          title: `${found.id} · ${found.title}`,
+          kind_label: 'Linear',
+          url: found.url || '',
+          canvas: 'board',
+        },
       });
     } else if (frame.method === 'plugin.command') {
       await refreshConfig();
@@ -561,7 +628,7 @@ rl.on('line', async (line) => {
         target = await fetchIssueById(auth, args.toUpperCase());
       }
       if (!target) {
-        const { issues } = await listIssues(args, { strict: true });
+        const { issues } = await listIssues(args, { strict: true, updateBoard: args === '' });
         target = issues[0] || null;
       }
       if (target && session) {

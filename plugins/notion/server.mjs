@@ -7,10 +7,28 @@ const NOT_CONNECTED_MSG = 'Notion is not connected. Connect your Notion account 
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
 
-function hostCall(method, params) {
+function hostCall(method, params, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
+    if (stdinClosed) {
+      reject(new Error('Host stdin closed'));
+      return;
+    }
     const id = nextRpcId++;
-    pendingHostCalls.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (pendingHostCalls.delete(id)) {
+        reject(new Error(`Host RPC ${method} timed out`));
+      }
+    }, timeoutMs);
+    pendingHostCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
 }
@@ -26,9 +44,16 @@ async function readAuth() {
 }
 
 async function requireAuth() {
-  const auth = await readAuth();
-  if (!auth) throw new Error(NOT_CONNECTED_MSG);
-  return auth;
+  try {
+    const res = await hostCall('auth.get_token', { auth_id: 'notion' });
+    const token = typeof res?.access_token === 'string' ? res.access_token.trim() : '';
+    if (!token) throw new Error(NOT_CONNECTED_MSG);
+    return `Bearer ${token}`;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === NOT_CONNECTED_MSG || msg.includes('No connected ')) throw new Error(NOT_CONNECTED_MSG);
+    throw err instanceof Error ? err : new Error(msg);
+  }
 }
 
 async function notionRequest(auth, method, path, body) {
@@ -131,20 +156,60 @@ async function searchNotion(auth, query = '', filter = '') {
   return Array.isArray(data?.results) ? data.results : [];
 }
 
-async function fetchPageWithContent(auth, rawId) {
+async function fetchDatabaseWithContent(auth, id) {
+  const db = await notionRequest(auth, 'GET', `/v1/databases/${encodeURIComponent(id)}`);
+  const title = extractTitle(db);
+  const propNames = db?.properties && typeof db.properties === 'object' ? Object.keys(db.properties) : [];
+  let rows = [];
+  try {
+    const queried = await notionRequest(auth, 'POST', `/v1/databases/${encodeURIComponent(id)}/query`, { page_size: 20 });
+    rows = Array.isArray(queried?.results) ? queried.results : [];
+  } catch {
+    // Database metadata is still useful if querying rows is disallowed.
+  }
+  const contentLines = [];
+  if (propNames.length > 0) contentLines.push(`Properties: ${propNames.join(', ')}`);
+  if (rows.length > 0) {
+    contentLines.push('Entries:');
+    for (const row of rows) {
+      const rowTitle = extractTitle(row);
+      const rowUrl = row?.url ? ` — ${row.url}` : '';
+      contentLines.push(`- ${rowTitle} (${row.id})${rowUrl}`);
+    }
+  }
+  return {
+    id,
+    kind: 'Database',
+    title,
+    url: db?.url || '',
+    lastEdited: db?.last_edited_time || '',
+    content: contentLines.join('\n'),
+  };
+}
+
+async function fetchPageWithContent(auth, rawId, { allowDatabaseFallback = false } = {}) {
   const id = cleanId(rawId, 'page ID');
-  const page = await notionRequest(auth, 'GET', `/v1/pages/${encodeURIComponent(id)}`);
+  let page;
+  try {
+    page = await notionRequest(auth, 'GET', `/v1/pages/${encodeURIComponent(id)}`);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (allowDatabaseFallback && (msg.includes('is a database') || msg.includes('HTTP 400') || msg.includes('HTTP 404'))) {
+      return fetchDatabaseWithContent(auth, id);
+    }
+    throw err;
+  }
   const children = await notionRequest(auth, 'GET', `/v1/blocks/${encodeURIComponent(id)}/children?page_size=50`);
   const title = extractTitle(page);
   const content = renderBlocks(children?.results);
-  return { id, title, url: page?.url || '', lastEdited: page?.last_edited_time || '', content };
+  return { id, kind: 'Page', title, url: page?.url || '', lastEdited: page?.last_edited_time || '', content };
 }
 
 async function handleTool(tool, args = {}) {
   const auth = await requireAuth();
   if (tool === 'search') {
     const results = await searchNotion(auth, args.query, args.filter);
-    if (results.length === 0) return { text: 'No matching Notion pages or databases found.', results: [] };
+    if (results.length === 0) return { text: 'No matching Notion pages or databases found.' };
     const lines = results.map((item) => {
       const kind = item.object === 'database' ? 'Database' : 'Page';
       const title = extractTitle(item);
@@ -187,15 +252,23 @@ async function handleTool(tool, args = {}) {
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let inFlight = 0;
 let stdinClosed = false;
+const rejectAllPendingHostCalls = () => {
+  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
+    pendingHostCalls.delete(id);
+    pending.reject(new Error('Host stdin closed'));
+  }
+};
 const maybeExit = () => {
   if (stdinClosed && inFlight === 0) process.exit(0);
 };
 rl.on('close', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExit();
 });
 process.stdin.on('end', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExit();
 });
 
@@ -207,16 +280,22 @@ rl.on('line', async (line) => {
   } catch {
     return;
   }
-  if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
-    const pending = pendingHostCalls.get(frame.id);
-    pendingHostCalls.delete(frame.id);
-    if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-    else pending.resolve(frame.result);
+  if (!frame.method) {
+    if (frame.id != null && pendingHostCalls.has(frame.id)) {
+      const pending = pendingHostCalls.get(frame.id);
+      pendingHostCalls.delete(frame.id);
+      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+      else pending.resolve(frame.result);
+    }
     return;
   }
   inFlight += 1;
-  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
-  const fail = (err) =>
+  const hasId = frame.id !== undefined && frame.id !== null;
+  const reply = (result) => {
+    if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+  };
+  const fail = (err) => {
+    if (!hasId) return;
     process.stdout.write(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -224,6 +303,7 @@ rl.on('line', async (line) => {
         error: { code: -32000, message: err instanceof Error ? err.message : String(err) },
       }) + '\n',
     );
+  };
   try {
     if (frame.method === 'plugin.initialize') {
       reply({ protocol: 'icebow-plugin/1' });
@@ -251,13 +331,13 @@ rl.on('line', async (line) => {
         reply({});
         return;
       }
-      const page = await fetchPageWithContent(auth, id);
-      const lines = [`Notion Page: ${page.title}`];
-      if (page.url) lines.push(`URL: ${page.url}`);
-      if (page.content) lines.push('', page.content);
+      const item = await fetchPageWithContent(auth, id, { allowDatabaseFallback: true });
+      const lines = [`Notion ${item.kind || 'Page'}: ${item.title}`];
+      if (item.url) lines.push(`URL: ${item.url}`);
+      if (item.content) lines.push('', item.content);
       reply({
         prepend_context: lines.join('\n'),
-        link: { title: page.title, kind_label: 'Notion', url: page.url },
+        link: { title: item.title, kind_label: 'Notion', url: item.url },
       });
     } else if (frame.method === 'plugin.shutdown') {
       reply({ ok: true });

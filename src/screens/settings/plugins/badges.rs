@@ -12,24 +12,59 @@ use crate::{
 
 use super::fleet::{MergedPlugin, format_platforms_label, merged_built_ins};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BadgeTone {
+    Green,
+    Blue,
+    Amber,
+    Purple,
+    Teal,
+    Red,
+}
+
+impl BadgeTone {
+    fn fg(self) -> AdaptiveColor {
+        match self {
+            Self::Green => AdaptiveColor::new(rgb(0x15803D), rgb(0x4ADE80)),
+            Self::Blue => AdaptiveColor::new(rgb(0x1D4ED8), rgb(0x60A5FA)),
+            Self::Amber => AdaptiveColor::new(rgb(0xB45309), rgb(0xFBBF24)),
+            Self::Purple => AdaptiveColor::new(rgb(0x6D28D9), rgb(0xC084FC)),
+            Self::Teal => AdaptiveColor::new(rgb(0x0F766E), rgb(0x2DD4BF)),
+            Self::Red => AdaptiveColor::new(rgb(0xB91C1C), rgb(0xF87171)),
+        }
+    }
+
+    fn bg(self) -> AdaptiveColor {
+        self.fg().opacity(0.14)
+    }
+}
+
 pub(super) fn built_in_capability_pills(p: &BuiltInPlugin) -> Vec<AnyElement> {
+    built_in_capability_pills_with(p, true, true)
+}
+
+fn built_in_capability_pills_with(
+    p: &BuiltInPlugin,
+    include_secrets: bool,
+    include_platforms: bool,
+) -> Vec<AnyElement> {
     let mut pills: Vec<AnyElement> = Vec::new();
     for prefix in &p.sources {
-        pills.push(capability_badge(format!("@{prefix}:"), Some(0x16A34A)).into_element());
+        pills.push(capability_badge(format!("@{prefix}:"), Some(BadgeTone::Green)).into_element());
     }
     for cmd in &p.commands {
-        pills.push(capability_badge(format!("/{cmd}"), Some(0x3B82F6)).into_element());
+        pills.push(capability_badge(format!("/{cmd}"), Some(BadgeTone::Blue)).into_element());
     }
     for canvas in &p.canvases {
-        pills.push(capability_badge(format!("Stage: {canvas}"), Some(0xD97706)).into_element());
+        pills.push(capability_badge(format!("Stage: {canvas}"), Some(BadgeTone::Amber)).into_element());
     }
     if !p.tools.is_empty() {
         let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
-        pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(0x8B5CF6)).into_element());
+        pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(BadgeTone::Purple)).into_element());
     }
     if !p.skills.is_empty() {
         let unit = if p.skills.len() == 1 { "skill" } else { "skills" };
-        pills.push(capability_badge(format!("{} {unit}", p.skills.len()), Some(0x0D9488)).into_element());
+        pills.push(capability_badge(format!("{} {unit}", p.skills.len()), Some(BadgeTone::Teal)).into_element());
     }
     if !p.schedules.is_empty() {
         let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
@@ -38,10 +73,10 @@ pub(super) fn built_in_capability_pills(p: &BuiltInPlugin) -> Vec<AnyElement> {
     for connector in &p.connectors {
         pills.push(connector_badge(connector).into_element());
     }
-    if !p.secrets.is_empty() {
+    if include_secrets && !p.secrets.is_empty() {
         pills.push(capability_badge("Needs a secret".to_owned(), None).into_element());
     }
-    if let Some(plat_label) = format_platforms_label(&p.platforms) {
+    if include_platforms && let Some(plat_label) = format_platforms_label(&p.platforms) {
         pills.push(capability_badge(plat_label, None).into_element());
     }
     pills
@@ -70,10 +105,10 @@ pub(super) fn connector_status(provider: &str, accounts: &[MergedAccount]) -> Co
         }
         if acc.syncing {
             syncing = true;
-        } else if matches!(acc.status, ConnectorStatus::NeedsReauth | ConnectorStatus::Error) {
-            needs_reauth = true;
-        } else {
+        } else if acc.status == ConnectorStatus::Connected {
             return ConnectorReadiness::Connected(acc.label.clone());
+        } else {
+            needs_reauth = true;
         }
     }
     if syncing {
@@ -99,13 +134,13 @@ fn status_pill(text_str: String, bg: fn() -> AdaptiveColor, fg: fn() -> Adaptive
         .child(label(SharedString::from(text_str), Type::Micro).font_weight(FontWeight::MEDIUM).text_color(fg))
 }
 
-pub(super) fn capability_badge(text_str: String, hex: Option<u32>) -> View {
+pub(super) fn capability_badge(text_str: String, tone: Option<BadgeTone>) -> View {
     let shared = SharedString::from(text_str);
     let base = view().px_2().py_0p5().rounded(|| corner(Corner::Small));
-    match hex {
-        Some(c) => base
-            .bg(move || rgb(c).opacity(0.13))
-            .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(move || rgb(c))),
+    match tone {
+        Some(t) => base
+            .bg(move || t.bg())
+            .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(move || t.fg())),
         None => base
             .bg(|| theme().muted)
             .child(label(shared, Type::Micro).font_weight(FontWeight::MEDIUM).text_color(|| theme().muted_foreground)),
@@ -123,9 +158,9 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
             pills.push(capability_badge(format!("Only on {host_name}"), None).into_element());
         } else if !m.divergence_note.is_empty() {
             let tint = if m.any_error {
-                Some(0xDC2626)
+                Some(BadgeTone::Red)
             } else if m.any_installing || m.any_secret_syncing {
-                Some(0xD97706)
+                Some(BadgeTone::Amber)
             } else {
                 None
             };
@@ -136,31 +171,31 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
         }
         if p.enabled && m.any_installed {
             for src in &p.sources {
-                pills.push(capability_badge(format!("@{}:", src.prefix), Some(0x16A34A)).into_element());
+                pills.push(capability_badge(format!("@{}:", src.prefix), Some(BadgeTone::Green)).into_element());
             }
             for cmd in &p.commands {
-                pills.push(capability_badge(format!("/{}", cmd.name), Some(0x3B82F6)).into_element());
+                pills.push(capability_badge(format!("/{}", cmd.name), Some(BadgeTone::Blue)).into_element());
             }
             for canvas in &p.canvases {
-                pills.push(capability_badge(format!("Stage: {canvas}"), Some(0xD97706)).into_element());
+                pills.push(capability_badge(format!("Stage: {canvas}"), Some(BadgeTone::Amber)).into_element());
             }
             if !p.tools.is_empty() {
                 let unit = if p.tools.len() == 1 { "tool" } else { "tools" };
-                pills.push(capability_badge(format!("{} {unit}", p.tools.len()), Some(0x8B5CF6)).into_element());
+                pills.push(
+                    capability_badge(format!("{} {unit}", p.tools.len()), Some(BadgeTone::Purple)).into_element(),
+                );
             }
             if !p.skills.is_empty() {
                 let unit = if p.skills.len() == 1 { "skill" } else { "skills" };
-                pills.push(capability_badge(format!("{} {unit}", p.skills.len()), Some(0x0D9488)).into_element());
+                pills
+                    .push(capability_badge(format!("{} {unit}", p.skills.len()), Some(BadgeTone::Teal)).into_element());
             }
             if !p.schedules.is_empty() {
                 let unit = if p.schedules.len() == 1 { "schedule" } else { "schedules" };
                 pills.push(capability_badge(format!("{} {unit}", p.schedules.len()), None).into_element());
             }
         } else if let Some(catalog_entry) = built_ins().into_iter().find(|b| b.id == p.id) {
-            pills.extend(built_in_capability_pills(&catalog_entry));
-            if !p.secrets.is_empty() {
-                pills.pop();
-            }
+            pills.extend(built_in_capability_pills_with(&catalog_entry, p.secrets.is_empty(), m.platforms.is_empty()));
         }
         if p.enabled && m.any_installed && !p.auth.is_empty() {
             let accounts = merged_accounts(desk);
@@ -215,6 +250,9 @@ mod tests {
 
         let reauth = MergedAccount::stub("linear", "old@acme.com", ConnectorStatus::NeedsReauth, false);
         assert_eq!(connector_status("Linear", std::slice::from_ref(&reauth)), ConnectorReadiness::NeedsReauth);
+
+        let unknown = MergedAccount::stub("linear", "mystery@acme.com", ConnectorStatus::Unknown, false);
+        assert_eq!(connector_status("linear", &[unknown]), ConnectorReadiness::NeedsReauth);
 
         let syncing = MergedAccount::stub("linear", "sync@acme.com", ConnectorStatus::Connected, true);
         assert_eq!(connector_status("linear", &[reauth.clone(), syncing.clone()]), ConnectorReadiness::Syncing);

@@ -191,6 +191,10 @@ pub fn ask_once(home: &Path, call: Call) -> Result<Value, String> {
     ask(&Host::Here(home.to_path_buf()), call)
 }
 
+pub fn ask_once_with_timeout(home: &Path, call: Call, timeout: Duration) -> Result<Value, String> {
+    ask_timeout(&Host::Here(home.to_path_buf()), call, timeout)
+}
+
 pub fn ask(host: &Host, call: Call) -> Result<Value, String> {
     Asking::open(host)?.ask(call)
 }

@@ -529,7 +529,7 @@ fn pane(
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let pane_id = slot.get_untracked().pane;
-    let use_split_stage = is_desktop() || panes();
+    let use_split_stage = move || is_desktop() || panes();
     let is_split_memo = computed(move || slot.with(|s| s.split));
     let is_zoomed_memo = computed(move || slot.with(|s| s.zoomed));
     let is_focused_memo = computed(move || slot.with(|s| s.focused));
@@ -540,7 +540,7 @@ fn pane(
     let is_zoomed = move || is_zoomed_memo.get();
     let focused = move || is_focused_memo.get();
     let is_floating = move || is_floating_memo.get();
-    let framed = move || use_split_stage || is_split() || is_floating();
+    let framed = move || use_split_stage() || is_split() || is_floating();
 
     let move_tx = animated_value(0.0_f32);
     let move_ty = animated_value(0.0_f32);
@@ -1079,7 +1079,7 @@ pub(super) fn body(
     on_quote: Rc<dyn Fn(Quote)>,
 ) -> impl IntoElement {
     let room = signal(Size { width: Points(0.0), height: Points(0.0) });
-    let use_split_stage = is_desktop() || panes();
+    let use_split_stage = move || is_desktop() || panes();
     let host_key = host.key();
     let stage_drag = StageDragLock::new();
     let pane_drag = PaneDragChannels {
@@ -1224,7 +1224,7 @@ pub(super) fn body(
     });
     let dividers = move || shells.dividers();
     let has_gutter = move || {
-        use_split_stage
+        use_split_stage()
             || !dividers().is_empty()
             || all_slots.with(|slots| slots.iter().any(|s| s.floating.is_some()))
             || (!is_desktop() && shells.heads().len() > 1)
@@ -1313,7 +1313,7 @@ pub(super) fn body(
     let minimap_overlay = (!is_desktop()).then(move || {
         let hud_vis = hud_minimap;
         let top_offset = move || {
-            if use_split_stage {
+            if use_split_stage() {
                 SPLIT_GUTTER / 2.0 + pane_head_height() + 10.0
             } else if dock_tabs.with(|tabs| tabs.iter().any(|t| t.split_rects.len() > 1)) {
                 40.0
@@ -1321,14 +1321,18 @@ pub(super) fn body(
                 10.0
             }
         };
-        let right_offset = if use_split_stage { SPLIT_GUTTER / 2.0 + 10.0 } else { 10.0 };
-        terminal_minimap_hud_at(
-            move || dock_tabs.get(),
-            move || shells.shown_tab(),
-            move || hud_vis.is_visible(),
-            top_offset,
-            right_offset,
-        )
+        dynamic(move || {
+            let right_offset = if use_split_stage() { SPLIT_GUTTER / 2.0 + 10.0 } else { 10.0 };
+            untracked(|| {
+                terminal_minimap_hud_at(
+                    move || dock_tabs.get(),
+                    move || shells.shown_tab(),
+                    move || hud_vis.is_visible(),
+                    top_offset,
+                    right_offset,
+                )
+            })
+        })
     });
 
     let bound_target_id = (!is_desktop()).then_some(shared_keys).flatten().map(|hub| {

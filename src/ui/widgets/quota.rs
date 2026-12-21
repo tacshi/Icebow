@@ -868,6 +868,7 @@ fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> String {
 }
 
 fn refresh_button(
+    zone: crate::keybindings::NavZone,
     checking: impl Fn() -> bool + Copy + 'static,
     on_refresh: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
@@ -884,7 +885,7 @@ fn refresh_button(
         .bind_motion(&spin)
         .on_press(on_refresh)
         .nav_focus_scoped_when(
-            crate::keybindings::NavZone::Sidebar,
+            zone,
             2,
             20,
             false,
@@ -967,7 +968,7 @@ pub fn quota_sheet(
             true
         })),
         move || {
-            let refresh = refresh_button(checking, on_refresh);
+            let refresh = refresh_button(crate::keybindings::NavZone::Session, checking, on_refresh);
             let body = view().px_4().pt_1().pb_4().test_id("quota-sheet").child(quota_sections(entries, now_ms, true));
             dialog_frame_with("Quota", of, on_close, refresh, body)
         },
@@ -1056,7 +1057,7 @@ pub fn quota_strip(
                     let phrase = updated_phrase(&entries(), now_ms());
                     if phrase.is_empty() { SharedString::from("Quota") } else { SharedString::from(phrase) }
                 };
-                let refresh = refresh_button(checking, on_refresh);
+                let refresh = refresh_button(crate::keybindings::NavZone::Sidebar, checking, on_refresh);
                 let foot = view()
                     .flex_row()
                     .items_center()

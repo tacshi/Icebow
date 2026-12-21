@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
     sync::{OnceLock, RwLock},
+    time::Duration,
 };
 
 use icebow_proto::{
@@ -59,7 +60,7 @@ pub(super) fn invoke(
         tool: tool.to_owned(),
         arguments: arguments.clone(),
     };
-    let answer = icebow_client::ask_once(home, call)?;
+    let answer = icebow_client::ask_once_with_timeout(home, call, Duration::from_secs(270))?;
     Ok((format_plugin_tool_output(&answer["result"]), None))
 }
 
@@ -206,7 +207,13 @@ pub(super) fn invoke_propose_plugin(
     let summary = given["summary"].as_str().unwrap_or_default().trim().to_owned();
     let wait = given["seconds"].as_u64().unwrap_or(0);
     let proposal = PluginProposal { action, id, source_dir, files, summary };
-    let answer = icebow_client::ask_once(home, Call::ProposePlugin { session: session.clone(), proposal, wait })?;
+    let effective_wait = if wait == 0 { 60 } else { wait.min(600) };
+    let timeout = Duration::from_secs(effective_wait.saturating_add(30).max(120));
+    let answer = icebow_client::ask_once_with_timeout(
+        home,
+        Call::ProposePlugin { session: session.clone(), proposal, wait },
+        timeout,
+    )?;
     let told = answer["told"].as_str().unwrap_or("Done.").to_owned();
     Ok((told, None))
 }

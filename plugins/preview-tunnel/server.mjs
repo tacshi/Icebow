@@ -1,10 +1,16 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 
+const TAILSCALE_HTTPS_PORTS = [8443, 10000, 443];
+const PROVIDER_CACHE_MS = 15000;
+
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
-const tunnels = new Map(); // port -> { port, label, session, provider, url, status, logs, child }
+const tunnels = new Map(); // port -> { port, httpsPort, label, session, provider, url, status, logs, child, timer }
 const detectedServers = new Map(); // `${session}:${port}` -> { session, port, name, url }
+
+let cachedProviders = { cloudflared: false, tailscale: false, tailscaleDnsName: '' };
+let cachedProvidersAt = 0;
 
 function hasBinary(bin) {
   const probe = process.platform === 'win32' ? 'where' : 'which';
@@ -12,42 +18,71 @@ function hasBinary(bin) {
   return res.status === 0;
 }
 
-function isTailscaleReady() {
-  if (!hasBinary('tailscale')) return false;
+function probeTailscale() {
+  if (!hasBinary('tailscale')) return { ready: false, dnsName: '' };
   try {
     const res = spawnSync('tailscale', ['status', '--json'], {
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 1500,
       encoding: 'utf8',
     });
-    if (res.status !== 0 || !res.stdout) return false;
+    if (res.status !== 0 || !res.stdout) return { ready: false, dnsName: '' };
     const parsed = JSON.parse(res.stdout);
-    return Boolean(parsed && parsed.BackendState === 'Running');
+    const ready = Boolean(parsed && parsed.BackendState === 'Running');
+    const dnsName = String(parsed?.Self?.DNSName || '').replace(/\.$/, '');
+    return { ready, dnsName };
   } catch {
-    return false;
+    return { ready: false, dnsName: '' };
   }
 }
 
-function detectProviders() {
-  return {
+function detectProviders({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && cachedProvidersAt > 0 && now - cachedProvidersAt < PROVIDER_CACHE_MS) {
+    return cachedProviders;
+  }
+  const ts = probeTailscale();
+  cachedProviders = {
     cloudflared: hasBinary('cloudflared'),
-    tailscale: isTailscaleReady(),
+    tailscale: ts.ready,
+    tailscaleDnsName: ts.dnsName,
   };
+  cachedProvidersAt = now;
+  return cachedProviders;
 }
 
-const providers = detectProviders();
+detectProviders({ force: true });
 
-function hostCall(method, params) {
+function hostCall(method, params, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
+    if (stdinClosed) {
+      reject(new Error('Host stdin closed'));
+      return;
+    }
     const id = nextRpcId++;
-    pendingHostCalls.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      if (pendingHostCalls.delete(id)) {
+        reject(new Error(`Host RPC ${method} timed out`));
+      }
+    }, timeoutMs);
+    pendingHostCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
 }
 
 function serializeState() {
+  const prov = detectProviders();
   return {
-    providers,
+    providers: { cloudflared: prov.cloudflared, tailscale: prov.tailscale },
     detectedServers: Array.from(detectedServers.values()),
     tunnels: Array.from(tunnels.values()).map((t) => ({
       port: t.port,
@@ -61,12 +96,25 @@ function serializeState() {
   };
 }
 
+async function syncDockBadge() {
+  try {
+    if (tunnels.size > 0) {
+      await hostCall('dock.set_badge', { id: 'panel', count: tunnels.size, tone: 'live' });
+    } else {
+      await hostCall('dock.set_badge', { id: 'panel', clear: true });
+    }
+  } catch {
+    // Dock badge is best-effort.
+  }
+}
+
 async function pushCanvasState() {
   try {
     await hostCall('canvas.update', { id: 'panel', state: serializeState() });
   } catch {
     // Host canvas may be closed; next open seeds fresh state.
   }
+  await syncDockBadge();
 }
 
 function appendLog(entry, line) {
@@ -80,14 +128,16 @@ function stopTunnel(port) {
   const entry = tunnels.get(port);
   if (!entry) return false;
   tunnels.delete(port);
+  if (entry.timer) clearTimeout(entry.timer);
   if (entry.rlOut) entry.rlOut.close();
   if (entry.rlErr) entry.rlErr.close();
   if (entry.child && !entry.child.killed) {
     entry.child.kill('SIGTERM');
   }
   if (entry.provider === 'tailscale') {
+    const httpsPort = entry.httpsPort || 8443;
     try {
-      spawnSync('tailscale', ['funnel', `--https=${entry.port}`, 'off'], { stdio: 'ignore', timeout: 2000 });
+      spawnSync('tailscale', ['funnel', `--https=${httpsPort}`, 'off'], { stdio: 'ignore', timeout: 2000 });
     } catch {
       // Best-effort Tailscale funnel teardown for this specific port.
     }
@@ -112,12 +162,13 @@ async function openTunnel({ port, provider = 'auto', label = '', session = null 
     throw new Error('Port must be an integer between 1024 and 65535.');
   }
   stopTunnel(numPort);
+  const prov = detectProviders({ force: true });
 
   let chosen = provider;
   if (chosen === 'auto') {
-    if (providers.cloudflared) chosen = 'cloudflared';
-    else if (providers.tailscale) chosen = 'tailscale';
-    else throw new Error('Neither `cloudflared` nor `tailscale` was found on PATH.');
+    if (prov.cloudflared) chosen = 'cloudflared';
+    else if (prov.tailscale) chosen = 'tailscale';
+    else throw new Error('Neither `cloudflared` nor `tailscale` was found or active.');
   }
 
   if (chosen === 'loopback') {
@@ -172,6 +223,7 @@ function startCloudflared(port, label, session) {
         resolve(entry);
       }
     }, 10000);
+    entry.timer = timer;
 
     const onLine = async (line) => {
       appendLog(entry, line);
@@ -196,13 +248,17 @@ function startCloudflared(port, label, session) {
     entry.rlErr.on('line', onLine);
     child.on('error', (err) => {
       clearTimeout(timer);
-      tunnels.delete(port);
+      if (entry.rlOut) entry.rlOut.close();
+      if (entry.rlErr) entry.rlErr.close();
+      if (tunnels.get(port) === entry) tunnels.delete(port);
       if (!settled) {
         settled = true;
         reject(new Error(`Failed to launch cloudflared: ${err.message}`));
       }
     });
     child.on('exit', async (code) => {
+      if (entry.rlOut) entry.rlOut.close();
+      if (entry.rlErr) entry.rlErr.close();
       if (tunnels.get(port) === entry) {
         entry.status = 'stopped';
         appendLog(entry, `cloudflared exited (${code ?? 'signal'})`);
@@ -218,13 +274,33 @@ function startCloudflared(port, label, session) {
   });
 }
 
+function allocateTailscaleHttpsPort() {
+  const used = new Set();
+  for (const t of tunnels.values()) {
+    if (t.provider === 'tailscale' && t.httpsPort) used.add(t.httpsPort);
+  }
+  const found = TAILSCALE_HTTPS_PORTS.find((p) => !used.has(p));
+  if (!found) {
+    throw new Error('All Tailscale Funnel HTTPS ports (8443, 10000, 443) are already in use.');
+  }
+  return found;
+}
+
 function startTailscale(port, label, session) {
+  const httpsPort = allocateTailscaleHttpsPort();
+  const prov = detectProviders();
+  const fallbackUrl = prov.tailscaleDnsName
+    ? httpsPort === 443
+      ? `https://${prov.tailscaleDnsName}`
+      : `https://${prov.tailscaleDnsName}:${httpsPort}`
+    : '';
   return new Promise((resolve, reject) => {
-    const child = spawn('tailscale', ['funnel', `--https=${port}`, String(port)], {
+    const child = spawn('tailscale', ['funnel', `--https=${httpsPort}`, `http://127.0.0.1:${port}`], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const entry = {
       port,
+      httpsPort,
       label: label || `localhost:${port}`,
       session,
       provider: 'tailscale',
@@ -232,6 +308,7 @@ function startTailscale(port, label, session) {
       status: 'starting',
       logs: [],
       child,
+      timer: null,
     };
     tunnels.set(port, entry);
     let settled = false;
@@ -239,14 +316,19 @@ function startTailscale(port, label, session) {
     const timer = setTimeout(async () => {
       if (!settled) {
         settled = true;
+        if (!entry.url && fallbackUrl) {
+          entry.url = fallbackUrl;
+          entry.status = 'live';
+        }
         await pushCanvasState();
         resolve(entry);
       }
     }, 8000);
+    entry.timer = timer;
 
     const onLine = async (line) => {
       appendLog(entry, line);
-      const match = String(line).match(/https:\/\/[a-z0-9.-]+\.ts\.net[^\s]*/i);
+      const match = String(line).match(/https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?/i);
       if (match && !entry.url) {
         entry.url = match[0];
         entry.status = 'live';
@@ -267,14 +349,29 @@ function startTailscale(port, label, session) {
     entry.rlErr.on('line', onLine);
     child.on('error', (err) => {
       clearTimeout(timer);
-      tunnels.delete(port);
+      if (entry.rlOut) entry.rlOut.close();
+      if (entry.rlErr) entry.rlErr.close();
+      if (tunnels.get(port) === entry) tunnels.delete(port);
       if (!settled) {
         settled = true;
         reject(new Error(`Failed to launch tailscale funnel: ${err.message}`));
       }
     });
     child.on('exit', async (code) => {
+      if (entry.rlOut) entry.rlOut.close();
+      if (entry.rlErr) entry.rlErr.close();
       if (tunnels.get(port) === entry) {
+        if (code === 0 && (entry.url || fallbackUrl)) {
+          if (!entry.url) entry.url = fallbackUrl;
+          entry.status = 'live';
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            await pushCanvasState();
+            resolve(entry);
+          }
+          return;
+        }
         tunnels.delete(port);
         await pushCanvasState();
       }
@@ -306,6 +403,7 @@ async function handleAction(method, args, session) {
     };
   }
   if (method === 'list' || method === 'status') {
+    detectProviders({ force: method === 'status' });
     return serializeState();
   }
   if (method === 'stop') {
@@ -373,6 +471,13 @@ function shutdownAndExit() {
   process.exit(0);
 }
 
+function rejectAllPendingHostCalls() {
+  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
+    pendingHostCalls.delete(id);
+    pending.reject(new Error('Host stdin closed'));
+  }
+}
+
 function maybeExitOnEof() {
   if (stdinClosed && inFlight === 0) {
     shutdownAndExit();
@@ -381,10 +486,12 @@ function maybeExitOnEof() {
 
 rl.on('close', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExitOnEof();
 });
 process.stdin.on('end', () => {
   stdinClosed = true;
+  rejectAllPendingHostCalls();
   maybeExitOnEof();
 });
 
@@ -397,19 +504,23 @@ rl.on('line', async (line) => {
     return;
   }
 
-  if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
-    const pending = pendingHostCalls.get(frame.id);
-    pendingHostCalls.delete(frame.id);
-    if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-    else pending.resolve(frame.result);
+  if (!frame.method) {
+    if (frame.id != null && pendingHostCalls.has(frame.id)) {
+      const pending = pendingHostCalls.get(frame.id);
+      pendingHostCalls.delete(frame.id);
+      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+      else pending.resolve(frame.result);
+    }
     return;
   }
 
   inFlight += 1;
+  const hasId = frame.id !== undefined && frame.id !== null;
   const reply = (result) => {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+    if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
   };
   const fail = (err) => {
+    if (!hasId) return;
     process.stdout.write(
       JSON.stringify({
         jsonrpc: '2.0',
@@ -421,7 +532,8 @@ rl.on('line', async (line) => {
 
   try {
     if (frame.method === 'plugin.initialize') {
-      reply({ protocol: 'icebow-plugin/1', providers });
+      const prov = detectProviders({ force: true });
+      reply({ protocol: 'icebow-plugin/1', providers: { cloudflared: prov.cloudflared, tailscale: prov.tailscale } });
       setImmediate(() => {
         pushCanvasState();
       });

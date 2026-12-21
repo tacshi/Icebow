@@ -130,18 +130,18 @@ pub(super) fn context_sheet(
             let done = BarButton::new("done-context", Icon::Check, "checkmark", || "Done".into(), close);
             let keyboard = || keyboard_height().0 > 0.0;
             let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
-                view()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .px_safe_area()
-                    .pb_safe_area()
-                    .style_when(keyboard, |s| s.pb(px(0.0)))
-                    .child(view().p_4().child(popover_body(snapshot, focus, run))),
+                scroll().flex_1().min_h(px(0.0)).keyboard_taps(KeyboardTaps::Handled).child(
+                    view()
+                        .px_safe_area()
+                        .pb_safe_area()
+                        .style_when(keyboard, |s| s.pb(px(0.0)))
+                        .child(view().p_4().child(popover_body(snapshot, focus, run))),
+                ),
             );
             let page = stacked("context", Some(PageBar::new(|| "Context".into()).trail([done])), || {}, body);
             dialog()
                 .presentation(ModalPresentation::FormSheet)
-                .detents(vec![SheetDetent::Medium])
+                .detents(vec![SheetDetent::Medium, SheetDetent::Large])
                 .grabber(true)
                 .on_cancel(close)
                 .child(stack(page, None::<View>))

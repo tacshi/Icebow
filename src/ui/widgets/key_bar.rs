@@ -116,11 +116,10 @@ pub fn key_attach_menu_button(
     on_select: impl Fn(&str) + 'static,
 ) -> View {
     let target = tokens::touch_target();
-    let height = (target - 10.0).max(32.0);
     let face = view()
-        .min_w(px(32.0))
-        .h(px(height))
-        .px_2()
+        .min_w(px(target))
+        .h(px(target))
+        .px_2p5()
         .rounded_full()
         .items_center()
         .justify_center()

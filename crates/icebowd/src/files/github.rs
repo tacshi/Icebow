@@ -376,10 +376,11 @@ pub(crate) enum BranchPr {
 impl BranchPr {
     /// The pull request of `branch`, or nothing when GitHub could not be asked.
     pub(crate) async fn of(folder: &Path, branch: &str) -> Option<BranchPr> {
-        let fields = "number,state,headRefOid,url";
+        let fields = "number,state,headRefOid,url,isCrossRepository";
         let told =
-            ask(folder, &["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", fields]).await?;
-        Some(read_branch_pr(told.as_array()?.first()))
+            ask(folder, &["pr", "list", "--head", branch, "--state", "all", "--limit", "20", "--json", fields]).await?;
+        let own = told.as_array()?.iter().find(|pr| !pr["isCrossRepository"].as_bool().unwrap_or(false));
+        Some(read_branch_pr(own))
     }
 
     /// Deletes the remote branch of a merged pull request opened from `branch`, when it is still
@@ -417,6 +418,9 @@ fn open_pull(told: &Value) -> Option<OpenPull> {
 
 fn read_branch_pr(newest: Option<&Value>) -> BranchPr {
     let Some(newest) = newest else { return BranchPr::None };
+    if newest["isCrossRepository"].as_bool().unwrap_or(false) {
+        return BranchPr::None;
+    }
     let text = |field: &str| newest[field].as_str().unwrap_or_default().to_owned();
     match (newest["state"].as_str(), newest["number"].as_u64()) {
         (Some("OPEN"), Some(number)) => {
@@ -667,7 +671,7 @@ const MERGED_BRANCH_BY_HEAD_GRAPHQL: &str = r#"
 query($owner: String!, $name: String!, $branch: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
-    pullRequests(headRefName: $branch, states: [MERGED], last: 1) {
+    pullRequests(headRefName: $branch, states: [MERGED], last: 20) {
       nodes {
         state isCrossRepository headRefName headRefOid viewerCanDeleteHeadRef headRef { id }
       }
@@ -832,7 +836,11 @@ async fn merged_branch_by_head(folder: &Path, branch: &str) -> Option<MergedBran
     )
     .await?;
     let repo = &told["data"]["repository"];
-    let pr = repo["pullRequests"]["nodes"].as_array()?.first()?;
+    let pr = repo["pullRequests"]["nodes"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|pr| !pr["isCrossRepository"].as_bool().unwrap_or(false))?;
     let default_branch = repo["defaultBranchRef"]["name"].as_str();
     MergedBranch::from_pr(pr, default_branch)
 }

@@ -195,6 +195,7 @@ type PadCaptureCallback = Rc<dyn Fn(PadChord)>;
 type PluginCaptureCallback = Rc<dyn Fn(Binding)>;
 type FeedScroll = Rc<dyn Fn(f32)>;
 type FeedScrollEntry = (u64, Option<Memo<bool>>, FeedScroll);
+type ScopedHook = Option<(u64, Rc<dyn Fn()>)>;
 
 /// Reactive, `Copy` handle for Icebow's customizable keybindings, gamepad connection state,
 /// generalized spatial navigation, card action stack, live recorder, and input-plugin registry.
@@ -232,13 +233,13 @@ pub(crate) struct Keybindings {
     cards_version: Signal<u64>,
     selected_card: Signal<Option<u64>>,
     feed_scrolls: Stored<Vec<FeedScrollEntry>>,
-    stage_scroll: Stored<Option<FeedScroll>>,
-    on_open_shortcuts: Stored<Option<Rc<dyn Fn()>>>,
-    on_blur_empty_composer: Stored<Option<Rc<dyn Fn()>>>,
+    stage_scrolls: Stored<Vec<FeedScrollEntry>>,
+    on_open_shortcuts: Stored<ScopedHook>,
+    on_blur_empty_composer: Stored<ScopedHook>,
     external_mic_providers: Stored<Vec<(&'static str, ExternalMicProvider)>>,
-    on_external_mic_press: Stored<Option<Rc<dyn Fn()>>>,
-    on_external_mic_release: Stored<Option<Rc<dyn Fn()>>>,
-    on_external_mic_double_tap: Stored<Option<Rc<dyn Fn()>>>,
+    on_external_mic_press: Stored<ScopedHook>,
+    on_external_mic_release: Stored<ScopedHook>,
+    on_external_mic_double_tap: Stored<ScopedHook>,
     on_wake_app: Stored<Option<Rc<dyn Fn()>>>,
 }
 
@@ -289,7 +290,7 @@ impl Keybindings {
             cards_version: signal(0),
             selected_card: signal(None),
             feed_scrolls: stored(Vec::new()),
-            stage_scroll: stored(None),
+            stage_scrolls: stored(Vec::new()),
             on_open_shortcuts: stored(None),
             on_blur_empty_composer: stored(None),
             external_mic_providers: stored(Vec::new()),
@@ -488,7 +489,8 @@ impl Keybindings {
                         let _ = self.last_input.try_set(LastInput::Gamepad);
                         let recording = untracked(|| self.is_recording.try_get()).unwrap_or(false);
                         let blocked = untracked(|| self.overlay_blocks_cards.try_get()).unwrap_or(false);
-                        if !recording && !blocked {
+                        let remote_capturing = untracked(|| self.remote_screen_capturing.try_get()).unwrap_or(false);
+                        if !recording && !blocked && !remote_capturing {
                             let _ = self.scroll_feed(delta);
                         }
                     }
@@ -793,20 +795,35 @@ impl Keybindings {
     }
 
     pub(crate) fn set_open_shortcuts_handler(self, handler: impl Fn() + 'static) {
-        self.on_open_shortcuts.replace(Some(Rc::new(handler)));
-    }
-
-    pub(crate) fn open_shortcuts_settings(self) {
-        self.quick_bind.set(None);
-        self.on_open_shortcuts.with(|cb| {
-            if let Some(cb) = cb {
-                cb();
-            }
+        let id = next_id();
+        self.on_open_shortcuts.replace(Some((id, Rc::new(handler))));
+        cleanup(move || {
+            let _ = self.on_open_shortcuts.try_with(|slot| {
+                if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
+                    *slot = None;
+                }
+            });
         });
     }
 
+    pub(crate) fn open_shortcuts_settings(self) {
+        let _ = self.quick_bind.try_set(None);
+        let cb = self.on_open_shortcuts.try_with(|slot| slot.as_ref().map(|(_, cb)| Rc::clone(cb))).flatten();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
     pub(crate) fn set_blur_empty_composer(self, handler: impl Fn() + 'static) {
-        self.on_blur_empty_composer.replace(Some(Rc::new(handler)));
+        let id = next_id();
+        self.on_blur_empty_composer.replace(Some((id, Rc::new(handler))));
+        cleanup(move || {
+            let _ = self.on_blur_empty_composer.try_with(|slot| {
+                if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
+                    *slot = None;
+                }
+            });
+        });
     }
 
     pub(crate) fn set_wake_app_handler(self, handler: impl Fn() + 'static) {
@@ -838,9 +855,20 @@ impl Keybindings {
         on_release: impl Fn() + 'static,
         on_double_tap: impl Fn() + 'static,
     ) {
-        self.on_external_mic_press.replace(Some(Rc::new(on_press)));
-        self.on_external_mic_release.replace(Some(Rc::new(on_release)));
-        self.on_external_mic_double_tap.replace(Some(Rc::new(on_double_tap)));
+        let id = next_id();
+        self.on_external_mic_press.replace(Some((id, Rc::new(on_press))));
+        self.on_external_mic_release.replace(Some((id, Rc::new(on_release))));
+        self.on_external_mic_double_tap.replace(Some((id, Rc::new(on_double_tap))));
+        cleanup(move || {
+            let clear = |slot: &mut ScopedHook| {
+                if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
+                    *slot = None;
+                }
+            };
+            let _ = self.on_external_mic_press.try_with(clear);
+            let _ = self.on_external_mic_release.try_with(clear);
+            let _ = self.on_external_mic_double_tap.try_with(clear);
+        });
     }
 
     pub(crate) fn start_external_mic_pcm(self) -> Option<(UnboundedReceiver<Vec<f32>>, &'static str)> {
@@ -876,11 +904,10 @@ impl Keybindings {
 
     /// Releases any active push-to-talk hold when the app loses focus or a plugin disables.
     pub(crate) fn release_external_mic(self) {
-        let _ = self.on_external_mic_release.try_with(|cb| {
-            if let Some(cb) = cb {
-                cb();
-            }
-        });
+        let cb = self.on_external_mic_release.try_with(|slot| slot.as_ref().map(|(_, cb)| Rc::clone(cb))).flatten();
+        if let Some(cb) = cb {
+            cb();
+        }
     }
 
     /// Handles press/release edges of an external plugin's Microphone / Voice button.
@@ -894,34 +921,30 @@ impl Keybindings {
             }
             return true;
         }
-        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+        if self.is_recording.get_untracked()
+            || self.quick_bind.with_untracked(Option::is_some)
+            || untracked(|| self.remote_screen_capturing.try_get()).unwrap_or(false)
+        {
             return false;
         }
         if self.nav.dispatch_mic(pressed) {
             return true;
         }
         if pressed {
-            let called = self.on_external_mic_press.with(|slot| {
-                if let Some(cb) = slot {
-                    cb();
-                    true
-                } else {
-                    false
-                }
-            });
-            if called {
+            let cb = self.on_external_mic_press.try_with(|slot| slot.as_ref().map(|(_, cb)| Rc::clone(cb))).flatten();
+            if let Some(cb) = cb {
+                cb();
                 return true;
             }
             return self.dispatch_trigger(&Binding::Plugin(canonical), false);
         }
-        self.on_external_mic_release.with(|slot| {
-            if let Some(cb) = slot {
-                cb();
-                true
-            } else {
-                false
-            }
-        })
+        let cb = self.on_external_mic_release.try_with(|slot| slot.as_ref().map(|(_, cb)| Rc::clone(cb))).flatten();
+        if let Some(cb) = cb {
+            cb();
+            true
+        } else {
+            false
+        }
     }
 
     /// Handles a double-tap on an external plugin's Microphone button (hands-free dictation toggle).
@@ -933,21 +956,18 @@ impl Keybindings {
             cb(Binding::Plugin(canonical));
             return true;
         }
-        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+        if self.is_recording.get_untracked()
+            || self.quick_bind.with_untracked(Option::is_some)
+            || untracked(|| self.remote_screen_capturing.try_get()).unwrap_or(false)
+        {
             return false;
         }
         if self.nav.dispatch_mic(true) {
             return true;
         }
-        let called = self.on_external_mic_double_tap.with(|slot| {
-            if let Some(cb) = slot {
-                cb();
-                true
-            } else {
-                false
-            }
-        });
-        if called {
+        let cb = self.on_external_mic_double_tap.try_with(|slot| slot.as_ref().map(|(_, cb)| Rc::clone(cb))).flatten();
+        if let Some(cb) = cb {
+            cb();
             return true;
         }
         self.dispatch_trigger(&Binding::Plugin(canonical), false)
@@ -984,22 +1004,31 @@ impl Keybindings {
     }
 
     pub(crate) fn set_stage_scroll(self, handler: impl Fn(f32) + 'static) {
+        let id = next_id();
+        let visible = PaneActive::current();
         let cb: FeedScroll = Rc::new(handler);
-        self.stage_scroll.replace(Some(cb));
+        self.stage_scrolls.with(|list| list.push((id, visible, cb)));
         cleanup(move || {
-            let _ = self.stage_scroll.try_with(|slot| *slot = None);
+            let _ = self.stage_scrolls.try_with(|list| list.retain(|(entry_id, _, _)| *entry_id != id));
         });
     }
 
     pub(crate) fn scroll_stage(self, delta: f32) -> bool {
-        self.stage_scroll.with(|cb| {
-            if let Some(cb) = cb {
-                cb(delta);
-                true
-            } else {
-                false
-            }
-        })
+        let target = self
+            .stage_scrolls
+            .try_with(|list| {
+                list.iter()
+                    .rev()
+                    .find(|(_, visible, _)| visible.is_none_or(|gate| gate.get_untracked()))
+                    .map(|(_, _, cb)| Rc::clone(cb))
+            })
+            .flatten();
+        if let Some(cb) = target {
+            cb(delta);
+            true
+        } else {
+            false
+        }
     }
 
     // --- Live capture for recorder ---------------------------------------------------------
@@ -1198,11 +1227,10 @@ impl Keybindings {
             && matches!(priority, CardPriority::Request | CardPriority::Offer | CardPriority::PlanSurface)
             && self.config.with_untracked(|cfg| cfg.couch_mode)
         {
-            self.on_blur_empty_composer.with(|cb| {
-                if let Some(cb) = cb {
-                    cb();
-                }
-            });
+            let cb = self.on_blur_empty_composer.try_with(|slot| slot.as_ref().map(|(_, cb)| Rc::clone(cb))).flatten();
+            if let Some(cb) = cb {
+                cb();
+            }
         }
 
         cleanup(move || {
@@ -1367,7 +1395,10 @@ impl Keybindings {
             }
             return true;
         }
-        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+        if self.is_recording.get_untracked()
+            || self.quick_bind.with_untracked(Option::is_some)
+            || untracked(|| self.remote_screen_capturing.try_get()).unwrap_or(false)
+        {
             return false;
         }
         self.dispatch_trigger(&Binding::Gamepad(chord), repeat)
@@ -1391,7 +1422,10 @@ impl Keybindings {
             }
             return true;
         }
-        if self.is_recording.get_untracked() || self.quick_bind.with_untracked(Option::is_some) {
+        if self.is_recording.get_untracked()
+            || self.quick_bind.with_untracked(Option::is_some)
+            || untracked(|| self.remote_screen_capturing.try_get()).unwrap_or(false)
+        {
             return false;
         }
         if let Some(action) = nav_action
@@ -1533,12 +1567,28 @@ fn yields_to_focused_terminal(stroke: Keystroke, actions: &[ActionId]) -> bool {
         return true;
     }
     let m = stroke.modifiers;
+    let all_terminal = actions.iter().all(|a| a.scope() == ActionScope::Terminal);
+    if m == nsh_core::keymap::Modifiers::default() && matches!(stroke.key, nsh_core::keymap::Key::F(_)) && !all_terminal
+    {
+        return true;
+    }
     // The C0 control chords a terminal sends for Ctrl with punctuation (`Ctrl+[` is Escape). Off
-    // Apple platforms `mod` is Ctrl, so `mod+[`, `mod+]` and `mod+/` would otherwise take them.
+    // Apple platforms `mod` is Ctrl, so `mod+[`, `mod+]` and `mod+/` (plus unmodified `Ctrl+<letter>`)
+    // would otherwise take them away from the running shell or TUI.
     if m.ctrl
         && !m.alt
         && !m.cmd
         && matches!(stroke.key, nsh_core::keymap::Key::Char(' ' | '[' | ']' | '\\' | '/' | '-' | '2' | '6'))
+    {
+        return true;
+    }
+    if !apple_keys()
+        && m.ctrl
+        && !m.alt
+        && !m.cmd
+        && !m.shift
+        && !all_terminal
+        && matches!(stroke.key, nsh_core::keymap::Key::Char(c) if c.is_ascii_alphabetic() || c == '.')
     {
         return true;
     }

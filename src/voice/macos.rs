@@ -14,7 +14,7 @@ use std::{
 };
 
 use block2::RcBlock;
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{
     msg_send,
     rc::{Allocated, Retained},
@@ -45,8 +45,10 @@ const AV_NOT_DETERMINED: isize = 0;
 const AV_AUTHORIZED: isize = 3;
 
 const LEVEL_INTERVAL_MS: u64 = 50;
+const FINISH_TIMEOUT_NS: i64 = 1_500_000_000;
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static FINISHING_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// Wrapper allowing a retained ObjC `SFSpeechAudioBufferRecognitionRequest` (whose
 /// `appendAudioPCMBuffer:` / `endAudio` methods are documented thread-safe by Apple) to be driven
@@ -125,25 +127,48 @@ pub(super) fn stop() {
 /// Signals end-of-audio on an active recognition session so `SFSpeechRecognizer` emits its final
 /// transcript without abruptly cancelling.
 pub(super) fn finish() {
+    let target_gen = GENERATION.load(Ordering::SeqCst);
+    FINISHING_GEN.store(target_gen, Ordering::SeqCst);
     DispatchQueue::main().exec_async(|| {
-        ACTIVE.with_borrow(|slot| {
-            if let Some(active) = slot.as_ref() {
-                active.cancelled.store(true, Ordering::SeqCst);
-                active.finishing.store(true, Ordering::Release);
-                unsafe {
-                    if let Some(engine) = active.engine.as_ref() {
-                        let input_node: Option<Retained<AnyObject>> = msg_send![&**engine, inputNode];
-                        if let Some(node) = input_node {
-                            let _: () = msg_send![&*node, removeTapOnBus: 0_usize];
-                        }
-                        let _: () = msg_send![&**engine, stop];
-                    }
-                    let _: () = msg_send![&*active.request, endAudio];
-                    let _: () = msg_send![&*active.task, finish];
+        finish_active_on_main();
+    });
+}
+
+fn finish_active_on_main() {
+    let should_stop_now = ACTIVE.with_borrow(|slot| {
+        let Some(active) = slot.as_ref() else {
+            return false;
+        };
+        if active.finishing.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        active.cancelled.store(true, Ordering::SeqCst);
+        let generation = active.generation;
+        unsafe {
+            if let Some(engine) = active.engine.as_ref() {
+                let input_node: Option<Retained<AnyObject>> = msg_send![&**engine, inputNode];
+                if let Some(node) = input_node {
+                    let _: () = msg_send![&*node, removeTapOnBus: 0_usize];
                 }
+                let _: () = msg_send![&**engine, stop];
+            }
+            let _: () = msg_send![&*active.request, endAudio];
+            let _: () = msg_send![&*active.task, finish];
+        }
+        let when = DispatchTime::NOW.time(FINISH_TIMEOUT_NS);
+        let _ = DispatchQueue::main().after(when, move || {
+            let still_finishing = ACTIVE.with_borrow(|cur| {
+                cur.as_ref().is_some_and(|a| a.generation == generation && a.finishing.load(Ordering::Acquire))
+            });
+            if still_finishing {
+                stop_on_main(true);
             }
         });
+        false
     });
+    if should_stop_now {
+        stop_on_main(true);
+    }
 }
 
 enum InputSource {
@@ -312,13 +337,14 @@ fn start_recognition_task(
                     .filter(|a| a.generation == generation)
                     .map_or((false, false), |a| (true, a.finishing.load(Ordering::Acquire)))
             });
+            if !is_current {
+                return;
+            }
             if is_final {
                 if let Some(text) = text {
                     let _ = tx_main.send(Event::Final(text));
                 }
-                if is_current {
-                    stop_on_main(false);
-                }
+                stop_on_main(false);
                 let _ = tx_main.send(Event::Stopped);
                 return;
             }
@@ -417,6 +443,9 @@ fn begin_external_pcm(
         *slot =
             Some(Active { generation, _recognizer: recognizer, engine: None, request, task, tx, cancelled, finishing });
     });
+    if FINISHING_GEN.load(Ordering::SeqCst) == generation {
+        finish_active_on_main();
+    }
     Ok(())
 }
 
@@ -472,7 +501,7 @@ fn begin_system_mic(generation: u64, tx: UnboundedSender<Event>) -> Result<(), S
             &*input_node,
             installTapOnBus: 0_usize,
             bufferSize: 1024_u32,
-            format: Some(&*output_format),
+            format: None::<&AnyObject>,
             block: &*tap_block
         ];
     }
@@ -513,6 +542,9 @@ fn begin_system_mic(generation: u64, tx: UnboundedSender<Event>) -> Result<(), S
             finishing: Arc::new(AtomicBool::new(false)),
         });
     });
+    if FINISHING_GEN.load(Ordering::SeqCst) == generation {
+        finish_active_on_main();
+    }
     Ok(())
 }
 
@@ -536,23 +568,62 @@ fn buffer_level(buffer: *mut AnyObject) -> f32 {
     if frame_len == 0 {
         return 0.0;
     }
-    let channel_data: *const *const f32 = unsafe { msg_send![buffer, floatChannelData] };
-    if channel_data.is_null() {
-        return 0.0;
-    }
-    let samples_ptr = unsafe { *channel_data };
-    if samples_ptr.is_null() {
-        return 0.0;
-    }
-    let samples = unsafe { std::slice::from_raw_parts(samples_ptr, frame_len as usize) };
-    samples_level(samples)
+    let stride: usize = unsafe { msg_send![buffer, stride] };
+    let step = stride.max(1);
+    let frames = frame_len as usize;
+
+    let float_data: *const *const f32 = unsafe { msg_send![buffer, floatChannelData] };
+    let rms = if !float_data.is_null() {
+        let ptr = unsafe { *float_data };
+        if ptr.is_null() {
+            return 0.0;
+        }
+        let mut sum_sq = 0.0_f32;
+        for i in 0..frames {
+            let s = unsafe { *ptr.add(i * step) };
+            sum_sq += s * s;
+        }
+        (sum_sq / frames as f32).sqrt()
+    } else {
+        let int16_data: *const *const i16 = unsafe { msg_send![buffer, int16ChannelData] };
+        if !int16_data.is_null() {
+            let ptr = unsafe { *int16_data };
+            if ptr.is_null() {
+                return 0.0;
+            }
+            let mut sum_sq = 0.0_f32;
+            for i in 0..frames {
+                let s = unsafe { *ptr.add(i * step) } as f32 / i16::MAX as f32;
+                sum_sq += s * s;
+            }
+            (sum_sq / frames as f32).sqrt()
+        } else {
+            let int32_data: *const *const i32 = unsafe { msg_send![buffer, int32ChannelData] };
+            if int32_data.is_null() {
+                return 0.0;
+            }
+            let ptr = unsafe { *int32_data };
+            if ptr.is_null() {
+                return 0.0;
+            }
+            let mut sum_sq = 0.0_f32;
+            for i in 0..frames {
+                let s = unsafe { *ptr.add(i * step) } as f32 / i32::MAX as f32;
+                sum_sq += s * s;
+            }
+            (sum_sq / frames as f32).sqrt()
+        }
+    };
+
+    let db = 20.0 * rms.max(1e-5).log10();
+    ((db + 50.0) / 40.0).clamp(0.0, 1.0)
 }
 
 fn stop_on_main(notify: bool) {
     let active = ACTIVE.with_borrow_mut(Option::take);
     let Some(active) = active else { return };
     active.cancelled.store(true, Ordering::SeqCst);
-    active.finishing.store(true, Ordering::Release);
+    let was_finishing = active.finishing.swap(true, Ordering::AcqRel);
     unsafe {
         if let Some(engine) = active.engine.as_ref() {
             let input_node: Option<Retained<AnyObject>> = msg_send![&**engine, inputNode];
@@ -562,7 +633,11 @@ fn stop_on_main(notify: bool) {
             let _: () = msg_send![&**engine, stop];
         }
         let _: () = msg_send![&*active.request, endAudio];
-        let _: () = msg_send![&*active.task, finish];
+        if was_finishing {
+            let _: () = msg_send![&*active.task, finish];
+        } else {
+            let _: () = msg_send![&*active.task, cancel];
+        }
     }
     if notify {
         let _ = active.tx.send(Event::Stopped);

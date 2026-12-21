@@ -188,7 +188,7 @@ fn build_menu(mtm: MainThreadMarker, target: &TrayTarget, state: &TrayState) -> 
     // 2. Waiting & running sessions (clickable to open directly)
     if !state.sessions.is_empty() {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        for session in &state.sessions {
+        for session in state.sessions.iter().take(super::MAX_MENU_SESSIONS) {
             let label = format!("{} \u{00b7} {}", session.title, session.detail);
             let item = action_item(
                 mtm,
