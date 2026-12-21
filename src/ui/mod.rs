@@ -23,8 +23,9 @@ pub(crate) use button::{
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
 pub(crate) use chip::{
-    PullRequestChipStatus, Running, branch_mark, check_option, place_mark, place_subtitle, pull_request_chip,
-    running_chip, session_place_chip, suggestion, where_chip, where_chip_group, worktree_check,
+    PullRequestChipStatus, Running, SidecarChipTone, branch_mark, check_option, place_mark, place_subtitle,
+    pull_request_chip, running_chip, session_place_chip, sidecar_chip, suggestion, where_chip, where_chip_group,
+    worktree_check,
 };
 pub(crate) use devices::{
     Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, pairing,

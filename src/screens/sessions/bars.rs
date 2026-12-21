@@ -462,7 +462,7 @@ impl Bars {
             let host = desk.current();
             host.open_session().map(|session| (host, session.id))
         };
-        let results = tray::bar_button(open);
+        let results = tray::bar_button(desk, open);
         let [simulator, terminal] = self.tools();
         let trail = [
             self.settings().shown_when(hidden),
@@ -506,7 +506,7 @@ impl Bars {
             let branch = move || host.session_branch(&id());
             place_subtitle(names, branch)
         });
-        let results = tray::bar_button(move || Some((host, id())));
+        let results = tray::bar_button(desk, move || Some((host, id())));
         PageBar::titled_with_subtitle(title, subtitle).trail([files::bar_button(desk), results, self.session_more()])
     }
 

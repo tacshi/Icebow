@@ -157,5 +157,24 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.type_text(LINE, "Check with low effort")?;
     app.press("label:Send")?;
     app.wait_for("id:stage-session-body >> text:/Set to: model default, mode ask, effort low\\./")?;
+
+    // The bound sidecar is reachable from both the footer shortcut chip and the Results tray
+    // without scrolling back to its inline card in the chat stream.
+    app.wait_for("id:sidecar-shortcut-chip >> text:/@antigravity/")?;
+    app.press("id:sidecar-shortcut-chip")?;
+    app.wait_for_gone("id:stage-session-body", GONE)?;
+
+    // One tap on the footer chip reopens the sidecar in Right Stage.
+    app.press("id:sidecar-shortcut-chip")?;
+    app.wait_for("id:stage-session-body")?;
+
+    // Close again, then reopen from the Results popover.
+    app.press("id:sidecar-shortcut-chip")?;
+    app.wait_for_gone("id:stage-session-body", GONE)?;
+    app.wait_for("id:open-results")?;
+    app.press("id:open-results")?;
+    app.wait_for("id:results >> text:/@antigravity/")?;
+    app.press("id:results >> text:/@antigravity/")?;
+    app.wait_for("id:stage-session-body")?;
     Ok(())
 }
