@@ -56,6 +56,7 @@ pub struct SidecarRouteBar<
     Efforts,
     Access,
     Context,
+    Remote,
     PickModel,
     PickEffort,
     PickAccess,
@@ -68,13 +69,29 @@ pub struct SidecarRouteBar<
     pub efforts: Efforts,
     pub access: Access,
     pub context_mode: Context,
+    /// When set, names the paired computer running this sidecar and whether access is locked to
+    /// `ReadOnly` (true for cross-host sidecars bound to a session on another computer).
+    pub remote: Remote,
     pub on_pick_model: PickModel,
     pub on_pick_effort: PickEffort,
     pub on_pick_access: PickAccess,
     pub on_pick_context: PickContext,
 }
 
-impl<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, PickEffort, PickAccess, PickContext>
+impl<
+    Handle,
+    Agent,
+    ModelLabel,
+    Models,
+    Efforts,
+    Access,
+    Context,
+    Remote,
+    PickModel,
+    PickEffort,
+    PickAccess,
+    PickContext,
+>
     SidecarRouteBar<
         Handle,
         Agent,
@@ -83,6 +100,7 @@ impl<Handle, Agent, ModelLabel, Models, Efforts, Access, Context, PickModel, Pic
         Efforts,
         Access,
         Context,
+        Remote,
         PickModel,
         PickEffort,
         PickAccess,
@@ -96,6 +114,7 @@ where
     Efforts: Fn() -> Vec<SidecarOptionChoice> + Copy + 'static,
     Access: Fn() -> SidecarAccess + Copy + 'static,
     Context: Fn() -> SidecarContextMode + Copy + 'static,
+    Remote: Fn() -> Option<(SharedString, bool)> + Copy + 'static,
     PickModel: Fn(Option<&str>) + Copy + 'static,
     PickEffort: Fn(Option<&str>) + Copy + 'static,
     PickAccess: Fn(SidecarAccess) + Copy + 'static,
@@ -110,6 +129,7 @@ where
             efforts,
             access,
             context_mode,
+            remote,
             on_pick_model,
             on_pick_effort,
             on_pick_access,
@@ -142,10 +162,18 @@ where
             move || build_model_picker(handle, model_label, models, efforts, on_pick_model, on_pick_effort),
         );
 
-        let access_picker = build_access_picker(handle, access, context_mode, on_pick_access, on_pick_context);
+        let read_only_locked = move || remote().is_some_and(|(_, locked)| locked);
+        let access_picker =
+            build_access_picker(handle, access, context_mode, read_only_locked, on_pick_access, on_pick_context);
 
+        let dest_text = move || match remote() {
+            Some((computer, _)) if !computer.is_empty() => {
+                SharedString::from(format!("{computer} \u{00b7} Right pane"))
+            }
+            _ => SharedString::from("Right pane"),
+        };
         let destination = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
-            label("Right pane", Type::Meta)
+            label(dest_text, Type::Meta)
                 .number_of_lines(1)
                 .flex_shrink(1.0)
                 .min_w(px(0.0))
@@ -363,24 +391,27 @@ fn build_access_picker(
     handle: impl Fn() -> SharedString + Copy + 'static,
     access: impl Fn() -> SidecarAccess + Copy + 'static,
     context_mode: impl Fn() -> SidecarContextMode + Copy + 'static,
+    read_only_locked: impl Fn() -> bool + Copy + 'static,
     on_pick_access: impl Fn(SidecarAccess) + Copy + 'static,
     on_pick_context: impl Fn(SidecarContextMode) + Copy + 'static,
 ) -> AnyElement {
-    let text = move || access_chip_text(access(), context_mode());
+    let effective_access = move || if read_only_locked() { SidecarAccess::ReadOnly } else { access() };
+    let text = move || access_chip_text(effective_access(), context_mode());
     let spoken = move || {
         SharedString::from(format!(
             "Permissions and context for @{}: {}, {}",
             handle(),
-            access().label(),
+            effective_access().label(),
             context_mode().label()
         ))
     };
     if !is_desktop() {
         let chip = sidecar_option_chip(text, spoken, || false);
-        let items = move || access_menu_items(access(), context_mode());
+        let items = move || access_menu_items(effective_access(), context_mode(), read_only_locked());
         let take = move |id: &str| {
             if let Some(raw) = id.strip_prefix("access:")
                 && let Some(parsed) = SidecarAccess::parse(raw)
+                && (!read_only_locked() || parsed == SidecarAccess::ReadOnly)
             {
                 on_pick_access(parsed);
             } else if let Some(raw) = id.strip_prefix("context:")
@@ -408,8 +439,14 @@ fn build_access_picker(
         },
     );
     let list = move || {
-        let access_rows = ACCESS_ITEMS.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
-            let chosen = move || access() == mode;
+        let locked = read_only_locked();
+        let access_choices: Vec<(SidecarAccess, &str, &str)> = if locked {
+            vec![(SidecarAccess::ReadOnly, "Read-only", "Cross-computer sidecar (read-only)")]
+        } else {
+            ACCESS_ITEMS.to_vec()
+        };
+        let access_rows = access_choices.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
+            let chosen = move || effective_access() == mode;
             let initial_chosen = untracked(chosen);
             let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
             row()
@@ -558,11 +595,20 @@ fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoi
     sections
 }
 
-fn access_menu_items(access: SidecarAccess, context: SidecarContextMode) -> Vec<MenuButtonItem> {
+fn access_menu_items(
+    access: SidecarAccess,
+    context: SidecarContextMode,
+    read_only_locked: bool,
+) -> Vec<MenuButtonItem> {
+    let access_choices: Vec<(SidecarAccess, &str, &str)> = if read_only_locked {
+        vec![(SidecarAccess::ReadOnly, "Read-only", "Cross-computer sidecar (read-only)")]
+    } else {
+        ACCESS_ITEMS.to_vec()
+    };
     vec![
         MenuButtonItem::section(
             "Access",
-            ACCESS_ITEMS.into_iter().map(|(mode, title, about)| {
+            access_choices.into_iter().map(|(mode, title, about)| {
                 MenuButtonItem::new(format!("access:{}", mode.as_str()), title).subtitle(about).checked(access == mode)
             }),
         )
@@ -648,6 +694,7 @@ mod tests {
                         efforts,
                         access: move || access.get(),
                         context_mode: move || context_mode.get(),
+                        remote: || None,
                         on_pick_model: |_: Option<&str>| {},
                         on_pick_effort: move |val: Option<&str>| effort.set(val.map(str::to_owned)),
                         on_pick_access: move |val: SidecarAccess| access.set(val),
@@ -697,5 +744,52 @@ mod tests {
         app.press("id:sidecar-access-picker >> label:Diff + Goal").unwrap();
         app.wait_for("id:sidecar-access-chip >> text:/Workspace \u{00b7} Diff/").unwrap();
         app.wait_for_gone("id:sidecar-access-picker", std::time::Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn remote_sidecar_route_bar_locks_read_only_and_names_peer_computer() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn RemoteRouteBarHarness() -> impl IntoElement {
+            let access = signal(SidecarAccess::Workspace);
+            let context_mode = signal(SidecarContextMode::Auto);
+            let content = move || {
+                view().size_full().justify_end().p_4().child(
+                    SidecarRouteBar {
+                        handle: || "claude".into(),
+                        agent_name: || "Claude Code".into(),
+                        model_label: || "Sonnet".into(),
+                        models: Vec::new,
+                        efforts: Vec::new,
+                        access: move || access.get(),
+                        context_mode: move || context_mode.get(),
+                        remote: || Some((SharedString::from("ROCKYPC"), true)),
+                        on_pick_model: |_: Option<&str>| {},
+                        on_pick_effort: |_: Option<&str>| {},
+                        on_pick_access: move |val: SidecarAccess| access.set(val),
+                        on_pick_context: move |val: SidecarContextMode| context_mode.set(val),
+                    }
+                    .build(),
+                )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(content)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<RemoteRouteBarHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("text:ROCKYPC \u{00b7} Right pane").unwrap();
+        app.wait_for("id:sidecar-access-chip >> text:/Read-only/").unwrap();
+
+        app.press("id:sidecar-access-chip").unwrap();
+        app.wait_for("id:sidecar-access-picker").unwrap();
+        app.wait_for("text:Cross-computer sidecar (read-only)").unwrap();
+        assert_eq!(app.screen().count("id:sidecar-access-picker >> label:Workspace").unwrap(), 0);
+        app.press("id:sidecar-access-picker >> label:Diff + Goal").unwrap();
+        app.wait_for("id:sidecar-access-chip >> text:/Read-only \u{00b7} Diff/").unwrap();
     }
 }

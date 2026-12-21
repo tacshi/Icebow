@@ -110,7 +110,7 @@ enum CommandId {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKind {
-    Project { host_idx: usize, id: ProjectId, name: String, path: String, computer: String },
+    Project { host_idx: usize, id: ProjectId, name: String, path: String, computer: String, other_computers: usize },
     Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool, pinned: bool },
     RexPane { host_idx: usize, target: rex::RexTarget, blocked: bool, working: bool },
     PluginDock { host_idx: usize, plugin: String, canvas: String },
@@ -137,12 +137,22 @@ struct RexPaletteRow {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectAlternate {
+    host_idx: usize,
+    id: ProjectId,
+    name: String,
+    path: String,
+    computer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ProjectEntry {
     host_idx: usize,
     id: ProjectId,
     name: String,
     path: String,
     computer: String,
+    alternates: Vec<ProjectAlternate>,
 }
 
 /// A session as the palette searches and shows it.
@@ -236,18 +246,18 @@ fn matches_query(query: &str, haystack: &[&str]) -> bool {
     q.split_whitespace().all(|token| haystack.iter().any(|field| field.to_lowercase().contains(token)))
 }
 
-/// Scores how specifically `query` matches `project`:
+/// Scores how specifically `query` matches one project copy:
 /// - `0`: exact or prefix match on the repo name (with any extra tokens matching the computer)
 /// - `1`: substring match on the repo name (with any extra tokens matching the computer)
 /// - `2`: computer-only match
 /// - `3`: path fallback match
-fn project_match_tier(query: &str, project: &ProjectEntry) -> Option<u8> {
+fn copy_match_tier(query: &str, name: &str, computer: &str, path: &str) -> Option<u8> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Some(0);
     }
-    let name = project.name.to_lowercase();
-    let computer = project.computer.to_lowercase();
+    let name = name.to_lowercase();
+    let computer = computer.to_lowercase();
     let tokens: Vec<&str> = q.split_whitespace().collect();
     if tokens.iter().all(|t| name.contains(t) || computer.contains(t)) {
         let hits_name = tokens.iter().any(|t| name.contains(t));
@@ -259,31 +269,103 @@ fn project_match_tier(query: &str, project: &ProjectEntry) -> Option<u8> {
         }
         return Some(2);
     }
-    let path = project.path.to_lowercase();
+    let path = path.to_lowercase();
     if tokens.iter().all(|t| name.contains(t) || computer.contains(t) || path.contains(t)) {
         return Some(3);
     }
     None
 }
 
-fn project_entry(project: &ProjectEntry) -> Entry {
-    let subtitle = if project.path.is_empty() {
-        project.computer.clone()
+struct MatchedProject<'a> {
+    host_idx: usize,
+    id: &'a ProjectId,
+    name: &'a str,
+    path: &'a str,
+    computer: &'a str,
+    other_computers: usize,
+}
+
+fn match_project_entry<'a>(query: &str, project: &'a ProjectEntry) -> Option<(u8, MatchedProject<'a>)> {
+    let primary_tier = copy_match_tier(query, &project.name, &project.computer, &project.path);
+    if query.trim().is_empty() {
+        return Some((
+            0,
+            MatchedProject {
+                host_idx: project.host_idx,
+                id: &project.id,
+                name: &project.name,
+                path: &project.path,
+                computer: &project.computer,
+                other_computers: project.alternates.len(),
+            },
+        ));
+    }
+
+    let best_alt = project
+        .alternates
+        .iter()
+        .filter_map(|alt| copy_match_tier(query, &alt.name, &alt.computer, &alt.path).map(|tier| (tier, alt)))
+        .min_by_key(|(tier, _)| *tier);
+
+    match (primary_tier, best_alt) {
+        (Some(p_tier), Some((a_tier, alt))) if a_tier < p_tier => Some((
+            a_tier,
+            MatchedProject {
+                host_idx: alt.host_idx,
+                id: &alt.id,
+                name: &alt.name,
+                path: &alt.path,
+                computer: &alt.computer,
+                other_computers: 0,
+            },
+        )),
+        (Some(p_tier), _) => Some((
+            p_tier,
+            MatchedProject {
+                host_idx: project.host_idx,
+                id: &project.id,
+                name: &project.name,
+                path: &project.path,
+                computer: &project.computer,
+                other_computers: project.alternates.len(),
+            },
+        )),
+        (None, Some((a_tier, alt))) => Some((
+            a_tier,
+            MatchedProject {
+                host_idx: alt.host_idx,
+                id: &alt.id,
+                name: &alt.name,
+                path: &alt.path,
+                computer: &alt.computer,
+                other_computers: 0,
+            },
+        )),
+        (None, None) => None,
+    }
+}
+
+fn project_entry(project: &MatchedProject<'_>) -> Entry {
+    let subtitle = if project.other_computers > 0 {
+        crate::desk::merged_subtitle(project.computer, project.other_computers).to_string()
+    } else if project.path.is_empty() {
+        project.computer.to_owned()
     } else {
         format!("{} \u{00b7} {}", project.computer, project.path)
     };
     Entry {
         key: format!("project:{}:{}", project.host_idx, project.id.0),
-        title: project.name.clone(),
+        title: project.name.to_owned(),
         subtitle,
         shortcut: "",
         glyph: Icon::Folder,
         kind: EntryKind::Project {
             host_idx: project.host_idx,
             id: project.id.clone(),
-            name: project.name.clone(),
-            path: project.path.clone(),
-            computer: project.computer.clone(),
+            name: project.name.to_owned(),
+            path: project.path.to_owned(),
+            computer: project.computer.to_owned(),
+            other_computers: project.other_computers,
         },
     }
 }
@@ -492,17 +574,15 @@ fn build_entries_with_dock(
     }
 
     // Repos matched by name/computer (tiers 0..=2) or path fallback (tier 3), preserving recency within each tier.
-    let mut matched_repos: Vec<(u8, &ProjectEntry)> = projects
-        .iter()
-        .filter_map(|project| project_match_tier(trimmed, project).map(|tier| (tier, project)))
-        .collect();
+    let mut matched_repos: Vec<(u8, MatchedProject<'_>)> =
+        projects.iter().filter_map(|project| match_project_entry(trimmed, project)).collect();
     if !trimmed.is_empty() {
         matched_repos.sort_by_key(|(tier, _)| *tier);
     }
 
     // Repos mode (Tab from All): every matching repo uncapped, with ⌘1–⌘4 on top when empty.
     if mode == Mode::Repos {
-        let mut entries: Vec<Entry> = matched_repos.into_iter().map(|(_, p)| project_entry(p)).collect();
+        let mut entries: Vec<Entry> = matched_repos.iter().map(|(_, p)| project_entry(p)).collect();
         if trimmed.is_empty() {
             for (pos, entry) in entries.iter_mut().take(QUICK_KEYS).enumerate() {
                 entry.shortcut = quick_shortcut(pos);
@@ -528,7 +608,7 @@ fn build_entries_with_dock(
     let repo_cap = if trimmed.is_empty() { EMPTY_REPOS_CAP } else { SEARCH_REPOS_CAP };
     let repo_name_matched = !trimmed.is_empty() && matched_repos.iter().any(|(tier, _)| *tier <= 1);
 
-    let mut repos: Vec<Entry> = matched_repos.into_iter().take(repo_cap).map(|(_, p)| project_entry(p)).collect();
+    let mut repos: Vec<Entry> = matched_repos.iter().take(repo_cap).map(|(_, p)| project_entry(p)).collect();
     let mut session_entries: Vec<Entry> = ranked.into_iter().take(session_cap).map(session_entry).collect();
     let mut rex_entries: Vec<Entry> = if trimmed.is_empty() {
         rex_panes.iter().filter(|item| item.row.needs_attention()).take(EMPTY_REX_CAP).map(rex_entry).collect()
@@ -815,9 +895,16 @@ fn render_row(
         .active(|s| s.bg(|| theme().border))
         .on_press(on_press);
 
-    if let EntryKind::Project { name, path, computer, .. } = entry.kind {
+    if let EntryKind::Project { name, path, computer, other_computers, .. } = entry.kind {
         let mark = project_mark(&SharedString::from(name.clone()), if mobile { 22.0 } else { 20.0 });
-        let spoken = SharedString::from(format!("New session in {name}, {computer}"));
+        let spoken = if other_computers > 0 {
+            SharedString::from(format!(
+                "New session in {name}, {}",
+                crate::desk::merged_subtitle(&computer, other_computers)
+            ))
+        } else {
+            SharedString::from(format!("New session in {name}, {computer}"))
+        };
         if mobile {
             return base
                 .accessibility_label(spoken)
@@ -842,7 +929,14 @@ fn render_row(
             .flex_shrink(1.0)
             .min_w(px(0.0))
             .max_w(px(164.0));
-        let middle = if path.is_empty() {
+        let middle = if other_computers > 0 {
+            label(crate::desk::other_computers_label(other_computers), Type::Meta)
+                .number_of_lines(1)
+                .text_color(|| theme().muted_foreground)
+                .flex_1()
+                .min_w(px(0.0))
+                .into_element()
+        } else if path.is_empty() {
             view().flex_1().into_element()
         } else {
             path_line(path).flex_1().min_w(px(0.0)).into_element()
@@ -1012,7 +1106,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 );
                 return (view, vec![current]);
             }
-            let recent_projects = actions.desk.recent_projects();
+            let recent_projects = actions.desk.merged_recent_projects();
             let mut hosts: Vec<Host> = Vec::new();
             let mut host_index = |host: Host| {
                 hosts.iter().position(|h| *h == host).unwrap_or_else(|| {
@@ -1022,14 +1116,30 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             };
             let projects: Vec<ProjectEntry> = recent_projects
                 .into_iter()
-                .map(|(host, project, _)| {
-                    let host_idx = host_index(host);
+                .map(|merged| {
+                    let host_idx = host_index(merged.host);
+                    let alternates = merged
+                        .copies
+                        .into_iter()
+                        .skip(1)
+                        .map(|copy| {
+                            let alt_idx = host_index(copy.host);
+                            ProjectAlternate {
+                                host_idx: alt_idx,
+                                id: copy.project.id,
+                                name: copy.project.name,
+                                path: copy.host.written(&copy.project.path).to_string(),
+                                computer: copy.host.computer_name().to_string(),
+                            }
+                        })
+                        .collect();
                     ProjectEntry {
                         host_idx,
-                        id: project.id,
-                        name: project.name,
-                        path: host.written(&project.path).to_string(),
-                        computer: host.computer_name().to_string(),
+                        id: merged.project.id,
+                        name: merged.project.name,
+                        path: merged.host.written(&merged.project.path).to_string(),
+                        computer: merged.host.computer_name().to_string(),
+                        alternates,
                     }
                 })
                 .collect();

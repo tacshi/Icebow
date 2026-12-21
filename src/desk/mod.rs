@@ -4,6 +4,7 @@ mod hosts;
 mod ios;
 pub(crate) mod order;
 pub(crate) mod plugins;
+pub(crate) mod projects;
 pub(crate) mod routing;
 pub(crate) mod sign_in;
 mod tsnet;
@@ -24,11 +25,15 @@ use nsh_core::prelude::*;
 pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
 #[cfg(target_os = "ios")]
 pub(crate) use self::hosts::home_of;
+#[cfg(test)]
+use self::projects::matching_projects;
+pub(crate) use self::projects::{MergedProject, matching_project_note, merged_subtitle, other_computers_label};
 pub(crate) use self::routing::FleetAgent;
 use self::{
     composer::{PASTED, clear_pasted},
     hosts::{KEPT, LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index},
     plugins::DesktopPlugins,
+    projects::resolve_switched_projects,
 };
 use crate::{
     drafts::Drafts,
@@ -433,7 +438,7 @@ impl Desk {
             let updates: Vec<_> = hosts.into_iter().map(|h| (h, h.place().home().clone(), h.role_invoked())).collect();
             untracked(|| {
                 for (host, home, invoked) in updates {
-                    let Some((parent, child, _, tick)) = invoked else { continue };
+                    let Some((parent, child, remote_host, _, tick)) = invoked else { continue };
                     let fresh = seen_roles.with(|map| {
                         let prev = map.get(&home).copied().unwrap_or(0);
                         if tick > prev {
@@ -447,7 +452,13 @@ impl Desk {
                         if !self.is_open(&host, &parent) {
                             self.open_on(&host, &parent);
                         }
-                        self.stage.open_beside(self.current(), &host, &child);
+                        let sidecar_host = match remote_host.as_ref() {
+                            Some(id) => self.host_by_id(id).filter(|h| h.connected()),
+                            None => Some(host),
+                        };
+                        if let Some(sidecar_host) = sidecar_host {
+                            self.stage.open_beside(self.current(), &sidecar_host, &child);
+                        }
                     }
                 }
             });
@@ -1200,6 +1211,33 @@ impl Desk {
         routing::merge_fleet_agents(&candidates, Some(current.place().home()))
     }
 
+    /// Merged enabled providers across connected computers that have a matching checkout of the
+    /// currently chosen project(s) for a new session.
+    pub(crate) fn merged_project_fleet_agents(&self) -> Vec<FleetAgent> {
+        let current = self.current();
+        let chosen = current.chosen_projects();
+        if chosen.is_empty() {
+            return self.fleet_agents();
+        }
+        let (hosts, candidates) = self.routing_candidates();
+        let eligible: Vec<routing::CandidateHost> = hosts
+            .into_iter()
+            .zip(candidates)
+            .filter(|(host, _)| {
+                if *host == current {
+                    return true;
+                }
+                if !host.connected() {
+                    return false;
+                }
+                let target: Vec<Project> = host.projects().into_iter().map(|(p, _)| p).collect();
+                !projects::matching_projects(&chosen, &target).is_empty()
+            })
+            .map(|(_, candidate)| candidate)
+            .collect();
+        routing::merge_project_agents(&eligible, current.place().home())
+    }
+
     /// Enters `No project` mode with automatic fleet routing (unless a remote attachment pins a host).
     pub(crate) fn chat_auto(&self) {
         self.pinned_machine.set(None);
@@ -1243,6 +1281,24 @@ impl Desk {
         most_recent_first(self.hosts.get().into_iter().flat_map(used).collect())
     }
 
+    /// Every computer's recent projects, merged across distinct computers when they share a
+    /// canonical git remote. Local folders without a recognized remote and secondary checkouts on
+    /// the same computer stay separate.
+    pub(crate) fn merged_recent_projects(&self) -> Vec<MergedProject> {
+        let ranked = self.recent_projects();
+        let current = self.current();
+        let own = self.own();
+        let pinned_home = self.pinned_machine.get();
+        projects::merge_recent_projects(ranked, |host, project_id| projects::CopyRankMeta {
+            host_key: host.key(),
+            is_picked: *host == current && host.works_in(project_id),
+            connected: host.connected(),
+            is_pinned: pinned_home.as_deref() == Some(host.place().home().as_path()),
+            is_current: *host == current,
+            is_own: own.is_some_and(|local| local == *host),
+        })
+    }
+
     pub(crate) fn sessions(&self) -> Vec<Listed> {
         let of = |host: Host| host.sessions().into_iter().map(move |session| Listed { host, session });
         let mut all: Vec<Listed> = self.hosts.get().into_iter().flat_map(of).collect();
@@ -1258,6 +1314,10 @@ impl Desk {
         if let Some(host) = self.hosts.get_untracked().into_iter().find(|host| host.place().home() == home) {
             self.open_on(&host, session);
         }
+    }
+
+    pub(crate) fn host_by_id(&self, id: &HostId) -> Option<Host> {
+        self.hosts().into_iter().find(|host| host.stable_host_id().as_ref() == Some(id))
     }
 
     pub(crate) fn is_muted(&self, host: &Host, session: &SessionId) -> bool {
@@ -1532,77 +1592,6 @@ fn is_quota_link(link: &str) -> bool {
     let Some(head) = link.get(..QUOTA_LINK.len()) else { return false };
     head.eq_ignore_ascii_case(QUOTA_LINK)
         && link.as_bytes().get(QUOTA_LINK.len()).is_none_or(|b| matches!(b, b'?' | b'/' | b'#'))
-}
-
-fn non_empty_repo(project: &Project) -> Option<&str> {
-    project.github_repo.as_deref().filter(|slug| !slug.is_empty())
-}
-
-fn repos_compatible(from: &Project, candidate: &Project) -> bool {
-    match (non_empty_repo(from), non_empty_repo(candidate)) {
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-        _ => true,
-    }
-}
-
-fn match_project(from: &Project, target: &[Project]) -> Option<ProjectId> {
-    if let Some(slug) = non_empty_repo(from) {
-        let same_repo: Vec<&Project> =
-            target.iter().filter(|p| non_empty_repo(p).is_some_and(|s| s.eq_ignore_ascii_case(slug))).collect();
-        if let Some(found) = same_repo
-            .iter()
-            .find(|p| p.name == from.name)
-            .or_else(|| same_repo.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name)))
-            .or_else(|| same_repo.first())
-        {
-            return Some(found.id.clone());
-        }
-    }
-    if from.name.is_empty() {
-        return None;
-    }
-    target
-        .iter()
-        .find(|p| p.name == from.name && repos_compatible(from, p))
-        .or_else(|| target.iter().find(|p| p.name.eq_ignore_ascii_case(&from.name) && repos_compatible(from, p)))
-        .map(|p| p.id.clone())
-}
-
-/// Maps `chosen` projects from the previous computer onto matching projects on the target computer
-/// (ordered by recency), preferring GitHub repository slug matches and falling back to project name.
-fn matching_projects(chosen: &[Project], target: &[Project]) -> Vec<ProjectId> {
-    let mut matched = Vec::new();
-    for project in chosen {
-        if let Some(id) = match_project(project, target)
-            && !matched.contains(&id)
-        {
-            matched.push(id);
-        }
-    }
-    matched
-}
-
-/// Resolves the project selection when switching from one computer to another:
-/// 1. Matches the previously chosen project(s) onto the target computer when present;
-/// 2. Otherwise preserves the target computer's own existing active selection;
-/// 3. Otherwise picks the target computer's most recent project instead of jumping to `No project`.
-fn resolve_switched_projects(
-    from_chosen: &[Project],
-    target_existing: &[ProjectId],
-    target_recent: &[Project],
-) -> Vec<ProjectId> {
-    if !from_chosen.is_empty() {
-        let matched = matching_projects(from_chosen, target_recent);
-        if !matched.is_empty() {
-            return matched;
-        }
-    }
-    let kept: Vec<ProjectId> =
-        target_existing.iter().filter(|id| target_recent.iter().any(|project| &project.id == *id)).cloned().collect();
-    if !kept.is_empty() {
-        return kept;
-    }
-    target_recent.first().map(|project| vec![project.id.clone()]).unwrap_or_default()
 }
 
 #[cfg(test)]

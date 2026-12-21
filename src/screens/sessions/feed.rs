@@ -970,16 +970,31 @@ fn opened_feed_live(
         }),
     });
     provide_context(RoleCards {
-        status: Rc::new(move |child: &SessionId| {
-            let summary = host.session(child)?;
+        status: Rc::new(move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>| {
+            let target_host = match remote_host {
+                Some(id) => desk.host_by_id(id).filter(|h| h.connected())?,
+                None => host,
+            };
+            let summary = target_host.session(child)?;
             Some(RoleCardStatus {
                 state: shown_state(&summary),
                 says: SharedString::from(summary.says),
-                viewing: desk.stage().is_beside(&host, child),
+                viewing: desk.stage().is_beside(&target_host, child),
                 read_only: summary.role.as_ref().is_none_or(|role| role.access == SidecarAccess::ReadOnly),
             })
         }),
-        open: Rc::new(move |child: &SessionId| desk.stage().open_beside(untracked(|| desk.current()), &host, child)),
+        open: Rc::new(move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>| {
+            let target_host = match remote_host {
+                Some(id) => {
+                    let Some(target) = untracked(|| desk.host_by_id(id).filter(|h| h.connected())) else {
+                        return;
+                    };
+                    target
+                }
+                None => host,
+            };
+            desk.stage().open_beside(untracked(|| desk.current()), &target_host, child);
+        }),
         has_main: Rc::new(move || of().role.is_some()),
         send_to_main: Rc::new(move |words: &str| {
             let trimmed = words.trim();
@@ -989,7 +1004,16 @@ fn opened_feed_live(
             let Some(role) = untracked(of).role else {
                 return;
             };
-            desk.ask_about(&host, &role.parent, icebow_proto::Quote::sidecar(&role.handle, trimmed));
+            let parent_host = match role.parent_host.as_ref() {
+                Some(id) => {
+                    let Some(parent) = untracked(|| desk.host_by_id(id)) else {
+                        return;
+                    };
+                    parent
+                }
+                None => host,
+            };
+            desk.ask_about(&parent_host, &role.parent, icebow_proto::Quote::sidecar(&role.handle, trimmed));
             field.focus();
             if !panes() {
                 desk.stage().close();

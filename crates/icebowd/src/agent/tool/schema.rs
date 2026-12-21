@@ -596,6 +596,10 @@ pub(super) fn tools() -> Value {
                         "type": "string",
                         "description": "Provider handle, ID, or name from `list_agents` (e.g. \"codex\", \"claude\", \"codex-acp\")."
                     },
+                    "computer": {
+                        "type": "string",
+                        "description": "Optional paired computer name or host ID when the provider lives on another computer (always read-only). Omit for this computer."
+                    },
                     "request": {
                         "type": "string",
                         "description": "Full question or task for the sidecar."

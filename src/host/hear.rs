@@ -114,7 +114,9 @@ impl Host {
             Update::PluginSourceItems { prefix, query, items } => {
                 self.source_items.set(Some((prefix, query, items)));
             }
-            Update::SidecarInvoked { parent, child, handle, .. } => self.hear_role_invoked(parent, child, handle),
+            Update::SidecarInvoked { parent, child, host, handle, .. } => {
+                self.hear_role_invoked(parent, child, host, handle)
+            }
             Update::RexTailnetPeers(peers) => {
                 self.rex_peers.set(peers);
                 self.rex_peers_loading.set(false);
@@ -779,9 +781,9 @@ impl Host {
         });
     }
 
-    fn hear_role_invoked(&self, parent: SessionId, child: SessionId, role: String) {
-        let next = self.role_invoked.with_untracked(|cur| cur.as_ref().map_or(1, |(_, _, _, t)| t + 1));
-        self.role_invoked.set(Some((parent, child, role, next)));
+    fn hear_role_invoked(&self, parent: SessionId, child: SessionId, host: Option<HostId>, role: String) {
+        let next = self.role_invoked.with_untracked(|cur| cur.as_ref().map_or(1, |(_, _, _, _, t)| t + 1));
+        self.role_invoked.set(Some((parent, child, host, role, next)));
     }
 
     fn hear_session_files(&self, session: SessionId, from: String, files: Vec<HandedFile>) {

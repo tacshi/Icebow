@@ -281,6 +281,9 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
             match offered {
                 Offered::Provider(p) => {
                     let mut parts: Vec<String> = vec![p.agent.name.clone()];
+                    if let Some(ref computer) = p.remote_computer {
+                        parts.push(computer.clone());
+                    }
                     let active_model = if let Some((_, ref matched_model)) = p.preset_model {
                         parts.push(matched_model.clone());
                         matched_model.clone()
@@ -489,14 +492,21 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
         }
         usual.as_deref() == Some(agent.name.as_str())
     };
-    if desk.is_auto_routing() {
+    let merged_fleet = if desk.is_auto_routing() {
+        Some(desk.fleet_agents())
+    } else if !host.chose_none() && desk.remote_attachment_host().is_none() {
+        let fleet = desk.merged_project_fleet_agents();
+        (!fleet.is_empty()).then_some(fleet)
+    } else {
+        None
+    };
+    if let Some(fleet) = merged_fleet {
         let current_home = host.place().home().clone();
-        return desk
-            .fleet_agents()
+        return fleet
             .into_iter()
             .map(|entry| {
                 let agent = entry.offer;
-                let chosen = is_chosen(&agent);
+                let chosen = (desk.is_auto_routing() || entry.best_home == current_home) && is_chosen(&agent);
                 let base_quota = note_for(&agent, chosen);
                 let quota_note = if entry.best_home != current_home {
                     if base_quota.is_empty() {
@@ -548,6 +558,18 @@ fn take_agent(desk: Desk, key: &SharedString) {
     {
         desk.chat_on(&target);
         host = target;
+    } else if untracked(|| !host.chose_none() && desk.remote_attachment_host().is_none()) {
+        let target = untracked(|| {
+            let fleet = desk.merged_project_fleet_agents();
+            let entry = fleet.into_iter().find(|entry| entry.offer.id.eq_ignore_ascii_case(key.as_str()))?;
+            (entry.best_home != *host.place().home())
+                .then(|| desk.hosts().into_iter().find(|h| h.place().home() == &entry.best_home))
+                .flatten()
+        });
+        if let Some(target) = target {
+            desk.work_on(&target);
+            host = target;
+        }
     }
     let usual = host.settings().and_then(|settings| settings.taking);
     let usual = host.agents().into_iter().find(|agent| Some(&agent.name) == usual.as_ref()).map(|agent| agent.id);
@@ -841,6 +863,25 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
             };
             let access = move || draft_cfg.with(|d| d.access);
             let context_mode = move || draft_cfg.with(|d| d.context_mode);
+            let remote = move || {
+                active.with(|p| {
+                    let p = p.as_ref()?;
+                    let comp = p.remote_computer.as_ref()?;
+                    let host = desk.current();
+                    let read_only_locked = if host.open_session().is_some() {
+                        true
+                    } else if host.chose_none() {
+                        false
+                    } else {
+                        p.remote_host.as_ref().and_then(|id| desk.host_by_id(id)).is_none_or(|target| {
+                            let chosen = host.chosen_projects();
+                            let target_projects: Vec<_> = target.projects().into_iter().map(|(p, _)| p).collect();
+                            crate::desk::projects::matching_projects(&chosen, &target_projects).is_empty()
+                        })
+                    };
+                    Some((SharedString::from(comp.clone()), read_only_locked))
+                })
+            };
 
             SidecarRouteBar {
                 handle,
@@ -850,6 +891,7 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
                 efforts: move || efforts.get(),
                 access,
                 context_mode,
+                remote,
                 on_pick_model: move |val: Option<&str>| {
                     let id = untracked(agent_id);
                     if !id.is_empty() {

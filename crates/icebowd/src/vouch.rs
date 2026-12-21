@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use anyhow::{Result, anyhow};
 use icebow_proto::{Call, DeviceId, HostId};
@@ -20,6 +20,19 @@ pub(crate) fn computer_screened_by(home: &Path, screen: &DeviceId) -> Option<Hos
 pub(crate) async fn ask(home: &Path, computer: &HostId, name: String, call: Call) -> Result<Value> {
     let there = icebow_client::Host::Linked { home: icebow_link::other(home, computer), code: None, name };
     tokio::task::spawn_blocking(move || icebow_client::ask(&there, call)).await?.map_err(|why| anyhow!(why))
+}
+
+pub(crate) async fn ask_timeout(
+    home: &Path,
+    computer: &HostId,
+    name: String,
+    call: Call,
+    timeout: Duration,
+) -> Result<Value> {
+    let there = icebow_client::Host::Linked { home: icebow_link::other(home, computer), code: None, name };
+    tokio::task::spawn_blocking(move || icebow_client::ask_timeout(&there, call, timeout))
+        .await?
+        .map_err(|why| anyhow!(why))
 }
 
 pub(crate) async fn deliver(

@@ -39,6 +39,10 @@ pub struct RoleRef {
     pub label: String,
     pub agent: String,
     pub child: SessionId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
 }
 
 /// A child session started from this session via `start_session`.
@@ -307,6 +311,7 @@ pub enum Update {
     SidecarInvoked {
         parent: SessionId,
         child: SessionId,
+        host: Option<HostId>,
         agent: String,
         handle: String,
     },

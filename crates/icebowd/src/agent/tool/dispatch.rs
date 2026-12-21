@@ -363,6 +363,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             };
             let reset = given["reset"].as_bool().unwrap_or(false);
             let wait_seconds = Some(given["seconds"].as_u64().unwrap_or(50).clamp(1, 600));
+            let target_host = maybe("computer").map(icebow_proto::HostId);
             let answer = icebow_client::ask_once(
                 home,
                 Call::Consult(ConsultSidecar {
@@ -375,6 +376,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                     text: request,
                     reset,
                     wait_seconds,
+                    target_host,
                     ..ConsultSidecar::default()
                 }),
             )?;
@@ -387,13 +389,18 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
         READ_SIDECAR => {
             let agent = text("agent")?.trim().trim_start_matches('@').to_owned();
             let include_history = given["include_history"].as_bool().unwrap_or(false);
-            let answer =
-                icebow_client::ask_once(home, Call::ReadSidecar { session: session.clone(), agent, include_history })?;
+            let answer = icebow_client::ask_once(
+                home,
+                Call::ReadSidecar { session: session.clone(), agent, include_history, child: None },
+            )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         READ_MAIN => {
             let include_history = given["include_history"].as_bool().unwrap_or(false);
-            let answer = icebow_client::ask_once(home, Call::ReadMain { session: session.clone(), include_history })?;
+            let answer = icebow_client::ask_once(
+                home,
+                Call::ReadMain { session: session.clone(), include_history, direct: false, from_child: None },
+            )?;
             Ok((serde_json::to_string_pretty(&answer).unwrap_or_else(|_| answer.to_string()), None))
         }
         PROPOSE_PLUGIN => plugin_mcp::invoke_propose_plugin(home, session, given),

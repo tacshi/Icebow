@@ -63,6 +63,7 @@ fn palette_balances_empty_all_view_and_assigns_quick_shortcuts() {
             name: format!("Repo{i}"),
             path: format!("~/code/Repo{i}"),
             computer: "This Mac".into(),
+            alternates: Vec::new(),
         })
         .collect();
     let sessions: Vec<SessionRow> = (1..=8)
@@ -114,6 +115,7 @@ fn palette_lists_and_searches_repos() {
             name: "Icebow".into(),
             path: "~/code/Icebow".into(),
             computer: "This Mac".into(),
+            alternates: Vec::new(),
         },
         ProjectEntry {
             host_idx: 1,
@@ -121,6 +123,7 @@ fn palette_lists_and_searches_repos() {
             name: "Icebow".into(),
             path: r"C:\dev\Icebow".into(),
             computer: "ROCKYPC".into(),
+            alternates: Vec::new(),
         },
         ProjectEntry {
             host_idx: 0,
@@ -128,6 +131,7 @@ fn palette_lists_and_searches_repos() {
             name: "Scratch".into(),
             path: String::new(),
             computer: "This Mac".into(),
+            alternates: Vec::new(),
         },
         ProjectEntry {
             host_idx: 0,
@@ -135,6 +139,7 @@ fn palette_lists_and_searches_repos() {
             name: "mPDF".into(),
             path: "~/code/Companies/Otter/mPDF".into(),
             computer: "This Mac".into(),
+            alternates: Vec::new(),
         },
     ];
     let sessions = vec![SessionRow {
@@ -199,6 +204,81 @@ fn palette_lists_and_searches_repos() {
 }
 
 #[test]
+fn palette_merges_cross_machine_repos_and_resolves_explicit_computer_or_path_queries() {
+    let none = SessionResults::default();
+    let desktop = PalettePlatform::desktop_default();
+    let projects = vec![ProjectEntry {
+        host_idx: 0,
+        id: ProjectId("p1".into()),
+        name: "Icebow".into(),
+        path: "~/code/Icebow".into(),
+        computer: "RockyMac".into(),
+        alternates: vec![ProjectAlternate {
+            host_idx: 1,
+            id: ProjectId("p9".into()),
+            name: "Icebow".into(),
+            path: r"E:\projects\Icebow".into(),
+            computer: "ROCKYPC".into(),
+        }],
+    }];
+
+    // Empty and repo-name queries collapse to a single merged entry.
+    let empty = build_entries(Mode::Repos, "", &projects, &[], &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(empty.entries.len(), 1);
+    assert_eq!(empty.entries[0].subtitle, "RockyMac \u{00b7} +1 computer");
+    assert!(matches!(
+        &empty.entries[0].kind,
+        EntryKind::Project { host_idx: 0, id, other_computers: 1, .. } if id.0 == "p1"
+    ));
+
+    let by_name =
+        build_entries(Mode::Repos, "icebow", &projects, &[], &[], false, None, false, true, false, &none, desktop);
+    assert_eq!(by_name.entries.len(), 1);
+    assert_eq!(by_name.entries[0].subtitle, "RockyMac \u{00b7} +1 computer");
+
+    // Searching an alternate computer name or path directly targets that machine's copy.
+    let by_host = build_entries(
+        Mode::All,
+        "icebow rockypc",
+        &projects,
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(matches!(
+        &by_host.entries[0].kind,
+        EntryKind::Project { host_idx: 1, id, other_computers: 0, .. } if id.0 == "p9"
+    ));
+    assert_eq!(by_host.entries[0].subtitle, r"ROCKYPC · E:\projects\Icebow");
+
+    let by_path = build_entries(
+        Mode::Repos,
+        r"E:\projects",
+        &projects,
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert_eq!(by_path.entries.len(), 1);
+    assert!(matches!(
+        &by_path.entries[0].kind,
+        EntryKind::Project { host_idx: 1, id, other_computers: 0, .. } if id.0 == "p9"
+    ));
+}
+
+#[test]
 fn palette_keeps_name_matched_repos_ahead_of_sessions_even_when_title_mentions_repo() {
     let none = SessionResults::default();
     let projects = vec![ProjectEntry {
@@ -207,6 +287,7 @@ fn palette_keeps_name_matched_repos_ahead_of_sessions_even_when_title_mentions_r
         name: "Icebow".into(),
         path: "~/code/Icebow".into(),
         computer: "This Mac".into(),
+        alternates: Vec::new(),
     }];
     let session = |id: &str, title: &str| SessionRow {
         host_idx: 0,
@@ -349,6 +430,7 @@ fn palette_commands_mode_lists_all_commands_without_sessions_or_repos() {
         name: "Icebow".into(),
         path: "~/code/Icebow".into(),
         computer: "This Mac".into(),
+        alternates: Vec::new(),
     }];
     let sessions = vec![
         SessionRow {

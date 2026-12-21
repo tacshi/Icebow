@@ -319,6 +319,24 @@ fn migrate_canvases_inline_and_mcp_app(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn migrate_session_roles_remote(tx: &Transaction<'_>) -> Result<()> {
+    for (name, alter) in [
+        ("remote_host", "ALTER TABLE session_roles ADD COLUMN remote_host TEXT NOT NULL DEFAULT ''"),
+        ("remote_child_id", "ALTER TABLE session_roles ADD COLUMN remote_child_id TEXT NOT NULL DEFAULT ''"),
+        ("remote_computer", "ALTER TABLE session_roles ADD COLUMN remote_computer TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_roles') WHERE name = ?1)",
+            [name],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            tx.execute(alter, [])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn state_name(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "running",
@@ -655,6 +673,7 @@ impl Store {
             tx.execute_batch(SCHEMA)?;
             migrate_sessions_public_id(&tx)?;
             migrate_canvases_inline_and_mcp_app(&tx)?;
+            migrate_session_roles_remote(&tx)?;
             migrate(&tx)?;
             tx.commit()?;
         }

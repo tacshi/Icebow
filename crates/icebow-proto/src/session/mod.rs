@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     git::{ForgeKind, GitHubLink, PrWatchState},
-    id::{DeviceId, ProjectId, Seq, SessionId},
+    id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     settings::Chosen,
 };
 
@@ -639,6 +639,48 @@ pub struct Project {
     pub logo: Option<String>,
 }
 
+impl Project {
+    /// Extracts the canonical `(host, owner/repo)` remote identity when this project has a known
+    /// git forge remote. Returns `None` for local folders or hostless/unknown forges so unrelated
+    /// local folders that happen to share a name are never merged automatically.
+    pub fn canonical_repo(&self) -> Option<(String, String)> {
+        let raw_repo = self
+            .forge_repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.github_repo.as_deref().map(str::trim).filter(|s| !s.is_empty()))?;
+        let lowered = raw_repo.trim_matches('/').to_ascii_lowercase();
+        let repo = lowered.strip_suffix(".git").unwrap_or(&lowered).trim_end_matches('/').to_owned();
+        if repo.is_empty() {
+            return None;
+        }
+        let raw_host = self.forge_host.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let host = if let Some(host) = raw_host {
+            host.to_ascii_lowercase()
+        } else if self.forge.is_none_or(|kind| kind.is_github())
+            && (self.github || self.github_repo.is_some() || self.forge == Some(ForgeKind::GitHub))
+        {
+            "github.com".to_owned()
+        } else {
+            match self.forge {
+                Some(ForgeKind::GitHub) => "github.com".to_owned(),
+                Some(ForgeKind::GitLab) => "gitlab.com".to_owned(),
+                Some(ForgeKind::Bitbucket) => "bitbucket.org".to_owned(),
+                Some(ForgeKind::Codeberg) => "codeberg.org".to_owned(),
+                Some(ForgeKind::Gitea | ForgeKind::Unknown) | None => return None,
+            }
+        };
+        Some((host, repo))
+    }
+
+    /// Canonical `host/owner/repo` string key matching [`Self::canonical_repo`].
+    pub fn canonical_repo_key(&self) -> Option<String> {
+        let (host, repo) = self.canonical_repo()?;
+        Some(format!("{host}/{repo}"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
@@ -687,6 +729,9 @@ pub struct SessionSidecar {
     pub handle: String,
     pub label: String,
     pub parent: SessionId,
+    /// Host ID of `parent` when this sidecar runs on a different computer than its parent session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_host: Option<HostId>,
     #[serde(default)]
     pub access: crate::sidecar::SidecarAccess,
     /// Active model override name/ID when set on this sidecar.

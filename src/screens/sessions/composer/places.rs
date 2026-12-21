@@ -131,6 +131,11 @@ pub(super) fn runs(desk: Desk) -> impl IntoElement {
 pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
     let build_computers = move |by_recent: bool| {
         let current = desk.current();
+        let active_chosen = if current.open_session().is_none() && !current.chose_none() {
+            current.chosen_projects()
+        } else {
+            Vec::new()
+        };
         let computer = |host: Host| {
             let chosen = host == current;
             let place = |(project, ticked): (icebow_proto::Project, bool)| Place {
@@ -140,16 +145,25 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                 repository: project.repository,
                 chosen: chosen && ticked,
             };
-            let places = if by_recent {
-                host.recent_projects().into_iter().map(|(project, ticked, _)| place((project, ticked))).collect()
+            let raw_places: Vec<(icebow_proto::Project, bool)> = if by_recent {
+                host.recent_projects().into_iter().map(|(project, ticked, _)| (project, ticked)).collect()
             } else {
-                host.projects().into_iter().map(place).collect()
+                host.projects()
             };
+            let match_note = if active_chosen.is_empty() {
+                None
+            } else {
+                let target: Vec<icebow_proto::Project> =
+                    raw_places.iter().map(|(project, _)| project.clone()).collect();
+                crate::desk::matching_project_note(&active_chosen, &target)
+            };
+            let places = raw_places.into_iter().map(place).collect();
             Computer {
                 key: host.key(),
                 name: host.computer_name(),
                 here: host.looks_connected(),
                 says: link_note(desk, &host.shown_link(), host.offline_settled()).into(),
+                match_note,
                 chosen,
                 browsed: desk.own() != Some(host),
                 places,
@@ -232,6 +246,7 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                             name,
                             here: routed.connected(),
                             says,
+                            match_note: None,
                             chosen: auto_active,
                             browsed: false,
                             places: Vec::new(),

@@ -478,19 +478,16 @@ impl Host {
                 if let Some(ref parent) = req.session {
                     self.reject_if_sidecar(parent, "consult")?;
                 }
-                if let Some(wait_secs) = req.wait_seconds {
-                    sessions.consult_sidecar_wait(&req, screen, wait_secs).await
-                } else {
-                    let sessions = sessions.clone();
-                    tokio::task::spawn_blocking(move || sessions.consult_sidecar(&req, screen)).await?
-                }
+                sessions.consult_sidecar_async(&req, screen).await
             }
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
-            Call::ListSidecars { session } => sessions.list_sidecars(&session),
-            Call::ReadSidecar { session, agent, include_history } => {
-                sessions.read_sidecar(&session, &agent, include_history)
+            Call::ListSidecars { session } => sessions.list_sidecars_async(&session).await,
+            Call::ReadSidecar { session, agent, include_history, child } => {
+                sessions.read_sidecar_async(&session, &agent, include_history, child.as_ref()).await
             }
-            Call::ReadMain { session, include_history } => sessions.read_main(&session, include_history),
+            Call::ReadMain { session, include_history, direct, from_child } => {
+                sessions.read_main_async(&session, include_history, direct, from_child.as_ref()).await
+            }
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::Describe { session } => sessions.describe(&session),
             Call::Prefer { session, option, value } => sessions.prefer(&session, &option, &value).map(done),

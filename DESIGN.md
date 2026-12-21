@@ -229,6 +229,37 @@ When multiple Right Stage surfaces are open, surfaces that do not carry an inter
 | Hoisted surface tools & hairline divider swap on tab switch | In-place swap inside `stage-switcher` without vertical layout shift | Instant |
 | Switcher horizontal overflow fade | Native `Scroll::fading_edge_length` (`12pt` both edges) | Same static edge fade |
 
+# Cross-Machine Merged Projects
+
+Repositories checked out on multiple paired computers merge into a single project row in **Where to run** (`src/screens/sessions/pages.rs`) and the Command Palette (`src/screens/palette/mod.rs`) whenever their canonical git forge remote (`forge_host` + `forge_repo` or `github_repo`) matches across distinct hosts. Non-git local folders and secondary checkouts on the same computer stay separate, and **All projects** (`WherePicker`) remains the per-machine escape hatch for choosing an exact local path or adding a folder.
+
+Merged rows keep a stable `repo:<host>/<repo>` identity key so switching machines in the composer's `MachinePicker` updates the active target in place (`RockyMac · +1 computer` ↔ `ROCKYPC · +1 computer`) without reordering or unmounting the row, while `MachinePicker` labels computers holding a matching checkout (`Has <Project>` / `Offline · Has <Project>`). Within a merged group, the default target prefers the currently picked copy, then an online computer (graceful offline fallback), then an explicitly pinned computer, then the most recently used copy. In the Command Palette, empty and repo-name queries collapse duplicates into one merged row while explicit computer or path queries (`icebow rockypc`, `E:\projects`) resolve directly to that machine's copy.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Merged project row hover, press & selection (`picked_tile_row`) | Existing `Ink::Selection` fill, live check opacity, hover wash & `press_scale` (`INSTANT`, ease-out) | Instant state swap, no scale |
+| Target machine update when switching `MachinePicker` | In-place subtitle & mark update over stable `repo:<host>/<repo>` key without list jump | Instant |
+| `MachinePicker` open/close with `Has <Project>` subtitles | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native `FormSheet` on mobile/tablet | Instant / platform reduced-motion |
+| Command Palette merged repo filtering & explicit-host resolution | Existing `Ink::Selection` highlight and in-place row updates as query changes | Instant |
+
+# Cross-Host Provider Mentions & Sidecars
+
+`@provider` autocomplete (`Desk::providers` in `src/desk/composer.rs`) merges enabled providers across all online paired computers—preferring the active host's copy when healthy and surfacing remote-only providers (or healthier remote fallbacks when the local copy is signed out or quota-spent) with a quiet computer name (`Claude Code · ROCKYPC · …`). On a blank **New session** in `No project` or a merged multi-machine project, selecting a remote-only provider from `@` or the `+` agent menu routes directly onto that computer while keeping the matching project selected.
+
+Inside an open session (or a host-exclusive project), invoking a remote `@provider` runs a true cross-host Right Stage sidecar over `icebow/2`: the parent daemon packs conversation history and live git diffs (`build_sidecar_context_pack` / incremental follow-up deltas), forwards `Call::Consult` to the peer in strict `ReadOnly` mode (automatically attaching the peer's matching read-only repo checkout when present), binds the remote child in `session_roles`, and proxies `read_sidecar`, `list_sidecars`, `read_main`, and mid-sentence `@provider` context seamlessly. In the composer, `SidecarRouteBar` names the peer (`ROCKYPC · Right pane`) and locks the Access picker to `Read-only` while keeping all Context packed modes selectable; inline `Item::Role` cards tag `Read-only · <Computer>`, open the remote session directly in Right Stage, and route **Send to Main** back to the parent host.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| `@provider` autocomplete list with remote computer subtitle | Existing mention popover & `Ink::Selection` highlight | Instant |
+| `SidecarRouteBar` peer label & read-only Access popover | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native system menu on mobile | Instant / platform reduced-motion |
+| Inline cross-host `Item::Role` card status & Right Stage open | Existing `automated_card` press feedback (`INSTANT`, ease-out) & Right Stage dock/sheet reveal | Instant, no scale |
+
+
+
 
 
 

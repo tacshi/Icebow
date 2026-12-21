@@ -608,6 +608,8 @@ pub fn history(
                             agent: SharedString::default(),
                             child: SessionId(String::new()),
                             asked: SharedString::default(),
+                            host: None,
+                            computer: None,
                         },
                     })
                 };
@@ -615,11 +617,14 @@ pub fn history(
                 let kept = stored(roles.clone());
                 let notice = move || {
                     let card = shown();
-                    let status = kept.get().and_then(|roles| (roles.status)(&card.child));
+                    let status = kept.get().and_then(|roles| (roles.status)(&card.child, card.host.as_ref()));
                     role_notice(&card, status.as_ref())
                 };
                 let open = roles.map(|roles| {
-                    let open: Rc<dyn Fn()> = Rc::new(move || (roles.open)(&untracked(shown).child));
+                    let open: Rc<dyn Fn()> = Rc::new(move || {
+                        let card = untracked(shown);
+                        (roles.open)(&card.child, card.host.as_ref());
+                    });
                     open
                 });
                 automated_card(notice, on_ask, view(), signal(false), open).into_element()
@@ -644,12 +649,13 @@ pub fn history(
                 let kept = stored(roles.clone());
                 let notice = move || {
                     let card = shown();
-                    let status = card.here.then(|| kept.get().and_then(|roles| (roles.status)(&card.child))).flatten();
+                    let status =
+                        card.here.then(|| kept.get().and_then(|roles| (roles.status)(&card.child, None))).flatten();
                     spawned_notice(&card, status.as_ref())
                 };
                 let open = roles.and_then(|roles| {
                     untracked(shown).here.then(|| {
-                        let open: Rc<dyn Fn()> = Rc::new(move || (roles.open)(&untracked(shown).child));
+                        let open: Rc<dyn Fn()> = Rc::new(move || (roles.open)(&untracked(shown).child, None));
                         open
                     })
                 });

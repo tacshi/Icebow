@@ -139,6 +139,9 @@ CREATE TABLE IF NOT EXISTS session_roles (
     parent_seen_seq INTEGER NOT NULL DEFAULT 0,
     context_mode TEXT NOT NULL DEFAULT 'auto',
     last_diff_hash TEXT NOT NULL DEFAULT '',
+    remote_host TEXT NOT NULL DEFAULT '',
+    remote_child_id TEXT NOT NULL DEFAULT '',
+    remote_computer TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (parent_session_id, role)
 );
 CREATE TABLE IF NOT EXISTS session_github_links (

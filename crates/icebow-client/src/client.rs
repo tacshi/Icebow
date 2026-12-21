@@ -1359,9 +1359,9 @@ impl Keeper {
                                     });
                                 }
                             }
-                            Item::Role { handle, label, agent, child, asked } => {
+                            Item::Role { handle, label, agent, child, asked, host, computer } => {
                                 timeline.steps.push(Step {
-                                    role: Some(RoleRef { handle, label, agent, child }),
+                                    role: Some(RoleRef { handle, label, agent, child, host, computer }),
                                     ..step(asked, By::Role)
                                 });
                             }
@@ -1751,11 +1751,14 @@ impl Keeper {
                         invoked["handle"].as_str(),
                     )
                 {
+                    let host =
+                        invoked["host"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| HostId(s.to_owned()));
                     emit(
                         &self.hear,
                         Update::SidecarInvoked {
                             parent: SessionId(parent.to_owned()),
                             child: SessionId(child.to_owned()),
+                            host,
                             agent: agent.to_owned(),
                             handle: handle.to_owned(),
                         },

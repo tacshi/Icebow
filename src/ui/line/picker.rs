@@ -45,6 +45,7 @@ pub struct Computer {
     pub name: SharedString,
     pub here: bool,
     pub says: SharedString,
+    pub match_note: Option<SharedString>,
     pub chosen: bool,
     pub browsed: bool,
     pub places: Vec<Place>,
@@ -145,9 +146,12 @@ fn folder_count(count: usize) -> String {
     }
 }
 
-fn computer_subtitle(says: &str, count: usize) -> SharedString {
-    let folders = folder_count(count);
-    if says.is_empty() { folders.into() } else { format!("{says} \u{00B7} {folders}").into() }
+fn computer_subtitle(says: &str, count: usize, match_note: Option<&str>) -> SharedString {
+    let detail = match match_note.filter(|s| !s.is_empty()) {
+        Some(note) => note.to_owned(),
+        None => folder_count(count),
+    };
+    if says.is_empty() { detail.into() } else { format!("{says} \u{00B7} {detail}").into() }
 }
 
 fn tick(ticked: impl Fn() -> bool + 'static) -> View {
@@ -258,7 +262,11 @@ fn computer_row(computer: ReadSignal<Computer>, on_pick: impl Fn(&SharedString) 
     let subtitle = muted(
         move || {
             computer.with(|computer| {
-                if is_auto { computer.says.clone() } else { computer_subtitle(&computer.says, computer.places.len()) }
+                if is_auto {
+                    computer.says.clone()
+                } else {
+                    computer_subtitle(&computer.says, computer.places.len(), computer.match_note.as_deref())
+                }
             })
         },
         Type::Micro,
@@ -1074,6 +1082,7 @@ mod tests {
                 name: "ROCKYPC".into(),
                 here: true,
                 says: "Connected".into(),
+                match_note: None,
                 chosen: true,
                 browsed: false,
                 places: vec![
@@ -1098,6 +1107,7 @@ mod tests {
                 name: "This Mac".into(),
                 here: true,
                 says: "".into(),
+                match_note: None,
                 chosen: false,
                 browsed: true,
                 places: vec![
@@ -1391,6 +1401,7 @@ mod tests {
                 name: "Auto \u{00b7} This Mac".into(),
                 here: true,
                 says: "Best health, load & quota".into(),
+                match_note: None,
                 chosen: true,
                 browsed: false,
                 places: vec![],
@@ -1400,6 +1411,7 @@ mod tests {
                 name: "This Mac".into(),
                 here: true,
                 says: "".into(),
+                match_note: None,
                 chosen: false,
                 browsed: false,
                 places: vec![],
@@ -1409,6 +1421,7 @@ mod tests {
                 name: "ROCKYPC".into(),
                 here: true,
                 says: "".into(),
+                match_note: None,
                 chosen: false,
                 browsed: true,
                 places: vec![],
@@ -1508,6 +1521,7 @@ mod tests {
                         name: "RockyMac".into(),
                         here: true,
                         says: "".into(),
+                        match_note: Some("Has Icebow".into()),
                         chosen: true,
                         browsed: false,
                         places: vec![Place {
@@ -1523,6 +1537,7 @@ mod tests {
                         name: "ROCKYPC".into(),
                         here: true,
                         says: "".into(),
+                        match_note: None,
                         chosen: false,
                         browsed: true,
                         places: vec![],
@@ -1652,5 +1667,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn computer_subtitle_prefers_project_match_note_when_present() {
+        assert_eq!(computer_subtitle("", 3, None).as_str(), "3 folders");
+        assert_eq!(computer_subtitle("Offline", 3, None).as_str(), "Offline \u{00B7} 3 folders");
+        assert_eq!(computer_subtitle("", 3, Some("Has Icebow")).as_str(), "Has Icebow");
+        assert_eq!(computer_subtitle("Offline", 3, Some("Has Icebow")).as_str(), "Offline \u{00B7} Has Icebow");
     }
 }
