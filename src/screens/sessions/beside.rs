@@ -423,7 +423,7 @@ fn sidecar_switcher(
 }
 
 /// Compact reply bar docked at the bottom of the Right Stage Session surface.
-fn compact_reply_bar(host: Host, id: SessionId, placeholder: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
+pub(super) fn compact_reply_bar(host: Host, id: SessionId, placeholder: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
     let id = stored(id);
     let id_get = move || id.get();
     let draft = signal(String::new());
@@ -562,6 +562,10 @@ mod tests {
             on: "ROCKYPC".into(),
             hops: 1,
             title: String::new(),
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
         });
         assert_eq!(format_origin_subtitle(&session, None), "w72 \u{00b7} \u{2190} w67");
         assert_eq!(

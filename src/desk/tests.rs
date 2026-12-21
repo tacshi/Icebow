@@ -99,6 +99,7 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
         paused: None,
         from: None,
         role: None,
+        team: None,
     };
     let sessions = [session(&["tides"], 500), session(&["tides", "harbour"], 900), session(&[], 950)];
     assert_eq!(last_used(&project("tides", 100), &sessions), 900, "its latest session");
@@ -260,6 +261,7 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
         paused: None,
         from: None,
         role: None,
+        team: None,
     };
     let text = about(&session);
     assert_eq!(found_in(&session.title, &text, &search_words("w173")), Some(1));
@@ -353,6 +355,7 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         paused: None,
         from: None,
         role: None,
+        team: None,
     };
 
     assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Running, false)), 0);
@@ -532,6 +535,7 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
         paused: None,
         from: None,
         role: None,
+        team: None,
     };
 
     const OLD_MS: u64 = 1_700_000_000_000;
@@ -837,8 +841,13 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
             title: String::new(),
             on: String::new(),
             hops: 1,
+            team_root: None,
+            team_host: None,
+            team_computer: None,
+            report: true,
         }),
         role: None,
+        team: None,
     };
 
     // Intentionally ordered by Reverse(updated_ms) (like `Desk::sessions()`), which is opposite to

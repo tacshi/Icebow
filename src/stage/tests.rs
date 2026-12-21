@@ -172,6 +172,7 @@ fn make_session(id: &str, settled: bool, archived: bool, links: Vec<GitHubLink>)
         paused: None,
         from: None,
         role: None,
+        team: None,
         pinned: false,
         context_usage: None,
         draft: None,

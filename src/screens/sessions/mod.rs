@@ -14,6 +14,7 @@ mod files;
 mod glance;
 mod inbox;
 mod pages;
+pub(crate) mod team;
 
 use bars::Bars;
 use chrome::{
@@ -199,6 +200,7 @@ impl Ways {
                         || *id == SurfaceId::plan()
                         || *id == SurfaceId::files()
                         || *id == SurfaceId::handed()
+                        || *id == SurfaceId::team()
                 })
             })
         {
@@ -404,6 +406,7 @@ fn top(
     // may have none, keeps a button for it.
     let cmd = (!is_desktop()).then(|| palette::button(ways.palette));
     let workspace = files::buttons(desk, field);
+    let team_btn = team::toolbar_button(desk);
     let rule = || view().w(px(1.0)).h(px(16.0)).mx_1().bg(|| theme().border);
     let in_session = move || host().open_session().is_some();
     let has_after = cmd.is_some() || gear.is_some();
@@ -414,6 +417,7 @@ fn top(
         .child(remote_pill)
         .child(rex_alert)
         .child(live)
+        .child(team_btn)
         .child(workspace)
         .child(when(in_session, rule))
         .child(results)
@@ -597,6 +601,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     right_stage.register(files::HandedSurface::new(desk));
     files::bind_toggle(desk, field);
     right_stage.register(preview::PreviewSurface::new(desk));
+    right_stage.register(team::TeamSurface::new(desk, ways.gh));
     provide_context(desk);
     provide_context(right_stage);
     provide_context(QuoteCover::new(move || ways.covered()));
@@ -604,6 +609,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     rex::sync(desk, ways.rex);
     canvas::sync_canvases(desk);
     preview::sync_preview(desk);
+    team::sync_team(desk);
     let composing = ways.composing;
     let quota = ways.quota;
     let (phone, bars) =
