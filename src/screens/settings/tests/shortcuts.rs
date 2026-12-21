@@ -1,5 +1,5 @@
 //! Headless UI and end-to-end tests for customizable card button keybindings, BadgeMode::Auto,
-//! right-click Quick-Bind flow, Gamepad chords, and the decoupled `tv-remote` plugin.
+//! right-click Quick-Bind flow, and the decoupled `tv-remote` plugin.
 
 use std::{
     rc::Rc,
@@ -13,8 +13,8 @@ use nsh_testing::Headless;
 use super::super::shortcuts::shortcuts_view;
 use crate::{
     keybindings::{
-        ActionId, BadgeMode, Binding, CardHandlers, CardPriority, GamepadInfo, GlyphStyle, Keybindings,
-        KeybindingsConfig, NavHandlers, NavMode, NavPriority, NavZone, PadButton, PadChord, Preset,
+        ActionId, BadgeMode, Binding, CardHandlers, CardPriority, Keybindings, KeybindingsConfig, NavHandlers, NavMode,
+        NavPriority, NavZone, Preset,
     },
     plugins::{
         DesktopPlugins,
@@ -24,7 +24,7 @@ use crate::{
             ui::{remote_connected_banner, remote_hud_overlay, remote_mode_hint_strip, remote_mode_pill},
         },
     },
-    ui::{BAR, Size as ButtonSize, Variant, action_button, bindable, controller_connected_banner, quick_bind_overlay},
+    ui::{BAR, Size as ButtonSize, Variant, action_button, bindable, quick_bind_overlay},
 };
 
 fn enable_tv_remote(kb: Keybindings) -> (DesktopPlugins, TvRemotePlugin) {
@@ -43,10 +43,13 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
     #[component]
     fn CardBindHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
-            cfg.apply_preset(Preset::Gamepad, &[]);
-            cfg.badge_mode = BadgeMode::Auto;
+            let cfg = KeybindingsConfig {
+                arrival_guard_ms: 0,
+                badge_mode: BadgeMode::Auto,
+                ..KeybindingsConfig::default()
+            };
             let kb = Keybindings::in_memory(cfg);
+            let (_plugins, remote) = enable_tv_remote(kb);
             provide_context(kb);
 
             let active_sig = signal(false);
@@ -72,12 +75,12 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
                     }),
             );
 
-            let trigger_pad = nsh_base::button()
-                .test_id("sim-pad-north")
+            let trigger_conflict = nsh_base::button()
+                .test_id("sim-remote-hold-ok")
                 .on_press(move || {
-                    kb.handle_gamepad_chord(PadChord::single(PadButton::North), false);
+                    remote.handle_trigger(RemoteTrigger::hold(RemoteButton::Ok), false);
                 })
-                .child(text("SimPadY"));
+                .child(text("SimHoldOk"));
 
             let fire_custom_key = nsh_base::button()
                 .test_id("sim-f8")
@@ -90,6 +93,12 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
                 .test_id("bind-f8")
                 .on_press(move || {
                     kb.add_binding(ActionId::CardPrimary, Binding::key("f8"), false);
+                    let bindings = kb.bindings_for(ActionId::CardPrimary);
+                    assert!(
+                        bindings.contains(&Binding::plugin(RemoteTrigger::hold(RemoteButton::Ok).canonical())),
+                        "replaced plugin binding must remain alongside new custom keyboard binding"
+                    );
+                    assert!(bindings.contains(&Binding::key("f8")));
                 })
                 .child(text("BindF8"));
 
@@ -102,7 +111,7 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
                 .child(bind_f8)
                 .child(fire_custom_key)
                 .child(quick_bind_overlay(kb))
-                .child(view().absolute().bottom_2().right_2().child(trigger_pad))
+                .child(view().absolute().bottom_2().right_2().child(trigger_conflict))
         })
     }
 
@@ -118,25 +127,25 @@ fn card_button_auto_badges_and_right_click_quick_bind_work_end_to_end() {
     app.wait_for("id:quick-bind-dialog").unwrap();
     app.wait_for("id:key-recorder").unwrap();
 
-    app.press("id:sim-pad-north").unwrap();
+    app.press("id:sim-remote-hold-ok").unwrap();
     app.wait_for("text:/already bound to Secondary card action/").unwrap();
     app.press("text:/^Replace$/").unwrap();
-    app.wait_for("text:/^Y$/").unwrap();
+    app.wait_for("text:/Hold OK/").unwrap();
 
+    // Add a custom keyboard binding alongside the replaced plugin binding and fire it.
     app.press("id:bind-f8").unwrap();
     app.press("id:sim-f8").unwrap();
-    app.wait_for("text:/^F8$/").unwrap();
     assert_eq!(APPROVED.load(Ordering::SeqCst), 1);
+    app.wait_for("text:/Hold OK/").unwrap();
 }
 
 #[test]
-fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
+fn tv_remote_preset_enables_couch_mode_and_expected_bindings() {
     #[component]
     fn PresetHarness() -> impl IntoElement {
         let kb = Keybindings::in_memory(KeybindingsConfig::default());
         assert!(!kb.couch_mode());
         assert_eq!(kb.badge_mode(), BadgeMode::Auto);
-        assert!(!kb.has_any_gamepad_bindings(), "Default preset must not predefine gamepad bindings");
         assert!(kb.plugin_presets().is_empty(), "TV Remote preset is absent until tv-remote plugin is enabled");
 
         let (_plugins, remote) = enable_tv_remote(kb);
@@ -151,7 +160,6 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
             ]
         );
         assert!(kb.has_any_plugin_bindings(TV_REMOTE_NAMESPACE));
-        assert!(!kb.has_any_gamepad_bindings());
         assert_eq!(kb.bindings_for(ActionId::SessionNextWaiting), vec![Binding::key("mod+shift+w")]);
         assert_eq!(
             kb.bindings_for(ActionId::SessionPrev),
@@ -221,14 +229,6 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
         assert_eq!(kb.effective_preset_key(), "default");
         assert!(!kb.action_visible(ActionId::NavGuide));
 
-        kb.set_preset(Preset::Gamepad);
-        assert!(kb.couch_mode(), "Gamepad preset enables couch mode");
-        assert!(kb.has_any_gamepad_bindings());
-        let pad_primary = kb.bindings_for(ActionId::CardPrimary);
-        assert_eq!(pad_primary[0], Binding::pad(PadButton::South));
-        assert_eq!(pad_primary[0].display(Os::MacOs, GlyphStyle::PlayStation), "\u{2715}");
-        assert_eq!(pad_primary[0].display(Os::Windows, GlyphStyle::Xbox), "A");
-
         nsh_core::element::desktop::window().id("main").open(true).content(view)
     }
 
@@ -239,86 +239,24 @@ fn tv_remote_and_gamepad_presets_enable_couch_mode_and_expected_bindings() {
 }
 
 #[test]
-fn settings_shortcuts_hides_controller_controls_until_relevant_and_prompts_on_connect() {
-    #[component]
-    fn ProgressiveControllerHarness() -> impl IntoElement {
-        nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            let kb = Keybindings::in_memory(KeybindingsConfig::default());
-            let plugins = DesktopPlugins::new(kb);
-            provide_context(kb);
-            let sim_connect = nsh_base::button()
-                .test_id("sim-pad-connect")
-                .on_press(move || {
-                    kb.simulate_pad_connection(Some(GamepadInfo {
-                        name: "DualSense Wireless Controller".into(),
-                        style: GlyphStyle::PlayStation,
-                    }));
-                })
-                .child(text("ConnectPad"));
-            let sim_disconnect = nsh_base::button()
-                .test_id("sim-pad-disconnect")
-                .on_press(move || {
-                    kb.simulate_pad_connection(None);
-                })
-                .child(text("DisconnectPad"));
-            view()
-                .relative()
-                .flex_1()
-                .child(view().flex_row().gap_2().child(sim_connect).child(sim_disconnect))
-                .child(scroll().flex_1().child(view().p_4().child(shortcuts_view(kb, Some(plugins)))))
-                .child(controller_connected_banner(kb))
-        })
-    }
-
-    let mut config = EngineConfig::new(Root::of::<ProgressiveControllerHarness>());
-    config.environment.os = Os::MacOs;
-    config.viewport = Size::new(Points(760.0), Points(680.0));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for("id:settings-shortcuts").unwrap();
-
-    // Default preset with no controller and tv-remote disabled hides controller chrome and TV Remote preset.
-    assert_eq!(app.screen().count("id:shortcuts-controller-status").unwrap(), 0);
-    assert_eq!(app.screen().count("id:shortcuts-controller-glyphs").unwrap(), 0);
-    assert_eq!(app.screen().count("id:pad-connected-banner").unwrap(), 0);
-    assert_eq!(app.screen().count("text:TV Remote").unwrap(), 0);
-
-    // Plugging in a controller reveals the non-blocking prompt and status row with one-click "Use Gamepad".
-    app.press("id:sim-pad-connect").unwrap();
-    app.wait_for("id:pad-connected-banner").unwrap();
-    app.wait_for("id:shortcuts-controller-status").unwrap();
-    app.wait_for("id:shortcuts-use-gamepad").unwrap();
-    assert_eq!(app.screen().count("id:shortcuts-controller-glyphs").unwrap(), 0);
-
-    // Accepting the prompt switches to Gamepad preset, dismisses the banner, and reveals glyphs.
-    app.press("id:pad-prompt-accept").unwrap();
-    app.wait_for("id:shortcuts-controller-glyphs").unwrap();
-    assert_eq!(app.screen().count("id:pad-connected-banner").unwrap(), 0);
-    assert_eq!(app.screen().count("id:shortcuts-use-gamepad").unwrap(), 0);
-
-    // Disconnecting while on Gamepad keeps controller status + glyphs visible for the Gamepad preset.
-    app.press("id:sim-pad-disconnect").unwrap();
-    app.wait_for("text:/No game controller detected/").unwrap();
-    assert_eq!(app.screen().count("id:shortcuts-controller-glyphs").unwrap(), 1);
-}
-
-#[test]
 fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     #[component]
     fn SettingsShortcutsHarness() -> impl IntoElement {
         nsh_core::element::desktop::window().id("main").open(true).content(move || {
             let kb = Keybindings::in_memory(KeybindingsConfig::default());
             let plugins = DesktopPlugins::new(kb);
-            plugins.tv_remote().set_active(true, TvRemoteConfig::default());
+            let remote = plugins.tv_remote();
+            remote.set_active(true, TvRemoteConfig::default());
             provide_context(kb);
-            let sim_pad = nsh_base::button()
-                .test_id("sim-pad-west")
+            let sim_remote = nsh_base::button()
+                .test_id("sim-remote-double-tv")
                 .on_press(move || {
-                    kb.handle_gamepad_chord(PadChord::single(PadButton::West), false);
+                    remote.handle_trigger(RemoteTrigger::double_tap(RemoteButton::Tv), false);
                 })
-                .child(text("SimPadWest"));
+                .child(text("SimRemoteDoubleTv"));
             view()
                 .flex_1()
-                .child(sim_pad)
+                .child(sim_remote)
                 .child(scroll().flex_1().child(view().p_4().child(shortcuts_view(kb, Some(plugins)))))
         })
     }
@@ -329,15 +267,16 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     let mut app = Headless::start(config).unwrap();
     app.wait_for("id:settings-shortcuts").unwrap();
     app.wait_for("text:Primary card action").unwrap();
+    assert_eq!(app.screen().count("text:Gamepad").unwrap(), 0);
 
     // Switch to TV Remote preset contributed by the enabled tv-remote plugin.
     app.press("text:TV Remote").unwrap();
     app.wait_for("text:Enter").unwrap();
 
-    // Open inline recorder for Primary card action, bind controller West (X), and verify Custom badge appears.
+    // Open inline recorder for Primary card action, bind a remote trigger, and verify Custom badge appears.
     app.press("id:bind-card.primary").unwrap();
     app.wait_for("id:key-recorder").unwrap();
-    app.press("id:sim-pad-west").unwrap();
+    app.press("id:sim-remote-double-tv").unwrap();
     app.wait_for("text:Custom").unwrap();
 
     // Reset all restores preset defaults.
@@ -402,8 +341,9 @@ fn settings_shortcuts_prompts_on_native_tv_remote_and_records_remote_buttons() {
     let mut app = Headless::start(config).unwrap();
     app.wait_for("id:settings-shortcuts").unwrap();
 
-    // While tv-remote plugin is disabled, connecting a remote is ignored and TV Remote preset is hidden.
+    // While tv-remote plugin is disabled, connecting a remote is ignored and Profile/Preset chrome stays hidden.
     assert_eq!(app.screen().count("text:TV Remote").unwrap(), 0);
+    assert_eq!(app.screen().count("text:Preset").unwrap(), 0);
     app.press("id:sim-remote-connect").unwrap();
     assert_eq!(app.screen().count("id:shortcuts-remote-status").unwrap(), 0);
     assert_eq!(app.screen().count("id:remote-connected-banner").unwrap(), 0);

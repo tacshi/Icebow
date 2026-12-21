@@ -8,25 +8,25 @@ use std::{
 };
 
 use nsh_core::platform::Os;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
-    binding::{Binding, GlyphStyle},
+    binding::Binding,
     catalog::{ActionId, PluginPresetSpec, Preset},
 };
 
 const FILE_NAME: &str = "keybindings.json";
 const DEFAULT_ARRIVAL_GUARD_MS: u64 = 300;
 
-/// When inline shortcut/controller badges appear on card buttons.
+/// When inline shortcut badges appear on card buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BadgeMode {
-    /// Show automatically when a controller is connected, a non-default preset is active, or the
-    /// user recently triggered a shortcut or customized a binding.
+    /// Show automatically when an input plugin is connected, a non-default preset is active, or
+    /// the user recently triggered a shortcut or customized a binding.
     #[default]
     Auto,
-    /// Always show bound keycap/controller badges on card buttons.
+    /// Always show bound keycap/plugin badges on card buttons.
     Always,
     /// Hide inline keycap badges on card buttons (tooltips and Settings still show them).
     Off,
@@ -60,12 +60,41 @@ fn default_arrival_guard_ms() -> u64 {
     DEFAULT_ARRIVAL_GUARD_MS
 }
 
+/// Deserializes per-action binding override lists while gracefully dropping obsolete trigger
+/// formats (such as legacy `"pad:..."` bindings) instead of resetting the entire file.
+fn deserialize_overrides<'de, D>(deserializer: D) -> Result<HashMap<String, Vec<Binding>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw = HashMap::<String, Vec<String>>::deserialize(deserializer)?;
+    let mut out = HashMap::with_capacity(raw.len());
+    for (action_id, items) in raw {
+        let mut parsed = Vec::with_capacity(items.len());
+        let mut dropped_legacy = false;
+        for item in items {
+            let trimmed = item.trim();
+            if trimmed.starts_with("pad:") {
+                dropped_legacy = true;
+                continue;
+            }
+            if let Ok(binding) = serde_json::from_value::<Binding>(serde_json::Value::String(item)) {
+                parsed.push(binding);
+            } else {
+                dropped_legacy = true;
+            }
+        }
+        if !parsed.is_empty() || !dropped_legacy {
+            out.insert(action_id, parsed);
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct KeybindingsConfig {
     pub(crate) preset: Preset,
     pub(crate) badge_mode: BadgeMode,
-    pub(crate) glyph_style: GlyphStyle,
     /// When enabled, arriving cards blur an empty composer so single-key shortcuts work
     /// immediately without pressing Escape first.
     pub(crate) couch_mode: bool,
@@ -75,6 +104,7 @@ pub(crate) struct KeybindingsConfig {
     pub(crate) arrival_guard_ms: u64,
     /// Per-action override lists keyed by `ActionId::id()`. Missing entries inherit the preset.
     /// An empty `Vec` means the user explicitly unbound the action.
+    #[serde(default, deserialize_with = "deserialize_overrides")]
     pub(crate) overrides: HashMap<String, Vec<Binding>>,
 }
 
@@ -83,7 +113,6 @@ impl Default for KeybindingsConfig {
         Self {
             preset: Preset::Default,
             badge_mode: BadgeMode::Auto,
-            glyph_style: GlyphStyle::Auto,
             couch_mode: false,
             arrival_guard_ms: DEFAULT_ARRIVAL_GUARD_MS,
             overrides: HashMap::new(),
@@ -132,13 +161,6 @@ impl KeybindingsConfig {
             Some(custom) => custom.clone(),
             None => action.defaults(&self.preset, os, plugin_presets),
         }
-    }
-
-    /// Whether any action currently has a gamepad binding (from the active preset or overrides).
-    pub(crate) fn has_any_gamepad_bindings(&self, os: Os, plugin_presets: &[PluginPresetSpec]) -> bool {
-        ActionId::ALL
-            .into_iter()
-            .any(|action| self.bindings_for(action, os, plugin_presets).iter().any(Binding::is_gamepad))
     }
 
     /// Whether any action currently has a binding under plugin namespace `namespace`.
@@ -242,7 +264,6 @@ impl KeybindingsConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keybindings::binding::PadButton;
 
     #[test]
     fn persists_overrides_and_prunes_defaults() {
@@ -250,7 +271,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut cfg = KeybindingsConfig::default();
         cfg.add_binding(ActionId::CardPrimary, Binding::key("f9"), Os::Windows, false, &[]);
-        cfg.add_binding(ActionId::NavGlance, Binding::pad(PadButton::Start), Os::Windows, false, &[]);
+        cfg.add_binding(ActionId::NavGlance, Binding::plugin("remote:home"), Os::Windows, false, &[]);
         cfg.badge_mode = BadgeMode::Always;
         cfg.couch_mode = true;
         cfg.write(&dir);
@@ -267,10 +288,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_gamepad_config_migrates_cleanly() {
+        let raw = r#"{
+            "preset": "gamepad",
+            "glyph_style": "playstation",
+            "badge_mode": "always",
+            "overrides": {
+                "card.primary": ["pad:south", "f9"],
+                "nav.glance": ["pad:start"]
+            }
+        }"#;
+        let loaded: KeybindingsConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(loaded.preset, Preset::Default);
+        assert_eq!(loaded.badge_mode, BadgeMode::Always);
+        assert_eq!(loaded.overrides.get("card.primary"), Some(&vec![Binding::key("f9")]));
+        assert!(!loaded.overrides.contains_key("nav.glance"));
+    }
+
+    #[test]
     fn scope_aware_conflict_detection_allows_card_and_global_sharing() {
         let mut cfg = KeybindingsConfig::default();
-        cfg.apply_preset(Preset::Gamepad, &[]);
-        assert!(cfg.conflicts(ActionId::CardReject, &Binding::pad(PadButton::East), Os::Windows, &[]).is_empty());
+        cfg.add_binding(ActionId::CardReject, Binding::key("escape"), Os::Windows, false, &[]);
+        assert!(cfg.conflicts(ActionId::CardReject, &Binding::key("escape"), Os::Windows, &[]).is_empty());
         let conflicts = cfg.conflicts(ActionId::NavSettings, &Binding::key("mod+n"), Os::Windows, &[]);
         assert_eq!(conflicts, vec![ActionId::SessionNew]);
     }

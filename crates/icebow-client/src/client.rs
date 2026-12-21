@@ -1460,6 +1460,7 @@ impl Keeper {
                 }
                 Frame::Team(snapshot) => emit(&self.hear, Update::Team(snapshot)),
                 Frame::BoardPost { root, post } => emit(&self.hear, Update::BoardPost { root, post }),
+                Frame::PluginHaptic(command) => emit(&self.hear, Update::PluginHaptic(command)),
                 Frame::Bye { reason } => return Err(reason),
                 Frame::Hello(_) | Frame::Req { .. } => {}
             }

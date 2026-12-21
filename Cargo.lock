@@ -2366,6 +2366,7 @@ dependencies = [
  "getrandom 0.3.4",
  "ghostty-vt",
  "icebow-client",
+ "icebow-haptics",
  "icebow-link",
  "icebow-proto",
  "icebow-tv-remote",
@@ -2412,6 +2413,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "icebow-haptics"
+version = "0.1.0"
+dependencies = [
+ "icebow-proto",
+ "objc2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2494,6 +2504,7 @@ dependencies = [
  "getrandom 0.3.4",
  "httparse",
  "icebow-client",
+ "icebow-haptics",
  "icebow-link",
  "icebow-proto",
  "icebow-relay",

@@ -797,16 +797,20 @@ impl PluginManager {
         let prev = self.slots.write().unwrap_or_else(|p| p.into_inner()).insert(plugin_id.clone(), fresh.clone());
         if let Some(old) = &prev {
             old.decommissioned.store(true, Ordering::SeqCst);
-            let (old_canvases, old_jobs) = {
+            let (old_canvases, old_jobs, old_haptics) = {
                 let mut g = old.scope.lock().unwrap_or_else(|p| p.into_inner());
                 let canvases = g.tracked_canvases();
                 let jobs = if !fresh.enabled { g.drain_running_jobs() } else { Vec::new() };
-                (canvases, jobs)
+                let haptics = g.take_haptics_active();
+                (canvases, jobs, haptics)
             };
             for (scope, cid) in old_canvases {
                 if !new_canvases.contains(&(scope.clone(), cid.clone())) {
                     let _ = self.bridge.canvas_close(&scope, &plugin_id, &cid);
                 }
+            }
+            if let Some(target) = old_haptics {
+                let _ = self.bridge.haptics_stop(&plugin_id, target);
             }
             self.stop_plugin_jobs(old_jobs);
         }
@@ -833,6 +837,9 @@ impl PluginManager {
             }
         }
         let _ = self.bridge.remove_plugin_links(&slot.manifest.id);
+        if let Some(target) = unwound.haptics_target {
+            let _ = self.bridge.haptics_stop(&slot.manifest.id, target);
+        }
         self.quotas.clear_plugin(&slot.manifest.id);
         self.stop_plugin_jobs(unwound.running_jobs);
         crate::agent::sync_plugin_tool_policies(&self.tools());

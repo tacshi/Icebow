@@ -17,7 +17,7 @@ use crate::{
     errand::{JobId, JobShell, JobSync},
     git::{Branching, ForgeKind, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
-    plugin::PluginProposal,
+    plugin::{PluginHapticCommand, PluginProposal},
     session::Event,
     settings::{Chosen, HostSettings, RexAddMode, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide},
     stage::{
@@ -147,6 +147,8 @@ pub enum Frame {
         root: SessionId,
         post: crate::BoardPost,
     },
+    /// Live haptic command emitted by an authorized plugin (`"inject": ["haptics"]`).
+    PluginHaptic(PluginHapticCommand),
     Bye {
         reason: String,
     },

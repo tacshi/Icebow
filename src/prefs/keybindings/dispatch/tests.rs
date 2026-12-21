@@ -8,7 +8,6 @@ use nsh_engine::{EngineConfig, Points, Root, Size};
 use nsh_testing::Headless;
 
 use super::*;
-use crate::keybindings::binding::PadButton;
 
 #[test]
 fn card_target_respects_priority_arrival_guard_and_overlay_suppression() {
@@ -22,7 +21,7 @@ fn card_target_respects_priority_arrival_guard_and_overlay_suppression() {
     #[component]
     fn DispatchHarness() -> impl IntoElement {
         let mut cfg = KeybindingsConfig { arrival_guard_ms: 0, ..KeybindingsConfig::default() };
-        cfg.apply_preset(Preset::Gamepad, &[]);
+        cfg.add_binding(ActionId::CardReject, Binding::key("escape"), Os::Windows, false, &[]);
         let kb = Keybindings::in_memory(cfg);
         provide_context(kb);
 
@@ -59,22 +58,22 @@ fn card_target_respects_priority_arrival_guard_and_overlay_suppression() {
         assert_eq!(kb.active_card_id(), Some(req_id), "Request outranks Offer");
         assert!(!kb.is_active_card(offer_id));
 
-        assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::South), false));
+        assert!(kb.dispatch_keystroke("y"));
         assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(OFFER_COUNT.load(Ordering::SeqCst), 0);
 
         kb.set_overlay_blocks_cards(true);
-        assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::East), false));
+        assert!(kb.dispatch_keystroke("escape"));
         assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 1);
         assert_eq!(DISMISS_COUNT.load(Ordering::SeqCst), 1);
 
         kb.set_overlay_blocks_cards(false);
-        assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::East), false));
+        assert!(kb.dispatch_keystroke("escape"));
         assert_eq!(ALLOW_COUNT.load(Ordering::SeqCst), 11);
 
         assert!(kb.dispatch_action(ActionId::CardNextCard));
         assert_eq!(kb.active_card_id(), Some(offer_id));
-        assert!(kb.handle_gamepad_chord(PadChord::single(PadButton::South), false));
+        assert!(kb.dispatch_keystroke("y"));
         assert_eq!(OFFER_COUNT.load(Ordering::SeqCst), 1);
 
         nsh_core::element::desktop::window().id("main").open(true).content(view)

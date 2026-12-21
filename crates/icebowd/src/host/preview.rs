@@ -61,6 +61,10 @@ impl PreviewHub {
         self.ui_clients.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(1))).ok();
     }
 
+    pub(super) fn has_ui_clients(&self) -> bool {
+        self.ui_clients.load(Ordering::Relaxed) > 0
+    }
+
     pub(super) fn set_preview_open(&self, was_open: &mut bool, open: bool) {
         if *was_open == open {
             return;

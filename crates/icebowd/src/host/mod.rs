@@ -88,7 +88,7 @@ pub(crate) struct Host {
     claims: Arc<Claims>,
     activity: Arc<Activity>,
     pushes: Arc<Pushes>,
-    preview: PreviewHub,
+    preview: Arc<PreviewHub>,
     asking: AtomicU8,
 }
 
@@ -144,7 +144,9 @@ impl Host {
         let ci = CiWatch::new(shared.clone(), forge.clone());
         let github = GitHub::new(shared.clone(), forge.clone());
         let simulators = Simulators::new(shared.clone());
-        let (plugins, plugin_bridge) = open_plugins_with_bridge(home, &shared, jobs.clone(), connectors.clone())?;
+        let preview = Arc::new(PreviewHub::default());
+        let (plugins, plugin_bridge) =
+            open_plugins_with_bridge(home, &shared, jobs.clone(), connectors.clone(), preview.clone())?;
         setup.attach_plugins(plugins.clone());
         results.attach_plugins(plugins.clone());
         let activity = Activity::new(shared.clone());
@@ -255,7 +257,7 @@ impl Host {
             claims,
             activity,
             pushes,
-            preview: PreviewHub::default(),
+            preview,
             asking,
         }))
     }

@@ -518,7 +518,6 @@ where
                             })
                         };
                         let plugin_icon = move || badge().and_then(|b| b.plugin_icon).map(Icon::of_input_plugin);
-                        let is_pad = move || badge().is_some_and(|b| b.is_gamepad);
                         let hint_text =
                             move || badge().map(|b| b.label).unwrap_or_else(|| SharedString::from("\u{21e5} Tab"));
                         let btn = nsh_base::button()
@@ -547,7 +546,6 @@ where
                                 true
                             })
                             .child(dynamic(move || plugin_icon().map(|ic| icon(ic, 10.0))))
-                            .child(when(is_pad, || icon(Icon::Gamepad, 10.0)))
                             .child(label(hint_text, Type::Micro).font_weight(FontWeight::MEDIUM));
                         view().ml(px(2.0)).flex_shrink_0().pointer_events(PointerEvents::Auto).child(
                             crate::ui::button::bindable(crate::keybindings::ActionId::ComposerAcceptPrediction, btn),

@@ -1,3 +1,4 @@
+mod haptics;
 mod jobs;
 mod remote;
 mod sync;
@@ -24,6 +25,10 @@ pub(super) struct FakeBridge {
     pub(super) quotas: Mutex<HashMap<String, icebow_proto::AgentQuota>>,
     pub(super) approval_answer: Mutex<bool>,
     pub(super) approval_prompts: Mutex<Vec<PluginApprovalPrompt>>,
+    pub(super) haptic_plays: Mutex<Vec<(String, icebow_proto::HapticPlayRequest)>>,
+    pub(super) haptic_triggers: Mutex<Vec<(String, icebow_proto::HapticTriggerRequest)>>,
+    pub(super) haptic_stops: Mutex<Vec<(String, icebow_proto::HapticTarget)>>,
+    pub(super) haptic_status: Mutex<icebow_proto::HapticStatus>,
 }
 
 impl HostBridge for FakeBridge {
@@ -159,6 +164,25 @@ impl HostBridge for FakeBridge {
     fn report_quota(&self, _plugin: &str, agent_id: &str, quota: icebow_proto::AgentQuota) -> Result<()> {
         self.quotas.lock().unwrap().insert(agent_id.to_owned(), quota);
         Ok(())
+    }
+
+    fn haptics_play(&self, plugin: &str, req: icebow_proto::HapticPlayRequest) -> Result<bool> {
+        self.haptic_plays.lock().unwrap().push((plugin.to_owned(), req));
+        Ok(true)
+    }
+
+    fn haptics_set_trigger(&self, plugin: &str, req: icebow_proto::HapticTriggerRequest) -> Result<bool> {
+        self.haptic_triggers.lock().unwrap().push((plugin.to_owned(), req));
+        Ok(true)
+    }
+
+    fn haptics_stop(&self, plugin: &str, target: icebow_proto::HapticTarget) -> Result<bool> {
+        self.haptic_stops.lock().unwrap().push((plugin.to_owned(), target));
+        Ok(true)
+    }
+
+    fn haptics_status(&self) -> icebow_proto::HapticStatus {
+        self.haptic_status.lock().unwrap().clone()
     }
 
     fn request_approval<'a>(&'a self, prompt: PluginApprovalPrompt) -> BridgeFuture<'a, Result<bool>> {

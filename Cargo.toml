@@ -15,6 +15,7 @@ members = [
     "crates/icebow-proto",
     "crates/icebow-link",
     "crates/icebow-client",
+    "crates/icebow-haptics",
     "crates/icebow-tv-remote",
     "crates/icebowd",
     "crates/icebow-relay",
@@ -27,6 +28,7 @@ serde_json = "1"
 [dependencies]
 shell-words = "1.1"
 icebow-client = { path = "crates/icebow-client" }
+icebow-haptics = { path = "crates/icebow-haptics" }
 icebow-link = { path = "crates/icebow-link" }
 icebow-proto = { path = "crates/icebow-proto" }
 icebow-tv-remote = { path = "crates/icebow-tv-remote" }

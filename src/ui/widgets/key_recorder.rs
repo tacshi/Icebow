@@ -1,5 +1,5 @@
 //! Inline Quick-Bind modal opened by right-clicking any bindable button ("Bind key…"), plus
-//! the reusable live key + gamepad + plugin trigger recorder control shared with Settings → Shortcuts.
+//! the reusable live key + plugin trigger recorder control shared with Settings → Shortcuts.
 
 use std::rc::Rc;
 
@@ -7,14 +7,14 @@ use nsh_base::theme;
 use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
 
 use crate::{
-    keybindings::{ActionId, Binding, Keybindings, NavZone, Preset, focus_scope, key_event_to_binding},
+    keybindings::{ActionId, Binding, Keybindings, NavZone, focus_scope, key_event_to_binding},
     ui::{
         Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
         overlay_presence, palette_closes, palette_opens, small_icon_button,
     },
 };
 
-/// Result of pressing a key or controller button inside the live recorder.
+/// Result of pressing a key or plugin button inside the live recorder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingCapture {
     None,
@@ -22,9 +22,8 @@ enum PendingCapture {
     Conflict { binding: Binding, conflicts: Vec<ActionId> },
 }
 
-/// Reusable live key & controller/plugin button recorder box. Focuses automatically on mount so
-/// the user can immediately press a keyboard shortcut, game controller button/chord, or enabled
-/// input-plugin trigger.
+/// Reusable live key & plugin button recorder box. Focuses automatically on mount so the user can
+/// immediately press a keyboard shortcut or enabled input-plugin trigger.
 pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn() + Copy + 'static) -> impl IntoElement {
     let pending = signal(PendingCapture::None);
     let capture_ref = element_ref();
@@ -40,14 +39,10 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         }
     };
 
-    let pad_id = kb.start_pad_capture(move |chord| {
-        commit(Binding::Gamepad(chord));
-    });
     let plugin_id = kb.start_plugin_capture(move |binding| {
         commit(binding);
     });
     cleanup(move || {
-        kb.stop_pad_capture(pad_id);
         kb.stop_plugin_capture(plugin_id);
     });
 
@@ -76,8 +71,6 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
     let prompt_text = move || -> SharedString {
         if let Some((_, prompt)) = kb.active_recorder_hint() {
             SharedString::from(prompt)
-        } else if kb.connected_pad().is_some() || kb.preset() == Preset::Gamepad {
-            SharedString::from("Press any key or controller button\u{2026}")
         } else {
             SharedString::from("Press any key\u{2026}")
         }
@@ -85,8 +78,6 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
     let prompt_icon = move || {
         if let Some((ic, _)) = kb.active_recorder_hint() {
             Icon::of_input_plugin(ic)
-        } else if kb.preset() == Preset::Gamepad {
-            Icon::Gamepad
         } else {
             Icon::Keyboard
         }
@@ -109,7 +100,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         .bg(|| crate::ui::ink(Ink::LiveWash))
         .test_id("key-recorder")
         .accessible(true)
-        .label("Press any key or controller button to bind. Press Escape to cancel.")
+        .label("Press any key to bind. Press Escape to cancel.")
         .child(
             view()
                 .flex_row()
@@ -152,8 +143,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         }
         PendingCapture::Conflict { binding, conflicts } => {
             let current_os = try_os().unwrap_or(Os::Windows);
-            let style = kb.resolved_glyph_style();
-            let shown = kb.format_binding(&binding, current_os, style);
+            let shown = kb.format_binding(&binding, current_os);
             let names: Vec<&str> = conflicts.iter().map(|a| a.label()).collect();
             let msg = format!("{shown} is already bound to {}.", names.join(", "));
             let b_replace = binding.clone();
@@ -216,7 +206,6 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
 pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoElement {
     dynamic(move || {
         let current_os = try_os().unwrap_or(Os::Windows);
-        let style = kb.resolved_glyph_style();
         let bindings = kb.bindings_for(action);
         untracked(|| {
             if bindings.is_empty() {
@@ -225,16 +214,12 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
             let chips: Vec<View> = bindings
                 .into_iter()
                 .map(|binding| {
-                    let is_pad = binding.is_gamepad();
                     let plugin_icon = kb.plugin_icon_for_binding(&binding).map(Icon::of_input_plugin);
                     let is_plugin = binding.is_plugin();
-                    let is_hw = is_pad || is_plugin;
-                    let display = kb.format_binding(&binding, current_os, style);
+                    let display = kb.format_binding(&binding, current_os);
                     let remove_target = binding.clone();
                     let remove_target_nav = binding;
-                    let spoken = SharedString::from(if is_pad {
-                        format!("Remove controller button {display}")
-                    } else if is_plugin {
+                    let spoken = SharedString::from(if is_plugin {
                         format!("Remove button {display}")
                     } else {
                         format!("Remove {display}")
@@ -243,13 +228,13 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                         .size(px(16.0))
                         .items_center()
                         .justify_center()
-                        .when(is_hw, |b| b.rounded_full())
-                        .when(!is_hw, |b| b.rounded(|| corner(Corner::Small)))
+                        .when(is_plugin, |b| b.rounded_full())
+                        .when(!is_plugin, |b| b.rounded(|| corner(Corner::Small)))
                         .text_color(|| theme().muted_foreground)
                         .transition_all()
                         .duration(INSTANT)
                         .hover(move |s| {
-                            s.bg(move || if is_hw { theme().background } else { theme().muted })
+                            s.bg(move || if is_plugin { theme().background } else { theme().muted })
                                 .text_color(|| theme().foreground)
                         })
                         .accessibility_label(move || Some(spoken.clone()))
@@ -259,8 +244,7 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                             true
                         })
                         .child(icon(Icon::Close, 10.0));
-                    if is_hw {
-                        let hw_glyph = if is_pad { Some(Icon::Gamepad) } else { plugin_icon };
+                    if is_plugin {
                         view()
                             .flex_row()
                             .items_center()
@@ -272,7 +256,7 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                             .border_1()
                             .border_color(|| theme().border)
                             .bg(|| theme().muted)
-                            .child(hw_glyph.map(|glyph| {
+                            .child(plugin_icon.map(|glyph| {
                                 view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 11.0))
                             }))
                             .child(
@@ -449,81 +433,4 @@ pub(crate) fn quick_bind_overlay(kb: Keybindings) -> impl IntoElement {
             },
         )
     })
-}
-
-/// Non-blocking floating prompt shown when a game controller connects while no gamepad bindings are
-/// active, offering one-click switching to the Gamepad preset without cluttering keyboard-only setups.
-pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
-    when(
-        move || kb.pad_prompt().is_some(),
-        move || {
-            let arrives = motion().entering(crate::ui::motion::line_arrives());
-            let title = move || {
-                kb.pad_prompt()
-                    .map(|info| SharedString::from(format!("{} connected", info.name)))
-                    .unwrap_or_else(|| SharedString::from("Controller connected"))
-            };
-            view()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_4()
-                .px_3()
-                .items_center()
-                .pointer_events(PointerEvents::BoxNone)
-                .child(
-                    view()
-                        .bind_motion(&arrives)
-                        .max_w(relative(1.0))
-                        .flex_row()
-                        .items_center()
-                        .gap_2p5()
-                        .pl_3()
-                        .pr_1p5()
-                        .py_1p5()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(|| theme().border)
-                        .bg(|| theme().card)
-                        .shadow_lg()
-                        .role(AccessibilityRole::Status)
-                        .test_id("pad-connected-banner")
-                        .child(
-                            view()
-                                .flex_shrink_0()
-                                .text_color(|| crate::ui::ink(Ink::Live))
-                                .child(icon(Icon::Gamepad, 14.0)),
-                        )
-                        .child(
-                            label(title, Type::Step)
-                                .font_weight(FontWeight::MEDIUM)
-                                .number_of_lines(1)
-                                .flex_shrink(1.0)
-                                .min_w(px(0.0))
-                                .text_color(|| theme().foreground),
-                        )
-                        .child(
-                            button(Variant::Primary, Size::Xs, "Use Gamepad")
-                                .flex_shrink_0()
-                                .rounded_full()
-                                .test_id("pad-prompt-accept")
-                                .on_press(move || kb.accept_pad_prompt())
-                                .nav_focus_scoped(NavZone::Session, 90, 10, false, move || {
-                                    kb.accept_pad_prompt();
-                                    true
-                                }),
-                        )
-                        .child(
-                            small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
-                                .rounded_full()
-                                .test_id("pad-prompt-dismiss")
-                                .on_press(move || kb.dismiss_pad_prompt())
-                                .nav_focus_scoped(NavZone::Session, 90, 11, false, move || {
-                                    kb.dismiss_pad_prompt();
-                                    true
-                                }),
-                        ),
-                )
-        },
-    )
 }

@@ -7,6 +7,7 @@ description = "Icebow's daemon: it owns agents, terminals, results and state on 
 
 [dependencies]
 icebow-client = { path = "../icebow-client" }
+icebow-haptics = { path = "../icebow-haptics" }
 icebow-link = { path = "../icebow-link" }
 icebow-proto = { path = "../icebow-proto" }
 anyhow = "1"

@@ -1,7 +1,8 @@
 use icebow_proto::{
     Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
-    HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginSourceItem,
-    PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, SessionId, SessionSummary, Shell, Simulator,
+    HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginHapticCommand,
+    PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, SessionId, SessionSummary,
+    Shell, Simulator,
     SimulatorPicture, TerminalId,
 };
 use serde::{Deserialize, Serialize};
@@ -308,6 +309,7 @@ pub enum Update {
         query: String,
         items: Vec<PluginSourceItem>,
     },
+    PluginHaptic(PluginHapticCommand),
     SidecarInvoked {
         parent: SessionId,
         child: SessionId,

@@ -1,17 +1,16 @@
-//! Settings → Shortcuts: keybinding profiles (Default, Gamepad, plus presets contributed by
-//! enabled input plugins), connected game controller status & legend style, couch mode, card badge
-//! visibility, and live keyboard + controller + plugin trigger editor.
+//! Settings → Shortcuts: keybinding profiles (Default plus presets contributed by enabled
+//! input plugins), couch mode, card badge visibility, and live keyboard + plugin trigger editor.
 
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::{
     desk::Desk,
-    keybindings::{ActionGroup, ActionId, BadgeMode, GlyphStyle, Preset},
+    keybindings::{ActionGroup, ActionId, BadgeMode, Preset},
     plugins::DesktopPlugins,
     ui::{
         Corner, Icon, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, binding_chips, button, corner,
-        group_of, icon, key_recorder, label, note, row_button, rule, segmented, setting, status_note, toggle,
+        group_of, icon, key_recorder, label, note, row_button, rule, segmented, setting, toggle,
     },
 };
 
@@ -27,136 +26,70 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
         kb.set_recording_flag(false);
     });
 
-    // --- Profile & controller status -------------------------------------------------------
-    let preset_control = dynamic(move || {
-        let mut presets: Vec<(&'static str, Option<Icon>, &'static str)> =
-            vec![("default", None, "Default"), ("gamepad", None, "Gamepad")];
-        for p in kb.plugin_presets() {
-            presets.push((p.key, None, p.name));
-        }
-        untracked(|| {
-            segmented(
-                "Shortcut profile",
-                SegmentedStyle::Standard,
-                presets,
-                move || {
-                    let eff = kb.effective_preset_key();
-                    if eff == "gamepad" {
-                        "gamepad"
-                    } else if let Some(p) = kb.plugin_presets().into_iter().find(|p| p.key == eff) {
-                        p.key
-                    } else {
-                        "default"
+    // --- Profile & input plugin status -----------------------------------------------------
+    let show_profile_group = move || !kb.plugin_presets().is_empty() || kb.has_any_overrides();
+    let profile_group = when(show_profile_group, move || {
+        let preset_row = when(
+            move || !kb.plugin_presets().is_empty(),
+            move || {
+                let preset_control = dynamic(move || {
+                    let mut presets: Vec<(&'static str, Option<Icon>, &'static str)> = vec![("default", None, "Default")];
+                    for p in kb.plugin_presets() {
+                        presets.push((p.key, None, p.name));
                     }
-                },
-                move |key| {
-                    recording_action.set(None);
-                    kb.set_preset(Preset::from_key(key));
-                },
-            )
-            .into_element()
-        })
-    });
-    let preset_about = move || SharedString::from(kb.effective_preset_about());
+                    untracked(|| {
+                        segmented(
+                            "Shortcut profile",
+                            SegmentedStyle::Standard,
+                            presets,
+                            move || {
+                                let eff = kb.effective_preset_key();
+                                if let Some(p) = kb.plugin_presets().into_iter().find(|p| p.key == eff) {
+                                    p.key
+                                } else {
+                                    "default"
+                                }
+                            },
+                            move |key| {
+                                recording_action.set(None);
+                                kb.set_preset(Preset::from_key(key));
+                            },
+                        )
+                        .into_element()
+                    })
+                });
+                let preset_about = move || SharedString::from(kb.effective_preset_about());
+                setting("Preset", preset_about, preset_control, false)
+            },
+        );
 
-    let pad_connected = move || kb.connected_pad().is_some();
-    let pad_status = move || -> SharedString {
-        match kb.connected_pad() {
-            Some(info) if kb.preset() == Preset::Gamepad || kb.has_any_gamepad_bindings() => {
-                SharedString::from(format!("{} \u{00b7} Connected ({} legends)", info.name, info.style.label()))
-            }
-            Some(info) => SharedString::from(format!("{} \u{00b7} Connected", info.name)),
-            None => SharedString::from("No game controller detected \u{00b7} Plug in or pair a controller anytime."),
-        }
-    };
+        let plugin_status_rows = plugins.map(|p| p.shortcuts_status_rows(move || recording_action.set(None)));
 
-    let controller_status_row = when(
-        move || kb.show_controller_status(),
-        move || {
-            let switch_to_gamepad = when(
-                move || kb.connected_pad().is_some() && kb.preset() != Preset::Gamepad,
-                move || {
-                    button(Variant::Soft, Size::Xs, "Use Gamepad")
-                        .test_id("shortcuts-use-gamepad")
+        let reset_all = when(
+            move || kb.has_any_overrides(),
+            move || {
+                let has_above = move || !kb.plugin_presets().is_empty();
+                view().child(when(has_above, rule)).child(setting(
+                    "Reset shortcuts",
+                    "Puts every action in this profile back to its default.",
+                    row_button("Reset all", false)
+                        .test_id("shortcuts-reset-all")
                         .on_press(move || {
                             recording_action.set(None);
-                            kb.accept_pad_prompt();
+                            kb.reset_all();
                         })
-                        .nav_focus_in_trap(2, 15, false, move || {
+                        .nav_focus_in_trap(2, 25, false, move || {
                             recording_action.set(None);
-                            kb.accept_pad_prompt();
+                            kb.reset_all();
                             true
-                        })
-                },
-            );
-            view().child(rule()).child(
-                status_note(pad_connected, pad_status).test_id("shortcuts-controller-status").child(switch_to_gamepad),
-            )
-        },
-    );
+                        }),
+                    false,
+                ))
+            },
+        );
 
-    let plugin_status_rows = plugins.map(|p| p.shortcuts_status_rows(move || recording_action.set(None)));
-
-    let glyph_options = vec![
-        (GlyphStyle::Auto.key(), None, GlyphStyle::Auto.label()),
-        (GlyphStyle::Xbox.key(), None, GlyphStyle::Xbox.label()),
-        (GlyphStyle::PlayStation.key(), None, GlyphStyle::PlayStation.label()),
-        (GlyphStyle::Nintendo.key(), None, GlyphStyle::Nintendo.label()),
-    ];
-    let glyph_row = when(
-        move || kb.show_controller_glyphs(),
-        move || {
-            let glyph_control = segmented(
-                "Controller glyphs",
-                SegmentedStyle::Standard,
-                glyph_options.clone(),
-                move || kb.glyph_style().key(),
-                move |key| {
-                    if let Some(style) = GlyphStyle::from_key(key) {
-                        kb.set_glyph_style(style);
-                    }
-                },
-            );
-            view().test_id("shortcuts-controller-glyphs").child(rule()).child(setting(
-                "Controller buttons",
-                "How they are drawn on cards and tooltips.",
-                glyph_control,
-                false,
-            ))
-        },
-    );
-
-    let reset_all = when(
-        move || kb.has_any_overrides(),
-        move || {
-            view().child(rule()).child(setting(
-                "Reset shortcuts",
-                "Puts every action in this profile back to its default.",
-                row_button("Reset all", false)
-                    .test_id("shortcuts-reset-all")
-                    .on_press(move || {
-                        recording_action.set(None);
-                        kb.reset_all();
-                    })
-                    .nav_focus_in_trap(2, 25, false, move || {
-                        recording_action.set(None);
-                        kb.reset_all();
-                        true
-                    }),
-                false,
-            ))
-        },
-    );
-
-    let profile_group = group_of(
-        "Profile",
-        view()
-            .child(setting("Preset", preset_about, preset_control, false))
-            .child(controller_status_row)
-            .child(plugin_status_rows)
-            .child(glyph_row)
-            .child(reset_all),
-    );
+        group_of("Profile", view().child(preset_row).child(plugin_status_rows).child(reset_all))
+    });
 
     // --- Behavior & badges -----------------------------------------------------------------
     let badge_options = vec![
@@ -175,13 +108,8 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             }
         },
     );
-    let badge_about = move || -> SharedString {
-        if kb.show_controller_status() {
-            SharedString::from("Auto shows inline keycaps or controller badges once a controller or shortcut is used.")
-        } else {
-            SharedString::from("Auto shows inline keycaps on card buttons once a shortcut or preset is used.")
-        }
-    };
+    let badge_about =
+        "Auto shows inline keycaps on card buttons once a shortcut or preset is used.";
 
     let behavior_group = group_of(
         "Behavior",
@@ -250,7 +178,6 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
     let groups_view = dynamic(move || {
         let query = filter.get().trim().to_ascii_lowercase();
         let current_os = try_os().unwrap_or(nsh_core::platform::Os::Windows);
-        let style = if query.is_empty() { GlyphStyle::Auto } else { kb.resolved_glyph_style() };
         let _presets = kb.plugin_presets();
         untracked(|| {
             let mut rendered = Vec::new();
@@ -267,7 +194,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                         let bindings_text: String = kb
                             .bindings_for(a)
                             .iter()
-                            .map(|b| format!("{} {}", b.canonical(), kb.format_binding(b, current_os, style)))
+                            .map(|b| format!("{} {}", b.canonical(), kb.format_binding(b, current_os)))
                             .collect::<Vec<_>>()
                             .join(" ");
                         let hay = format!("{} {} {} {}", a.label(), a.description(), a.id(), bindings_text)

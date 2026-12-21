@@ -20,9 +20,8 @@ use super::{TV_REMOTE_PRESET_KEY, TvRemotePlugin};
 /// Non-blocking banner shown at the bottom of the window when a native HID TV remote connects
 /// while the user is not yet on the TV Remote preset.
 pub(crate) fn remote_connected_banner(plugin: TvRemotePlugin) -> impl IntoElement {
-    let kb = plugin.keybindings();
     when(
-        move || plugin.is_enabled() && plugin.prompt().is_some() && kb.pad_prompt().is_none(),
+        move || plugin.is_enabled() && plugin.prompt().is_some(),
         move || {
             let arrives = motion().entering(palette_opens());
             let title = move || -> SharedString {

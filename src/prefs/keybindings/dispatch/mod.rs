@@ -1,5 +1,5 @@
 //! Reactive keybindings store, scoped action dispatch bus, active card target stack, arrival
-//! safety guard, NSH keyboard/gamepad bridge, and pluggable input-plugin extension seam.
+//! safety guard, NSH keyboard bridge, and pluggable input-plugin extension seam.
 
 use std::{
     cell::Cell,
@@ -19,9 +19,8 @@ use nsh_core::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::{
-    binding::{Binding, GlyphStyle, PadChord},
+    binding::Binding,
     catalog::{ActionId, ActionScope, PluginPresetSpec, Preset},
-    gamepad::{self, GamepadEvent, GamepadInfo},
     spatial::{FocusScope, NavAction, NavZone, SpatialNav},
     store::{BadgeMode, KeybindingsConfig},
 };
@@ -52,16 +51,14 @@ pub(crate) enum InputPluginIcon {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActionBadge {
     pub(crate) label: SharedString,
-    pub(crate) is_gamepad: bool,
     pub(crate) plugin_icon: Option<InputPluginIcon>,
 }
 
-/// Which input family the user interacted with most recently, used to choose between keyboard,
-/// controller, and plugin badges when multiple are bound to an action.
+/// Which input family the user interacted with most recently, used to choose between keyboard
+/// and plugin badges when multiple are bound to an action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LastInput {
     Keyboard,
-    Gamepad,
     Plugin(&'static str),
 }
 
@@ -191,23 +188,19 @@ struct RegisteredHandler {
     active: Option<ActionGate>,
     run: ActionHandler,
 }
-type PadCaptureCallback = Rc<dyn Fn(PadChord)>;
 type PluginCaptureCallback = Rc<dyn Fn(Binding)>;
 type FeedScroll = Rc<dyn Fn(f32)>;
 type FeedScrollEntry = (u64, Option<Memo<bool>>, FeedScroll);
 type ScopedHook = Option<(u64, Rc<dyn Fn()>)>;
 
-/// Reactive, `Copy` handle for Icebow's customizable keybindings, gamepad connection state,
-/// generalized spatial navigation, card action stack, live recorder, and input-plugin registry.
+/// Reactive, `Copy` handle for Icebow's customizable keybindings, generalized spatial navigation,
+/// card action stack, live recorder, and input-plugin registry.
 #[derive(Clone, Copy)]
 pub(crate) struct Keybindings {
     config: Signal<KeybindingsConfig>,
     folder: Stored<Option<PathBuf>>,
     revision: Signal<u64>,
     nav: SpatialNav,
-    connected_pad: Signal<Option<GamepadInfo>>,
-    /// Non-blocking prompt offered when a controller connects while no gamepad bindings are active.
-    pad_prompt: Signal<Option<GamepadInfo>>,
     input_plugins: Stored<Vec<InputPluginSpec>>,
     plugins_version: Signal<u64>,
     last_input: Signal<LastInput>,
@@ -217,8 +210,6 @@ pub(crate) struct Keybindings {
     composer_confirm_active: Signal<bool>,
     /// Active quick-bind modal target (opened by right-click -> "Bind key..." on any button).
     quick_bind: Signal<Option<ActionId>>,
-    /// Active gamepad capture listener while recording in Settings or Quick-Bind.
-    pad_capture: Stored<Option<(u64, PadCaptureCallback)>>,
     /// Active input-plugin trigger capture listener while recording in Settings or Quick-Bind.
     plugin_capture: Stored<Option<(u64, PluginCaptureCallback)>>,
     is_recording: Signal<bool>,
@@ -244,20 +235,19 @@ pub(crate) struct Keybindings {
 }
 
 impl Keybindings {
-    /// Loads `keybindings.json` from `folder` and starts the core desktop gamepad listener and
-    /// AppKit beep suppression when running on a real desktop session.
+    /// Loads `keybindings.json` from `folder` and starts AppKit beep suppression when running on a
+    /// real desktop session.
     pub(crate) fn start(folder: PathBuf) -> Self {
         let initial = KeybindingsConfig::read(&folder);
         let kb = Self::from_config(initial, Some(folder));
         if is_desktop() && HARDWARE_INPUT_ENABLED.load(Ordering::Relaxed) {
             super::macos_beep::install();
-            kb.spawn_gamepad_loop();
         }
         kb
     }
 
     /// Creates an in-memory `Keybindings` instance (for headless tests without disk or hardware
-    /// polling).
+    /// hooks).
     #[cfg(test)]
     pub(crate) fn in_memory(config: KeybindingsConfig) -> Self {
         Self::from_config(config, None)
@@ -270,8 +260,6 @@ impl Keybindings {
             folder: stored(folder),
             revision: signal(1),
             nav: SpatialNav::new(overlay_blocks_cards),
-            connected_pad: signal(None),
-            pad_prompt: signal(None),
             input_plugins: stored(Vec::new()),
             plugins_version: signal(0),
             last_input: signal(LastInput::Keyboard),
@@ -279,7 +267,6 @@ impl Keybindings {
             overlay_blocks_cards,
             composer_confirm_active: signal(false),
             quick_bind: signal(None),
-            pad_capture: stored(None),
             plugin_capture: stored(None),
             is_recording: signal(false),
             remote_screen_capturing: signal(false),
@@ -382,13 +369,13 @@ impl Keybindings {
     }
 
     /// Formats a binding for human display using any registered plugin formatter.
-    pub(crate) fn format_binding(self, binding: &Binding, os: Os, pad_style: GlyphStyle) -> String {
+    pub(crate) fn format_binding(self, binding: &Binding, os: Os) -> String {
         let _ = self.plugins_version.get();
-        self.format_binding_untracked(binding, os, pad_style)
+        self.format_binding_untracked(binding, os)
     }
 
-    fn format_binding_untracked(self, binding: &Binding, os: Os, pad_style: GlyphStyle) -> String {
-        binding.display_with(os, pad_style, |raw| {
+    fn format_binding_untracked(self, binding: &Binding, os: Os) -> String {
+        binding.display_with(os, |raw| {
             let ns = raw.split_once(':').map(|(ns, _)| ns)?;
             self.input_plugins
                 .try_with(|list| {
@@ -446,7 +433,6 @@ impl Keybindings {
         let preset = self.preset();
         match preset {
             Preset::Default => "default".to_owned(),
-            Preset::Gamepad => "gamepad".to_owned(),
             Preset::Plugin(ref key) => {
                 if self.plugin_presets().iter().any(|p| p.key == key) {
                     key.clone()
@@ -462,67 +448,10 @@ impl Keybindings {
         let presets = self.plugin_presets();
         match preset {
             Preset::Default => "Desktop keyboard shortcuts.",
-            Preset::Gamepad => "Controller-first bindings with couch mode enabled for hands-off coding.",
             Preset::Plugin(ref key) => {
                 presets.iter().find(|p| p.key == key).map_or("Desktop keyboard shortcuts.", |p| p.about)
             }
         }
-    }
-
-    // --- Gamepad loop ----------------------------------------------------------------------
-
-    fn spawn_gamepad_loop(self) {
-        let Some(mut rx) = gamepad::start() else { return };
-        drop(spawn(async move {
-            while let Some(event) = rx.recv().await {
-                match event {
-                    GamepadEvent::Connected(info) => {
-                        self.handle_pad_connection(Some(info));
-                    }
-                    GamepadEvent::Disconnected => {
-                        self.handle_pad_connection(None);
-                    }
-                    GamepadEvent::Trigger { chord, repeat } => {
-                        self.handle_gamepad_chord(chord, repeat);
-                    }
-                    GamepadEvent::AnalogScroll(delta) => {
-                        let _ = self.last_input.try_set(LastInput::Gamepad);
-                        let recording = untracked(|| self.is_recording.try_get()).unwrap_or(false);
-                        let blocked = untracked(|| self.overlay_blocks_cards.try_get()).unwrap_or(false);
-                        let remote_capturing = untracked(|| self.remote_screen_capturing.try_get()).unwrap_or(false);
-                        if !recording && !blocked && !remote_capturing {
-                            let _ = self.scroll_feed(delta);
-                        }
-                    }
-                }
-            }
-        }));
-    }
-
-    fn handle_pad_connection(self, info: Option<GamepadInfo>) {
-        match info {
-            Some(pad) => {
-                let _ = self.connected_pad.try_set(Some(pad.clone()));
-                let presets = self.plugin_presets_untracked();
-                let needs_prompt = untracked(|| {
-                    self.config.try_get().is_some_and(|cfg| {
-                        cfg.preset != Preset::Gamepad && !cfg.has_any_gamepad_bindings(current_os(), &presets)
-                    })
-                });
-                if needs_prompt {
-                    let _ = self.pad_prompt.try_set(Some(pad));
-                }
-            }
-            None => {
-                let _ = self.connected_pad.try_set(None);
-                let _ = self.pad_prompt.try_set(None);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn simulate_pad_connection(self, info: Option<GamepadInfo>) {
-        self.handle_pad_connection(info);
     }
 
     fn keep(self, mutate: impl FnOnce(&mut KeybindingsConfig)) {
@@ -547,9 +476,6 @@ impl Keybindings {
         let presets = self.plugin_presets_untracked();
         let applied = preset.clone();
         self.keep(|cfg| cfg.apply_preset(preset, &presets));
-        if applied == Preset::Gamepad {
-            self.pad_prompt.set(None);
-        }
         let callbacks: Vec<_> = self
             .input_plugins
             .try_with(|list| list.iter().map(|e| Rc::clone(&e.on_preset_applied)).collect())
@@ -565,14 +491,6 @@ impl Keybindings {
 
     pub(crate) fn set_badge_mode(self, mode: BadgeMode) {
         self.keep(|cfg| cfg.badge_mode = mode);
-    }
-
-    pub(crate) fn glyph_style(self) -> GlyphStyle {
-        self.config.with(|cfg| cfg.glyph_style)
-    }
-
-    pub(crate) fn set_glyph_style(self, style: GlyphStyle) {
-        self.keep(|cfg| cfg.glyph_style = style);
     }
 
     pub(crate) fn couch_mode(self) -> bool {
@@ -591,51 +509,14 @@ impl Keybindings {
         self.keep(|cfg| cfg.arrival_guard_ms = ms.min(2000));
     }
 
-    pub(crate) fn connected_pad(self) -> Option<GamepadInfo> {
-        self.connected_pad.get()
-    }
-
-    pub(crate) fn pad_prompt(self) -> Option<GamepadInfo> {
-        self.pad_prompt.get()
-    }
-
-    pub(crate) fn dismiss_pad_prompt(self) {
-        self.pad_prompt.set(None);
-    }
-
-    pub(crate) fn accept_pad_prompt(self) {
-        self.set_preset(Preset::Gamepad);
-    }
-
     pub(crate) fn last_input(self) -> LastInput {
         self.last_input.get()
-    }
-
-    pub(crate) fn has_any_gamepad_bindings(self) -> bool {
-        let current_os = current_os();
-        let presets = self.plugin_presets();
-        self.config.with(|cfg| cfg.has_any_gamepad_bindings(current_os, &presets))
     }
 
     pub(crate) fn has_any_plugin_bindings(self, namespace: &str) -> bool {
         let current_os = current_os();
         let presets = self.plugin_presets();
         self.config.with(|cfg| cfg.has_any_plugin_bindings(namespace, current_os, &presets))
-    }
-
-    /// Whether controller connection status is relevant in Settings.
-    pub(crate) fn show_controller_status(self) -> bool {
-        self.preset() == Preset::Gamepad || self.connected_pad.with(Option::is_some) || self.has_any_gamepad_bindings()
-    }
-
-    /// Whether controller face-button glyph settings are relevant.
-    pub(crate) fn show_controller_glyphs(self) -> bool {
-        self.preset() == Preset::Gamepad || self.has_any_gamepad_bindings()
-    }
-
-    pub(crate) fn resolved_glyph_style(self) -> GlyphStyle {
-        let detected = self.connected_pad.with(|pad| pad.as_ref().map(|info| info.style));
-        self.glyph_style().resolve(detected)
     }
 
     pub(crate) fn bindings_for(self, action: ActionId) -> Vec<Binding> {
@@ -663,9 +544,6 @@ impl Keybindings {
         let presets = self.plugin_presets_untracked();
         let added = binding.clone();
         self.keep(|cfg| cfg.add_binding(action, binding, current_os, replace_conflicts, &presets));
-        if added.is_gamepad() {
-            self.pad_prompt.set(None);
-        }
         let callbacks: Vec<_> = self
             .input_plugins
             .try_with(|list| list.iter().map(|e| Rc::clone(&e.on_binding_added)).collect())
@@ -701,7 +579,7 @@ impl Keybindings {
 
     // --- Display / badge helpers -----------------------------------------------------------
 
-    /// Whether inline keycap/controller badges should render on active card buttons right now.
+    /// Whether inline keycap/plugin badges should render on active card buttons right now.
     pub(crate) fn show_card_badges(self) -> bool {
         if !is_desktop() {
             return false;
@@ -710,8 +588,7 @@ impl Keybindings {
             BadgeMode::Always => true,
             BadgeMode::Off => false,
             BadgeMode::Auto => {
-                self.connected_pad.with(Option::is_some)
-                    || self.any_plugin_connected()
+                self.any_plugin_connected()
                     || self.effective_preset_key() != "default"
                     || self.has_any_overrides()
                     || self.used_shortcut.get()
@@ -719,8 +596,8 @@ impl Keybindings {
         }
     }
 
-    /// Best single display label + input kind for `action` (adapting between keyboard, gamepad,
-    /// and registered input plugins based on connected hardware, active preset, and last input).
+    /// Best single display label + input kind for `action` (adapting between keyboard and
+    /// registered input plugins based on connected hardware, active preset, and last input).
     pub(crate) fn primary_badge_info(self, action: ActionId) -> Option<ActionBadge> {
         let current_os = current_os();
         let presets = self.plugin_presets();
@@ -728,13 +605,9 @@ impl Keybindings {
         if list.is_empty() {
             return None;
         }
-        let pad_connected = self.connected_pad.with(Option::is_some);
         let last = self.last_input.get();
         let preset = self.preset();
-        let prefer_pad = last == LastInput::Gamepad || (pad_connected && preset == Preset::Gamepad);
-        let preferred_plugin_ns: Option<&str> = if prefer_pad {
-            None
-        } else if let LastInput::Plugin(ns) = last {
+        let preferred_plugin_ns: Option<&str> = if let LastInput::Plugin(ns) = last {
             Some(ns)
         } else if let Preset::Plugin(ref key) = preset {
             self.input_plugins
@@ -746,20 +619,13 @@ impl Keybindings {
             self.connected_plugin_namespace().filter(|ns| list.iter().any(|b| b.is_plugin_namespace(ns)))
         };
 
-        let chosen = if prefer_pad {
-            list.iter().find(|b| b.is_gamepad()).or_else(|| list.first())
-        } else if let Some(ns) = preferred_plugin_ns {
+        let chosen = if let Some(ns) = preferred_plugin_ns {
             list.iter().find(|b| b.is_plugin_namespace(ns)).or_else(|| list.first())
         } else {
             list.iter().find(|b| b.is_key()).or_else(|| list.first())
         }?;
-        let style = self.resolved_glyph_style();
         let plugin_icon = self.plugin_icon_for_binding(chosen);
-        Some(ActionBadge {
-            label: SharedString::from(self.format_binding(chosen, current_os, style)),
-            is_gamepad: chosen.is_gamepad(),
-            plugin_icon,
-        })
+        Some(ActionBadge { label: SharedString::from(self.format_binding(chosen, current_os)), plugin_icon })
     }
 
     pub(crate) fn primary_badge(self, action: ActionId) -> Option<SharedString> {
@@ -1033,27 +899,6 @@ impl Keybindings {
 
     // --- Live capture for recorder ---------------------------------------------------------
 
-    pub(crate) fn start_pad_capture(self, on_chord: impl Fn(PadChord) + 'static) -> u64 {
-        let id = next_id();
-        self.pad_capture.replace(Some((id, Rc::new(on_chord))));
-        self.is_recording.set(true);
-        id
-    }
-
-    pub(crate) fn stop_pad_capture(self, id: u64) {
-        let cleared = self.pad_capture.with(|slot| {
-            if slot.as_ref().is_some_and(|(cur, _)| *cur == id) {
-                *slot = None;
-                true
-            } else {
-                false
-            }
-        });
-        if cleared && self.plugin_capture.with(|slot| slot.is_none()) {
-            self.is_recording.set(false);
-        }
-    }
-
     /// Registers a temporary plugin-trigger capture callback while recording a binding.
     pub(crate) fn start_plugin_capture(self, on_binding: impl Fn(Binding) + 'static) -> u64 {
         let id = next_id();
@@ -1071,7 +916,7 @@ impl Keybindings {
                 false
             }
         });
-        if cleared && self.pad_capture.with(|slot| slot.is_none()) {
+        if cleared {
             self.is_recording.set(false);
         }
     }
@@ -1382,26 +1227,6 @@ impl Keybindings {
             .try_with(|list| list.iter().map(|e| Rc::clone(&e.suppress_keystroke)).collect())
             .unwrap_or_default();
         checks.iter().any(|check| check(stroke, now))
-    }
-
-    /// Dispatches a gamepad chord (or forwards it to the active live recorder).
-    pub(crate) fn handle_gamepad_chord(self, chord: PadChord, repeat: bool) -> bool {
-        let _ = self.last_input.try_set(LastInput::Gamepad);
-        let _ = self.used_shortcut.try_set(true);
-        let capture = self.pad_capture.with(|slot| slot.as_ref().map(|(_, cb)| cb.clone()));
-        if let Some(cb) = capture {
-            if !repeat {
-                cb(chord);
-            }
-            return true;
-        }
-        if self.is_recording.get_untracked()
-            || self.quick_bind.with_untracked(Option::is_some)
-            || untracked(|| self.remote_screen_capturing.try_get()).unwrap_or(false)
-        {
-            return false;
-        }
-        self.dispatch_trigger(&Binding::Gamepad(chord), repeat)
     }
 
     /// Dispatches an input-plugin trigger: forwards to the live recorder when recording, otherwise

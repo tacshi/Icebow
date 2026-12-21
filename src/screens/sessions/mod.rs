@@ -45,7 +45,7 @@ use crate::{
     stage::SurfaceId,
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG, Top,
-        Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, controller_connected_banner, for_form,
+        Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form,
         frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
         provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with,
         sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
@@ -704,7 +704,6 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             palette::Actions { desk, field, settings: open, gh: ways.gh, rex: ways.rex, composing, terminal_host },
         ))
         .child(quick_bind_overlay(desk.keybindings()))
-        .child(when(move || !ways.over(), move || controller_connected_banner(desk.keybindings())))
         .child(plugins.cover_overlays(move || ways.over()))
         .child(when(
             move || ways.over() && desk.trouble().is_some(),

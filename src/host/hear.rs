@@ -1,4 +1,94 @@
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock, mpsc},
+};
+
 use icebow_client::By;
+use icebow_proto::{
+    HapticEvent, HapticEventKind, HapticPlayRequest, HapticTarget, HapticTriggerRequest, PluginHapticCommand,
+};
+use nsh_core::{Haptic, HapticImpact, HapticNotification};
+
+/// Spacing between rhythmic impact pulses when approximating a `continuous` haptic event on
+/// mobile/desktop UI haptic engines (`nsh_core::haptic`).
+const CONTINUOUS_DEVICE_PULSE_MS: u32 = 70;
+const MAX_CONTINUOUS_DEVICE_PULSES: usize = 64;
+
+fn device_haptic_gens() -> &'static Mutex<HashMap<(String, String), u64>> {
+    static GENS: OnceLock<Mutex<HashMap<(String, String), u64>>> = OnceLock::new();
+    GENS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn bump_device_haptic_gen(host_key: &str, plugin: &str) -> u64 {
+    let mut map = device_haptic_gens().lock().unwrap_or_else(|p| p.into_inner());
+    let entry = map.entry((host_key.to_owned(), plugin.to_owned())).or_insert(0);
+    *entry = entry.wrapping_add(1);
+    *entry
+}
+
+fn cancel_host_device_haptics(host_key: &str) {
+    let mut map = device_haptic_gens().lock().unwrap_or_else(|p| p.into_inner());
+    for ((h, _), gen_val) in map.iter_mut() {
+        if h == host_key {
+            *gen_val = gen_val.wrapping_add(1);
+        }
+    }
+}
+
+enum ClientControllerOp {
+    Play { host_key: String, plugin: String, req: HapticPlayRequest },
+    SetTrigger { host_key: String, plugin: String, req: HapticTriggerRequest },
+    Stop { host_key: String, plugin: String, target: HapticTarget },
+    DisconnectHost { host_key: String },
+}
+
+/// Ordered off-UI-thread worker for desktop game controller haptics so CoreHaptics / IOKit
+/// calls never block or stutter the NSH UI thread. Lazily spawned on first controller haptic.
+fn enqueue_client_controller_op(op: ClientControllerOp) {
+    static TX: OnceLock<Option<mpsc::Sender<ClientControllerOp>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<ClientControllerOp>();
+        let spawned = std::thread::Builder::new().name("icebow-client-haptics".into()).spawn(move || {
+            let dispatcher = icebow_haptics::ControllerDispatcher::default();
+            let mut host_plugins: HashMap<String, Vec<String>> = HashMap::new();
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    ClientControllerOp::Play { host_key, plugin, req } => {
+                        let owner = format!("{host_key}:{plugin}");
+                        if dispatcher.play(&owner, &req) {
+                            let list = host_plugins.entry(host_key).or_default();
+                            if !list.contains(&owner) {
+                                list.push(owner);
+                            }
+                        }
+                    }
+                    ClientControllerOp::SetTrigger { host_key, plugin, req } => {
+                        let owner = format!("{host_key}:{plugin}");
+                        if dispatcher.set_trigger(&owner, &req) {
+                            let list = host_plugins.entry(host_key).or_default();
+                            if !list.contains(&owner) {
+                                list.push(owner);
+                            }
+                        }
+                    }
+                    ClientControllerOp::Stop { host_key, plugin, target } => {
+                        let owner = format!("{host_key}:{plugin}");
+                        let _ = dispatcher.stop(&owner, target);
+                    }
+                    ClientControllerOp::DisconnectHost { host_key } => {
+                        if let Some(owners) = host_plugins.remove(&host_key) {
+                            let _ = dispatcher.stop_owners(&owners);
+                        }
+                    }
+                }
+            }
+        });
+        spawned.ok().map(|_| tx)
+    });
+    if let Some(sender) = tx {
+        let _ = sender.send(op);
+    }
+}
 
 use super::*;
 
@@ -7,6 +97,91 @@ pub(super) fn should_clear_saying_on_steps(prev_len: usize, steps: &[Step]) -> b
         || steps[prev_len..]
             .iter()
             .any(|step| matches!(step.by, By::Person | By::Answer | By::AgentSaid | By::Compacted))
+}
+
+fn device_haptic_for_event(ev: &HapticEvent) -> Haptic {
+    match ev.kind {
+        HapticEventKind::Selection => Haptic::Selection,
+        HapticEventKind::Success => Haptic::Notification(HapticNotification::Success),
+        HapticEventKind::Warning => Haptic::Notification(HapticNotification::Warning),
+        HapticEventKind::Error => Haptic::Notification(HapticNotification::Error),
+        HapticEventKind::Transient | HapticEventKind::Continuous | HapticEventKind::Unknown => {
+            let intensity = ev
+                .intensity
+                .or_else(|| match (ev.low_frequency, ev.high_frequency) {
+                    (Some(l), Some(r)) => Some(l.max(r)),
+                    (Some(l), None) => Some(l),
+                    (None, Some(r)) => Some(r),
+                    (None, None) => None,
+                })
+                .unwrap_or(0.65);
+            let sharpness = ev.sharpness.unwrap_or(0.50);
+            if intensity < 0.38 {
+                if sharpness < 0.35 { Haptic::Impact(HapticImpact::Soft) } else { Haptic::Impact(HapticImpact::Light) }
+            } else if intensity < 0.75 {
+                Haptic::Impact(HapticImpact::Medium)
+            } else if sharpness >= 0.70 {
+                Haptic::Impact(HapticImpact::Rigid)
+            } else {
+                Haptic::Impact(HapticImpact::Heavy)
+            }
+        }
+    }
+}
+
+fn play_device_haptic_timeline(host_key: String, plugin: String, req: &HapticPlayRequest) {
+    let events = req.resolved_events();
+    if events.is_empty() {
+        return;
+    }
+    let generation = bump_device_haptic_gen(&host_key, &plugin);
+    let mut cues: Vec<(u32, Haptic)> = Vec::new();
+    for ev in &events {
+        let cue = device_haptic_for_event(ev);
+        if ev.kind == HapticEventKind::Continuous && ev.duration_ms > CONTINUOUS_DEVICE_PULSE_MS {
+            let mut offset = 0_u32;
+            let mut count = 0_usize;
+            while offset < ev.duration_ms && count < MAX_CONTINUOUS_DEVICE_PULSES {
+                cues.push((ev.at_ms.saturating_add(offset), cue));
+                offset = offset.saturating_add(CONTINUOUS_DEVICE_PULSE_MS);
+                count += 1;
+            }
+        } else {
+            cues.push((ev.at_ms, cue));
+        }
+    }
+    cues.sort_by_key(|(at_ms, _)| *at_ms);
+
+    let mut delayed: Vec<(u32, Haptic)> = Vec::new();
+    for (at_ms, cue) in cues {
+        if at_ms == 0 {
+            haptic(cue);
+        } else {
+            delayed.push((at_ms, cue));
+        }
+    }
+    if !delayed.is_empty() {
+        drop(spawn(async move {
+            let mut elapsed_ms = 0_u32;
+            for (at_ms, cue) in delayed {
+                let wait_ms = at_ms.saturating_sub(elapsed_ms);
+                if wait_ms > 0 {
+                    timer(Duration::from_millis(u64::from(wait_ms))).await;
+                }
+                let current = device_haptic_gens()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&(host_key.clone(), plugin.clone()))
+                    .copied()
+                    .unwrap_or(0);
+                if current != generation {
+                    return;
+                }
+                elapsed_ms = at_ms;
+                haptic(cue);
+            }
+        }));
+    }
 }
 
 impl Host {
@@ -117,6 +292,7 @@ impl Host {
             Update::PluginSourceItems { prefix, query, items } => {
                 self.source_items.set(Some((prefix, query, items)));
             }
+            Update::PluginHaptic(command) => self.hear_plugin_haptic(command),
             Update::SidecarInvoked { parent, child, host, handle, .. } => {
                 self.hear_role_invoked(parent, child, host, handle)
             }
@@ -150,6 +326,42 @@ impl Host {
             Update::Artifacts { session, artifacts } => self.hear_artifacts(session, artifacts),
             Update::Attached { session, from, files } => self.hear_attached(session, from, files),
             Update::Refused(why) => self.hear_refused(why),
+        }
+    }
+
+    fn hear_plugin_haptic(&self, command: PluginHapticCommand) {
+        let host_key = self.place().home().display().to_string();
+        match command {
+            PluginHapticCommand::Play { plugin, request, controller_handled_on_host } => {
+                if request.target.includes_device() {
+                    play_device_haptic_timeline(host_key.clone(), plugin.clone(), &request);
+                }
+                // On a local connection, avoid double-firing when `icebowd` already drove the
+                // machine's controller; on a remote host connection (`self.elsewhere`), always
+                // drive this client's own connected controller.
+                let drive_controller = self.elsewhere || !controller_handled_on_host;
+                if drive_controller
+                    && request.target.includes_controller()
+                    && crate::keybindings::hardware_input_enabled()
+                {
+                    enqueue_client_controller_op(ClientControllerOp::Play { host_key, plugin, req: request });
+                }
+            }
+            PluginHapticCommand::SetTrigger { plugin, request, controller_handled_on_host } => {
+                let drive_controller = self.elsewhere || !controller_handled_on_host;
+                if drive_controller && crate::keybindings::hardware_input_enabled() {
+                    enqueue_client_controller_op(ClientControllerOp::SetTrigger { host_key, plugin, req: request });
+                }
+            }
+            PluginHapticCommand::Stop { plugin, target, controller_handled_on_host } => {
+                if target.includes_device() {
+                    bump_device_haptic_gen(&host_key, &plugin);
+                }
+                let drive_controller = self.elsewhere || !controller_handled_on_host;
+                if drive_controller && target.includes_controller() && crate::keybindings::hardware_input_enabled() {
+                    enqueue_client_controller_op(ClientControllerOp::Stop { host_key, plugin, target });
+                }
+            }
         }
     }
 
@@ -192,6 +404,11 @@ impl Host {
     }
 
     fn reset_transient_on_disconnect(&self) {
+        let host_key = self.place().home().display().to_string();
+        cancel_host_device_haptics(&host_key);
+        if crate::keybindings::hardware_input_enabled() {
+            enqueue_client_controller_op(ClientControllerOp::DisconnectHost { host_key });
+        }
         // Whatever the computer's system was asking may be answered before the link is back.
         self.asking.set(false);
         self.asking_at_computer.set(false);
