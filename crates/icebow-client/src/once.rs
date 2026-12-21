@@ -59,6 +59,7 @@ struct Asking {
     linked_home: Option<(PathBuf, HostId)>,
     compress: bool,
     light_errand: bool,
+    supports_board: bool,
 }
 
 impl Drop for Asking {
@@ -103,6 +104,7 @@ impl Asking {
             linked_home,
             compress: false,
             light_errand: false,
+            supports_board: false,
         };
         let ours = Hello::ours(env!("CARGO_PKG_VERSION"));
         let hello = serde_json::to_value(Frame::Hello(ours.clone())).map_err(|why| why.to_string())?;
@@ -113,6 +115,7 @@ impl Asking {
             Frame::Hello(theirs) if agree(&ours, &theirs).is_some() => {
                 asking.compress = theirs.has(Feature::Deflate);
                 asking.light_errand = theirs.has(Feature::LightErrand);
+                asking.supports_board = theirs.has(Feature::Board);
                 Ok(asking)
             }
             Frame::Bye { reason } => Err(reason),
@@ -212,9 +215,10 @@ pub fn peer_overview(host: &Host, timeout: Duration) -> Result<Option<Described>
         return Ok(None);
     }
     let said = asking.ask_with_timeout(Call::PeerOverview {}, timeout)?;
-    serde_json::from_value(said["described"].clone())
-        .map(Some)
-        .map_err(|_| "That computer did not return a valid peer overview.".to_owned())
+    let mut described: Described = serde_json::from_value(said["described"].clone())
+        .map_err(|_| "That computer did not return a valid peer overview.".to_owned())?;
+    described.supports_board |= asking.supports_board;
+    Ok(Some(described))
 }
 
 /// Fetches brief [`HostSettings`] (without per-agent slash-command catalogs) in a single
@@ -247,7 +251,11 @@ pub fn brief_settings_and_overview(
     let overview = asking
         .ask_with_timeout(Call::PeerOverview {}, timeout)
         .ok()
-        .and_then(|res| serde_json::from_value::<Described>(res["described"].clone()).ok());
+        .and_then(|res| serde_json::from_value::<Described>(res["described"].clone()).ok())
+        .map(|mut d| {
+            d.supports_board |= asking.supports_board;
+            d
+        });
     Ok(Some((settings, overview)))
 }
 

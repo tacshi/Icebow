@@ -80,6 +80,7 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             MESSAGE_REX,
             READ_REX,
             START_REX,
+            BOARD,
             PROPOSE_PLUGIN,
         ]
     );
@@ -351,6 +352,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
         paused: None,
         from: None,
         role: None,
+        team: None,
     };
     let mac = Described {
         name: "The Mac".into(),
@@ -588,6 +590,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         paused: None,
         from: None,
         role: None,
+        team: None,
         pinned: false,
         context_usage: None,
         draft: None,
@@ -889,6 +892,7 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
         paused: None,
         from: None,
         role: None,
+        team: None,
     };
     let agent = |id: &str, name: &str, pct: u8| DescribedAgent {
         id: id.into(),
@@ -990,6 +994,7 @@ fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters
         paused: None,
         from: None,
         role: None,
+        team: None,
         pinned: false,
         context_usage: None,
         draft: None,

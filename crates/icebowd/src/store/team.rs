@@ -1,0 +1,1325 @@
+//! SQLite persistence for general session teams (any session plus all sessions it starts across
+//! computers) and their shared message boards.
+
+use anyhow::Result;
+use icebow_proto::{
+    Asker, BoardPost, Chosen, Event, HostId, MAX_BOARD_POST_BYTES, MAX_BOARD_SNAPSHOT_POSTS, Request, SessionId,
+    SessionTeam, Task, TeamMember, TeamMemberState, TeamSnapshot, parse_board_mentions,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+use super::{Store, changed, lookup_row, now_ms, row_in, state_named};
+
+fn public_id_in(db: &Connection, id: i64) -> Result<SessionId> {
+    let public: String =
+        db.query_row("SELECT COALESCE(public_id, 'w' || id) FROM sessions WHERE id = ?1", [id], |r| r.get(0))?;
+    Ok(SessionId(public))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TeamMembership {
+    pub root: SessionId,
+    /// `0` when `root_host.is_some()` (remote child running on a different computer than the root).
+    pub root_row: i64,
+    pub root_host: Option<HostId>,
+    pub root_computer: Option<String>,
+    pub is_root: bool,
+    pub parent: Option<SessionId>,
+    pub report: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TeamMemberRow {
+    pub session: SessionId,
+    pub parent: Option<SessionId>,
+    pub session_row: Option<i64>,
+    pub remote_host: Option<HostId>,
+    pub remote_computer: String,
+    pub title: String,
+    pub state: TeamMemberState,
+    pub last_seen_seq: u64,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RemoteMemberRegistration<'a> {
+    pub member_session: &'a SessionId,
+    pub parent_session: &'a SessionId,
+    pub remote_host: &'a HostId,
+    pub remote_computer: &'a str,
+    pub title: &'a str,
+    pub agent_id: &'a str,
+    pub agent_name: &'a str,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub branch: Option<&'a str>,
+}
+
+/// Read-only Team queries executed through [`Store::team_query`].
+pub(crate) enum TeamQuery<'a> {
+    Membership(&'a SessionId),
+    Snapshot { session: &'a SessionId, since_post: Option<u64>, max_wakes: u32 },
+    Active { max_wakes: u32 },
+    Members(&'a SessionId),
+    LiveCount(&'a SessionId),
+    HasPostSince { root: &'a SessionId, author: &'a str, since_ms: u64 },
+}
+
+/// Read-only Team query result returned by [`Store::team_query`].
+pub(crate) enum TeamInfo {
+    Membership(Option<TeamMembership>),
+    Snapshot(Option<TeamSnapshot>),
+    Active(Vec<TeamSnapshot>),
+    Members(Vec<TeamMemberRow>),
+    Count(usize),
+    Flag(bool),
+}
+
+/// State-mutating Team operations executed atomically through [`Store::team_mutate`].
+pub(crate) enum TeamOp<'a> {
+    Ensure(&'a SessionId),
+    RegisterLocal {
+        root: &'a SessionId,
+        parent: &'a SessionId,
+        member: &'a SessionId,
+    },
+    RegisterRemote {
+        root: &'a SessionId,
+        reg: &'a RemoteMemberRegistration<'a>,
+        max_wakes: u32,
+    },
+    BindRemoteChildMeta {
+        member: &'a SessionId,
+        root: &'a SessionId,
+        root_host: &'a HostId,
+        root_computer: &'a str,
+    },
+    UpdateRemote {
+        root: &'a SessionId,
+        caller_host: &'a HostId,
+        member_session: &'a SessionId,
+        sync_seq: Option<u64>,
+        title: Option<&'a str>,
+        state: TeamMemberState,
+        activity: &'a str,
+        branch: Option<&'a str>,
+        agent_id: Option<&'a str>,
+        agent_name: Option<&'a str>,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+        tasks: Option<&'a [Task]>,
+        request_title: Option<Option<&'a str>>,
+        max_wakes: u32,
+    },
+    AppendPost {
+        root: &'a SessionId,
+        author: &'a str,
+        author_title: &'a str,
+        body: &'a str,
+    },
+    TakeUnread {
+        root: &'a SessionId,
+        member_session: &'a SessionId,
+        is_root: bool,
+    },
+    ResetAutoWakes(&'a SessionId),
+    RefreshForSession {
+        session: &'a SessionId,
+        max_wakes: u32,
+    },
+}
+
+/// Mutation outcome returned by [`Store::team_mutate`].
+pub(crate) enum TeamMut {
+    Ensured(Option<Event>),
+    RegisteredLocal(Vec<Event>),
+    Updated { snap: TeamSnapshot, event: Option<Event> },
+    MaybeUpdated(Option<(TeamSnapshot, Option<Event>)>),
+    BoundMeta(Event),
+    Posted { post: BoardPost, auto_wakes: u32 },
+    Unread(Vec<BoardPost>),
+    Ok,
+}
+
+fn state_as_str(state: TeamMemberState) -> &'static str {
+    match state {
+        TeamMemberState::Starting => "starting",
+        TeamMemberState::Working => "working",
+        TeamMemberState::NeedsYou => "needs_you",
+        TeamMemberState::Waiting => "waiting",
+        TeamMemberState::Stopped => "stopped",
+        TeamMemberState::Failed => "failed",
+        TeamMemberState::Unknown => "waiting",
+    }
+}
+
+fn parse_member_state(raw: &str) -> TeamMemberState {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "starting" => TeamMemberState::Starting,
+        "working" => TeamMemberState::Working,
+        "needs_you" => TeamMemberState::NeedsYou,
+        "waiting" => TeamMemberState::Waiting,
+        "stopped" => TeamMemberState::Stopped,
+        "failed" => TeamMemberState::Failed,
+        _ => TeamMemberState::Waiting,
+    }
+}
+
+fn is_live_state(state: TeamMemberState) -> bool {
+    matches!(
+        state,
+        TeamMemberState::Starting | TeamMemberState::Working | TeamMemberState::NeedsYou | TeamMemberState::Waiting
+    )
+}
+
+fn chosen_value(chosen_json: Option<&str>, key: &str) -> Option<String> {
+    let list: Vec<Chosen> = chosen_json.and_then(|raw| serde_json::from_str(raw).ok())?;
+    list.into_iter().find(|c| c.id.eq_ignore_ascii_case(key)).map(|c| c.value).filter(|v| !v.trim().is_empty())
+}
+
+fn request_title(request_json: Option<&str>) -> Option<String> {
+    let req: Request = request_json.and_then(|raw| serde_json::from_str(raw).ok())?;
+    let t = req.title.trim();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+fn parse_tasks(tasks_json: Option<&str>) -> Vec<Task> {
+    tasks_json.and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default()
+}
+
+fn recompute_root_meta_in(tx: &Transaction<'_>, root_row: i64) -> Result<Option<Event>> {
+    let Some(root_id): Option<String> = tx
+        .query_row(
+            "SELECT COALESCE(s.public_id, 'w' || s.id)
+             FROM teams t
+             JOIN sessions s ON s.id = t.root_session_id
+             WHERE t.root_session_id = ?1",
+            [root_row],
+            |row| row.get(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+
+    let mut stmt = tx.prepare(
+        "SELECT m.remote_host, m.remote_state, s.state, COALESCE(s.settled, 0), COALESCE(s.turns, 0)
+         FROM team_members m
+         LEFT JOIN sessions s ON s.id = m.member_session_id AND m.remote_host = ''
+         WHERE m.root_session_id = ?1",
+    )?;
+    let rows = stmt
+        .query_map([root_row], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, i64>(3)? != 0,
+                row.get::<_, i64>(4)?.max(0) as u64,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    let mut working = 0u16;
+    let mut waiting = 0u16;
+    let mut needs_you = 0u16;
+    let mut total_members = 0u16;
+    for (remote_host, remote_state, local_state, settled, turns) in rows {
+        total_members = total_members.saturating_add(1);
+        let st = if !remote_host.is_empty() {
+            parse_member_state(&remote_state)
+        } else if let Some(s_str) = local_state {
+            TeamMemberState::from_session(state_named(&s_str), settled, turns)
+        } else {
+            TeamMemberState::Stopped
+        };
+        match st {
+            TeamMemberState::Starting | TeamMemberState::Working => working = working.saturating_add(1),
+            TeamMemberState::NeedsYou => needs_you = needs_you.saturating_add(1),
+            TeamMemberState::Waiting => waiting = waiting.saturating_add(1),
+            TeamMemberState::Stopped | TeamMemberState::Failed | TeamMemberState::Unknown => {}
+        }
+    }
+
+    let meta = if total_members == 0 {
+        None
+    } else {
+        Some(SessionTeam {
+            root: SessionId(root_id),
+            root_host: None,
+            root_computer: None,
+            is_root: true,
+            working,
+            waiting,
+            needs_you,
+            total_members,
+        })
+    };
+    let encoded = meta.as_ref().map(serde_json::to_string).transpose()?;
+    let current: Option<String> = tx
+        .query_row("SELECT team_meta FROM sessions WHERE id = ?1", [root_row], |row| row.get(0))
+        .optional()?
+        .flatten();
+    if current == encoded {
+        return Ok(None);
+    }
+    tx.execute("UPDATE sessions SET team_meta = ?2 WHERE id = ?1", params![root_row, encoded])?;
+    Ok(Some(changed(tx, root_row)?))
+}
+
+fn load_snapshot_in(
+    db: &Connection,
+    root_row: i64,
+    since_post: Option<u64>,
+    max_wakes: u32,
+) -> Result<Option<TeamSnapshot>> {
+    let Some((root_id, title, auto_wakes, updated_ms)): Option<(String, String, i64, i64)> = db
+        .query_row(
+            "SELECT COALESCE(s.public_id, 'w' || s.id), s.title, t.auto_wakes, t.updated_ms
+             FROM teams t
+             JOIN sessions s ON s.id = t.root_session_id
+             WHERE t.root_session_id = ?1",
+            [root_row],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+
+    let mut m_stmt = db.prepare(
+        "SELECT m.member_key,
+                m.parent_session_id,
+                m.remote_host,
+                m.remote_session_id,
+                m.remote_computer,
+                m.remote_title,
+                m.remote_agent_id,
+                m.remote_agent_name,
+                m.remote_model,
+                m.remote_effort,
+                m.remote_branch,
+                m.remote_state,
+                m.remote_activity,
+                m.remote_tasks,
+                m.remote_request_title,
+                m.updated_ms,
+                COALESCE(s.public_id, 'w' || s.id),
+                COALESCE(s.title, ''),
+                COALESCE(s.agent_choice, ''),
+                COALESCE(s.agent, ''),
+                s.chosen,
+                (SELECT branch FROM session_projects WHERE session_id = s.id ORDER BY position LIMIT 1),
+                s.state,
+                COALESCE(s.settled, 0),
+                COALESCE(s.says, ''),
+                COALESCE(s.turns, 0),
+                s.tasks,
+                s.request,
+                COALESCE(s.updated_ms, 0)
+         FROM team_members m
+         LEFT JOIN sessions s ON s.id = m.member_session_id AND m.remote_host = ''
+         WHERE m.root_session_id = ?1
+         ORDER BY m.created_ms ASC, m.member_key ASC",
+    )?;
+    let members = m_stmt
+        .query_map([root_row], |row| {
+            let member_key: String = row.get(0)?;
+            let parent_raw: String = row.get(1)?;
+            let parent = (!parent_raw.is_empty()).then_some(SessionId(parent_raw));
+            let remote_host: String = row.get(2)?;
+            let remote_sid: String = row.get(3)?;
+            let remote_computer: String = row.get(4)?;
+            let m_updated: i64 = row.get(15)?;
+
+            if !remote_host.is_empty() {
+                let r_model: String = row.get(8)?;
+                let r_effort: String = row.get(9)?;
+                let r_branch: String = row.get(10)?;
+                let r_state: String = row.get(11)?;
+                let r_tasks: Option<String> = row.get(13)?;
+                let r_req: Option<String> = row.get(14)?;
+                Ok(TeamMember {
+                    session: SessionId(remote_sid),
+                    parent,
+                    title: row.get(5)?,
+                    host: Some(HostId(remote_host)),
+                    computer: remote_computer,
+                    agent_id: row.get(6)?,
+                    agent_name: row.get(7)?,
+                    model: (!r_model.is_empty()).then_some(r_model),
+                    effort: (!r_effort.is_empty()).then_some(r_effort),
+                    branch: (!r_branch.is_empty()).then_some(r_branch),
+                    state: parse_member_state(&r_state),
+                    activity: row.get(12)?,
+                    request_title: r_req.filter(|s| !s.is_empty()),
+                    tasks: parse_tasks(r_tasks.as_deref()),
+                    updated_ms: m_updated.max(0) as u64,
+                })
+            } else {
+                let local_sid: Option<String> = row.get(16)?;
+                let local_title: String = row.get(17)?;
+                let chosen_json: Option<String> = row.get(20)?;
+                let state_raw: Option<String> = row.get(22)?;
+                let settled = row.get::<_, i64>(23)? != 0;
+                let says: String = row.get(24)?;
+                let turns: u64 = row.get::<_, i64>(25)?.max(0) as u64;
+                let tasks_json: Option<String> = row.get(26)?;
+                let req_json: Option<String> = row.get(27)?;
+                let s_updated: i64 = row.get(28)?;
+                let state = match state_raw {
+                    Some(ref st) => TeamMemberState::from_session(state_named(st), settled, turns),
+                    None => TeamMemberState::Stopped,
+                };
+                Ok(TeamMember {
+                    session: SessionId(local_sid.unwrap_or(member_key)),
+                    parent,
+                    title: local_title,
+                    host: None,
+                    computer: String::new(),
+                    agent_id: row.get(18)?,
+                    agent_name: row.get(19)?,
+                    model: chosen_value(chosen_json.as_deref(), "model"),
+                    effort: chosen_value(chosen_json.as_deref(), "thought_level")
+                        .or_else(|| chosen_value(chosen_json.as_deref(), "reasoning_effort"))
+                        .or_else(|| chosen_value(chosen_json.as_deref(), "effort")),
+                    branch: row.get(21)?,
+                    state,
+                    activity: says,
+                    request_title: request_title(req_json.as_deref()),
+                    tasks: parse_tasks(tasks_json.as_deref()),
+                    updated_ms: m_updated.max(s_updated).max(0) as u64,
+                })
+            }
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut posts = if let Some(since) = since_post {
+        let mut p_stmt = db.prepare(
+            "SELECT seq, author, author_title, mentions_json, body, at_ms
+             FROM team_posts
+             WHERE root_session_id = ?1 AND seq > ?2
+             ORDER BY seq ASC
+             LIMIT ?3",
+        )?;
+        p_stmt
+            .query_map(params![root_row, since as i64, MAX_BOARD_SNAPSHOT_POSTS as i64], |row| {
+                let mentions_raw: String = row.get(3)?;
+                let mentions: Vec<String> = serde_json::from_str(&mentions_raw).unwrap_or_default();
+                Ok(BoardPost {
+                    seq: row.get::<_, i64>(0)?.max(0) as u64,
+                    author: row.get(1)?,
+                    author_title: row.get(2)?,
+                    mentions,
+                    body: row.get(4)?,
+                    at_ms: row.get::<_, i64>(5)?.max(0) as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        let mut p_stmt = db.prepare(
+            "SELECT seq, author, author_title, mentions_json, body, at_ms
+             FROM team_posts
+             WHERE root_session_id = ?1
+             ORDER BY seq DESC
+             LIMIT ?2",
+        )?;
+        let mut collected = p_stmt
+            .query_map(params![root_row, MAX_BOARD_SNAPSHOT_POSTS as i64], |row| {
+                let mentions_raw: String = row.get(3)?;
+                let mentions: Vec<String> = serde_json::from_str(&mentions_raw).unwrap_or_default();
+                Ok(BoardPost {
+                    seq: row.get::<_, i64>(0)?.max(0) as u64,
+                    author: row.get(1)?,
+                    author_title: row.get(2)?,
+                    mentions,
+                    body: row.get(4)?,
+                    at_ms: row.get::<_, i64>(5)?.max(0) as u64,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        collected.reverse();
+        collected
+    };
+    posts.shrink_to_fit();
+
+    Ok(Some(TeamSnapshot {
+        root: SessionId(root_id),
+        title,
+        members,
+        posts,
+        wakes_paused: (auto_wakes.max(0) as u32) >= max_wakes,
+        updated_ms: updated_ms.max(0) as u64,
+    }))
+}
+
+fn membership_in(db: &Connection, session: &SessionId) -> Result<Option<TeamMembership>> {
+    let Some(row_id) = lookup_row(db, session)? else {
+        return Ok(None);
+    };
+    let is_root: bool = db
+        .query_row("SELECT EXISTS(SELECT 1 FROM teams WHERE root_session_id = ?1)", [row_id], |r| r.get(0))
+        .unwrap_or(false);
+    if is_root {
+        let root = public_id_in(db, row_id)?;
+        return Ok(Some(TeamMembership {
+            root,
+            root_row: row_id,
+            root_host: None,
+            root_computer: None,
+            is_root: true,
+            parent: None,
+            report: false,
+        }));
+    }
+    let asked_by_raw: Option<String> = db
+        .query_row("SELECT asked_by FROM sessions WHERE id = ?1", [row_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let asker: Option<Asker> = asked_by_raw.as_deref().and_then(|s| serde_json::from_str(s).ok());
+    let report = asker.as_ref().is_none_or(|a| a.report);
+
+    let local_member: Option<(i64, String)> = db
+        .query_row(
+            "SELECT root_session_id, parent_session_id
+             FROM team_members
+             WHERE member_session_id = ?1 AND remote_host = ''",
+            [row_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((root_row, parent_raw)) = local_member {
+        let root = public_id_in(db, root_row)?;
+        let parent = (!parent_raw.is_empty()).then_some(SessionId(parent_raw)).or_else(|| Some(root.clone()));
+        return Ok(Some(TeamMembership {
+            root,
+            root_row,
+            root_host: None,
+            root_computer: None,
+            is_root: false,
+            parent,
+            report,
+        }));
+    }
+
+    if let Some(asker) = asker
+        && let Some(root_host) = asker.team_host.clone()
+    {
+        return Ok(Some(TeamMembership {
+            root: asker.effective_team_root().clone(),
+            root_row: 0,
+            root_host: Some(root_host),
+            root_computer: asker.team_computer.or_else(|| Some(asker.on.clone())),
+            is_root: false,
+            parent: Some(asker.session),
+            report: asker.report,
+        }));
+    }
+
+    let raw_meta: Option<String> = db
+        .query_row("SELECT team_meta FROM sessions WHERE id = ?1", [row_id], |r| r.get(0))
+        .optional()?
+        .flatten();
+    if let Some(meta) = raw_meta.and_then(|s| serde_json::from_str::<SessionTeam>(&s).ok())
+        && !meta.is_root
+        && meta.root_host.is_some()
+    {
+        return Ok(Some(TeamMembership {
+            root: meta.root,
+            root_row: 0,
+            root_host: meta.root_host,
+            root_computer: meta.root_computer,
+            is_root: false,
+            parent: None,
+            report,
+        }));
+    }
+    Ok(None)
+}
+
+fn snapshot_in(
+    db: &Connection,
+    session: &SessionId,
+    since_post: Option<u64>,
+    max_wakes: u32,
+) -> Result<Option<TeamSnapshot>> {
+    let Some(member) = membership_in(db, session)? else {
+        return Ok(None);
+    };
+    if member.root_host.is_some() {
+        return Ok(None);
+    }
+    load_snapshot_in(db, member.root_row, since_post, max_wakes)
+}
+
+fn active_teams_in(db: &Connection, max_wakes: u32) -> Result<Vec<TeamSnapshot>> {
+    let mut stmt = db.prepare(
+        "SELECT t.root_session_id
+         FROM teams t
+         JOIN sessions s ON s.id = t.root_session_id
+         WHERE s.archived = 0
+         ORDER BY t.updated_ms DESC",
+    )?;
+    let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = Vec::with_capacity(rows.len());
+    for root_row in rows {
+        if let Some(snap) = load_snapshot_in(db, root_row, None, max_wakes)?
+            && (!snap.members.is_empty() || !snap.posts.is_empty())
+        {
+            out.push(snap);
+        }
+    }
+    Ok(out)
+}
+
+fn members_in(db: &Connection, root: &SessionId) -> Result<Vec<TeamMemberRow>> {
+    let Some(root_row) = lookup_row(db, root)? else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = db.prepare(
+        "SELECT m.member_key, m.parent_session_id, m.member_session_id,
+                m.remote_host, m.remote_session_id, m.remote_computer, m.remote_title,
+                m.remote_state, m.last_seen_seq,
+                COALESCE(s.public_id, 'w' || s.id), COALESCE(s.title, ''),
+                s.state, COALESCE(s.settled, 0), COALESCE(s.turns, 0)
+         FROM team_members m
+         LEFT JOIN sessions s ON s.id = m.member_session_id AND m.remote_host = ''
+         WHERE m.root_session_id = ?1
+         ORDER BY m.created_ms ASC, m.member_key ASC",
+    )?;
+    let rows = stmt
+        .query_map([root_row], |row| {
+            let key: String = row.get(0)?;
+            let parent_raw: String = row.get(1)?;
+            let local_row: Option<i64> = row.get(2)?;
+            let remote_host: String = row.get(3)?;
+            let remote_sid: String = row.get(4)?;
+            let remote_computer: String = row.get(5)?;
+            let remote_title: String = row.get(6)?;
+            let remote_state: String = row.get(7)?;
+            let last_seen_seq = row.get::<_, i64>(8)?.max(0) as u64;
+            let local_sid: Option<String> = row.get(9)?;
+            let local_title: String = row.get(10)?;
+            let local_state: Option<String> = row.get(11)?;
+            let local_settled = row.get::<_, i64>(12)? != 0;
+            let local_turns = row.get::<_, i64>(13)?.max(0) as u64;
+
+            let (session, session_row, host, title, state) = if !remote_host.is_empty() {
+                (SessionId(remote_sid), None, Some(HostId(remote_host)), remote_title, parse_member_state(&remote_state))
+            } else {
+                let st = local_state
+                    .as_deref()
+                    .map(|s| TeamMemberState::from_session(state_named(s), local_settled, local_turns))
+                    .unwrap_or(TeamMemberState::Stopped);
+                (SessionId(local_sid.unwrap_or(key)), local_row, None, local_title, st)
+            };
+            Ok(TeamMemberRow {
+                session,
+                parent: (!parent_raw.is_empty()).then_some(SessionId(parent_raw)),
+                session_row,
+                remote_host: host,
+                remote_computer,
+                title,
+                state,
+                last_seen_seq,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+fn live_count_in(db: &Connection, session: &SessionId) -> Result<usize> {
+    let Some(member) = membership_in(db, session)? else {
+        return Ok(0);
+    };
+    if member.root_host.is_some() {
+        return Ok(0);
+    }
+    let rows = members_in(db, &member.root)?;
+    Ok(rows.into_iter().filter(|m| is_live_state(m.state)).count())
+}
+
+fn has_post_since_in(db: &Connection, root: &SessionId, author: &str, since_ms: u64) -> Result<bool> {
+    let Some(root_row) = lookup_row(db, root)? else {
+        return Ok(false);
+    };
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM team_posts WHERE root_session_id = ?1 AND author = ?2 AND at_ms >= ?3)",
+            params![root_row, author, since_ms as i64],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    Ok(exists)
+}
+
+fn ensure_team_row_in(tx: &Transaction<'_>, root_row: i64, now: i64) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO teams (root_session_id, created_ms, updated_ms) VALUES (?1, ?2, ?2)",
+        params![root_row, now],
+    )?;
+    Ok(())
+}
+
+fn ensure_in(db: &mut Connection, root: &SessionId) -> Result<TeamMut> {
+    let now = now_ms();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let root_row = row_in(&tx, root)?;
+    ensure_team_row_in(&tx, root_row, now)?;
+    let ev = recompute_root_meta_in(&tx, root_row)?;
+    tx.commit()?;
+    Ok(TeamMut::Ensured(ev))
+}
+
+fn register_local_in(db: &mut Connection, root: &SessionId, parent: &SessionId, member: &SessionId) -> Result<TeamMut> {
+    let now = now_ms();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let root_row = row_in(&tx, root)?;
+    let member_row = row_in(&tx, member)?;
+    ensure_team_row_in(&tx, root_row, now)?;
+
+    let latest_seq: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM team_posts WHERE root_session_id = ?1",
+            [root_row],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    tx.execute(
+        "INSERT OR IGNORE INTO team_members
+            (root_session_id, member_key, parent_session_id, member_session_id, last_seen_seq, created_ms, updated_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![root_row, member.0, parent.0, member_row, latest_seq, now],
+    )?;
+    tx.execute("UPDATE teams SET updated_ms = ?2 WHERE root_session_id = ?1", params![root_row, now])?;
+
+    let child_meta = SessionTeam {
+        root: root.clone(),
+        root_host: None,
+        root_computer: None,
+        is_root: false,
+        working: 0,
+        waiting: 0,
+        needs_you: 0,
+        total_members: 0,
+    };
+    let encoded_child = serde_json::to_string(&child_meta)?;
+    tx.execute("UPDATE sessions SET team_meta = ?2 WHERE id = ?1", params![member_row, encoded_child])?;
+
+    let mut events = Vec::new();
+    events.push(changed(&tx, member_row)?);
+    if let Some(root_ev) = recompute_root_meta_in(&tx, root_row)? {
+        events.push(root_ev);
+    }
+    tx.commit()?;
+    Ok(TeamMut::RegisteredLocal(events))
+}
+
+fn register_remote_in(
+    db: &mut Connection,
+    root: &SessionId,
+    reg: &RemoteMemberRegistration<'_>,
+    max_wakes: u32,
+) -> Result<TeamMut> {
+    let now = now_ms();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let root_row = row_in(&tx, root)?;
+    ensure_team_row_in(&tx, root_row, now)?;
+
+    let latest_seq: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM team_posts WHERE root_session_id = ?1",
+            [root_row],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    tx.execute(
+        "INSERT INTO team_members (
+            root_session_id, member_key, parent_session_id, member_session_id,
+            remote_host, remote_session_id, remote_computer, remote_title,
+            remote_agent_id, remote_agent_name, remote_model, remote_effort, remote_branch,
+            remote_state, remote_activity, last_seen_seq, created_ms, updated_ms
+         ) VALUES (
+            ?1, ?2, ?3, NULL,
+            ?4, ?5, ?6, ?7,
+            ?8, ?9, ?10, ?11, ?12,
+            'working', 'Starting', ?13, ?14, ?14
+         )
+         ON CONFLICT(root_session_id, member_key) DO UPDATE SET
+            remote_title = CASE WHEN excluded.remote_title != '' THEN excluded.remote_title ELSE team_members.remote_title END,
+            remote_agent_id = CASE WHEN excluded.remote_agent_id != '' THEN excluded.remote_agent_id ELSE team_members.remote_agent_id END,
+            remote_agent_name = CASE WHEN excluded.remote_agent_name != '' THEN excluded.remote_agent_name ELSE team_members.remote_agent_name END,
+            remote_model = CASE WHEN excluded.remote_model != '' THEN excluded.remote_model ELSE team_members.remote_model END,
+            remote_effort = CASE WHEN excluded.remote_effort != '' THEN excluded.remote_effort ELSE team_members.remote_effort END,
+            remote_branch = CASE WHEN excluded.remote_branch != '' THEN excluded.remote_branch ELSE team_members.remote_branch END,
+            updated_ms = excluded.updated_ms",
+        params![
+            root_row,
+            reg.member_session.0,
+            reg.parent_session.0,
+            reg.remote_host.0,
+            reg.member_session.0,
+            reg.remote_computer,
+            reg.title,
+            reg.agent_id,
+            reg.agent_name,
+            reg.model.unwrap_or(""),
+            reg.effort.unwrap_or(""),
+            reg.branch.unwrap_or(""),
+            latest_seq,
+            now
+        ],
+    )?;
+    tx.execute("UPDATE teams SET updated_ms = ?2 WHERE root_session_id = ?1", params![root_row, now])?;
+
+    let event = recompute_root_meta_in(&tx, root_row)?;
+    let snap = load_snapshot_in(&tx, root_row, None, max_wakes)?
+        .ok_or_else(|| anyhow::anyhow!("team missing while registering remote member"))?;
+    tx.commit()?;
+    Ok(TeamMut::Updated { snap, event })
+}
+
+fn bind_remote_child_meta_in(
+    db: &mut Connection,
+    member: &SessionId,
+    root: &SessionId,
+    root_host: &HostId,
+    root_computer: &str,
+) -> Result<TeamMut> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let member_row = row_in(&tx, member)?;
+    let meta = SessionTeam {
+        root: root.clone(),
+        root_host: Some(root_host.clone()),
+        root_computer: (!root_computer.is_empty()).then(|| root_computer.to_owned()),
+        is_root: false,
+        working: 0,
+        waiting: 0,
+        needs_you: 0,
+        total_members: 0,
+    };
+    let encoded = serde_json::to_string(&meta)?;
+    tx.execute("UPDATE sessions SET team_meta = ?2 WHERE id = ?1", params![member_row, encoded])?;
+    let ev = changed(&tx, member_row)?;
+    tx.commit()?;
+    Ok(TeamMut::BoundMeta(ev))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_remote_in(
+    db: &mut Connection,
+    root: &SessionId,
+    caller_host: &HostId,
+    member_session: &SessionId,
+    sync_seq: Option<u64>,
+    title: Option<&str>,
+    state: TeamMemberState,
+    activity: &str,
+    branch: Option<&str>,
+    agent_id: Option<&str>,
+    agent_name: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    tasks: Option<&[Task]>,
+    request_title_opt: Option<Option<&str>>,
+    max_wakes: u32,
+) -> Result<TeamMut> {
+    let now = now_ms();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let Some(root_row) = lookup_row(&tx, root)? else {
+        return Ok(TeamMut::MaybeUpdated(None));
+    };
+    let tasks_json = tasks.map(serde_json::to_string).transpose()?;
+    let (update_req, req_val) = match request_title_opt {
+        Some(val) => (1i64, val),
+        None => (0i64, None),
+    };
+    let clean_title = title.map(str::trim).filter(|s| !s.is_empty());
+    let updated = if let Some(seq) = sync_seq.filter(|&s| s > 0) {
+        tx.execute(
+            "UPDATE team_members SET
+                remote_title = COALESCE(?3, remote_title),
+                remote_state = ?4,
+                remote_activity = ?5,
+                remote_branch = COALESCE(?6, remote_branch),
+                remote_agent_id = COALESCE(?7, remote_agent_id),
+                remote_agent_name = COALESCE(?8, remote_agent_name),
+                remote_model = COALESCE(?9, remote_model),
+                remote_effort = COALESCE(?10, remote_effort),
+                remote_tasks = COALESCE(?11, remote_tasks),
+                remote_request_title = CASE WHEN ?12 != 0 THEN ?13 ELSE remote_request_title END,
+                remote_sync_seq = ?16,
+                updated_ms = ?14
+             WHERE root_session_id = ?1
+               AND remote_host = ?15
+               AND remote_session_id = ?2
+               AND remote_sync_seq < ?16",
+            params![
+                root_row,
+                member_session.0,
+                clean_title,
+                state_as_str(state),
+                activity,
+                branch,
+                agent_id,
+                agent_name,
+                model,
+                effort,
+                tasks_json,
+                update_req,
+                req_val,
+                now,
+                caller_host.0,
+                seq as i64,
+            ],
+        )?
+    } else {
+        tx.execute(
+            "UPDATE team_members SET
+                remote_title = COALESCE(?3, remote_title),
+                remote_state = ?4,
+                remote_activity = ?5,
+                remote_branch = COALESCE(?6, remote_branch),
+                remote_agent_id = COALESCE(?7, remote_agent_id),
+                remote_agent_name = COALESCE(?8, remote_agent_name),
+                remote_model = COALESCE(?9, remote_model),
+                remote_effort = COALESCE(?10, remote_effort),
+                remote_tasks = COALESCE(?11, remote_tasks),
+                remote_request_title = CASE WHEN ?12 != 0 THEN ?13 ELSE remote_request_title END,
+                updated_ms = ?14
+             WHERE root_session_id = ?1
+               AND remote_host = ?15
+               AND remote_session_id = ?2",
+            params![
+                root_row,
+                member_session.0,
+                clean_title,
+                state_as_str(state),
+                activity,
+                branch,
+                agent_id,
+                agent_name,
+                model,
+                effort,
+                tasks_json,
+                update_req,
+                req_val,
+                now,
+                caller_host.0,
+            ],
+        )?
+    };
+    if updated == 0 {
+        return Ok(TeamMut::MaybeUpdated(None));
+    }
+    let event = recompute_root_meta_in(&tx, root_row)?;
+    let snap = load_snapshot_in(&tx, root_row, None, max_wakes)?;
+    tx.commit()?;
+    Ok(TeamMut::MaybeUpdated(snap.map(|s| (s, event))))
+}
+
+fn append_post_in(
+    db: &mut Connection,
+    root: &SessionId,
+    author: &str,
+    author_title: &str,
+    body: &str,
+) -> Result<TeamMut> {
+    let now = now_ms();
+    let bounded_body = if body.len() > MAX_BOARD_POST_BYTES {
+        format!("{}…", &body[..body.floor_char_boundary(MAX_BOARD_POST_BYTES)])
+    } else {
+        body.to_owned()
+    };
+    let mentions = parse_board_mentions(&bounded_body);
+    let mentions_json = serde_json::to_string(&mentions)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let root_row = row_in(&tx, root)?;
+    ensure_team_row_in(&tx, root_row, now)?;
+
+    let next_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) + 1 FROM team_posts WHERE root_session_id = ?1",
+        [root_row],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO team_posts (root_session_id, seq, author, author_title, mentions_json, body, at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![root_row, next_seq, author, author_title, mentions_json, bounded_body, now],
+    )?;
+
+    let auto_wakes: u32 = if author == "user" {
+        tx.execute(
+            "UPDATE teams SET auto_wakes = 0, updated_ms = ?2 WHERE root_session_id = ?1",
+            params![root_row, now],
+        )?;
+        0
+    } else if author == "system" {
+        tx.execute("UPDATE teams SET updated_ms = ?2 WHERE root_session_id = ?1", params![root_row, now])?;
+        let count: i64 =
+            tx.query_row("SELECT auto_wakes FROM teams WHERE root_session_id = ?1", [root_row], |r| r.get(0))?;
+        count.max(0) as u32
+    } else {
+        tx.execute(
+            "UPDATE teams SET auto_wakes = auto_wakes + 1, updated_ms = ?2 WHERE root_session_id = ?1",
+            params![root_row, now],
+        )?;
+        if author == root.0 {
+            tx.execute(
+                "UPDATE teams SET root_seen_seq = MAX(root_seen_seq, ?2) WHERE root_session_id = ?1",
+                params![root_row, next_seq],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE team_members SET last_seen_seq = MAX(last_seen_seq, ?3), updated_ms = ?4
+                 WHERE root_session_id = ?1 AND member_key = ?2",
+                params![root_row, author, next_seq, now],
+            )?;
+        }
+        let count: i64 =
+            tx.query_row("SELECT auto_wakes FROM teams WHERE root_session_id = ?1", [root_row], |r| r.get(0))?;
+        count.max(0) as u32
+    };
+    tx.commit()?;
+    Ok(TeamMut::Posted {
+        post: BoardPost {
+            seq: next_seq as u64,
+            author: author.to_owned(),
+            author_title: author_title.to_owned(),
+            mentions,
+            body: bounded_body,
+            at_ms: now.max(0) as u64,
+        },
+        auto_wakes,
+    })
+}
+
+fn take_unread_in(db: &mut Connection, root: &SessionId, member_session: &SessionId, is_root: bool) -> Result<TeamMut> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let Some(root_row) = lookup_row(&tx, root)? else {
+        return Ok(TeamMut::Unread(Vec::new()));
+    };
+    let last_seen: i64 = if is_root {
+        tx.query_row("SELECT root_seen_seq FROM teams WHERE root_session_id = ?1", [root_row], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0)
+    } else {
+        tx.query_row(
+            "SELECT last_seen_seq FROM team_members WHERE root_session_id = ?1 AND member_key = ?2",
+            params![root_row, member_session.0],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0)
+    };
+    let mut stmt = tx.prepare(
+        "SELECT seq, author, author_title, mentions_json, body, at_ms
+         FROM team_posts
+         WHERE root_session_id = ?1 AND seq > ?2 AND author != ?3
+         ORDER BY seq ASC
+         LIMIT 50",
+    )?;
+    let posts = stmt
+        .query_map(params![root_row, last_seen, member_session.0], |row| {
+            let mentions_raw: String = row.get(3)?;
+            let mentions: Vec<String> = serde_json::from_str(&mentions_raw).unwrap_or_default();
+            Ok(BoardPost {
+                seq: row.get::<_, i64>(0)?.max(0) as u64,
+                author: row.get(1)?,
+                author_title: row.get(2)?,
+                mentions,
+                body: row.get(4)?,
+                at_ms: row.get::<_, i64>(5)?.max(0) as u64,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    if let Some(max_seq) = posts.last().map(|p| p.seq as i64) {
+        if is_root {
+            tx.execute(
+                "UPDATE teams SET root_seen_seq = MAX(root_seen_seq, ?2) WHERE root_session_id = ?1",
+                params![root_row, max_seq],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE team_members SET last_seen_seq = MAX(last_seen_seq, ?3)
+                 WHERE root_session_id = ?1 AND member_key = ?2",
+                params![root_row, member_session.0, max_seq],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(TeamMut::Unread(posts))
+}
+
+fn reset_auto_wakes_in(db: &mut Connection, session: &SessionId) -> Result<TeamMut> {
+    let Some(row_id) = lookup_row(db, session)? else {
+        return Ok(TeamMut::Ok);
+    };
+    db.execute(
+        "UPDATE teams SET auto_wakes = 0, updated_ms = ?2 WHERE root_session_id = ?1 AND auto_wakes != 0",
+        params![row_id, now_ms()],
+    )?;
+    Ok(TeamMut::Ok)
+}
+
+fn refresh_for_session_in(db: &mut Connection, session: &SessionId, max_wakes: u32) -> Result<TeamMut> {
+    let Some(member) = membership_in(db, session)? else {
+        return Ok(TeamMut::MaybeUpdated(None));
+    };
+    if member.root_host.is_some() {
+        return Ok(TeamMut::MaybeUpdated(None));
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let event = recompute_root_meta_in(&tx, member.root_row)?;
+    let snap = load_snapshot_in(&tx, member.root_row, None, max_wakes)?;
+    tx.commit()?;
+    Ok(TeamMut::MaybeUpdated(snap.map(|s| (s, event))))
+}
+
+impl Store {
+    /// Executes a read-only Team / Board query against SQLite.
+    pub(crate) fn team_query(&self, query: TeamQuery<'_>) -> Result<TeamInfo> {
+        match query {
+            TeamQuery::Membership(session) => Ok(TeamInfo::Membership(membership_in(&self.db, session)?)),
+            TeamQuery::Snapshot { session, since_post, max_wakes } => {
+                Ok(TeamInfo::Snapshot(snapshot_in(&self.db, session, since_post, max_wakes)?))
+            }
+            TeamQuery::Active { max_wakes } => Ok(TeamInfo::Active(active_teams_in(&self.db, max_wakes)?)),
+            TeamQuery::Members(root) => Ok(TeamInfo::Members(members_in(&self.db, root)?)),
+            TeamQuery::LiveCount(session) => Ok(TeamInfo::Count(live_count_in(&self.db, session)?)),
+            TeamQuery::HasPostSince { root, author, since_ms } => {
+                Ok(TeamInfo::Flag(has_post_since_in(&self.db, root, author, since_ms)?))
+            }
+        }
+    }
+
+    /// Executes an atomic Team / Board mutation in SQLite.
+    pub(crate) fn team_mutate(&mut self, op: TeamOp<'_>) -> Result<TeamMut> {
+        match op {
+            TeamOp::Ensure(root) => ensure_in(&mut self.db, root),
+            TeamOp::RegisterLocal { root, parent, member } => register_local_in(&mut self.db, root, parent, member),
+            TeamOp::RegisterRemote { root, reg, max_wakes } => register_remote_in(&mut self.db, root, reg, max_wakes),
+            TeamOp::BindRemoteChildMeta { member, root, root_host, root_computer } => {
+                bind_remote_child_meta_in(&mut self.db, member, root, root_host, root_computer)
+            }
+            TeamOp::UpdateRemote {
+                root,
+                caller_host,
+                member_session,
+                sync_seq,
+                title,
+                state,
+                activity,
+                branch,
+                agent_id,
+                agent_name,
+                model,
+                effort,
+                tasks,
+                request_title,
+                max_wakes,
+            } => update_remote_in(
+                &mut self.db,
+                root,
+                caller_host,
+                member_session,
+                sync_seq,
+                title,
+                state,
+                activity,
+                branch,
+                agent_id,
+                agent_name,
+                model,
+                effort,
+                tasks,
+                request_title,
+                max_wakes,
+            ),
+            TeamOp::AppendPost { root, author, author_title, body } => {
+                append_post_in(&mut self.db, root, author, author_title, body)
+            }
+            TeamOp::TakeUnread { root, member_session, is_root } => {
+                take_unread_in(&mut self.db, root, member_session, is_root)
+            }
+            TeamOp::ResetAutoWakes(session) => reset_auto_wakes_in(&mut self.db, session),
+            TeamOp::RefreshForSession { session, max_wakes } => {
+                refresh_for_session_in(&mut self.db, session, max_wakes)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Taken;
+
+    fn temp_store() -> Store {
+        let dir = std::env::temp_dir().join(format!(
+            "icebow-team-store-{}-{}",
+            std::process::id(),
+            crate::store::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Store::open(&dir.join("icebow.db")).unwrap()
+    }
+
+    fn open_test_session(store: &mut Store, title: &str, says: &str) -> SessionId {
+        let taken = Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let Event::Session { session, .. } = store.start(title, says, &[], taken, None).unwrap() else {
+            panic!("expected session event");
+        };
+        session.id
+    }
+
+    #[test]
+    fn team_store_handles_local_remote_ordered_syncs_and_wakes() {
+        let mut store = temp_store();
+        let root = open_test_session(&mut store, "Refactor auth", "Working");
+        let child = open_test_session(&mut store, "Audit tokens", "Scanning");
+
+        store.team_mutate(TeamOp::RegisterLocal { root: &root, parent: &root, member: &child }).unwrap();
+        let peer_host = HostId("host-rockypc".into());
+        let remote_sid = SessionId("w-gpu99".into());
+        let reg = RemoteMemberRegistration {
+            member_session: &remote_sid,
+            parent_session: &root,
+            remote_host: &peer_host,
+            remote_computer: "ROCKYPC",
+            title: "Run CUDA bench",
+            agent_id: "claude-agent-acp",
+            agent_name: "Claude Code",
+            model: Some("Sonnet"),
+            effort: Some("High"),
+            branch: Some("w-gpu99"),
+        };
+        let TeamMut::Updated { snap, .. } =
+            store.team_mutate(TeamOp::RegisterRemote { root: &root, reg: &reg, max_wakes: 24 }).unwrap()
+        else {
+            panic!("expected Updated");
+        };
+        assert_eq!(snap.members.len(), 2);
+        assert_eq!(snap.members[1].host, Some(peer_host.clone()));
+        assert_eq!(snap.members[1].computer, "ROCKYPC");
+
+        let TeamInfo::Members(rows) = store.team_query(TeamQuery::Members(&root)).unwrap() else {
+            panic!("expected Members");
+        };
+        assert!(rows[0].session_row.is_some());
+        assert_eq!(rows[1].session_row, None, "remote member must store NULL member_session_id");
+
+        let TeamMut::MaybeUpdated(Some((snap, _))) = store
+            .team_mutate(TeamOp::UpdateRemote {
+                root: &root,
+                caller_host: &peer_host,
+                member_session: &remote_sid,
+                sync_seq: Some(20),
+                title: None,
+                state: TeamMemberState::NeedsYou,
+                activity: "Allow nvidia-smi?",
+                branch: None,
+                agent_id: None,
+                agent_name: None,
+                model: None,
+                effort: None,
+                tasks: None,
+                request_title: Some(Some("Allow nvidia-smi?")),
+                max_wakes: 24,
+            })
+            .unwrap()
+        else {
+            panic!("expected MaybeUpdated(Some)");
+        };
+        assert_eq!(snap.members[1].state, TeamMemberState::NeedsYou);
+        assert_eq!(snap.members[1].request_title.as_deref(), Some("Allow nvidia-smi?"));
+
+        // Out-of-order older sync_seq is ignored.
+        assert!(matches!(
+            store
+                .team_mutate(TeamOp::UpdateRemote {
+                    root: &root,
+                    caller_host: &peer_host,
+                    member_session: &remote_sid,
+                    sync_seq: Some(19),
+                    title: None,
+                    state: TeamMemberState::Working,
+                    activity: "Stale",
+                    branch: None,
+                    agent_id: None,
+                    agent_name: None,
+                    model: None,
+                    effort: None,
+                    tasks: None,
+                    request_title: None,
+                    max_wakes: 24,
+                })
+                .unwrap(),
+            TeamMut::MaybeUpdated(None)
+        ));
+
+        // Spoofed host is rejected.
+        assert!(matches!(
+            store
+                .team_mutate(TeamOp::UpdateRemote {
+                    root: &root,
+                    caller_host: &HostId("spoofed".into()),
+                    member_session: &remote_sid,
+                    sync_seq: Some(21),
+                    title: None,
+                    state: TeamMemberState::Stopped,
+                    activity: "Spoof",
+                    branch: None,
+                    agent_id: None,
+                    agent_name: None,
+                    model: None,
+                    effort: None,
+                    tasks: None,
+                    request_title: None,
+                    max_wakes: 24,
+                })
+                .unwrap(),
+            TeamMut::MaybeUpdated(None)
+        ));
+
+        let TeamMut::Posted { post: p1, auto_wakes: w1 } = store
+            .team_mutate(TeamOp::AppendPost {
+                root: &root,
+                author: &root.0,
+                author_title: "Refactor auth",
+                body: &format!("@{} @{} start", child.0, remote_sid.0),
+            })
+            .unwrap()
+        else {
+            panic!("expected Posted");
+        };
+        assert_eq!(p1.seq, 1);
+        assert_eq!(w1, 1);
+
+        store.team_mutate(TeamOp::ResetAutoWakes(&root)).unwrap();
+        let TeamMut::Posted { auto_wakes: w2, .. } = store
+            .team_mutate(TeamOp::AppendPost {
+                root: &root,
+                author: &child.0,
+                author_title: "Audit tokens",
+                body: "done",
+            })
+            .unwrap()
+        else {
+            panic!("expected Posted");
+        };
+        assert_eq!(w2, 1, "ResetAutoWakes must reset counter to 0 before next agent post");
+
+        let TeamMut::Unread(unread) = store
+            .team_mutate(TeamOp::TakeUnread { root: &root, member_session: &remote_sid, is_root: false })
+            .unwrap()
+        else {
+            panic!("expected Unread");
+        };
+        assert_eq!(unread.len(), 2);
+    }
+}

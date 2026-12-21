@@ -8,6 +8,7 @@ use crate::{
 
 pub mod error;
 pub mod notice;
+pub mod team;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -178,6 +179,14 @@ pub enum ChoiceKind {
     Other,
 }
 
+fn default_report_true() -> bool {
+    true
+}
+
+fn is_true(flag: &bool) -> bool {
+    *flag
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asker {
     pub session: SessionId,
@@ -185,6 +194,26 @@ pub struct Asker {
     pub on: String,
     #[serde(default)]
     pub hops: u32,
+    /// Root session of the team (`None` means `session` itself is the team root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_root: Option<SessionId>,
+    /// Root computer's `HostId` when the child runs on a different computer than the team root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_host: Option<HostId>,
+    /// Root computer's display name when `team_host` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_computer: Option<String>,
+    /// When true (default), the host posts an automatic turn summary to the team board mentioning
+    /// `session` when this child completes a turn without posting directly.
+    #[serde(default = "default_report_true", skip_serializing_if = "is_true")]
+    pub report: bool,
+}
+
+impl Asker {
+    /// Returns the root session ID of the team this child belongs to.
+    pub fn effective_team_root(&self) -> &SessionId {
+        self.team_root.as_ref().unwrap_or(&self.session)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +290,10 @@ pub struct SessionSummary {
     /// Bound provider sidecar metadata when this session runs as an `@provider` child of another session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<SessionSidecar>,
+    /// Team rollup on a root session that has started other sessions, or team binding on a child
+    /// session (used for single-row Inbox grouping and the automatic Team panel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<team::SessionTeam>,
     /// Pinned above Working in the session list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,

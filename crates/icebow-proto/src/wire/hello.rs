@@ -35,6 +35,8 @@ pub enum Feature {
     /// The host takes a `Saying` with a `once` key at most once, and answers a repeat of it with
     /// what it answered the first time, so a client may say it again after a connection drops.
     SaidOnce,
+    /// The host supports Team boards, automatic host reports, and cross-computer board sync (`board`).
+    Board,
 }
 
 impl Feature {
@@ -49,6 +51,7 @@ impl Feature {
             Feature::Deflate => "deflate",
             Feature::LightErrand => "light_errand",
             Feature::SaidOnce => "said_once",
+            Feature::Board => "board",
         }
     }
 }
@@ -118,6 +121,14 @@ mod tests {
         let wire = serde_json::to_value(Hello::ours("0.1.0").with(Feature::Screen, true)).unwrap();
         assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::Screen));
         assert!(!Hello::ours("0.1.0").with(Feature::Screen, false).has(Feature::Screen));
+    }
+
+    #[test]
+    fn a_host_that_supports_board_says_so_and_an_older_one_reads_as_not_supporting_it() {
+        let wire = serde_json::to_value(Hello::ours("0.1.0").with(Feature::Board, true)).unwrap();
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::Board));
+        let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
+        assert!(!older.has(Feature::Board));
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
         assert!(!older.has(Feature::Screen));
     }

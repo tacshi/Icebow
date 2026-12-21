@@ -247,4 +247,46 @@ CREATE TABLE IF NOT EXISTS plugin_schedules (
     last_run_ms INTEGER NOT NULL DEFAULT 0,
     last_status TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (plugin, schedule_id)
+);
+CREATE TABLE IF NOT EXISTS teams (
+    root_session_id INTEGER PRIMARY KEY,
+    root_seen_seq INTEGER NOT NULL DEFAULT 0,
+    auto_wakes INTEGER NOT NULL DEFAULT 0,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS team_members (
+    root_session_id INTEGER NOT NULL,
+    member_key TEXT NOT NULL,
+    parent_session_id TEXT NOT NULL DEFAULT '',
+    member_session_id INTEGER REFERENCES sessions(id) ON DELETE SET NULL,
+    remote_host TEXT NOT NULL DEFAULT '',
+    remote_session_id TEXT NOT NULL DEFAULT '',
+    remote_computer TEXT NOT NULL DEFAULT '',
+    remote_title TEXT NOT NULL DEFAULT '',
+    remote_agent_id TEXT NOT NULL DEFAULT '',
+    remote_agent_name TEXT NOT NULL DEFAULT '',
+    remote_model TEXT NOT NULL DEFAULT '',
+    remote_effort TEXT NOT NULL DEFAULT '',
+    remote_branch TEXT NOT NULL DEFAULT '',
+    remote_state TEXT NOT NULL DEFAULT 'working',
+    remote_activity TEXT NOT NULL DEFAULT '',
+    remote_tasks TEXT NOT NULL DEFAULT '[]',
+    remote_request_title TEXT,
+    remote_sync_seq INTEGER NOT NULL DEFAULT 0,
+    last_seen_seq INTEGER NOT NULL DEFAULT 0,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (root_session_id, member_key)
+);
+CREATE INDEX IF NOT EXISTS team_members_by_session ON team_members (member_session_id);
+CREATE TABLE IF NOT EXISTS team_posts (
+    root_session_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    author TEXT NOT NULL,
+    author_title TEXT NOT NULL DEFAULT '',
+    mentions_json TEXT NOT NULL DEFAULT '[]',
+    body TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    PRIMARY KEY (root_session_id, seq)
 );";

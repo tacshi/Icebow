@@ -412,8 +412,16 @@ fn a_session_tracks_agents_that_ran_turns_in_order_and_deduplicates() {
 #[test]
 fn a_session_started_by_another_session_keeps_its_asker_in_summary_and_snapshot() {
     let (folder, mut store) = fresh("asked-by");
-    let asker =
-        Asker { session: SessionId("w65".into()), title: "Pasted image issue".into(), on: "ROCKYPC".into(), hops: 1 };
+    let asker = Asker {
+        session: SessionId("w65".into()),
+        title: "Pasted image issue".into(),
+        on: "ROCKYPC".into(),
+        hops: 1,
+        team_root: None,
+        team_host: None,
+        team_computer: None,
+        report: true,
+    };
     let Event::Session { session, .. } = store
         .start(
             "Verify caret on macOS",
@@ -457,7 +465,16 @@ fn session_children_tracks_local_and_remote_children_without_duplicates() {
 #[test]
 fn has_human_said_distinguishes_agent_only_helpers_from_human_turns() {
     let (folder, mut store) = fresh("human-said");
-    let asker = Asker { session: SessionId("w1".into()), title: "Parent".into(), on: "Mac".into(), hops: 1 };
+    let asker = Asker {
+        session: SessionId("w1".into()),
+        title: "Parent".into(),
+        on: "Mac".into(),
+        hops: 1,
+        team_root: None,
+        team_host: None,
+        team_computer: None,
+        report: true,
+    };
     let Event::Session { session, .. } = store
         .start("Helper", "Starting", &[], Taken { agent: "Claude Code", choice: "claude-acp", hops: 1 }, Some(&asker))
         .unwrap()

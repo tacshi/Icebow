@@ -3,11 +3,11 @@
 use serde_json::{Value, json};
 
 use super::{
-    ALLOW, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL,
-    LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX, PREVIEW_ACT,
-    PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE,
-    REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR,
-    plugin_mcp,
+    ALLOW, BOARD, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DISABLED_TOOLS_ENV, DRAW,
+    GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX,
+    PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_REX, READ_SIDECAR, READ_TERMINAL,
+    RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND,
+    WATCH_PR, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -98,7 +98,11 @@ pub(super) fn tools() -> Value {
                     "worktree": {
                         "type": "string",
                         "enum": ["share", "new"],
-                        "description": "\"share\" (default) works directly in `folders`; \"new\" creates a fresh isolated git worktree and branch off trunk."
+                        "description": "\"share\" (default) works directly in `folders`; \"new\" creates a fresh isolated git worktree and branch from the current branch."
+                    },
+                    "report": {
+                        "type": "boolean",
+                        "description": "When true (default), Icebow automatically posts a short turn summary to the team board mentioning you when this session finishes a turn."
                     },
                     "agent": {
                         "type": "string",
@@ -673,8 +677,39 @@ pub(super) fn tools() -> Value {
     };
     list.push(watch_background_schema());
     list.extend(rex_tools());
+    list.push(board_schema());
     list.push(plugin_mcp::propose_plugin_schema());
     Value::Array(list)
+}
+
+fn board_schema() -> Value {
+    json!({
+        "name": BOARD,
+        "description": "Shared team board for this session and any sessions started from it across computers. \
+                        Use `action: \"read\"` to inspect board posts plus the full team roster (provider, model, \
+                        computer, branch, status, and tasks of each member). Use `action: \"post\"` to post an \
+                        update; `@<session_id>`, `@parent`, `@root`, or `@all` wakes mentioned team members \
+                        automatically across computers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["read", "post"],
+                    "description": "\"read\" returns the team roster and board posts; \"post\" appends a message and wakes `@mentioned` members."
+                },
+                "message": {
+                    "type": "string",
+                    "description": "Message text to post (required when action is \"post\"). Use `@<session_id>`, `@parent`, `@root`, or `@all` to wake teammates."
+                },
+                "since": {
+                    "type": "integer",
+                    "description": "Optional post sequence number for incremental reads (`action: \"read\"`)."
+                }
+            },
+            "required": ["action"]
+        }
+    })
 }
 
 fn watch_background_schema() -> Value {

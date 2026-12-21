@@ -140,6 +140,13 @@ pub enum Frame {
         block_id: String,
         error: String,
     },
+    /// Live team & shared board snapshot pushed on team membership or board state changes.
+    Team(Box<crate::TeamSnapshot>),
+    /// Incremental shared board message pushed immediately when any member or the user posts.
+    BoardPost {
+        root: SessionId,
+        post: crate::BoardPost,
+    },
     Bye {
         reason: String,
     },
@@ -971,6 +978,10 @@ pub enum Call {
         chosen: Vec<Chosen>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         branching: Option<Branching>,
+        /// When true (default), the host posts an automatic turn summary to the team board
+        /// mentioning the starting session when the child completes a turn.
+        #[serde(default = "default_rex_submit", skip_serializing_if = "is_true_flag")]
+        report: bool,
         #[serde(default)]
         wait: u64,
     },
@@ -1408,6 +1419,95 @@ pub enum Call {
     /// Lists peers currently visible on Icebow's built-in Tailscale tailnet.
     #[serde(rename = "rex.tailnet_peers")]
     RexTailnetPeers {},
+    /// Reads the team roster and shared board posts for `session`.
+    #[serde(rename = "team.read")]
+    TeamRead {
+        session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since_post: Option<u64>,
+    },
+    /// Posts a message on the team board from the user or a member session (auto-waking `@mentions`).
+    #[serde(rename = "board.post")]
+    BoardPost {
+        session: SessionId,
+        body: String,
+        /// When true, attributes the post to `"user"` (UI board reply); otherwise derives author from `session`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_user: bool,
+        /// Member session ID supplied when a paired peer host proxies a remote member's post.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        author_session: Option<SessionId>,
+    },
+    /// Peer RPC: wakes/steers a remote team member on this computer with a board update.
+    #[serde(rename = "team.deliver_remote")]
+    TeamDeliverRemote {
+        session: SessionId,
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    /// Peer RPC: pushes live status/activity/tasks (and optional automatic turn report) from a
+    /// remote team member's computer back to `root`'s computer.
+    #[serde(rename = "team.remote_sync")]
+    TeamRemoteSync {
+        root: SessionId,
+        member_session: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_session: Option<SessionId>,
+        /// Monotonic per-host sequence number so stale out-of-order peer updates are ignored.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        sync_seq: u64,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
+        state: crate::TeamMemberState,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        activity: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tasks: Vec<crate::Task>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_since_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        completed_summary: Option<String>,
+        #[serde(default = "default_rex_submit", skip_serializing_if = "is_true_flag")]
+        report: bool,
+    },
+    /// Peer RPC: registers a newly started grandchild session with the team's root computer.
+    #[serde(rename = "team.register_remote")]
+    TeamRegisterRemote {
+        root: SessionId,
+        member_session: SessionId,
+        parent_session: SessionId,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        computer: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        agent_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        agent_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+}
+
+fn is_true_flag(flag: &bool) -> bool {
+    *flag
 }
 
 fn default_rex_submit() -> bool {
