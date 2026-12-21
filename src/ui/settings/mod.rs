@@ -144,8 +144,8 @@ pub fn settings_frame<B>(
     interactive: impl Fn() -> bool + Copy + 'static,
     body: impl IntoChild<B>,
 ) -> View {
-    let wide = tokens::panes();
-    let sides = if wide { SIDES } else { tokens::inset() };
+    let wide = computed(tokens::panes);
+    let sides = move || if wide.get() { SIDES } else { tokens::inset() };
     // The section shown names what scrolls, for screen readers: the button that opens Settings is
     // called that already.
     let sections: Vec<Part> = parts.clone();
@@ -175,7 +175,7 @@ pub fn settings_frame<B>(
         .items_center()
         .gap_2()
         .h(px(HEAD))
-        .pl(px(sides))
+        .pl(move || px(sides()))
         .pr_2p5()
         .border_b(px(1.0))
         .border_color(|| theme().border)
@@ -199,16 +199,15 @@ pub fn settings_frame<B>(
             view()
                 .w_full()
                 .min_w(px(0.0))
-                .px(px(sides))
+                .px(move || px(sides()))
                 .pt_7()
                 .pb_8()
                 .child(view().w_full().max_w(px(MEASURE)).child(body)),
         );
-    let (side, across) = if wide {
-        (Some(beside(parts, shown, on_show, status, on_status)), None)
-    } else {
-        (None, Some(across(parts, shown, on_show)))
-    };
+    let parts_side = parts.clone();
+    let parts_across = parts;
+    let side = when(move || wide.get(), move || beside(parts_side.clone(), shown, on_show, status, on_status));
+    let across = when(move || !wide.get(), move || across(parts_across.clone(), shown, on_show));
     let page = view().flex_1().min_w(px(0.0)).child(head).child(across).child(held);
     let card = view()
         .w_full()
@@ -240,7 +239,7 @@ pub fn settings_frame<B>(
         .inset_0()
         .items_center()
         .justify_center()
-        .p(px(if wide { AROUND } else { tokens::MARGIN }))
+        .p(move || px(if wide.get() { AROUND } else { tokens::MARGIN }))
         .pointer_events(PointerEvents::BoxNone)
         .child(card);
     view()

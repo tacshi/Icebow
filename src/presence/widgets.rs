@@ -25,6 +25,18 @@ pub(crate) struct QuotaSnapshot {
     pub ready_providers: Vec<ReadyProvider>,
 }
 
+impl QuotaSnapshot {
+    pub(crate) fn same_content(&self, other: &Self) -> bool {
+        self.host_name == other.host_name
+            && self.connected == other.connected
+            && self.app_icon == other.app_icon
+            && self.active_sessions == other.active_sessions
+            && self.waiting_sessions == other.waiting_sessions
+            && self.agents == other.agents
+            && self.ready_providers == other.ready_providers
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct WidgetWindow {
     pub id: String,
@@ -264,9 +276,11 @@ fn session_counts(sessions: &[SessionSummary]) -> (u32, u32) {
         if session.archived || session.settled {
             continue;
         }
-        if session.state == SessionState::Waiting || session.request.is_some() {
+        let shown = timeline::shown_state(session);
+        let ci_failed = session.ci.as_ref().is_some_and(|ci| ci.state == icebow_proto::CiState::Failed);
+        if shown == SessionState::Waiting || session.request.is_some() || session.stall_warning.is_some() || ci_failed {
             waiting = waiting.saturating_add(1);
-        } else if session.state == SessionState::Running || session.tasks.iter().any(timeline::live) {
+        } else if shown == SessionState::Running {
             active = active.saturating_add(1);
         }
     }

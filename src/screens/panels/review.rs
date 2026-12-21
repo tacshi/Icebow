@@ -276,12 +276,8 @@ impl Surface for PlanSurface {
                     move || words.get(),
                     move |quote| {
                         desk.ask_about(&host, &at.get(), quote);
-                        if is_desktop()
-                            && matches!(
-                                ctx.presentation.get_untracked(),
-                                Presentation::Docked | Presentation::SplitTop | Presentation::SplitBottom
-                            )
-                        {
+                        desk.stage().reveal_main_composer();
+                        if is_desktop() {
                             ctx.field.focus();
                         }
                     },

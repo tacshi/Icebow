@@ -20,7 +20,7 @@ use rusqlite::params;
 
 use super::{
     git::{
-        ci_watch::CiWatch,
+        ci_watch::{CiHook, CiWatch},
         pr_links::{place_link, remote_of},
     },
     sessions::Sessions,
@@ -302,7 +302,7 @@ impl GitHub {
         number: u64,
         expected_head_sha: &str,
         method: MergeMethod,
-    ) -> Result<Vec<SessionId>> {
+    ) -> Result<(String, Vec<SessionId>)> {
         let forge = &self.forge;
         let merged_sha = forge.merge_pr(folder, number, expected_head_sha, method).await?;
         let remote = self.forge.detect_remote(folder).unwrap_or_default();
@@ -322,7 +322,7 @@ impl GitHub {
                 sessions.push(s);
             }
         }
-        Ok(sessions)
+        Ok((merged_sha, sessions))
     }
 
     /// Deletes the branch merged PR `number` of `project` left, on GitHub and here.
@@ -412,27 +412,43 @@ impl GitHub {
         check: Option<&str>,
         tail_lines: Option<u32>,
     ) -> Result<String> {
-        let target = self
-            .shared
-            .store()
-            .summary(session)?
-            .and_then(|s| s.role.map(|r| r.parent))
-            .unwrap_or_else(|| session.clone());
-        let folder = self.session_folder(&target)?;
-        let from_ci = self.shared.store().ci(&target)?.map(|c| c.commit).filter(|s| !s.is_empty());
-        let from_watch = self.shared.store().pr_watch(&target)?.map(|w| w.state.head_sha).filter(|s| !s.is_empty());
-        let commit = from_ci.or(from_watch);
-        let commit = match commit {
-            Some(sha) => sha,
+        let (target, ci_pending, watch_rec, linked_pr) = {
+            let store = self.shared.store();
+            let target =
+                store.summary(session)?.and_then(|s| s.role.map(|r| r.parent)).unwrap_or_else(|| session.clone());
+            let ci_pending = store.ci_pending(&target)?;
+            let watch_rec = store.pr_watch(&target)?;
+            let linked_pr =
+                store.summary(&target)?.and_then(|s| s.links.into_iter().find(|l| l.kind == GitHubKind::PullRequest));
+            (target, ci_pending, watch_rec, linked_pr)
+        };
+        let from_ci = ci_pending.and_then(|(ci, f)| (!ci.commit.is_empty()).then_some((ci.commit, Some(f))));
+        let from_watch = watch_rec.and_then(|w| {
+            (!w.state.head_sha.is_empty()).then(|| {
+                let folder = if w.folder.is_dir() && files::is_repository(&w.folder) {
+                    Some(w.folder)
+                } else if !w.repo.is_empty() {
+                    self.session_folder_for(&target, &w.repo).ok()
+                } else {
+                    None
+                };
+                (w.state.head_sha, folder)
+            })
+        });
+        let (commit, folder) = match from_ci.or(from_watch) {
+            Some((sha, Some(f))) => (sha, f),
+            Some((sha, None)) => (sha, self.session_folder(&target)?),
             None => {
-                let pr_num =
-                    self.shared.store().summary(&target)?.and_then(|s| {
-                        s.links.into_iter().find(|l| l.kind == GitHubKind::PullRequest).map(|l| l.number)
-                    });
-                match pr_num {
-                    Some(n) => self.forge.pr_head_sha(&folder, n).await?,
-                    None => bail!("No pushed commit or linked pull request found for this session."),
-                }
+                let Some(link) = linked_pr else {
+                    bail!("No pushed commit or linked pull request found for this session.");
+                };
+                let folder = if !link.repo.is_empty() {
+                    self.session_folder_for(&target, &link.repo).or_else(|_| self.session_folder(&target))?
+                } else {
+                    self.session_folder(&target)?
+                };
+                let sha = self.forge.pr_head_sha(&folder, link.number).await?;
+                (sha, folder)
             }
         };
         self.forge.ci_logs(&folder, &commit, check, tail_lines).await
@@ -449,7 +465,38 @@ impl GitHub {
         approval: GitHubApproval,
         wait: u64,
     ) -> Result<String> {
-        let folder = self.session_folder(session)?;
+        let pr_number = match &approval {
+            GitHubApproval::Merge { number, .. } | GitHubApproval::Review { number, .. } => *number,
+        };
+        let (target, folder) = {
+            let (target, watch_rec, matching_link) = {
+                let store = self.shared.store();
+                let target =
+                    store.summary(session)?.and_then(|s| s.role.map(|r| r.parent)).unwrap_or_else(|| session.clone());
+                let watch_rec = store.pr_watch(&target)?.filter(|w| w.state.number == pr_number);
+                let matching_link = store.summary(&target)?.and_then(|s| {
+                    s.links.into_iter().find(|l| l.kind == GitHubKind::PullRequest && l.number == pr_number)
+                });
+                (target, watch_rec, matching_link)
+            };
+            let folder = matching_link
+                .as_ref()
+                .filter(|l| !l.repo.is_empty())
+                .and_then(|l| self.session_folder_for(&target, &l.repo).ok())
+                .or_else(|| {
+                    watch_rec.and_then(|w| {
+                        if w.folder.is_dir() && files::is_repository(&w.folder) {
+                            Some(w.folder)
+                        } else if !w.repo.is_empty() {
+                            self.session_folder_for(&target, &w.repo).ok()
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .map_or_else(|| self.session_folder(&target), Ok)?;
+            (target, folder)
+        };
         let repo = self.forge.repo_slug(&folder);
         let pr_ref = |number: u64| match &repo {
             Some(slug) => format!("PR #{number} ({slug})"),
@@ -529,14 +576,15 @@ impl GitHub {
         }
         match approval {
             GitHubApproval::Merge { number, expected_head_sha, method, .. } => {
-                let mut affected = self.merge_in(&folder, number, &expected_head_sha, method).await?;
-                if !affected.contains(session) && self.shared.store().open_pull_links(session).is_empty() {
-                    affected.push(session.clone());
+                let (merged_sha, mut affected) = self.merge_in(&folder, number, &expected_head_sha, method).await?;
+                if !affected.contains(&target) && self.shared.store().open_pull_links(&target).is_empty() {
+                    affected.push(target.clone());
                 }
                 for s in &affected {
                     ci.landed(s);
                     let _ = sessions.settle_seen(s);
                 }
+                ci.emit_hook(CiHook::PrMerged { session: target.clone(), pr: number, head_sha: merged_sha });
                 let sync_folder = folder.clone();
                 let busy = sessions.busy_paths();
                 tokio::spawn(async move {
@@ -547,7 +595,7 @@ impl GitHub {
             }
             GitHubApproval::Review { number, expected_head_sha, verdict, body, .. } => {
                 let sha =
-                    self.review_in(&folder, number, verdict, &body, Some(&expected_head_sha), Some(session)).await?;
+                    self.review_in(&folder, number, verdict, &body, Some(&expected_head_sha), Some(&target)).await?;
                 Ok(format!("Submitted review on PR #{number} at {}.", sha.get(..7).unwrap_or(&sha)))
             }
         }

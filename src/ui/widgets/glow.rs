@@ -114,60 +114,77 @@ pub(crate) fn border_glow(
         move || current.with(Option::is_some),
         move || {
             let kind = computed(move || current.with(|g| g.as_ref().map_or(GlowKind::Browser, |g| g.kind)));
-            let live_mark = dynamic(move || {
-                let active_kind = kind.get();
-                untracked(|| match active_kind {
-                    GlowKind::Computer => live_screen(Ink::AttentionText, 14.0).into_element(),
-                    GlowKind::Browser => live_globe(Ink::Live, 13.0).into_element(),
+            let clickable = computed(move || current.with(|g| g.as_ref().and_then(|g| g.target.clone()).is_some()));
+            let pill = dynamic(move || {
+                let is_clickable = clickable.get();
+                untracked(|| {
+                    let live_mark = dynamic(move || {
+                        let active_kind = kind.get();
+                        untracked(|| match active_kind {
+                            GlowKind::Computer => live_screen(Ink::AttentionText, 14.0).into_element(),
+                            GlowKind::Browser => live_globe(Ink::Live, 13.0).into_element(),
+                        })
+                    });
+                    let text_el = label(
+                        move || current.with(|g| g.as_ref().map_or_else(SharedString::default, |g| g.text.clone())),
+                        Type::Meta,
+                    )
+                    .flex_shrink(1.0)
+                    .min_w(px(0.0))
+                    .text_color(move || tokens::ink(kind.get().text_ink()))
+                    .number_of_lines(1);
+
+                    if is_clickable {
+                        nsh_base::button()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .max_w(relative(1.0))
+                            .overflow_hidden()
+                            .px_2p5()
+                            .py_1()
+                            .rounded_full()
+                            .bg(|| theme().popover)
+                            .border_1()
+                            .border_color(move || tokens::ink(kind.get().ink()))
+                            .shadow_md()
+                            .pointer_events(PointerEvents::Auto)
+                            .hover(|s| s.bg(|| theme().accent))
+                            .active(|s| s.scale(motion::press_scale(false)))
+                            .focus_visible(crate::ui::button::focus_ring)
+                            .transition_all()
+                            .duration(motion::INSTANT)
+                            .ease_out()
+                            .on_press(move || {
+                                if let Some((home, id)) =
+                                    current.with_untracked(|g| g.as_ref().and_then(|g| g.target.clone()))
+                                {
+                                    on_open(home, id);
+                                }
+                            })
+                            .child(live_mark)
+                            .child(text_el)
+                            .into_element()
+                    } else {
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_1p5()
+                            .max_w(relative(1.0))
+                            .overflow_hidden()
+                            .px_2p5()
+                            .py_1()
+                            .rounded_full()
+                            .bg(|| theme().popover)
+                            .border_1()
+                            .border_color(move || tokens::ink(kind.get().ink()))
+                            .shadow_md()
+                            .child(live_mark)
+                            .child(text_el)
+                            .into_element()
+                    }
                 })
             });
-
-            let pill = move || {
-                let pill_content = view()
-                    .flex_row()
-                    .items_center()
-                    .gap_1p5()
-                    .max_w(relative(1.0))
-                    .overflow_hidden()
-                    .px_2p5()
-                    .py_1()
-                    .rounded_full()
-                    .bg(|| theme().popover)
-                    .border_1()
-                    .border_color(move || tokens::ink(kind.get().ink()))
-                    .shadow_md()
-                    .child(live_mark)
-                    .child(
-                        label(
-                            move || current.with(|g| g.as_ref().map_or_else(SharedString::default, |g| g.text.clone())),
-                            Type::Meta,
-                        )
-                        .flex_shrink(1.0)
-                        .min_w(px(0.0))
-                        .text_color(move || tokens::ink(kind.get().text_ink()))
-                        .number_of_lines(1),
-                    );
-
-                let clickable = current.with(|g| g.as_ref().and_then(|g| g.target.clone())).is_some();
-                if clickable {
-                    pill_content
-                        .cursor_pointer()
-                        .hover(|s| s.bg(|| theme().accent))
-                        .active(|s| s.scale(motion::press_scale(false)))
-                        .transition_all()
-                        .duration(motion::INSTANT)
-                        .ease_out()
-                        .on_press(move || {
-                            if let Some((home, id)) =
-                                current.with_untracked(|g| g.as_ref().and_then(|g| g.target.clone()))
-                            {
-                                on_open(home, id);
-                            }
-                        })
-                } else {
-                    pill_content
-                }
-            };
 
             let top_inset = if is_desktop() { BAR + 6.0 } else { 8.0 };
             view().bind_motion(&frame_motion).absolute().inset_0().pointer_events(PointerEvents::BoxNone).child(
@@ -180,7 +197,7 @@ pub(crate) fn border_glow(
                     .pt_safe_area()
                     .items_center()
                     .pointer_events(PointerEvents::BoxNone)
-                    .child(pill()),
+                    .child(pill),
             )
         },
     )

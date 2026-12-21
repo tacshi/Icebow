@@ -62,6 +62,13 @@ impl Surface for HandedSurface {
         }
     }
 
+    fn tab_icon(&self) -> Option<std::rc::Rc<dyn Fn() -> Icon>> {
+        let stage = self.desk.stage();
+        Some(std::rc::Rc::new(move || {
+            if stage.opened_handed_files().is_some_and(|(_, open)| open.attached) { Icon::Attach } else { Icon::File }
+        }))
+    }
+
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let stage = self.desk.stage();
         let attached = move || stage.opened_handed_files().is_some_and(|(_, open)| open.attached);
@@ -235,13 +242,14 @@ impl Surface for HandedSurface {
                             };
                             let look = move || {
                                 let from = open().and_then(|open| open.from).unwrap_or_default();
+                                let target_url = file.with(|file| icebow_client::address(&from, file));
                                 let pictures: Vec<(SharedString, SharedString)> = files()
                                     .iter()
                                     .filter(|file| file.place.is_empty() && is_picture(&file.name))
                                     .map(|file| (file.name.clone().into(), icebow_client::address(&from, file).into()))
                                     .collect();
                                 let first =
-                                    pictures.iter().position(|(known, _)| known.as_ref() == name.get()).unwrap_or(0);
+                                    pictures.iter().position(|(_, url)| url.as_ref() == target_url).unwrap_or(0);
                                 host.show_pictures(pictures, first, None);
                             };
                             let shown = picture(address, move || SharedString::from(name.get()));
@@ -310,8 +318,20 @@ impl Surface for HandedSurface {
 /// pointed at where the host keeps it when it is one the host keeps, and puts the pictures away.
 fn quote_picture(desk: Desk, host: Host, session: SessionId, shot: Shot, field: LineField) {
     let kept = host.attached_from(&session).and_then(|from| timeline::kept_at(&from, &shot.src));
-    desk.ask_about(&host, &session, Quote::picture(&shot.name, &kept.unwrap_or_else(|| shot.src.to_string())));
+    let quote = Quote::picture(&shot.name, &kept.unwrap_or_else(|| shot.src.to_string()));
+    let (target_host, target_session) = match untracked(|| host.session(&session).and_then(|s| s.role)) {
+        Some(role) => {
+            let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
+                host.say("Main runs on another computer this device can't reach right now.");
+                return;
+            };
+            (parent_host, role.parent)
+        }
+        None => (host, session),
+    };
+    desk.ask_about(&target_host, &target_session, quote);
     host.close_pictures();
+    desk.stage().reveal_main_composer();
     field.focus();
 }
 

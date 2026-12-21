@@ -84,6 +84,7 @@ const rememberedShares = new Map();
 
 let cachedConfig = { ...DEFAULT_CONFIG };
 let cachedProjectConfigs = {};
+let clearedProjectConfigKeys = new Set();
 let storageLoaded = false;
 let buildReceipts = {};
 let recentPackages = [];
@@ -96,8 +97,27 @@ let activeBuild = null;
 
 let hostCallImpl = (method, params) =>
   new Promise((resolve, reject) => {
+    if (stdinClosed) {
+      reject(new Error('Host stdin closed'));
+      return;
+    }
     const id = nextRpcId++;
-    pendingHostCalls.set(id, { resolve, reject });
+    const timeoutMs = method === 'jobs.start' || method === 'jobs.status' || method === 'sessions.request_approval' ? 120000 : 30000;
+    const timer = setTimeout(() => {
+      if (pendingHostCalls.delete(id)) {
+        reject(new Error(`Host RPC ${method} timed out`));
+      }
+    }, timeoutMs);
+    pendingHostCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
 
@@ -283,7 +303,14 @@ function setCachedConfig(raw) {
 }
 
 function setCachedProjectConfigs(raw) {
-  cachedProjectConfigs = normalizeProjectConfigs(raw);
+  const next = normalizeProjectConfigs(raw);
+  for (const prevKey of Object.keys(cachedProjectConfigs)) {
+    if (!(prevKey in next)) clearedProjectConfigKeys.add(prevKey);
+  }
+  for (const activeKey of Object.keys(next)) {
+    clearedProjectConfigKeys.delete(activeKey);
+  }
+  cachedProjectConfigs = next;
   if (cachedProjectSummaries.length > 0) {
     cachedProjectSummaries = refreshProjectSummariesConfig(cachedProjectSummaries, {
       config: cachedConfig,
@@ -501,13 +528,18 @@ function serializeState() {
     shares: Array.from(shares.values()).map(serializeShare),
     recent: existingRecent,
     config: { ...cachedConfig },
-    projectConfigs: cachedProjectConfigs,
+    projectConfigs: {
+      ...Object.fromEntries(Array.from(clearedProjectConfigKeys, (k) => [k, null])),
+      ...cachedProjectConfigs,
+    },
   };
 }
 
 async function pushCanvasState() {
   try {
-    await hostCall('canvas.update', { id: 'installer', state: serializeState() });
+    const state = serializeState();
+    await hostCall('canvas.update', { id: 'installer', state });
+    clearedProjectConfigKeys.clear();
   } catch {
     // Host canvas may be closed; next open seeds fresh state.
   }
@@ -640,12 +672,14 @@ function startLocalHttpServer(entry, bindHost = '127.0.0.1') {
         const chunkLength = end - start + 1;
         const statusCode = range ? 206 : 200;
         const ext = isIos ? '.ipa' : '.apk';
+        const asciiBase = entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^_+|_+$/g, '') || 'app';
+        const utf8Name = encodeURIComponent(`${entry.meta.appName || 'app'}${ext}`);
         const headers = {
           ...commonHeaders,
           'Content-Type': isIos ? 'application/octet-stream' : 'application/vnd.android.package-archive',
           'Accept-Ranges': 'bytes',
           'Content-Length': chunkLength,
-          'Content-Disposition': `attachment; filename="${entry.meta.appName.replace(/[^a-zA-Z0-9._-]/g, '_')}${ext}"`,
+          'Content-Disposition': `attachment; filename="${asciiBase}${ext}"; filename*=UTF-8''${utf8Name}`,
         };
         if (range) headers['Content-Range'] = `bytes ${start}-${end}/${total}`;
 
@@ -655,24 +689,47 @@ function startLocalHttpServer(entry, bindHost = '127.0.0.1') {
           return;
         }
 
+        const isFinalChunk = total > 0 && end === total - 1 && (!range || chunkLength > 1 || total === 1);
+        entry.activeDownloads = (entry.activeDownloads || 0) + 1;
+        let decremented = false;
+        const releaseActive = () => {
+          if (decremented) return;
+          decremented = true;
+          entry.activeDownloads = Math.max(0, (entry.activeDownloads || 1) - 1);
+        };
+
         const stream = fs.createReadStream(entry.filePath, { start, end });
+        res.on('close', () => {
+          releaseActive();
+          if (!stream.destroyed) stream.destroy();
+        });
         stream.on('error', () => {
+          releaseActive();
           if (!res.headersSent) res.writeHead(500);
           res.end();
         });
         stream.on('end', () => {
-          if (start === 0 && shares.get(entry.id) === entry) {
+          releaseActive();
+          if (isFinalChunk && !res.destroyed && shares.get(entry.id) === entry) {
             entry.downloads += 1;
             appendLog(entry, `Served ${ext} (${entry.downloads}/${entry.maxDownloads})`);
             pushCanvasState();
             if (entry.downloads >= entry.maxDownloads && !entry.graceTimer) {
               appendLog(entry, 'Download limit reached; closing link shortly.');
-              entry.graceTimer = setTimeout(async () => {
-                if (stopShare(entry.id, 'completed')) {
-                  await pushCanvasState();
-                  await syncDockBadge();
-                }
-              }, DOWNLOAD_GRACE_MS);
+              const scheduleClose = () => {
+                entry.graceTimer = setTimeout(async () => {
+                  if (shares.get(entry.id) !== entry) return;
+                  if ((entry.activeDownloads || 0) > 0 && Date.now() < entry.expiresAt) {
+                    scheduleClose();
+                    return;
+                  }
+                  if (stopShare(entry.id, 'completed')) {
+                    await pushCanvasState();
+                    await syncDockBadge();
+                  }
+                }, DOWNLOAD_GRACE_MS);
+              };
+              scheduleClose();
             }
           }
         });
@@ -806,12 +863,15 @@ async function postSessionArtifacts(entry) {
   }
 
   try {
+    const traySafeUrl = /^https:\/\/|^http:\/\/(?:127\.0\.0\.1|localhost)[:/]/i.test(serialized.installUrl)
+      ? serialized.installUrl
+      : '';
     await hostCall('sessions.link_item', {
       session: entry.session,
       id: `${entry.platform}-${entry.id}`,
       kind_label: `${platLabel} OTA`,
       title: `Install ${entry.meta.appName} ${versionLabel}`,
-      url: serialized.installUrl,
+      url: traySafeUrl,
       canvas: 'installer',
     });
   } catch {
@@ -1132,6 +1192,8 @@ async function pollActiveBuild(build) {
         const found = findPackageInProject(build.projectDir, build.platform, {
           outputRelPath: build.outputRelPath || '',
           overridePath: build.requestedFileOverride,
+          mode: build.mode,
+          minMtimeMs: Math.max(0, (build.startedAt || 0) - 2000),
         });
         if (!found) {
           build.status = 'failed';
@@ -1279,6 +1341,7 @@ async function buildAndServe({
     folders.length ? folders : lastKnownContext.folders,
     { force: true },
   );
+  const roots = allowedPackageRoots();
   const target = resolveTargetProject(
     project,
     fileOverride,
@@ -1286,6 +1349,7 @@ async function buildAndServe({
     cachedConfig,
     cachedProjectConfigs,
     lastSelectedProject,
+    { allowedRoots: roots, buildReceipts, inspectPackage },
   );
   await saveSelectedProject(target.path);
   await saveSelectedPlatform(inferredPlatform);
@@ -1297,6 +1361,7 @@ async function buildAndServe({
   const found = findPackageInProject(target.path, inferredPlatform, {
     outputRelPath: projectSettings.outputRelPath,
     overridePath: fileOverride,
+    mode: normalizedMode,
   });
   const git = inspectProjectGit(target.path);
   const receipt = buildReceipts[receiptKey(target.path, inferredPlatform)] || null;
@@ -1452,7 +1517,24 @@ async function handleAction(method, args, session, ctx = {}) {
     return servePackage({ ...(args || {}), session: session || null });
   }
   if (method === 'select_project') {
-    const raw = typeof args?.project === 'string' ? args.project : '';
+    const raw = typeof args?.project === 'string' ? args.project.trim() : '';
+    if (raw) {
+      let resolved;
+      try {
+        resolved = fs.realpathSync(raw);
+      } catch {
+        throw new Error(`Project folder does not exist: ${raw}`);
+      }
+      const stat = fs.statSync(resolved);
+      if (!stat.isDirectory()) {
+        throw new Error(`Project path is not a directory: ${resolved}`);
+      }
+      const roots = allowedPackageRoots();
+      const knownInSummaries = cachedProjectSummaries.some((p) => p.path === resolved);
+      if (!knownInSummaries && roots.length > 0 && !roots.some((r) => resolved === r || resolved.startsWith(r + path.sep))) {
+        throw new Error(`Access denied: ${resolved} is outside the permitted workspace folders.`);
+      }
+    }
     const saved = await saveSelectedProject(raw);
     await pushCanvasState();
     return { ok: true, selectedProject: saved };
@@ -1617,6 +1699,13 @@ function shutdownAndExit() {
   process.exit(0);
 }
 
+function rejectAllPendingHostCalls() {
+  for (const [id, pending] of Array.from(pendingHostCalls.entries())) {
+    pendingHostCalls.delete(id);
+    pending.reject(new Error('Host stdin closed'));
+  }
+}
+
 function maybeExitOnEof() {
   if (stdinClosed && inFlight === 0) shutdownAndExit();
 }
@@ -1626,10 +1715,12 @@ function startStdioServer() {
 
   rl.on('close', () => {
     stdinClosed = true;
+    rejectAllPendingHostCalls();
     maybeExitOnEof();
   });
   process.stdin.on('end', () => {
     stdinClosed = true;
+    rejectAllPendingHostCalls();
     maybeExitOnEof();
   });
 
@@ -1642,19 +1733,23 @@ function startStdioServer() {
       return;
     }
 
-    if (!frame.method && frame.id != null && pendingHostCalls.has(frame.id)) {
-      const pending = pendingHostCalls.get(frame.id);
-      pendingHostCalls.delete(frame.id);
-      if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
-      else pending.resolve(frame.result);
+    if (!frame.method) {
+      if (frame.id != null && pendingHostCalls.has(frame.id)) {
+        const pending = pendingHostCalls.get(frame.id);
+        pendingHostCalls.delete(frame.id);
+        if (frame.error) pending.reject(new Error(frame.error.message || 'Host RPC error'));
+        else pending.resolve(frame.result);
+      }
       return;
     }
 
     inFlight += 1;
+    const hasId = frame.id !== undefined && frame.id !== null;
     const reply = (result) => {
-      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
+      if (hasId) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }) + '\n');
     };
     const fail = (err) => {
+      if (!hasId) return;
       process.stdout.write(
         JSON.stringify({
           jsonrpc: '2.0',
@@ -1713,6 +1808,9 @@ function startStdioServer() {
         reply(await handleHook(frame.params?.event, frame.params?.payload));
       } else if (frame.method === 'plugin.shutdown') {
         stopAllShares();
+        if (activeBuild && activeBuild.status === 'building' && activeBuild.jobId) {
+          await hostCall('jobs.stop', { job_id: activeBuild.jobId }).catch(() => {});
+        }
         reply({ ok: true });
         setTimeout(() => shutdownAndExit(), 30);
       } else {

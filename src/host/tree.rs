@@ -7,6 +7,12 @@ use icebow_proto::{BrowseSort, Call, FileEntry, FileListing, SessionId};
 
 use super::Host;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum BrowseTarget {
+    Picker,
+    Tree { session: SessionId, at: Option<String>, show_hidden: bool },
+}
+
 /// What a host has listed of one session's folders.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct FileTree {
@@ -24,6 +30,10 @@ pub(crate) struct FileTree {
 impl FileTree {
     pub(crate) fn is_waiting_on(&self, path: &str) -> bool {
         self.asked.contains(&Some(path.to_owned()))
+    }
+
+    pub(super) fn clear_inflight(&mut self) {
+        self.asked.clear();
     }
 
     /// Takes in a listing the tree asked for, and says whether it was one.
@@ -92,21 +102,52 @@ impl Host {
         self.tree.update(|tree| {
             tree.asked.insert(path.clone());
         });
-        let session = path.is_none().then_some(session);
-        if !self.ask(Call::BrowseFiles { path: path.clone(), session, show_hidden, sort: BrowseSort::Name }) {
+        let call_session = path.is_none().then(|| session.clone());
+        if self.ask(Call::BrowseFiles {
+            path: path.clone(),
+            session: call_session,
+            show_hidden,
+            sort: BrowseSort::Name,
+        }) {
+            self.browse_queue.with(|q| q.push_back(BrowseTarget::Tree { session, at: path, show_hidden }));
+        } else {
             self.tree.update(|tree| {
                 tree.asked.remove(&path);
             });
         }
     }
 
-    /// Hands a listing to the tree when the tree asked for it, and to the composer's file picker
-    /// when the picker is waiting or the tree did not ask.
+    /// Hands a listing to the consumer that asked for it (either the Files tree or the composer's
+    /// remote file picker), ignoring stale responses from an earlier session or visibility toggle.
     pub(super) fn hear_browsed(&self, listing: FileListing) {
-        let mut for_tree = false;
-        self.tree.update(|tree| for_tree = tree.hear(&listing));
-        if !for_tree || self.file_listing.with_untracked(Option::is_none) {
-            self.file_listing.set(Some(listing));
+        let matched = self.browse_queue.with(|q| {
+            let pos = q.iter().position(|target| match target {
+                BrowseTarget::Picker => true,
+                BrowseTarget::Tree { at, .. } => *at == listing.at,
+            });
+            pos.and_then(|idx| q.remove(idx))
+        });
+        match matched {
+            Some(BrowseTarget::Picker) => {
+                self.file_listing.set(Some(listing));
+            }
+            Some(BrowseTarget::Tree { session, show_hidden, .. }) => {
+                let current_matches = self
+                    .tree
+                    .with_untracked(|tree| tree.session.as_ref() == Some(&session) && tree.show_hidden == show_hidden);
+                if current_matches {
+                    self.tree.update(|tree| {
+                        tree.hear(&listing);
+                    });
+                }
+            }
+            None => {
+                let mut for_tree = false;
+                self.tree.update(|tree| for_tree = tree.hear(&listing));
+                if !for_tree || self.file_listing.with_untracked(Option::is_none) {
+                    self.file_listing.set(Some(listing));
+                }
+            }
         }
     }
 }

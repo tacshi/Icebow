@@ -353,13 +353,47 @@ pub(super) fn column(
         }
     });
     let stage = desk.stage();
-    let collapse_sheet = move || {
+    let has_overlay = move || {
+        let cur = host.get();
+        palette_open.with(Option::is_some)
+            || settings_open.with(Option::is_some)
+            || cur.pictures().is_some()
+            || stage.is_open()
+            || desk.glancing()
+            || gh.is_open()
+            || cur.tray().is_some()
+            || cur.background().is_some()
+    };
+    let dismiss_overlay = move || {
+        let cur = untracked(|| host.get());
+        if palette_open.with_untracked(Option::is_some) {
+            palette_open.set(None);
+            return;
+        }
+        if settings_open.with_untracked(Option::is_some) {
+            settings::back(settings_open);
+            return;
+        }
+        if untracked(|| cur.pictures().is_some()) {
+            cur.close_pictures();
+            return;
+        }
         if untracked(|| stage.is_open()) {
             stage.close();
             if !is_desktop() {
                 dismiss_keyboard();
             }
+            return;
         }
+        if untracked(|| desk.glancing()) {
+            desk.set_glancing(false);
+            return;
+        }
+        batch(|| {
+            cur.close_tray();
+            github::close(cur, gh);
+            cur.close_background();
+        });
     };
     let session = dynamic(move || {
         let target = page.get();
@@ -382,8 +416,8 @@ pub(super) fn column(
                     })
                     .child(opened(desk, host, id, field, gh));
                 let page = stacked(key, bar, move || back_to_list(host), body)
-                    .pop_on_back(move || !is_desktop() && !stage.is_open())
-                    .on_back_press(collapse_sheet);
+                    .pop_on_back(move || !is_desktop() && !has_overlay())
+                    .on_back_press(dismiss_overlay);
                 Some(if use_shared && bars.is_none() { page.animation(ScreenAnimation::Shared) } else { page })
             }
             Some(Page::Rex(key)) => {
@@ -400,17 +434,17 @@ pub(super) fn column(
                         },
                         rex::main_view(desk, rex_open),
                     )
-                    .pop_on_back(move || !is_desktop() && !stage.is_open())
-                    .pop_on_swipe(move || !is_desktop() && !stage.is_open() && !rex_open.has_prev_pane())
-                    .on_back_press(collapse_sheet),
+                    .pop_on_back(move || !is_desktop() && !has_overlay())
+                    .pop_on_swipe(move || !is_desktop() && !has_overlay() && !rex_open.has_prev_pane())
+                    .on_back_press(dismiss_overlay),
                 )
             }
             Some(Page::Composing) => {
                 let bar = bars.map(Bars::composing);
                 Some(
                     stacked("new-session", bar, move || stop_composing(composing), start(desk, field))
-                        .pop_on_back(move || !is_desktop() && !stage.is_open())
-                        .on_back_press(collapse_sheet),
+                        .pop_on_back(move || !is_desktop() && !has_overlay())
+                        .on_back_press(dismiss_overlay),
                 )
             }
             None => None,

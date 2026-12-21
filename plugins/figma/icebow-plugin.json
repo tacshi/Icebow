@@ -19,7 +19,8 @@
     {
       "id": "figma",
       "provider": "figma",
-      "label": "Figma"
+      "label": "Figma",
+      "scopes": ["file_content:read", "file_comments:read", "file_comments:write", "projects:read"]
     }
   ],
   "tools": [

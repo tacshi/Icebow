@@ -978,7 +978,20 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                     if let Some(quote) = format_mcp_app_message_quote(&app_name, text) {
                         let target = session.or_else(|| untracked(|| host.open_session().map(|s| s.id)));
                         if let Some(target) = target {
-                            desk.ask_about(&host, &target, quote);
+                            let (target_host, target_session) = match untracked(|| {
+                                host.session(&target).and_then(|s| s.role)
+                            }) {
+                                Some(role) => {
+                                    let Some(ph) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
+                                        host.say("Main runs on another computer this device can't reach right now.");
+                                        return;
+                                    };
+                                    (ph, role.parent)
+                                }
+                                None => (host, target),
+                            };
+                            desk.ask_about(&target_host, &target_session, quote);
+                            desk.stage().reveal_main_composer();
                             if is_desktop() {
                                 field.focus();
                             }
@@ -1011,6 +1024,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                             && let Some(active) = untracked(|| host.open_session())
                         {
                             desk.ask_about(&host, &active.id, quote);
+                            desk.stage().reveal_main_composer();
                             if is_desktop() {
                                 field.focus();
                             }

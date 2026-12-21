@@ -357,7 +357,7 @@ impl CiWatch {
         })
     }
 
-    fn emit_hook(&self, hook: CiHook) {
+    pub(in crate::host) fn emit_hook(&self, hook: CiHook) {
         if let Some(cb) = self.on_hook.get() {
             cb(hook);
         }

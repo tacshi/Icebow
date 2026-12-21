@@ -198,7 +198,7 @@ fn body(desk: Desk, open: Open, part: &'static str, connect: Signal<Option<Strin
         (SHORTCUTS, _) => shortcuts::shortcuts(desk).into_element(),
         (AGENT, _) => agents::agent(desk, open).into_element(),
         (INSTRUCTIONS, _) => instructions(desk, open).into_element(),
-        (PERMISSIONS, own) => permissions(own.unwrap_or_else(|| desk.current())).into_element(),
+        (PERMISSIONS, _) => per_computer(desk, open, |host, _| permissions(host).into_element()).into_element(),
         (PROJECTS, _) => projects(desk, open).into_element(),
         (CONNECTORS, _) => connectors::page(desk, open, connect).into_element(),
         (PLUGINS, _) => plugins::page(desk, open, connect).into_element(),
@@ -359,7 +359,16 @@ fn sheet(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl IntoEl
         let presentation = if compact() { ModalPresentation::PageSheet } else { ModalPresentation::FormSheet };
         dialog().presentation(presentation).on_cancel(close).child(stack(first, part)).into_element()
     };
-    when(move || open.with(Option::is_some), pages)
+    let shape = computed(|| (panes(), compact()));
+    when(
+        move || open.with(Option::is_some),
+        move || {
+            dynamic(move || {
+                let _ = shape.get();
+                untracked(pages)
+            })
+        },
+    )
 }
 
 /// Back from Settings: on the sheet, from a part to the list of them, and

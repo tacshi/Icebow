@@ -554,28 +554,53 @@ fn any_tag_attr(attrs: &str, mut pred: impl FnMut(&str, Option<&str>) -> bool) -
 /// wildcards, whitespace, quotes, semicolons, and userinfo so untrusted server metadata cannot
 /// inject arbitrary CSP directives.
 pub fn sanitize_canvas_csp_domain(raw: &str, allow_ws: bool) -> Option<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() || trimmed.len() > 256 {
+    let raw_trimmed = raw.trim();
+    if raw_trimmed.is_empty() || raw_trimmed.len() > 256 {
         return None;
     }
-    if trimmed.bytes().any(|b| {
-        b.is_ascii_whitespace()
-            || b.is_ascii_control()
-            || matches!(b, b';' | b'\'' | b'"' | b'<' | b'>' | b'*' | b'?' | b'#' | b'\\' | b',' | b'@')
+    if !raw_trimmed.bytes().all(|b| {
+        b.is_ascii_graphic()
+            && !matches!(b, b';' | b'\'' | b'"' | b'<' | b'>' | b'*' | b'?' | b'#' | b'\\' | b',' | b'@')
     }) {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = raw_trimmed.to_ascii_lowercase();
     let (scheme, rest) = lower.split_once("://")?;
-    let host_port = rest.split('/').next().unwrap_or("");
+    let (host_port, path_part) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &raw_trimmed[scheme.len() + 3 + idx..]),
+        None => (rest, ""),
+    };
     if host_port.is_empty() {
         return None;
     }
     let host = if let Some(bracketed) = host_port.strip_prefix('[') {
         let end = bracketed.find(']')?;
+        if end == 0 {
+            return None;
+        }
+        let after = &host_port[end + 2..];
+        if !after.is_empty() {
+            let port_str = after.strip_prefix(':')?;
+            if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) || port_str.parse::<u16>().is_err()
+            {
+                return None;
+            }
+        }
         &host_port[..=end + 1]
     } else {
-        host_port.split(':').next().unwrap_or("")
+        if host_port.contains('[') || host_port.contains(']') {
+            return None;
+        }
+        match host_port.split_once(':') {
+            Some((h, port_str)) => {
+                if h.is_empty() || port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                port_str.parse::<u16>().ok()?;
+                h
+            }
+            None => host_port,
+        }
     };
     if host.is_empty() {
         return None;
@@ -591,8 +616,16 @@ pub fn sanitize_canvas_csp_domain(raw: &str, allow_ws: bool) -> Option<String> {
     if !scheme_ok {
         return None;
     }
-    // Preserve exact origin (scheme + host[:port]) and optional clean path prefix.
-    Some(trimmed.to_owned())
+    let origin_head = &raw_trimmed[..scheme.len() + 3 + host_port.len()];
+    let clean_path = path_part.trim_end_matches('/');
+    if clean_path.is_empty() {
+        Some(origin_head.to_owned())
+    } else if path_part.ends_with('/') {
+        // Preserve a single trailing `/` on path prefixes so CSP Level 3 prefix matching works.
+        Some(format!("{origin_head}{clean_path}/"))
+    } else {
+        Some(format!("{origin_head}{clean_path}"))
+    }
 }
 
 /// Sanitizes an optional [`CanvasCsp`], dropping any invalid or unsafe domain entries.
@@ -658,7 +691,9 @@ fn href_allowed_by_resources(href: &str, allowed_resources: &[String]) -> bool {
     allowed_resources.iter().any(|origin| {
         let origin_lc = origin.to_ascii_lowercase();
         lower == origin_lc
-            || lower.strip_prefix(&origin_lc).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('?'))
+            || lower
+                .strip_prefix(&origin_lc)
+                .is_some_and(|rest| origin_lc.ends_with('/') || rest.starts_with('/') || rest.starts_with('?'))
     })
 }
 
@@ -1137,6 +1172,23 @@ mod tests {
         assert_eq!(sanitize_canvas_csp_domain("https://ok.com; script-src 'unsafe-eval'", false), None);
         assert_eq!(sanitize_canvas_csp_domain("javascript:alert(1)", false), None);
         assert_eq!(sanitize_canvas_csp_domain("https://user@example.com", false), None);
+        assert_eq!(sanitize_canvas_csp_domain("http://[::1].attacker.com", false), None);
+        assert_eq!(sanitize_canvas_csp_domain("http://[::1]:4800", false).as_deref(), Some("http://[::1]:4800"));
+        assert_eq!(
+            sanitize_canvas_csp_domain("https://cdn.example.com/assets/", false).as_deref(),
+            Some("https://cdn.example.com/assets/")
+        );
+
+        let prefix_csp = CanvasCsp {
+            connect_domains: vec![],
+            resource_domains: vec!["https://cdn.example.com/assets/".into()],
+            frame_domains: vec![],
+            base_uri_domains: vec![],
+        };
+        let prefix_html = r#"<html><head><link rel="stylesheet" href="https://cdn.example.com/assets/app.css"><link rel="stylesheet" href="https://cdn.example.com/assets-evil/b.css"></head><body>ok</body></html>"#;
+        let prefix_prepared = prepare_canvas_html_with_csp(prefix_html, "", Some(&prefix_csp));
+        assert!(prefix_prepared.contains("https://cdn.example.com/assets/app.css"));
+        assert!(!prefix_prepared.contains("assets-evil"));
 
         let csp = CanvasCsp {
             connect_domains: vec!["http://127.0.0.1:4800".into(), "http://evil.invalid".into()],

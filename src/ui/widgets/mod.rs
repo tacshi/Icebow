@@ -42,7 +42,9 @@ impl SwipeTone {
     pub(crate) fn fg(self) -> AdaptiveColor {
         match self {
             Self::Neutral => theme().secondary_foreground,
-            Self::Success | Self::Attention | Self::Danger => tokens::ink(Ink::ScrimForeground),
+            Self::Attention => tokens::ink(Ink::AttentionForeground),
+            Self::Danger if os() == nsh_core::platform::Os::Ios => tokens::ink(Ink::ScrimForeground),
+            Self::Success | Self::Danger => theme().primary_foreground,
         }
     }
 }

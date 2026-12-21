@@ -24,12 +24,15 @@ pub(super) fn read_log_tail(path: &std::path::Path, max_lines: usize) -> Option<
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    if len > LOG_TAIL_BYTES {
+    let truncated = len > LOG_TAIL_BYTES;
+    if truncated {
         let _ = file.seek(SeekFrom::Start(len - LOG_TAIL_BYTES));
     }
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
+    let slice =
+        if truncated && let Some(nl) = buf.iter().position(|&b| b == b'\n') { &buf[nl + 1..] } else { &buf[..] };
+    let text = String::from_utf8_lossy(slice);
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     let tail = lines[start..].join("\n");

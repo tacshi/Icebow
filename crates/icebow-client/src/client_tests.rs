@@ -8,13 +8,24 @@ use super::{said_tests::test_shared, *};
 fn a_local_peer_that_stops_reading_cannot_block_send_or_close() {
     let home = tempfile::tempdir().unwrap();
     let listener = UnixListener::bind(home.path().join("icebowd.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let (ready, connected) = mpsc::channel();
     let client = Client::connect(Host::Here(home.path().to_owned()), move |event| {
         if matches!(event, Update::Link(Link::Connected)) {
             let _ = ready.send(());
         }
     });
-    let (mut peer, _) = listener.accept().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut peer = loop {
+        match listener.accept() {
+            Ok((peer, _)) => break peer,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => panic!("timed out waiting for local Unix socket client to connect: {err}"),
+        }
+    };
+    peer.set_nonblocking(false).unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let mut reader = Reader::default();
     assert!(matches!(next(&mut peer, &mut reader), Ok(Frame::Hello(_))));

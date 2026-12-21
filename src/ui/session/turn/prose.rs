@@ -67,15 +67,17 @@ fn code_action_button(
     label_fn: impl Fn() -> SharedString + 'static,
     on_press: impl Fn() + 'static,
 ) -> ButtonElement {
+    let slop = if tokens::fingers() { ((tokens::touch_target() - CODE_ACTION_SIZE) / 2.0).max(0.0) } else { 0.0 };
     base_button()
         .w(px(CODE_ACTION_SIZE))
         .h(px(CODE_ACTION_SIZE))
+        .hit_slop(EdgeInsets::all(px(slop)))
         .items_center()
         .justify_center()
         .rounded(px(4.0))
         .text_color(|| theme().muted_foreground)
         .hover(|s| s.bg(|| theme().accent).text_color(|| theme().foreground))
-        .active(|s| s.bg(|| theme().accent.opacity(0.8)).scale(0.95))
+        .active(|s| s.bg(|| theme().accent.opacity(0.8)).scale(motion::press_scale(true)))
         .focus_visible(focus_ring)
         .transition_transform()
         .duration(motion::INSTANT)
@@ -270,7 +272,12 @@ impl Span {
         let middle = (self.left + self.right) / 2.0;
         let x = let_go.filter(|&at| self.holds(at)).map_or(middle, |(x, _)| x);
         let left = (x - QUOTE_WIDTH / 2.0).min(room - QUOTE_WIDTH).max(0.0);
-        (left, self.top - QUOTE_HEIGHT - 8.0)
+        let top = if try_os() == Some(Os::Android) || self.top < QUOTE_HEIGHT + 8.0 {
+            self.bottom + 8.0
+        } else {
+            self.top - QUOTE_HEIGHT - 8.0
+        };
+        (left, top)
     }
 }
 

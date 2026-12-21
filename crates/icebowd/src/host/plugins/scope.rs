@@ -43,6 +43,7 @@ pub(super) struct EffectScope {
     interceptors: BTreeSet<String>,
     owned_jobs: VecDeque<String>,
     running_jobs: HashSet<String>,
+    reserved_job_slots: usize,
     scorecard: PluginScorecard,
     latencies: VecDeque<u64>,
     wake_timestamps: VecDeque<Instant>,
@@ -356,8 +357,26 @@ impl EffectScope {
         self.owned_jobs.iter().any(|existing| existing == job_id) || self.running_jobs.contains(job_id)
     }
 
-    pub(super) fn running_job_count(&self) -> usize {
-        self.running_jobs.len()
+    pub(super) fn running_job_ids(&self) -> Vec<String> {
+        self.running_jobs.iter().cloned().collect()
+    }
+
+    pub(super) fn try_reserve_job_slot(&mut self) -> bool {
+        if self.running_jobs.len().saturating_add(self.reserved_job_slots) >= MAX_CONCURRENT_PLUGIN_JOBS {
+            false
+        } else {
+            self.reserved_job_slots += 1;
+            true
+        }
+    }
+
+    pub(super) fn commit_reserved_job(&mut self, job_id: String) {
+        self.reserved_job_slots = self.reserved_job_slots.saturating_sub(1);
+        self.track_job(job_id);
+    }
+
+    pub(super) fn release_reserved_job_slot(&mut self) {
+        self.reserved_job_slots = self.reserved_job_slots.saturating_sub(1);
     }
 
     pub(super) fn finish_job(&mut self, job_id: &str) {
@@ -365,6 +384,7 @@ impl EffectScope {
     }
 
     pub(super) fn drain_running_jobs(&mut self) -> Vec<String> {
+        self.reserved_job_slots = 0;
         self.running_jobs.drain().collect()
     }
 
@@ -377,6 +397,7 @@ impl EffectScope {
         self.dock_badges.clear();
         self.wake_timestamps.clear();
         self.owned_jobs.clear();
+        self.reserved_job_slots = 0;
         let running_jobs = self.running_jobs.drain().collect();
         self.reset_breaker();
         let canvases = std::mem::take(&mut self.canvases).into_iter().collect();

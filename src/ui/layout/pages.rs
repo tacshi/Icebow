@@ -449,20 +449,42 @@ pub fn waiting(words: impl IntoReactive<SharedString>) -> View {
 }
 
 pub fn toast(content: impl IntoReactive<SharedString>) -> View {
+    let text = content.into_reactive();
+    let hidden_for = signal(None::<SharedString>);
     let arrives = motion().entering(motion::line_arrives());
-    view().bind_motion(&arrives).items_center().pb_2().child(
-        view()
-            .px_3()
-            .py_1p5()
-            .rounded(|| tokens::corner(Corner::Medium))
-            .border_1()
-            .border_color(|| theme().border)
-            .bg(|| theme().card)
-            .shadow_sm()
-            .accessible(true)
-            .role(AccessibilityRole::Status)
-            .child(label(content, Type::Meta).number_of_lines(2).text_color(|| theme().muted_foreground)),
-    )
+    view()
+        .bind_motion(&arrives)
+        .items_center()
+        .px_3()
+        .pb_2()
+        .style_when(
+            {
+                let text = text.clone();
+                move || hidden_for.get().as_ref() == Some(&text.get())
+            },
+            |s| s.hidden(),
+        )
+        .child(
+            nsh_base::button()
+                .max_w(px(520.0))
+                .px_3p5()
+                .py_2()
+                .rounded(|| tokens::corner(Corner::Medium))
+                .bg(|| tokens::ink(Ink::Toast))
+                .shadow_md()
+                .pointer_events(PointerEvents::Auto)
+                .role(AccessibilityRole::Status)
+                .on_press({
+                    let text = text.clone();
+                    move || hidden_for.set(Some(text.get()))
+                })
+                .child(
+                    label(text, Type::Meta)
+                        .number_of_lines(4)
+                        .text_pretty()
+                        .text_color(|| tokens::ink(Ink::ToastForeground)),
+                ),
+        )
 }
 
 pub fn row<M>(content: impl IntoChild<M>) -> View {

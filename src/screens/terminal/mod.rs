@@ -254,18 +254,30 @@ fn tab(
     let content = dynamic(move || {
         if editing.get() {
             let commit_enter = commit;
+            let commit_blur = commit;
+            let cancelled = std::rc::Rc::new(std::cell::Cell::new(false));
+            let cancelled_key = std::rc::Rc::clone(&cancelled);
             return input()
                 .value(move || draft.get())
                 .on_change(move |text: &str| draft.set(text.to_owned()))
                 .on_submit(move |_: &str| commit_enter())
+                .on_blur(move || {
+                    if !cancelled.get() && editing.get_untracked() {
+                        commit_blur();
+                    }
+                })
                 .on_key_press(move |key: &str| {
                     if key == "Escape" {
+                        cancelled_key.set(true);
                         editing.set(false);
                         shells.refocus();
                     }
                 })
                 .auto_focus(true)
                 .placeholder("Tab label")
+                .placeholder_color(|| color(theme().muted_foreground))
+                .caret_color(|| color(theme().ring))
+                .label("Tab label")
                 .w(px(110.0))
                 .h(px(HEAD - 12.0))
                 .text_size(px(12.0))

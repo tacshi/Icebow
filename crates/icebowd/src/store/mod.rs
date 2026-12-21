@@ -999,6 +999,11 @@ impl Store {
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
+        tx.execute(
+            "UPDATE session_projects SET branch = ?2, made = 1
+             WHERE session_id = ?1 AND origin IS NOT NULL AND branch IS NULL",
+            params![id, session.0],
+        )?;
         if continues {
             let (turn, raw_handed): (i64, Option<String>) =
                 tx.query_row("SELECT turns, handed FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -1057,6 +1062,11 @@ impl Store {
             )
             .optional()?;
         let Some(place) = place else { return Ok(None) };
+        tx.execute(
+            "UPDATE session_projects SET branch = ?2, made = 1
+             WHERE session_id = ?1 AND origin IS NOT NULL AND branch IS NULL",
+            params![id, session.0],
+        )?;
         if let Some(queued) = queued {
             let mut held = held_in(&tx, id)?;
             if held.first().and_then(|entry| entry["id"].as_str()) != Some(queued) {
@@ -1322,7 +1332,15 @@ impl Store {
     }
 
     pub(crate) fn worktrees(&self, session: &SessionId) -> Result<Vec<Worktree>> {
-        self.worktrees_where(session, "")
+        let Some(id) = self.lookup_row(session)? else { return Ok(Vec::new()) };
+        let mut of = self.db.prepare(
+            "SELECT path, origin, COALESCE(branch, ?2), CASE WHEN branch IS NULL THEN 1 ELSE made END
+             FROM session_projects
+             WHERE session_id = ?1 AND origin IS NOT NULL
+             ORDER BY position",
+        )?;
+        let found = of.query_map(params![id, session.0], worktree_from_row)?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
     }
 
     pub(crate) fn worktree_for_checkout(&self, checkout: &Path) -> Result<Option<Worktree>> {

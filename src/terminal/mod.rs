@@ -289,6 +289,21 @@ impl Shells {
         self.local_listed.with(Vec::clear);
     }
 
+    pub(crate) fn forget(&self) {
+        if let Some(local) = self.local.with(|local| local.clone()) {
+            local.close_all();
+        }
+        self.remote_listed.with(Vec::clear);
+        self.local_listed.with(Vec::clear);
+        self.listed.set(Vec::new());
+        self.scope.set(None);
+        self.tabs.set(Tabs::default());
+        self.labels.set(HashMap::new());
+        self.pending_errors.set(HashMap::new());
+        self.feeds.with(HashMap::clear);
+        self.pending.with(HashMap::clear);
+    }
+
     fn combined_listed(&self) -> Vec<Shell> {
         let mut all = self.remote_listed.with(|all| all.clone());
         self.local_listed.with(|local| all.extend(local.iter().cloned()));
@@ -396,8 +411,13 @@ impl Shells {
     /// Gives the shells their tabs, the agent's of the session in view among them, and signals
     /// the Stage to put the terminal away once none is left.
     fn adopt(&self, shells: &[Shell]) {
+        let waiting = self.tabs.with_untracked(|tabs| {
+            self.pending_errors.with_untracked(|errors| {
+                tabs.slots().into_iter().any(|slot| slot.shell.is_none() && !errors.contains_key(&slot.pane))
+            })
+        });
         let mut tabs = self.tabs.get_untracked();
-        if tabs.known(shells, self.scope.get_untracked().as_ref()) {
+        if tabs.known_with_waiting(shells, self.scope.get_untracked().as_ref(), waiting) {
             self.tabs.set(tabs);
         }
         if self.tabs.with_untracked(Tabs::is_empty) && self.visible.get_untracked() {

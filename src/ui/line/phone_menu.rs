@@ -110,11 +110,11 @@ where
             context,
             on_compact,
         } = self;
-        untracked(on_open);
         let ways = computed(ways);
         let sheet_open = signal(false);
 
         let items = move || {
+            untracked(on_open);
             let ways = ways.get();
             let takers = takers();
             let title = title();

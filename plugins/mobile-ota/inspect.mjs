@@ -162,18 +162,132 @@ function parseXmlPlistStrings(xmlText) {
   return result;
 }
 
+function readBeUint(buf, offset, byteLen) {
+  let val = 0;
+  for (let i = 0; i < byteLen; i++) {
+    val = val * 256 + buf[offset + i];
+  }
+  return val;
+}
+
+function parseBinaryPlist(buf) {
+  if (buf.length < 40) throw new Error('Binary plist is truncated.');
+  const trailer = buf.subarray(buf.length - 32);
+  const offsetIntSize = trailer[6];
+  const objectRefSize = trailer[7];
+  const numObjects = readBeUint(trailer, 8, 8);
+  const topObject = readBeUint(trailer, 16, 8);
+  const offsetTableOffset = readBeUint(trailer, 24, 8);
+  if (
+    offsetIntSize < 1 ||
+    offsetIntSize > 8 ||
+    objectRefSize < 1 ||
+    objectRefSize > 8 ||
+    numObjects <= 0 ||
+    numObjects > 100000 ||
+    offsetTableOffset + numObjects * offsetIntSize > buf.length - 32
+  ) {
+    throw new Error('Invalid binary plist trailer.');
+  }
+
+  const readLength = (markerLow, pos) => {
+    if (markerLow !== 0x0f) return { len: markerLow, nextPos: pos };
+    if (pos >= buf.length) throw new Error('Truncated binary plist length.');
+    const intMarker = buf[pos];
+    if ((intMarker & 0xf0) !== 0x10) throw new Error('Invalid binary plist length marker.');
+    const byteCount = 1 << (intMarker & 0x0f);
+    if (byteCount > 8 || pos + 1 + byteCount > buf.length) throw new Error('Invalid binary plist integer length.');
+    return { len: readBeUint(buf, pos + 1, byteCount), nextPos: pos + 1 + byteCount };
+  };
+
+  const decodeObject = (objIndex, depth) => {
+    if (depth > 16 || objIndex < 0 || objIndex >= numObjects) return null;
+    const objOffset = readBeUint(buf, offsetTableOffset + objIndex * offsetIntSize, offsetIntSize);
+    if (objOffset < 8 || objOffset >= offsetTableOffset) return null;
+    const marker = buf[objOffset];
+    const kind = marker & 0xf0;
+    const low = marker & 0x0f;
+    if (kind === 0x00) {
+      if (low === 0x08) return false;
+      if (low === 0x09) return true;
+      return null;
+    }
+    if (kind === 0x10) {
+      const byteCount = 1 << low;
+      if (byteCount > 8 || objOffset + 1 + byteCount > buf.length) return null;
+      return readBeUint(buf, objOffset + 1, byteCount);
+    }
+    if (kind === 0x20) {
+      const byteCount = 1 << low;
+      if (objOffset + 1 + byteCount > buf.length) return null;
+      if (byteCount === 4) return buf.readFloatBE(objOffset + 1);
+      if (byteCount === 8) return buf.readDoubleBE(objOffset + 1);
+      return null;
+    }
+    if (kind === 0x50) {
+      const { len, nextPos } = readLength(low, objOffset + 1);
+      if (nextPos + len > buf.length) return '';
+      return buf.subarray(nextPos, nextPos + len).toString('latin1');
+    }
+    if (kind === 0x60) {
+      const { len, nextPos } = readLength(low, objOffset + 1);
+      const byteLen = len * 2;
+      if (nextPos + byteLen > buf.length) return '';
+      let out = '';
+      for (let i = 0; i < byteLen; i += 2) {
+        out += String.fromCharCode((buf[nextPos + i] << 8) | buf[nextPos + i + 1]);
+      }
+      return out;
+    }
+    if (kind === 0xa0) {
+      const { len, nextPos } = readLength(low, objOffset + 1);
+      if (nextPos + len * objectRefSize > buf.length) return [];
+      const arr = [];
+      for (let i = 0; i < Math.min(len, 512); i++) {
+        const ref = readBeUint(buf, nextPos + i * objectRefSize, objectRefSize);
+        arr.push(decodeObject(ref, depth + 1));
+      }
+      return arr;
+    }
+    if (kind === 0xd0) {
+      const { len, nextPos } = readLength(low, objOffset + 1);
+      const refsEnd = nextPos + len * 2 * objectRefSize;
+      if (refsEnd > buf.length) return {};
+      const dict = {};
+      for (let i = 0; i < Math.min(len, 512); i++) {
+        const keyRef = readBeUint(buf, nextPos + i * objectRefSize, objectRefSize);
+        const valRef = readBeUint(buf, nextPos + (len + i) * objectRefSize, objectRefSize);
+        const key = decodeObject(keyRef, depth + 1);
+        if (typeof key === 'string') {
+          dict[key] = decodeObject(valRef, depth + 1);
+        }
+      }
+      return dict;
+    }
+    return null;
+  };
+
+  const root = decodeObject(topObject, 0);
+  if (!root || typeof root !== 'object' || Array.isArray(root)) {
+    throw new Error('Binary Info.plist root is not a dictionary.');
+  }
+  return root;
+}
+
 function parseInfoPlistBuffer(buf) {
   const isBinary = buf.length >= 6 && buf.subarray(0, 6).toString('ascii') === 'bplist';
   if (isBinary) {
-    const res = spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], {
-      input: buf,
-      encoding: 'utf8',
-      timeout: 3000,
-    });
-    if (res.status !== 0 || !res.stdout) {
-      throw new Error('Could not decode binary Info.plist (plutil failed or is unavailable on this OS).');
+    if (process.platform === 'darwin') {
+      const res = spawnSync('plutil', ['-convert', 'json', '-o', '-', '-'], {
+        input: buf,
+        encoding: 'utf8',
+        timeout: 3000,
+      });
+      if (res.status === 0 && res.stdout) {
+        return JSON.parse(res.stdout);
+      }
     }
-    return JSON.parse(res.stdout);
+    return parseBinaryPlist(buf);
   }
   return parseXmlPlistStrings(buf.toString('utf8'));
 }

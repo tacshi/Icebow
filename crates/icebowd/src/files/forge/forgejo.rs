@@ -346,7 +346,8 @@ impl ForgeProvider for ForgejoProvider {
                 )
                 .await
                 .ok()?;
-            let matched = list.as_array()?.iter().find(|pr| pr["head"]["ref"].as_str() == Some(branch));
+            let matched =
+                list.as_array()?.iter().find(|pr| !pr_is_fork(pr) && pr["head"]["ref"].as_str() == Some(branch));
             Some(parse_branch_pr(matched))
         })
     }
@@ -368,7 +369,11 @@ impl ForgeProvider for ForgejoProvider {
                 return false;
             };
             let Some(pr) = list.as_array().and_then(|arr| {
-                arr.iter().find(|p| p["head"]["ref"].as_str() == Some(branch) && p["merged"].as_bool().unwrap_or(false))
+                arr.iter().find(|p| {
+                    !pr_is_fork(p)
+                        && p["head"]["ref"].as_str() == Some(branch)
+                        && p["merged"].as_bool().unwrap_or(false)
+                })
             }) else {
                 return false;
             };
@@ -951,6 +956,9 @@ fn inline_threads(inline: &[Value]) -> Vec<ReviewThread> {
 
 fn parse_branch_pr(matched: Option<&Value>) -> BranchPr {
     let Some(pr) = matched else { return BranchPr::None };
+    if pr_is_fork(pr) {
+        return BranchPr::None;
+    }
     let number = pr["number"].as_u64();
     let url = pr["html_url"].as_str().unwrap_or_default().to_owned();
     let head = pr["head"]["sha"].as_str().unwrap_or_default().to_owned();

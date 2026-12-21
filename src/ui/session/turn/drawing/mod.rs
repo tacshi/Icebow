@@ -128,7 +128,7 @@ impl Face {
 }
 
 fn charted(chart: &Chart) -> View {
-    let size = tokens::prose();
+    let size = (tokens::prose() * font_scale()).round();
     let faces =
         Faces { node: Face::of(size - 2.0, 400), label: Face::of(size - 3.0, 400), title: Face::of(size - 3.0, 500) };
     let node = |line: &str| faces.node.width(line);

@@ -884,6 +884,35 @@ impl Surface for FileSurface {
         )
     }
 
+    fn header_tools_visible(&self, _ctx: SurfaceContext) -> bool {
+        let stage = self.desk.stage();
+        let Some((host, open)) = stage.opened_file() else {
+            return false;
+        };
+        let Some(loaded) = open.loaded.as_ref() else {
+            return false;
+        };
+        let saved = host.saved_linked(&open.session, &loaded.path);
+        let can_run =
+            !is_non_text_file(loaded) && !loaded.markdown && !loaded.cut && is_shell_language(Some(&loaded.language));
+        let can_copy = if is_image_name(&loaded.name) {
+            !cfg!(target_os = "android") && image_preview_url(&host, &open).is_some()
+        } else {
+            !loaded.binary && !loaded.text.is_empty()
+        };
+        let can_download = open.from.is_some() && !loaded.download.is_empty();
+        let can_reveal =
+            is_desktop() && is_non_text_file(loaded) && (!host.elsewhere() || matches!(saved, Some(Saved::At(_))));
+        let can_open_editor = if is_non_text_file(loaded) {
+            is_desktop()
+                && is_safe_os_open(Path::new(&loaded.path))
+                && (!host.elsewhere() || (open.from.is_some() && !loaded.download.is_empty()))
+        } else {
+            loaded.can_open || (host.elsewhere() && is_desktop())
+        };
+        can_run || can_copy || can_download || can_reveal || can_open_editor
+    }
+
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
         let stage = desk.stage();

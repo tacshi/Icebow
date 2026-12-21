@@ -62,13 +62,18 @@ pub(super) fn build_commands(
         glyph,
         kind: EntryKind::Command(id),
     };
+    let (sc_new, sc_term, sc_tab, sc_split, sc_split_down, sc_zoom, sc_glance, sc_settings) = if platform.macos {
+        ("⌘N", "⌘J", "⌘T", "⌘D", "⌘⇧D", "⌘⇧↩", "⌘⇧\\", "⌘,")
+    } else {
+        ("Ctrl+N", "Ctrl+J", "Ctrl+T", "Ctrl+D", "Ctrl+Shift+D", "Ctrl+Shift+Enter", "Ctrl+Shift+\\", "Ctrl+,")
+    };
     let mut items = vec![
-        cmd("new", "New session", "Start a fresh session in the Line", "⌘N", Icon::Compose, CommandId::NewSession),
+        cmd("new", "New session", "Start a fresh session in the Line", sc_new, Icon::Compose, CommandId::NewSession),
         cmd(
             "term",
             "Toggle Terminal",
             "Show or hide the terminal surface",
-            "⌘J",
+            sc_term,
             Icon::Terminal,
             CommandId::ToggleTerminal,
         ),
@@ -76,7 +81,7 @@ pub(super) fn build_commands(
             "new-tab",
             "New Terminal Tab",
             "Open a new terminal tab or Rex window",
-            "⌘T",
+            sc_tab,
             Icon::Plus,
             CommandId::NewTerminalTab,
         ),
@@ -87,7 +92,7 @@ pub(super) fn build_commands(
                 "split",
                 "Split Terminal Right",
                 "Split the focused terminal or Rex pane side by side",
-                "⌘D",
+                sc_split,
                 Icon::SideBySide,
                 CommandId::SplitTerminalRight,
             ),
@@ -95,7 +100,7 @@ pub(super) fn build_commands(
                 "split-down",
                 "Split Terminal Down",
                 "Split the focused terminal or Rex pane top to bottom",
-                "⌘⇧D",
+                sc_split_down,
                 Icon::Stacked,
                 CommandId::SplitTerminalDown,
             ),
@@ -103,7 +108,7 @@ pub(super) fn build_commands(
                 "zoom",
                 "Zoom / Restore Terminal Pane",
                 "Toggle full-tab zoom on the focused split pane",
-                "⌘⇧↩",
+                sc_zoom,
                 Icon::Expand,
                 CommandId::ZoomTerminalPane,
             ),
@@ -114,7 +119,7 @@ pub(super) fn build_commands(
             "glance",
             "Toggle Glance",
             "Overview of active and waiting sessions",
-            "⌘⇧\\",
+            sc_glance,
             Icon::Glance,
             CommandId::ToggleGlance,
         ));
@@ -143,7 +148,7 @@ pub(super) fn build_commands(
         "settings",
         "Open Settings",
         "Configure hosts, agents, and appearance",
-        "⌘,",
+        sc_settings,
         Icon::Settings,
         CommandId::OpenSettings,
     ));
@@ -157,24 +162,24 @@ pub(super) fn build_commands(
             CommandId::OpenShortcuts,
         ));
     }
-    items.extend([
-        cmd(
-            "preview",
-            "Open Dev Preview",
-            "Preview a local dev server in Right Stage",
-            "",
-            Icon::Globe,
-            CommandId::OpenDevPreview,
-        ),
-        cmd(
+    items.push(cmd(
+        "preview",
+        "Open Dev Preview",
+        "Preview a local dev server in Right Stage",
+        "",
+        Icon::Globe,
+        CommandId::OpenDevPreview,
+    ));
+    if platform.desktop {
+        items.push(cmd(
             "diag",
             "Open Diagnostics & Live Logs",
             "Inspect host.log and copy debug info",
             "",
             Icon::About,
             CommandId::OpenDiagnostics,
-        ),
-    ]);
+        ));
+    }
     if has_open {
         if let Some(subtitle) = &results.changes {
             items.push(cmd("changes", "Open Changes", subtitle, "", Icon::Changes, CommandId::OpenChanges));

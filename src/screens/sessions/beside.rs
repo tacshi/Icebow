@@ -197,9 +197,12 @@ impl Surface for SessionSurface {
             dynamic(move || {
                 if let Some((host, sidecar)) = is_role.get() {
                     let parent = sidecar.parent.clone();
-                    let agent = if sidecar.agent_id.is_empty() { sidecar.handle.clone() } else { sidecar.agent_id };
+                    let agent =
+                        if sidecar.agent_id.is_empty() { sidecar.handle.clone() } else { sidecar.agent_id.clone() };
                     let parent_remote = parent.clone();
                     let agent_remote = agent.clone();
+                    let sidecar_press = sidecar.clone();
+                    let sidecar_nav = sidecar;
                     crate::ui::pressable()
                         .flex_row()
                         .items_center()
@@ -215,15 +218,26 @@ impl Surface for SessionSurface {
                         .test_id("stage-role-reset")
                         .accessibility_label(|| Some(SharedString::from("Reset sidecar for a fresh start")))
                         .on_press(move || {
-                            host.ask(Call::ResetSidecar { session: parent.clone(), agent: agent.clone() });
-                            stage.close();
+                            let Some(parent_host) =
+                                untracked(|| desk.resolve_sidecar_parent_host(host, &sidecar_press))
+                            else {
+                                host.say("Main runs on another computer this device can't reach right now.");
+                                return;
+                            };
+                            parent_host.ask(Call::ResetSidecar { session: parent.clone(), agent: agent.clone() });
+                            stage.close_beside();
                         })
                         .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                            host.ask(Call::ResetSidecar {
+                            let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &sidecar_nav))
+                            else {
+                                host.say("Main runs on another computer this device can't reach right now.");
+                                return false;
+                            };
+                            parent_host.ask(Call::ResetSidecar {
                                 session: parent_remote.clone(),
                                 agent: agent_remote.clone(),
                             });
-                            stage.close();
+                            stage.close_beside();
                             true
                         })
                         .child(label("Reset", Type::Meta).font_weight(STRONG))
@@ -267,15 +281,25 @@ impl Surface for SessionSurface {
                 return view().flex_1().into_element();
             };
             untracked(|| {
-                let role_meta = host.session(&id).and_then(|s| s.role);
-                let switcher =
-                    role_meta.as_ref().map(|sidecar| sidecar_switcher(desk, host, sidecar.parent.clone(), id.clone()));
+                let id_for_role = stored(id.clone());
+                let role_meta = computed(move || id_for_role.with(|sid| host.session(sid).and_then(|s| s.role)));
+                let id_for_switcher = stored(id.clone());
+                let switcher = dynamic(move || {
+                    role_meta.get().map(|sidecar| {
+                        let parent_host = desk.resolve_sidecar_parent_host(host, &sidecar).unwrap_or(host);
+                        untracked(|| {
+                            sidecar_switcher(desk, parent_host, sidecar.parent.clone(), host, id_for_switcher.get())
+                        })
+                    })
+                });
                 let feed = opened_feed(desk, host, id.clone(), field, gh, true);
-                let reply_placeholder = role_meta
-                    .as_ref()
-                    .map(|sidecar| format!("Reply to @{}\u{2026}", sidecar.handle))
-                    .unwrap_or_else(|| format!("Message {}\u{2026}", id.0));
-                let reply = compact_reply_bar(host, id, reply_placeholder);
+                let id_for_placeholder = stored(id.clone());
+                let reply_placeholder = computed(move || {
+                    role_meta
+                        .with(|meta| meta.as_ref().map(|sidecar| format!("Reply to @{}\u{2026}", sidecar.handle)))
+                        .unwrap_or_else(|| format!("Message {}\u{2026}", id_for_placeholder.with(|sid| sid.0.clone())))
+                });
+                let reply = compact_reply_bar(host, id, move || reply_placeholder.get());
                 view()
                     .flex_1()
                     .min_h(px(0.0))
@@ -292,28 +316,41 @@ impl Surface for SessionSurface {
 
 /// Quiet horizontal pill switcher shown above the Right Stage feed only when the parent session
 /// has more than one active bound provider sidecar.
-fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId) -> impl IntoElement {
+fn sidecar_switcher(
+    desk: Desk,
+    parent_host: Host,
+    parent: SessionId,
+    active_host: Host,
+    active: SessionId,
+) -> impl IntoElement {
     let parent = stored(parent);
     let active = stored(active);
     let siblings = computed(move || {
         let parent_id = parent.get();
-        let mut list: Vec<(SessionId, String, String, SessionState)> = host
-            .sessions()
-            .into_iter()
-            .filter_map(|s| {
+        let mut list: Vec<(Host, SessionId, String, String, SessionState)> = Vec::new();
+        for sib_host in desk.hosts() {
+            for s in sib_host.sessions() {
                 if s.archived {
-                    return None;
+                    continue;
                 }
-                let sidecar = s.role.as_ref()?;
+                let Some(sidecar) = s.role.as_ref() else {
+                    continue;
+                };
                 if sidecar.parent != parent_id {
-                    return None;
+                    continue;
+                }
+                let Some(resolved_parent) = desk.resolve_sidecar_parent_host(sib_host, sidecar) else {
+                    continue;
+                };
+                if resolved_parent != parent_host {
+                    continue;
                 }
                 let state = shown_state(&s);
                 let agent = if s.agent.is_empty() { sidecar.label.clone() } else { s.agent.clone() };
-                Some((s.id, sidecar.handle.clone(), agent, state))
-            })
-            .collect();
-        list.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.0.cmp(&b.0.0)));
+                list.push((sib_host, s.id, sidecar.handle.clone(), agent, state));
+            }
+        }
+        list.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.1.0.cmp(&b.1.0)));
         list
     });
     when(
@@ -321,12 +358,15 @@ fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId
         move || {
             let pills = each(
                 move || siblings.get(),
-                |(id, _, _, _): &(SessionId, String, String, SessionState)| id.0.clone(),
+                |(sib_host, id, _, _, _): &(Host, SessionId, String, String, SessionState)| {
+                    (sib_host.key().to_string(), id.0.clone())
+                },
                 move |item, idx: ReadSignal<usize>| {
-                    let (id, handle, agent) = item.with_untracked(|(id, h, a, _)| (id.clone(), h.clone(), a.clone()));
+                    let (sib_host, id, handle, agent) =
+                        item.with_untracked(|(h_ref, id, h, a, _)| (*h_ref, id.clone(), h.clone(), a.clone()));
                     let order = (10 + idx.get_untracked() * 10).min(u16::MAX as usize) as u16;
-                    let is_active = id == active.get();
-                    let state = move || item.with(|(_, _, _, st)| *st);
+                    let is_active = sib_host == active_host && id == active.get();
+                    let state = move || item.with(|(_, _, _, _, st)| *st);
                     let id_press = id.clone();
                     let id_remote = id.clone();
                     let label_text = SharedString::from(format!("@{handle}"));
@@ -352,12 +392,12 @@ fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId
                         .accessibility_label(move || Some(spoken.clone()))
                         .on_press(move || {
                             if !is_active {
-                                desk.stage().open_beside(untracked(|| desk.current()), &host, &id_press);
+                                desk.stage().open_beside(untracked(|| desk.current()), &sib_host, &id_press);
                             }
                         })
                         .nav_focus_scoped(NavZone::Stage, 1, order, is_active, move || {
                             if !is_active {
-                                desk.stage().open_beside(untracked(|| desk.current()), &host, &id_remote);
+                                desk.stage().open_beside(untracked(|| desk.current()), &sib_host, &id_remote);
                             }
                             true
                         })
@@ -370,24 +410,20 @@ fn sidecar_switcher(desk: Desk, host: Host, parent: SessionId, active: SessionId
                         )
                 },
             );
-            view()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_2p5()
-                .py_1p5()
+            scroll()
+                .horizontal()
                 .flex_shrink_0()
                 .border_b(px(1.0))
                 .border_color(|| theme().border.opacity(0.6))
                 .bg(|| theme().background)
                 .test_id("stage-sidecar-switcher")
-                .child(pills)
+                .child(view().flex_row().items_center().gap_1().px_2p5().py_1p5().child(pills))
         },
     )
 }
 
 /// Compact reply bar docked at the bottom of the Right Stage Session surface.
-fn compact_reply_bar(host: Host, id: SessionId, placeholder: String) -> impl IntoElement {
+fn compact_reply_bar(host: Host, id: SessionId, placeholder: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
     let id = stored(id);
     let id_get = move || id.get();
     let draft = signal(String::new());
@@ -423,8 +459,8 @@ fn compact_reply_bar(host: Host, id: SessionId, placeholder: String) -> impl Int
         .return_key_type(ReturnKeyType::Send)
         .flex_1()
         .min_w(px(0.0))
-        .h(px(if fingers() { 38.0 } else { 32.0 }))
-        .text_size(px(if fingers() { 15.0 } else { 13.5 }));
+        .h(move || px(if fingers() { 38.0 } else { 32.0 }))
+        .text_size(move || px(if fingers() { 15.0 } else { 13.5 }));
 
     let action = dynamic(move || {
         let has_text = can_send();

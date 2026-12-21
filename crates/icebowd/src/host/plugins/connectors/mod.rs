@@ -1556,6 +1556,9 @@ async fn ask_for_token(
 ) -> Result<(reqwest::StatusCode, serde_json::Value)> {
     let client = http::client_no_redirect_pinned(OAUTH_HTTP_TIMEOUT, None)?;
     let mut req = client.post(url).header("Accept", "application/json");
+    if style == TokenAuthStyle::BasicJson || url.to_ascii_lowercase().contains("api.notion.com") {
+        req = req.header("Notion-Version", "2022-06-28");
+    }
     let use_basic = matches!(style, TokenAuthStyle::BasicForm | TokenAuthStyle::BasicJson)
         && !client_id.is_empty()
         && client_secret.is_some();
@@ -1810,12 +1813,28 @@ fn make_vault_slug(account_id: &str) -> String {
 }
 
 fn validate_oauth_endpoint(url: &str, field: &str) -> Result<()> {
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("https://") || lower.starts_with("http://127.0.0.1:") || lower.starts_with("http://localhost:")
+    let trimmed = url.trim();
+    let authority_has_userinfo = trimmed
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .is_some_and(|auth| auth.contains('@'));
+    if !authority_has_userinfo
+        && let Ok(parsed) = reqwest::Url::parse(trimmed)
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
     {
-        return Ok(());
+        let allowed = match parsed.scheme() {
+            "https" => parsed.host_str().is_some(),
+            "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
+            _ => false,
+        };
+        if allowed {
+            return Ok(());
+        }
     }
-    bail!("OAuth `{field}` must use `https://` (or `http://127.0.0.1` for local testing).");
+    bail!(
+        "OAuth `{field}` must use `https://` (or `http://127.0.0.1` for local testing) without embedded credentials."
+    );
 }
 
 fn now_ms() -> u64 {

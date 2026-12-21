@@ -61,6 +61,10 @@
       outline: none;
       border-color: var(--icebow-accent);
     }
+    input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--icebow-accent);
+      outline-offset: 1px;
+    }
     input:disabled, select:disabled {
       opacity: 0.55;
       cursor: not-allowed;
@@ -205,7 +209,7 @@
       word-break: break-word;
     }
     .notice.error {
-      color: #ef4444;
+      color: light-dark(#dc2626, #f87171);
     }
   </style>
 </head>
@@ -217,7 +221,7 @@
     </div>
     <div id="notice" class="notice" hidden></div>
     <div class="row row-wrap" id="createRow">
-      <input id="titleInput" type="text" placeholder="New Linear issue title…">
+      <input id="titleInput" type="text" placeholder="New Linear issue title…" aria-label="New Linear issue title">
       <div class="select-wrap">
         <select id="prioSelect" aria-label="Issue priority">
           <option value="High">High</option>
@@ -267,10 +271,16 @@
       }
     };
 
+    let creating = false;
+
     createBtn.onclick = async () => {
+      if (creating) return;
       const title = titleEl.value.trim();
       if (!title) return;
+      creating = true;
       createBtn.disabled = true;
+      titleEl.disabled = true;
+      prioEl.disabled = true;
       try {
         showNotice('', false);
         await window.icebow.call('create_issue', { title, priority: prioEl.value });
@@ -278,21 +288,48 @@
       } catch (err) {
         showNotice(err?.message || String(err), true);
       } finally {
-        createBtn.disabled = window.icebow.state?.mode === 'unconfigured';
+        creating = false;
+        const disabled = window.icebow.state?.mode === 'unconfigured' || window.icebow.state?.mode === 'loading';
+        createBtn.disabled = disabled;
+        titleEl.disabled = disabled;
+        prioEl.disabled = disabled;
       }
     };
 
+    titleEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing && !createBtn.disabled) {
+        ev.preventDefault();
+        createBtn.click();
+      }
+    });
+
+    function isSameState(issue, nextState) {
+      const stName = String(issue.state || '').trim().toLowerCase();
+      const stType = String(issue.state_type || '').trim().toLowerCase();
+      const want = nextState.toLowerCase();
+      if (stName === want) return true;
+      if (want === 'todo' && (stType === 'unstarted' || stName === 'to do')) return true;
+      if (want === 'done' && (stType === 'completed' || stName === 'completed')) return true;
+      if (want === 'in progress' && stType === 'started' && stName === 'in progress') return true;
+      return false;
+    }
+
     function render(state) {
       const issues = Array.isArray(state?.issues) ? state.issues : [];
-      const mode = state?.mode || 'unconfigured';
+      const mode = state?.mode || 'loading';
       const unconfigured = mode === 'unconfigured';
+      const loading = mode === 'loading';
       const teamSuffix = state?.team_key ? ` · ${state.team_key}` : '';
 
-      createBtn.disabled = unconfigured;
-      titleEl.disabled = unconfigured;
-      prioEl.disabled = unconfigured;
+      const controlsDisabled = creating || unconfigured || loading;
+      createBtn.disabled = controlsDisabled;
+      titleEl.disabled = controlsDisabled;
+      prioEl.disabled = controlsDisabled;
 
-      if (unconfigured) {
+      if (loading) {
+        modeEl.textContent = 'Linear API · Loading…';
+        showNotice('', false);
+      } else if (unconfigured) {
         modeEl.textContent = 'Linear API · Not connected';
         showNotice(
           state?.error || 'Connect your Linear account in Settings → Connectors.',
@@ -307,6 +344,13 @@
       }
 
       listEl.innerHTML = '';
+      if (mode === 'linear_api' && issues.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'meta';
+        empty.textContent = 'No Linear issues found.';
+        listEl.appendChild(empty);
+        return;
+      }
       for (const issue of issues) {
         const box = document.createElement('div');
         box.className = 'issue';
@@ -328,20 +372,21 @@
         const acts = document.createElement('div');
         acts.className = 'issue-actions';
         for (const nextState of ['Todo', 'In Progress', 'Done']) {
-          if (nextState.toLowerCase() === String(issue.state || '').toLowerCase()) continue;
+          if (isSameState(issue, nextState)) continue;
           const b = document.createElement('button');
           b.className = 'ghost';
           b.type = 'button';
           b.textContent = nextState;
           b.onclick = async () => {
-            b.disabled = true;
+            const buttons = Array.from(acts.querySelectorAll('button'));
+            for (const btn of buttons) btn.disabled = true;
             try {
               showNotice('', false);
               await window.icebow.call('set_state', { id: issue.id, state: nextState });
             } catch (err) {
               showNotice(err?.message || String(err), true);
             } finally {
-              b.disabled = false;
+              for (const btn of buttons) btn.disabled = false;
             }
           };
           acts.appendChild(b);
@@ -363,7 +408,9 @@
     render(window.icebow.state);
     window.icebow.onState(render);
     if (!window.icebow.state?.issues?.length) {
-      window.icebow.call('list', {}).catch(() => {});
+      window.icebow.call('list', {}).catch((err) => {
+        showNotice(err?.message || String(err), true);
+      });
     }
   </script>
 </body>

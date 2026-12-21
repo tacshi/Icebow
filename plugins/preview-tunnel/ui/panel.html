@@ -127,6 +127,10 @@
       outline: none;
       border-color: var(--icebow-accent);
     }
+    input:focus-visible, select:focus-visible {
+      outline: 2px solid var(--icebow-accent);
+      outline-offset: 1px;
+    }
     input:disabled, select:disabled {
       opacity: 0.55;
       cursor: not-allowed;
@@ -234,7 +238,7 @@
     .error {
       font-size: 12px;
       line-height: 1.45;
-      color: #ef4444;
+      color: light-dark(#b91c1c, #f87171);
       padding: 8px 10px;
       border-radius: 7px;
       border: 1px solid var(--icebow-border);
@@ -246,7 +250,6 @@
 </head>
 <body>
   <div class="header">
-    <div class="title">Preview Tunnels</div>
     <div class="badges" id="providers"></div>
   </div>
 
@@ -286,24 +289,30 @@
       statusMsg.textContent = msg;
     }
 
-    async function exposePort(port, label, provider) {
+    async function exposePort(port, label, provider, triggerBtn = openBtn) {
       showError('');
+      const targetBtn = triggerBtn || openBtn;
+      targetBtn.disabled = true;
       openBtn.disabled = true;
       try {
         await window.icebow.call('open', { port: Number(port), label, provider });
       } catch (err) {
         showError(err.message || String(err));
       } finally {
+        targetBtn.disabled = false;
         openBtn.disabled = false;
       }
     }
 
-    async function stopPort(port) {
+    async function stopPort(port, triggerBtn = null) {
       showError('');
+      if (triggerBtn) triggerBtn.disabled = true;
       try {
         await window.icebow.call('stop', { port: Number(port) });
       } catch (err) {
         showError(err.message || String(err));
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
       }
     }
 
@@ -311,8 +320,17 @@
       const port = document.getElementById('port').value;
       const label = document.getElementById('label').value.trim();
       const provider = document.getElementById('provider').value;
-      exposePort(port, label, provider);
+      exposePort(port, label, provider, openBtn);
     });
+
+    for (const id of ['port', 'label']) {
+      document.getElementById(id).addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.isComposing && !openBtn.disabled) {
+          ev.preventDefault();
+          openBtn.click();
+        }
+      });
+    }
 
     function render(state) {
       const s = state || {};
@@ -347,7 +365,7 @@
           btn.className = 'ghost';
           btn.type = 'button';
           btn.textContent = 'Tunnel';
-          btn.onclick = () => exposePort(srv.port, srv.name, 'auto');
+          btn.onclick = () => exposePort(srv.port, srv.name, 'auto', btn);
           row.appendChild(info);
           row.appendChild(btn);
           card.appendChild(row);
@@ -385,7 +403,7 @@
         stopBtn.className = 'ghost';
         stopBtn.type = 'button';
         stopBtn.textContent = 'Stop';
-        stopBtn.onclick = () => stopPort(t.port);
+        stopBtn.onclick = () => stopPort(t.port, stopBtn);
         top.appendChild(left);
         top.appendChild(stopBtn);
         card.appendChild(top);
@@ -395,6 +413,25 @@
           urlBox.className = 'url';
           urlBox.textContent = t.url;
           card.appendChild(urlBox);
+
+          const actions = document.createElement('div');
+          actions.className = 'row';
+          const copyBtn = document.createElement('button');
+          copyBtn.className = 'ghost';
+          copyBtn.type = 'button';
+          copyBtn.textContent = 'Copy URL';
+          copyBtn.onclick = async () => {
+            showError('');
+            try {
+              await navigator.clipboard.writeText(t.url);
+              copyBtn.textContent = 'Copied';
+              setTimeout(() => { copyBtn.textContent = 'Copy URL'; }, 1500);
+            } catch {
+              showError('Clipboard unavailable; select and copy the URL above.');
+            }
+          };
+          actions.appendChild(copyBtn);
+          card.appendChild(actions);
         }
 
         if (Array.isArray(t.logs) && t.logs.length > 0) {

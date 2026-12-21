@@ -965,6 +965,28 @@ fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_b
     assert_eq!(recovered[0].branch, "layerfs-plugin");
     assert!(recovered[0].made, "switching onto a newly created branch must restore `made`");
 
+    // Once settled and tidied (`branch_gone = true`), `worktree_branch` clears to `None` and
+    // `worktrees_left` becomes empty, while resuming (`again`) restores the session's own branch.
+    store.settle(&session.id, SessionState::Done, "Done.").unwrap();
+    store.settled(&session.id).unwrap();
+    let cleared_wt = recovered.into_iter().next().unwrap();
+    let told = store.cleared(&cleared_wt, true).unwrap();
+    assert_eq!(told.len(), 1);
+    assert_eq!(store.summary(&session.id).unwrap().unwrap().worktree_branch, None);
+    assert!(store.worktrees_left(&session.id).unwrap().is_empty());
+    let resume_wts = store.worktrees(&session.id).unwrap();
+    assert_eq!(resume_wts.len(), 1);
+    assert_eq!(resume_wts[0].branch, session.id.0);
+    assert!(resume_wts[0].made);
+    let asked =
+        Item::Said { delivery: None, text: "Continue".into(), about: Vec::new(), from: None, files: Vec::new() };
+    store.again(&session.id, asked, "Starting", Taken { agent: "a", choice: "", hops: 0 }, None).unwrap();
+    assert_eq!(
+        store.summary(&session.id).unwrap().unwrap().worktree_branch.as_deref(),
+        Some(session.id.0.as_str()),
+        "continuing a cleared worktree session restores its own worktree branch"
+    );
+
     let _ = std::fs::remove_dir_all(&folder);
 }
 
@@ -1400,6 +1422,37 @@ fn schema_v1_migration_upgrades_legacy_links_and_reviews_and_scopes_unlink() {
         })
         .unwrap();
     assert_eq!(review_row, ("github".into(), String::new(), "sha1".into()));
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn rewind_prunes_attachments_added_on_later_turns() {
+    let (folder, mut store) = fresh("rewind-attached");
+    let session = begun(&mut store, "Initial turn with diagram").id;
+    let first_file = HandedFile { name: "turn1.png".into(), bytes: 120, at: "a1".into(), place: String::new() };
+    let second_file = HandedFile { name: "turn2.png".into(), bytes: 240, at: "a2".into(), place: String::new() };
+    store.attach(&session, std::slice::from_ref(&first_file)).unwrap();
+    store.settle(&session, SessionState::Done, "Done turn 1").unwrap();
+
+    let turn2_said = Item::Said {
+        delivery: None,
+        text: "Second turn with another file".into(),
+        about: Vec::new(),
+        from: None,
+        files: vec![second_file.clone()],
+    };
+    let (turn2_timed, _) = store
+        .again(&session, turn2_said, "Running", Taken { agent: "Claude Code", choice: "claude-acp", hops: 0 }, None)
+        .unwrap()
+        .expect("turn 2 started");
+    store.attach(&session, std::slice::from_ref(&second_file)).unwrap();
+    store.settle(&session, SessionState::Done, "Done turn 2").unwrap();
+    assert_eq!(store.attached(&session).unwrap(), vec![first_file.clone(), second_file]);
+
+    store.rewind(&session, turn2_timed.seq.0).unwrap();
+    assert_eq!(store.attached(&session).unwrap(), vec![first_file]);
 
     drop(store);
     let _ = std::fs::remove_dir_all(&folder);

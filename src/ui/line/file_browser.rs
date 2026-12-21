@@ -505,196 +505,73 @@ where
                             },
                         );
                         let row_view = move |item: ReadSignal<(String, Option<&'static str>, FileEntry, String)>, _| {
-                            let (path, header, entry, from) = item.get_untracked();
-                            let name: SharedString = entry.name.clone().into();
-                            let sub = entry_subtitle(&entry, root_view, now_ms);
-                            let preview = preview_url(&from, &entry);
-                            let tile = entry_tile(&entry, root_view, preview.clone());
-                            let is_dir = entry.is_dir;
-                            let bytes = (!is_dir).then_some(entry.bytes);
-                            let scale = motion::press_scale(false);
+                            dynamic(move || {
+                                let (path, header, entry, from) = item.get();
+                                let name: SharedString = entry.name.clone().into();
+                                let sub = entry_subtitle(&entry, root_view, now_ms);
+                                let preview = preview_url(&from, &entry);
+                                let tile = entry_tile(&entry, root_view, preview.clone());
+                                let is_dir = entry.is_dir;
+                                let bytes = (!is_dir).then_some(entry.bytes);
+                                let scale = motion::press_scale(false);
 
-                            let main_row: AnyElement = if is_dir {
-                                let open_path = path.clone();
-                                let pick_path = path.clone();
-                                let pick_check_path = stored(path.clone());
-                                let pick_name = name.clone();
-                                let picked = move || pick_check_path.with(|p| is_picked(p));
-                                let folder_pick = PickedRemoteFile {
-                                    path: pick_path,
-                                    name: pick_name.clone(),
-                                    is_dir: true,
-                                    bytes: None,
-                                };
-                                let attach_folder_btn = (!root_view).then(move || {
-                                    let folder_pick = folder_pick.clone();
-                                    let label_name = pick_name.clone();
-                                    nsh_base::button()
-                                        .flex_shrink_0()
-                                        .h(px(if is_desktop() { 26.0 } else { 30.0 }))
-                                        .px_2()
-                                        .rounded(|| tokens::corner(Corner::Small))
-                                        .items_center()
-                                        .justify_center()
-                                        .transition_all()
-                                        .duration(motion::INSTANT)
-                                        .ease_out()
-                                        .style_with(move |s| {
-                                            if picked() {
-                                                s.bg(|| theme().primary).text_color(|| theme().primary_foreground)
-                                            } else {
-                                                s.bg(|| theme().muted).text_color(|| theme().muted_foreground)
-                                            }
-                                        })
-                                        .hover(|s| s.bg(|| theme().border))
-                                        .active(move |s| s.scale(scale))
-                                        .focus_visible(focus_ring)
-                                        .accessibility_label(move || {
-                                            Some(SharedString::from(if picked() {
-                                                format!("Remove folder {label_name}")
-                                            } else {
-                                                format!("Attach folder {label_name}")
-                                            }))
-                                        })
-                                        .on_press(move || toggle_pick(folder_pick.clone()))
-                                        .child(
-                                            label(
-                                                move || SharedString::from(if picked() { "Added" } else { "+ Attach" }),
-                                                Type::Micro,
-                                            )
-                                            .font_weight(STRONG),
-                                        )
-                                });
-                                let open_btn = nsh_base::button()
-                                    .flex_row()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .items_center()
-                                    .gap_2p5()
-                                    .py_1p5()
-                                    .px_2()
-                                    .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
-                                    .rounded(|| tokens::corner(Corner::Small))
-                                    .transition_all()
-                                    .duration(motion::INSTANT)
-                                    .ease_out()
-                                    .hover(|s| s.bg(|| theme().muted))
-                                    .active(|s| s.bg(|| theme().muted))
-                                    .focus_visible(focus_ring)
-                                    .accessibility_label(Some(SharedString::from(format!("Open folder {name}"))))
-                                    .on_press(move || navigate(Some(open_path.clone())))
-                                    .child(tile)
-                                    .child(
-                                        view()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .child(
-                                                label(name.clone(), Type::Step).font_weight(STRONG).number_of_lines(1),
-                                            )
-                                            .child(muted(sub, Type::Micro).number_of_lines(1)),
-                                    )
-                                    .child(
-                                        view()
+                                let main_row: AnyElement = if is_dir {
+                                    let open_path = path.clone();
+                                    let pick_path = path.clone();
+                                    let pick_check_path = stored(path.clone());
+                                    let pick_name = name.clone();
+                                    let picked = move || pick_check_path.with(|p| is_picked(p));
+                                    let folder_pick = PickedRemoteFile {
+                                        path: pick_path,
+                                        name: pick_name.clone(),
+                                        is_dir: true,
+                                        bytes: None,
+                                    };
+                                    let attach_folder_btn = (!root_view).then(move || {
+                                        let folder_pick = folder_pick.clone();
+                                        let label_name = pick_name.clone();
+                                        nsh_base::button()
                                             .flex_shrink_0()
-                                            .text_color(|| theme().muted_foreground)
-                                            .child(icon(Icon::ChevronRight, 16.0)),
-                                    );
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_1()
-                                    .pr_1()
-                                    .rounded(|| tokens::corner(Corner::Small))
-                                    .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.08)))
-                                    .child(open_btn)
-                                    .child(attach_folder_btn)
-                                    .into_element()
-                            } else {
-                                let pick_check_path = stored(path.clone());
-                                let picked = move || pick_check_path.with(|p| is_picked(p));
-                                let file_pick = PickedRemoteFile { path, name: name.clone(), is_dir: false, bytes };
-                                let spoken_name = name.clone();
-                                let texts = view()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(label(name.clone(), Type::Step).font_weight(STRONG).number_of_lines(1))
-                                    .child(muted(sub, Type::Micro).number_of_lines(1));
-                                match preview {
-                                    Some(src) => {
-                                        // The thumbnail is its own press, beside the row's select
-                                        // press (as a folder's `+ Attach` sits beside its open
-                                        // press): look at the picture full-screen before
-                                        // confirming, without choosing or unchoosing it.
-                                        let look_name = name.clone();
-                                        let look_btn = nsh_base::button()
-                                            .flex_shrink_0()
+                                            .h(px(if is_desktop() { 26.0 } else { 30.0 }))
+                                            .px_2()
+                                            .rounded(|| tokens::corner(Corner::Small))
                                             .items_center()
                                             .justify_center()
-                                            .pl_2()
-                                            .pr_2p5()
-                                            .py_1p5()
-                                            .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
-                                            .rounded(|| tokens::corner(Corner::Small))
                                             .transition_all()
                                             .duration(motion::INSTANT)
                                             .ease_out()
-                                            .hover(|s| s.bg(|| theme().muted))
-                                            .active(|s| s.bg(|| theme().muted))
-                                            .focus_visible(focus_ring)
-                                            .accessibility_label(move || {
-                                                Some(SharedString::from(format!("Look at {look_name}")))
+                                            .style_with(move |s| {
+                                                if picked() {
+                                                    s.bg(|| theme().primary).text_color(|| theme().primary_foreground)
+                                                } else {
+                                                    s.bg(|| theme().muted).text_color(|| theme().muted_foreground)
+                                                }
                                             })
-                                            .on_press(move || {
-                                                let shots: Vec<(SharedString, SharedString)> = filtered_entries
-                                                    .get_untracked()
-                                                    .iter()
-                                                    .filter_map(|entry| {
-                                                        preview_url(&from, entry)
-                                                            .map(|s| (SharedString::from(entry.name.clone()), s))
-                                                    })
-                                                    .collect();
-                                                let first = shots.iter().position(|(_, s)| *s == src).unwrap_or(0);
-                                                on_look(shots, first);
-                                            })
-                                            .child(tile);
-                                        let select_btn = nsh_base::button()
-                                            .flex_1()
-                                            .min_w(px(0.0))
-                                            .flex_row()
-                                            .items_center()
-                                            .gap_2p5()
-                                            .py_1p5()
-                                            .pr_2()
-                                            .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
-                                            .rounded(|| tokens::corner(Corner::Small))
-                                            .transition_all()
-                                            .duration(motion::INSTANT)
-                                            .ease_out()
-                                            .hover(|s| s.bg(|| theme().muted))
-                                            .active(|s| s.bg(|| theme().muted))
+                                            .hover(|s| s.bg(|| theme().border))
+                                            .active(move |s| s.scale(scale))
                                             .focus_visible(focus_ring)
                                             .accessibility_label(move || {
                                                 Some(SharedString::from(if picked() {
-                                                    format!("{spoken_name}, selected")
+                                                    format!("Remove folder {label_name}")
                                                 } else {
-                                                    format!("Select {spoken_name}")
+                                                    format!("Attach folder {label_name}")
                                                 }))
                                             })
-                                            .on_press(move || toggle_pick(file_pick.clone()))
-                                            .child(texts)
-                                            .child(check_indicator(picked));
-                                        view()
-                                            .flex_row()
-                                            .items_center()
-                                            .rounded(|| tokens::corner(Corner::Small))
-                                            .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.1)))
-                                            .child(look_btn)
-                                            .child(select_btn)
-                                            .into_element()
-                                    }
-                                    None => nsh_base::button()
-                                        .w_full()
+                                            .on_press(move || toggle_pick(folder_pick.clone()))
+                                            .child(
+                                                label(
+                                                    move || {
+                                                        SharedString::from(if picked() { "Added" } else { "+ Attach" })
+                                                    },
+                                                    Type::Micro,
+                                                )
+                                                .font_weight(STRONG),
+                                            )
+                                    });
+                                    let open_btn = nsh_base::button()
                                         .flex_row()
+                                        .flex_1()
+                                        .min_w(px(0.0))
                                         .items_center()
                                         .gap_2p5()
                                         .py_1p5()
@@ -704,28 +581,157 @@ where
                                         .transition_all()
                                         .duration(motion::INSTANT)
                                         .ease_out()
-                                        .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.1)))
                                         .hover(|s| s.bg(|| theme().muted))
-                                        .active(move |s| s.scale(scale))
+                                        .active(|s| s.bg(|| theme().muted))
                                         .focus_visible(focus_ring)
-                                        .accessibility_label(move || {
-                                            Some(SharedString::from(if picked() {
-                                                format!("{spoken_name}, selected")
-                                            } else {
-                                                format!("Select {spoken_name}")
-                                            }))
-                                        })
-                                        .on_press(move || toggle_pick(file_pick.clone()))
+                                        .accessibility_label(Some(SharedString::from(format!("Open folder {name}"))))
+                                        .on_press(move || navigate(Some(open_path.clone())))
                                         .child(tile)
-                                        .child(texts)
-                                        .child(check_indicator(picked))
-                                        .into_element(),
-                                }
-                            };
+                                        .child(
+                                            view()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .child(
+                                                    label(name.clone(), Type::Step)
+                                                        .font_weight(STRONG)
+                                                        .number_of_lines(1),
+                                                )
+                                                .child(muted(sub, Type::Micro).number_of_lines(1)),
+                                        )
+                                        .child(
+                                            view()
+                                                .flex_shrink_0()
+                                                .text_color(|| theme().muted_foreground)
+                                                .child(icon(Icon::ChevronRight, 16.0)),
+                                        );
+                                    view()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_1()
+                                        .pr_1()
+                                        .rounded(|| tokens::corner(Corner::Small))
+                                        .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.08)))
+                                        .child(open_btn)
+                                        .child(attach_folder_btn)
+                                        .into_element()
+                                } else {
+                                    let pick_check_path = stored(path.clone());
+                                    let picked = move || pick_check_path.with(|p| is_picked(p));
+                                    let file_pick = PickedRemoteFile { path, name: name.clone(), is_dir: false, bytes };
+                                    let spoken_name = name.clone();
+                                    let texts = view()
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .child(label(name.clone(), Type::Step).font_weight(STRONG).number_of_lines(1))
+                                        .child(muted(sub, Type::Micro).number_of_lines(1));
+                                    match preview {
+                                        Some(src) => {
+                                            // The thumbnail is its own press, beside the row's select
+                                            // press (as a folder's `+ Attach` sits beside its open
+                                            // press): look at the picture full-screen before
+                                            // confirming, without choosing or unchoosing it.
+                                            let look_name = name.clone();
+                                            let look_btn = nsh_base::button()
+                                                .flex_shrink_0()
+                                                .items_center()
+                                                .justify_center()
+                                                .pl_2()
+                                                .pr_2p5()
+                                                .py_1p5()
+                                                .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                                .rounded(|| tokens::corner(Corner::Small))
+                                                .transition_all()
+                                                .duration(motion::INSTANT)
+                                                .ease_out()
+                                                .hover(|s| s.bg(|| theme().muted))
+                                                .active(|s| s.bg(|| theme().muted))
+                                                .focus_visible(focus_ring)
+                                                .accessibility_label(move || {
+                                                    Some(SharedString::from(format!("Look at {look_name}")))
+                                                })
+                                                .on_press(move || {
+                                                    let shots: Vec<(SharedString, SharedString)> = filtered_entries
+                                                        .get_untracked()
+                                                        .iter()
+                                                        .filter_map(|entry| {
+                                                            preview_url(&from, entry)
+                                                                .map(|s| (SharedString::from(entry.name.clone()), s))
+                                                        })
+                                                        .collect();
+                                                    let first = shots.iter().position(|(_, s)| *s == src).unwrap_or(0);
+                                                    on_look(shots, first);
+                                                })
+                                                .child(tile);
+                                            let select_btn = nsh_base::button()
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_2p5()
+                                                .py_1p5()
+                                                .pr_2()
+                                                .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                                .rounded(|| tokens::corner(Corner::Small))
+                                                .transition_all()
+                                                .duration(motion::INSTANT)
+                                                .ease_out()
+                                                .hover(|s| s.bg(|| theme().muted))
+                                                .active(|s| s.bg(|| theme().muted))
+                                                .focus_visible(focus_ring)
+                                                .accessibility_label(move || {
+                                                    Some(SharedString::from(if picked() {
+                                                        format!("{spoken_name}, selected")
+                                                    } else {
+                                                        format!("Select {spoken_name}")
+                                                    }))
+                                                })
+                                                .on_press(move || toggle_pick(file_pick.clone()))
+                                                .child(texts)
+                                                .child(check_indicator(picked));
+                                            view()
+                                                .flex_row()
+                                                .items_center()
+                                                .rounded(|| tokens::corner(Corner::Small))
+                                                .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.1)))
+                                                .child(look_btn)
+                                                .child(select_btn)
+                                                .into_element()
+                                        }
+                                        None => nsh_base::button()
+                                            .w_full()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .py_1p5()
+                                            .px_2()
+                                            .min_h(px(if is_desktop() { 40.0 } else { tokens::touch_target() }))
+                                            .rounded(|| tokens::corner(Corner::Small))
+                                            .transition_all()
+                                            .duration(motion::INSTANT)
+                                            .ease_out()
+                                            .style_when(picked, |s| s.bg(|| theme().primary.opacity(0.1)))
+                                            .hover(|s| s.bg(|| theme().muted))
+                                            .active(move |s| s.scale(scale))
+                                            .focus_visible(focus_ring)
+                                            .accessibility_label(move || {
+                                                Some(SharedString::from(if picked() {
+                                                    format!("{spoken_name}, selected")
+                                                } else {
+                                                    format!("Select {spoken_name}")
+                                                }))
+                                            })
+                                            .on_press(move || toggle_pick(file_pick.clone()))
+                                            .child(tile)
+                                            .child(texts)
+                                            .child(check_indicator(picked))
+                                            .into_element(),
+                                    }
+                                };
 
-                            let section_header = header
-                                .map(|text| muted(text, Type::Micro).font_weight(STRONG).px_2().pt_2p5().pb_0p5());
-                            view().child(section_header).child(main_row)
+                                let section_header = header
+                                    .map(|text| muted(text, Type::Micro).font_weight(STRONG).px_2().pt_2p5().pb_0p5());
+                                view().child(section_header).child(main_row)
+                            })
                         };
 
                         scroll()

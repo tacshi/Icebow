@@ -429,8 +429,10 @@ where
         let expanded_footer = signal(None::<SharedString>);
         let chip = agent_chip(agent, model, effort, move || listed.get());
         if !is_desktop() {
-            untracked(on_open);
-            let items = move || agent_items(&takers(), &title(), &all());
+            let items = move || {
+                untracked(on_open);
+                agent_items(&takers(), &title(), &all())
+            };
             let select = move |id: &str| match picked(id) {
                 Some(Picked::Agent(key)) => on_take(&key),
                 Some(Picked::Choice(option, value)) => on_choose(&option, &value),
@@ -664,31 +666,42 @@ where
                                     .child(icon(Icon::Close, 12.0))
                             },
                         );
+                        let composing = signal(false);
                         let field = input()
                             .element_ref(&search_ref)
                             .test_id("model-search")
                             .value(move || query.get())
+                            .on_composition_change(move |comp: &Composition| composing.set(comp.composing))
                             .on_change(move |text: &str| {
                                 query.set(text.to_owned());
                                 highlighted.set(0);
                             })
-                            .on_key_press(move |key: &str| match key {
-                                "ArrowDown" => {
-                                    let len = entries.with_untracked(Vec::len);
-                                    if len > 0 {
-                                        highlighted.update(|i| *i = (*i + 1).min(len - 1));
+                            .on_key_press(move |key: &str| {
+                                if composing.get_untracked() {
+                                    return;
+                                }
+                                match key {
+                                    "ArrowDown" => {
+                                        let len = entries.with_untracked(Vec::len);
+                                        if len > 0 {
+                                            highlighted.update(|i| *i = (*i + 1).min(len - 1));
+                                        }
                                     }
-                                }
-                                "ArrowUp" => {
-                                    highlighted.update(|i| *i = i.saturating_sub(1));
-                                }
-                                "Enter" => {
-                                    let at = highlighted.get_untracked();
-                                    if let Some(entry) = entries.with_untracked(|list| list.get(at).cloned()) {
-                                        activate_entry(&entry);
+                                    "ArrowUp" => {
+                                        highlighted.update(|i| *i = i.saturating_sub(1));
                                     }
+                                    "Enter" => {
+                                        let at = highlighted.get_untracked();
+                                        if let Some(entry) = entries.with_untracked(|list| list.get(at).cloned()) {
+                                            activate_entry(&entry);
+                                        }
+                                    }
+                                    "Escape" if !query.with_untracked(String::is_empty) => {
+                                        query.set(String::new());
+                                        highlighted.set(0);
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
                             })
                             .placeholder("Search models\u{2026}")
                             .placeholder_color(|| color(theme().muted_foreground))

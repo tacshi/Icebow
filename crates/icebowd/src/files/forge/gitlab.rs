@@ -332,13 +332,13 @@ impl ForgeProvider for GitLabProvider {
                 .api_json(
                     &remote.host,
                     reqwest::Method::GET,
-                    &format!("/projects/{pid}/merge_requests?source_branch={b}&state=all&order_by=updated_at&sort=desc&per_page=1"),
+                    &format!("/projects/{pid}/merge_requests?source_branch={b}&state=all&order_by=updated_at&sort=desc&per_page=20"),
                     None,
                     API_TIMEOUT,
                 )
                 .await
                 .ok()?;
-            let newest = list.as_array()?.first();
+            let newest = list.as_array()?.iter().find(|mr| !mr_is_fork(mr));
             Some(parse_branch_pr(newest))
         })
     }
@@ -352,7 +352,7 @@ impl ForgeProvider for GitLabProvider {
                 .api_json(
                     &remote.host,
                     reqwest::Method::GET,
-                    &format!("/projects/{pid}/merge_requests?source_branch={b}&state=merged&per_page=1"),
+                    &format!("/projects/{pid}/merge_requests?source_branch={b}&state=merged&order_by=updated_at&sort=desc&per_page=20"),
                     None,
                     API_TIMEOUT,
                 )
@@ -360,7 +360,7 @@ impl ForgeProvider for GitLabProvider {
             else {
                 return false;
             };
-            let Some(mr) = list.as_array().and_then(|a| a.first()) else { return false };
+            let Some(mr) = list.as_array().and_then(|a| a.iter().find(|mr| !mr_is_fork(mr))) else { return false };
             let Some(merged) = self.merged_branch_from_mr(&remote, mr).await else { return false };
             if merged.fork {
                 return false;
@@ -983,6 +983,9 @@ fn parse_approvals(v: &Value) -> ReviewDecision {
 
 fn parse_branch_pr(newest: Option<&Value>) -> BranchPr {
     let Some(mr) = newest else { return BranchPr::None };
+    if mr_is_fork(mr) {
+        return BranchPr::None;
+    }
     let number = mr["iid"].as_u64();
     let url = mr["web_url"].as_str().unwrap_or_default().to_owned();
     let head = mr_head_sha(mr);
@@ -1441,14 +1444,22 @@ mod tests {
         let conns = ForgeConnectors::open(&home).unwrap();
         conns.set(ForgeKind::GitLab, "gitlab.com", Some("glpat-mock-token"), None).unwrap();
 
-        let merged = json!([{
-            "iid": 4, "state": "merged", "sha": "aaaa1111", "source_branch": "feat/x", "target_branch": "main",
-            "source_project_id": 1, "target_project_id": 1
-        }]);
+        let merged = json!([
+            {
+                "iid": 5, "state": "merged", "sha": "ffff0000", "source_branch": "feat/x", "target_branch": "main",
+                "source_project_id": 99, "target_project_id": 1
+            },
+            {
+                "iid": 4, "state": "merged", "sha": "aaaa1111", "source_branch": "feat/x", "target_branch": "main",
+                "source_project_id": 1, "target_project_id": 1
+            }
+        ]);
         let project = "/api/v4/projects/org%2Fapp";
         let branch = format!("{project}/repository/branches/feat%2Fx");
         let at = |sha: &str| json!({ "protected": false, "commit": { "id": sha } }).to_string();
-        let list = format!("{project}/merge_requests?source_branch=feat%2Fx&state=merged&per_page=1");
+        let list = format!(
+            "{project}/merge_requests?source_branch=feat%2Fx&state=merged&order_by=updated_at&sort=desc&per_page=20"
+        );
         let routes = Arc::new(Mutex::new(vec![
             ("GET".to_owned(), list, 200, merged.to_string()),
             ("GET".to_owned(), branch.clone(), 200, at("bbbb2222")),

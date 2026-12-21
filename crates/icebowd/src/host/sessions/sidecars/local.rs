@@ -1355,7 +1355,7 @@ impl Sessions {
         })
     }
 
-    fn update_sidecar_sync(
+    pub(super) fn update_sidecar_sync(
         shared: &Shared,
         parent: &SessionId,
         role: &str,

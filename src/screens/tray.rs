@@ -633,10 +633,16 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                             .rounded(|| corner(Corner::Large))
                             .border_1()
                             .border_color(|| theme().border)
-                            .bg(|| theme().card)
+                            .bg(|| theme().popover)
+                            .text_color(|| theme().popover_foreground)
                             .shadow_lg()
                             .child(header)
-                            .child(view().p_1p5().child(lines(host(), gh, of, move || open.set(false))))
+                            .child(scroll().max_h(px(380.0)).child(view().p_1p5().child(lines(
+                                host(),
+                                gh,
+                                of,
+                                move || open.set(false),
+                            ))))
                     },
                 )
             };
@@ -1088,7 +1094,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
     view()
         .flex_row()
         .when(wrap, |row| row.flex_wrap().gap_y_1())
-        .when(!fingers(), |row| row.justify_end())
+        .style_when(|| !fingers(), |row| row.justify_end())
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .items_center()

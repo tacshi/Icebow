@@ -118,11 +118,27 @@ fn chip(fill: Fill, spoken: impl Fn() -> SharedString + 'static, open: Option<Rc
         None => shaped,
     };
     match open {
-        Some(open) => shaped
-            .hover(|s| s.bg(|| theme().border))
-            .cursor(Cursor::Pointer)
-            .role(AccessibilityRole::Button)
-            .on_press(move || open()),
+        Some(open) => {
+            let open_key = open.clone();
+            shaped
+                .focusable(true)
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0)))
+                .hover(|s| s.bg(|| theme().border))
+                .active(|s| s.bg(|| theme().border))
+                .role(AccessibilityRole::Button)
+                .on_press(move || open())
+                .on_key_down(move |event: &KeyEvent| {
+                    if !event.repeat
+                        && !event.is_composing
+                        && !event.modifiers.ctrl
+                        && !event.modifiers.alt
+                        && !event.modifiers.cmd
+                        && matches!(event.key.as_str(), "Enter" | " " | "Space")
+                    {
+                        open_key();
+                    }
+                })
+        }
         None => shaped,
     }
 }

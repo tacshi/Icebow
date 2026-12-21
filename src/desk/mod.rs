@@ -502,6 +502,19 @@ impl Desk {
         }
     }
 
+    /// Resolves the host owning `sidecar.parent` (which differs from `child_host` when a parent
+    /// session consults a sidecar provider on another paired computer).
+    pub(crate) fn resolve_sidecar_parent_host(
+        &self,
+        child_host: Host,
+        sidecar: &icebow_proto::SessionSidecar,
+    ) -> Option<Host> {
+        match sidecar.parent_host.as_ref() {
+            Some(id) => self.host_by_id(id),
+            None => Some(child_host),
+        }
+    }
+
     /// Cross-device LWW reconciliation for portable user config (instructions and connection
     /// metadata), plus strictly in-memory Keychain secret relay over encrypted `icebow/2`.
     fn watch_shared_config(self) {

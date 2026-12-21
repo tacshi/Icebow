@@ -94,11 +94,13 @@ pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
         let oauth_ready = svc.supports_oauth && provider_ready(desk, svc.id);
         let ready = oauth_ready || svc.api_key_url.is_some();
         let has_account = accounts.iter().any(|a| a.provider == svc.id);
-        if !svc.has_plugin && !ready && !has_account {
+        if !svc.supports_oauth && !ready && !has_account {
             continue;
         }
         let sub = if has_account {
             format!("{} \u{00b7} Add another account", svc.subtitle)
+        } else if !svc.has_plugin {
+            format!("{} \u{00b7} For custom plugins", svc.subtitle)
         } else {
             svc.subtitle.to_owned()
         };
@@ -430,16 +432,23 @@ pub(super) fn forge_setup_fields(st: ConnectorsState, kind: ForgeKind, self_host
     };
     let key_placeholder = forge_key_placeholder(kind);
 
-    let actions = view().flex_row().justify_end().items_center().child(
-        button(Variant::Primary, Size::Md, move || if st.busy.get() { "Checking\u{2026}" } else { "Connect" })
+    let has_cli_primary = move || {
+        kind == ForgeKind::GitLab
+            && !self_hosted
+            && st.cli_for(ForgeKind::GitLab, "gitlab.com").is_some_and(|c| c.authenticated)
+            && st.key_draft_is_empty()
+    };
+    let actions = view().flex_row().justify_end().items_center().child(dynamic(move || {
+        let variant = if has_cli_primary() { Variant::Default } else { Variant::Primary };
+        button(variant, Size::Md, move || if st.busy.get() { "Checking\u{2026}" } else { "Connect" })
             .test_id("connectors-forge-submit")
             .disabled(move || st.busy.get())
             .on_press(submit)
             .nav_focus_in_trap(0, 210, false, move || {
                 submit();
                 true
-            }),
-    );
+            })
+    }));
 
     // The first two can be empty, so they bring their own space instead of sharing the gap.
     let fields = view()

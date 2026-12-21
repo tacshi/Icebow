@@ -51,10 +51,11 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
     let branch = move || face.with(custom_worktree_branch);
     let holds = move || face.with(|face| face.holds.clone());
     let on_press: Rc<dyn Fn()> = Rc::new(on_press);
+    let on_key = Rc::clone(&on_press);
     spot.register_activate(Rc::clone(&on_press));
     let tile = view()
-        .role(AccessibilityRole::Button)
-        .focusable(true)
+        .w_full()
+        .items_stretch()
         .h(px(GLANCED))
         .p_3()
         .gap_2()
@@ -63,6 +64,7 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .border_1()
         .border_color(|| theme().border)
         .bg(|| theme().card)
+        .text_color(|| theme().foreground)
         .transition_all()
         .duration(motion::INSTANT)
         .ease_out()
@@ -70,14 +72,26 @@ pub fn glanced(of: impl Fn() -> Glanced + 'static, spot: Spot, on_press: impl Fn
         .style_when(move || state() == SessionState::Waiting, |s| s.bg(|| tokens::ink(Ink::AttentionWash)))
         .style_when(move || spot.came_from(), |s| s.border_color(|| theme().ring))
         .style_when(move || spot.is_focused(), focus_ring)
-        .active(|s| s.scale(motion::press_scale(false)))
+        .active(|s| s.bg(|| theme().muted).scale(motion::press_scale(false)))
+        .focusable(true)
         .focus_visible(|s| focus_ring(s).opacity(1.0))
-        .accessible(true)
+        .role(AccessibilityRole::Button)
         .label(move || spoken(&seen.get()))
         .element_ref(&spot.reach())
         .on_focus(move || spot.took_focus())
         .on_blur(move || spot.lost_focus())
         .on_press(move || on_press())
+        .on_key_down(move |event: &KeyEvent| {
+            if !event.repeat
+                && !event.is_composing
+                && !event.modifiers.ctrl
+                && !event.modifiers.alt
+                && !event.modifiers.cmd
+                && matches!(event.key.as_str(), "Enter" | " " | "Space")
+            {
+                on_key();
+            }
+        })
         .child(top_line(
             face,
             Type::Meta,

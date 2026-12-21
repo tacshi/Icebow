@@ -6,7 +6,7 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, anyhow, bail};
@@ -26,9 +26,75 @@ use super::super::{
     triggers::now_unix_ms,
 };
 use super::{
-    mcp_bridge::{self, McpBridgeProcess},
+    mcp_bridge::{self, McpBridgeProcess, McpToolUi, StreamableHttpMcpClient},
     subprocess::{CALL_TIMEOUT, CanvasUpsert, HOOK_TIMEOUT, RpcCallError},
 };
+
+enum ActiveMcpClient {
+    Stdio(Arc<McpBridgeProcess>),
+    Http(Arc<StreamableHttpMcpClient>),
+}
+
+impl ActiveMcpClient {
+    fn resolve_app_tool(&self, name: &str) -> Option<String> {
+        match self {
+            Self::Stdio(m) => m.resolve_app_tool(name),
+            Self::Http(m) => m.resolve_app_tool(name),
+        }
+    }
+
+    async fn call_tool_raw(
+        &self,
+        wire_name: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        match self {
+            Self::Stdio(m) => m.call_tool_raw(wire_name, arguments, timeout).await,
+            Self::Http(m) => m.call_tool_raw(wire_name, arguments, timeout).await,
+        }
+    }
+
+    async fn read_resource_raw(&self, uri: &str, timeout: Duration) -> std::result::Result<Value, RpcCallError> {
+        match self {
+            Self::Stdio(m) => m.read_resource_raw(uri, timeout).await,
+            Self::Http(m) => m.read_resource_raw(uri, timeout).await,
+        }
+    }
+
+    async fn call_tool(
+        &self,
+        tool: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> std::result::Result<Value, RpcCallError> {
+        match self {
+            Self::Stdio(m) => m.call_tool(tool, arguments, timeout).await,
+            Self::Http(m) => m.call_tool(tool, arguments, timeout).await,
+        }
+    }
+
+    fn tool_ui(&self, slug: &str) -> Option<McpToolUi> {
+        match self {
+            Self::Stdio(m) => m.tool_ui(slug),
+            Self::Http(m) => m.tool_ui(slug),
+        }
+    }
+
+    fn wire_tool_name(&self, slug: &str) -> String {
+        match self {
+            Self::Stdio(m) => m.wire_tool_name(slug),
+            Self::Http(m) => m.wire_tool_name(slug),
+        }
+    }
+
+    fn server_name(&self) -> Option<String> {
+        match self {
+            Self::Stdio(m) => m.server_name(),
+            Self::Http(m) => m.server_name(),
+        }
+    }
+}
 
 impl PluginManager {
     fn resolved_folders_for(&self, session: Option<&SessionId>) -> Vec<String> {
@@ -98,6 +164,14 @@ impl PluginManager {
         .await
     }
 
+    async fn ensure_active_mcp(&self, slot: &Arc<PluginSlot>) -> std::result::Result<ActiveMcpClient, RpcCallError> {
+        if slot.manifest.runtime.transport == McpTransport::StreamableHttp {
+            slot.ensure_mcp_http(&self.bridge, &self.triggers).await.map(ActiveMcpClient::Http)
+        } else {
+            slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await.map(ActiveMcpClient::Stdio)
+        }
+    }
+
     async fn call_mcp_app_host_method(&self, slot: &Arc<PluginSlot>, method: &str, params: Value) -> Result<Value> {
         let id = slot.manifest.id.as_str();
         let Some(guard) = CallGuard::acquire(&slot.scope) else {
@@ -105,7 +179,7 @@ impl PluginManager {
         };
         let started = Instant::now();
         let fut = async {
-            let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
+            let mcp = self.ensure_active_mcp(slot).await?;
             match method {
                 "tools/call" => {
                     let raw_name = params["name"]
@@ -161,34 +235,18 @@ impl PluginManager {
             let started = Instant::now();
             let call_args = arguments.clone();
             let fut = async {
-                if slot.manifest.runtime.transport == McpTransport::StreamableHttp {
-                    let mcp = slot.ensure_mcp_http(&self.bridge, &self.triggers).await?;
-                    let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
-                    if !is_registered {
-                        return Err(RpcCallError::App(format!(
-                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
-                        )));
-                    }
-                    let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
-                    Ok((None, res))
-                } else {
-                    let mcp = slot.ensure_mcp_process(&self.icebow_home, &self.bridge, &self.triggers).await?;
-                    let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
-                    if !is_registered {
-                        return Err(RpcCallError::App(format!(
-                            "MCP plugin `{id}` does not expose a tool named `{tool}`."
-                        )));
-                    }
-                    let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
-                    Ok((Some(mcp), res))
+                let mcp = self.ensure_active_mcp(&slot).await?;
+                let is_registered = slot.scope.lock().unwrap_or_else(|p| p.into_inner()).tool(tool).is_some();
+                if !is_registered {
+                    return Err(RpcCallError::App(format!("MCP plugin `{id}` does not expose a tool named `{tool}`.")));
                 }
+                let res = mcp.call_tool(tool, call_args, CALL_TIMEOUT).await?;
+                Ok((mcp, res))
             };
             return match tokio::time::timeout(CALL_TIMEOUT, fut).await {
-                Ok(Ok((mcp_opt, res))) => {
+                Ok(Ok((mcp, res))) => {
                     guard.finish_ok(started.elapsed().as_millis() as u64);
-                    if let Some(mcp) = mcp_opt {
-                        self.maybe_open_mcp_app_canvas(&slot, &mcp, session, tool, &arguments, &res).await;
-                    }
+                    self.maybe_open_mcp_app_canvas(&slot, &mcp, session, tool, &arguments, &res).await;
                     Ok(res)
                 }
                 Ok(Err(rpc_err)) => {
@@ -235,7 +293,7 @@ impl PluginManager {
     async fn maybe_open_mcp_app_canvas(
         &self,
         slot: &Arc<PluginSlot>,
-        mcp: &Arc<McpBridgeProcess>,
+        mcp: &ActiveMcpClient,
         session: &SessionId,
         tool: &str,
         arguments: &Value,

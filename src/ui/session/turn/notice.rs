@@ -489,11 +489,16 @@ pub(super) fn automated_card(
     let open = signal(false);
     let active_sig = signal(false);
     let active = move || active_sig.get();
+    let has_action = move || notice().action.is_some();
     if let Some(kb) = current_keybindings() {
         let primary = open_it.clone().map(|open_it| {
             Rc::new(move || {
-                open_it();
-                true
+                if untracked(has_action) {
+                    open_it();
+                    true
+                } else {
+                    false
+                }
             }) as Rc<dyn Fn() -> bool>
         });
         let inspect = Rc::new(move || {
@@ -595,7 +600,9 @@ pub(super) fn automated_card(
                             .text_color(|| theme().muted_foreground)
                     },
                 ))
-                .child(open_it.map(|open_it| card_action_button(action, source, active, open_it))),
+                .child(open_it.map(|open_it| {
+                    when(has_action, move || card_action_button(action, source, active, Rc::clone(&open_it)))
+                })),
         );
 
     let toggle = bindable(

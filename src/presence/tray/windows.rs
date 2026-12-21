@@ -77,10 +77,17 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn escape_mnemonic(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
 fn copy_tip(dest: &mut [u16; 128], text: &str) {
     dest.fill(0);
     for (slot, unit) in dest.iter_mut().take(127).zip(text.encode_utf16()) {
         *slot = unit;
+    }
+    if (0xD800..=0xDBFF).contains(&dest[126]) {
+        dest[126] = 0;
     }
 }
 
@@ -207,13 +214,13 @@ fn show_menu(hwnd: HWND) {
             let _ = AppendMenuW(target, MF_STRING | flags, id, PCWSTR(text.as_ptr()));
         };
 
-        add_info(&state.header);
+        add_info(&escape_mnemonic(&state.header));
 
         if !state.sessions.is_empty() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            for session in &state.sessions {
+            for session in state.sessions.iter().take(super::MAX_MENU_SESSIONS) {
                 let prefix = if session.attention { "\u{25cf} " } else { "\u{25cb} " };
-                let label = format!("{prefix}{} \u{00b7} {}", session.title, session.detail);
+                let label = escape_mnemonic(&format!("{prefix}{} \u{00b7} {}", session.title, session.detail));
                 add_item(
                     menu,
                     MENU_ITEM_FLAGS(0),
@@ -227,7 +234,7 @@ fn show_menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_info("Quota");
             for quota in &state.quotas {
-                let label = format!("{} \u{00b7} {}", quota.name, quota.summary);
+                let label = escape_mnemonic(&format!("{} \u{00b7} {}", quota.name, quota.summary));
                 add_item(menu, MENU_ITEM_FLAGS(0), &label, TrayAction::OpenSettings { section: Some("agent") });
             }
         }

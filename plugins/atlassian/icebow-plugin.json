@@ -19,7 +19,8 @@
     {
       "id": "atlassian",
       "provider": "atlassian",
-      "label": "Atlassian"
+      "label": "Atlassian",
+      "scopes": ["read:jira-work", "write:jira-work", "search:confluence"]
     }
   ],
   "config": [

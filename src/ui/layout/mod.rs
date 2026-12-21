@@ -23,11 +23,11 @@ use super::{
 use crate::keybindings::NavZone;
 
 pub fn for_form<E: IntoElement>(build: impl Fn() -> E + 'static) -> impl IntoElement {
-    let form = computed(tokens::panes);
+    let form = computed(|| (tokens::panes(), tokens::fingers()));
     let built = std::cell::Cell::new(false);
     dynamic(move || {
         let _form = form.get();
-        if built.replace(true) {
+        if built.replace(true) && !reduce_motion() {
             let arrives = LayoutTransition::new(LayoutCurve::EaseOut, motion::INSTANT);
             animate_layout(LayoutAnimation { create: Some(arrives), update: None, delete: None });
         }
@@ -1614,7 +1614,7 @@ fn following_with<M>(
         let now = sent();
         if counted.replace(Some(now)).is_some_and(|was| was < now) {
             pinned.set(true);
-            list.scroll_to_end(true);
+            list.scroll_to_end(!reduce_motion());
         }
     });
     let room = room_below();

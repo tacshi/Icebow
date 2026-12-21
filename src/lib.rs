@@ -74,6 +74,7 @@ pub fn App() -> impl IntoElement {
         }
     };
     let desk = screens::start(show);
+    desk.keybindings().set_wake_app_handler(show);
     on_reopen(show);
     let mut bar = TitleBarOptions::default();
     bar.style = TitleBarStyle::Hidden;

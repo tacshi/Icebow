@@ -517,7 +517,10 @@ fn question_block(
         computed(move || answers.0.with(|all| question.answer_error(all.iter().find(|a| a.question == question.id))));
     let hint = when(
         move || error.get().is_some(),
-        move || label(move || SharedString::from(error.get().unwrap_or_default()), Type::Meta),
+        move || {
+            label(move || SharedString::from(error.get().unwrap_or_default()), Type::Meta)
+                .text_color(|| theme().destructive)
+        },
     );
     view().gap_2().child(header).child(asks).child(view().gap_1p5().children(options)).child(own).child(hint)
 }
@@ -543,43 +546,37 @@ pub fn questions_form(
             if alone { block } else { block.style_when(move || at.get() != n, |s| s.hidden()) }
         })
         .collect();
-    let pager = (!alone).then(|| pager(questions, answers, at, active));
+    let pager = (!alone).then(|| pager(questions, nav, active));
     (view().gap_3().test_id("questions").child(pager).children(blocks), nav)
 }
 
 /// Where the person is among several questions, `‹ m/n ›`, and Skip, which leaves the question
 /// unanswered and goes on to the next; a question that must be answered has none, nor the last.
-fn pager(
-    questions: &[Question],
-    answers: Answers,
-    at: Signal<usize>,
-    active: impl Fn() -> bool + Copy + 'static,
-) -> View {
+fn pager(questions: &[Question], nav: QuestionNav, active: impl Fn() -> bool + Copy + 'static) -> View {
+    let at = nav.at;
     let count = questions.len();
     let asked = stored(questions.iter().map(|q| (q.id.clone(), q.required)).collect::<Vec<_>>());
     let last = move || at.get() + 1 == count;
-    let step =
-        |glyph: Icon, name: &'static str, action: ActionId, ends: fn(usize, usize) -> bool, by: fn(usize) -> usize| {
-            let stuck = move || ends(at.get(), count);
-            let btn = small_icon_button(glyph, move || name.into())
-                .disabled(stuck)
-                .style_when(stuck, |s| s.opacity(0.35))
-                .on_press(move || at.update(|n| *n = by(*n).min(count - 1)))
-                .nav_focus_in_scope_when(
-                    10,
-                    if action == ActionId::CardPrevPage { 5 } else { 6 },
-                    false,
-                    move || !stuck(),
-                    move || {
-                        at.update(|n| *n = by(*n).min(count - 1));
-                        true
-                    },
-                );
-            bindable(action, btn)
-        };
-    let back =
-        step(Icon::ChevronLeft, "Previous question", ActionId::CardPrevPage, |n, _| n == 0, |n| n.saturating_sub(1));
-    let next = step(Icon::ChevronRight, "Next question", ActionId::CardNextPage, |n, count| n + 1 == count, |n| n + 1);
+    let step = |glyph: Icon, name: &'static str, action: ActionId, ends: fn(usize, usize) -> bool| {
+        let stuck = move || ends(at.get(), count);
+        let is_prev = action == ActionId::CardPrevPage;
+        let btn = small_icon_button(glyph, move || name.into())
+            .disabled(stuck)
+            .style_when(stuck, |s| s.opacity(0.35))
+            .on_press(move || {
+                let _ = if is_prev { nav.prev_page() } else { nav.next_page() };
+            })
+            .nav_focus_in_scope_when(
+                10,
+                if is_prev { 5 } else { 6 },
+                false,
+                move || !stuck(),
+                move || if is_prev { nav.prev_page() } else { nav.next_page() },
+            );
+        bindable(action, btn)
+    };
+    let back = step(Icon::ChevronLeft, "Previous question", ActionId::CardPrevPage, |n, _| n == 0);
+    let next = step(Icon::ChevronRight, "Next question", ActionId::CardNextPage, |n, count| n + 1 == count);
     let place = label(move || SharedString::from(format!("{}/{count}", at.get() + 1)), Type::Meta)
         .font_weight(FontWeight::MEDIUM)
         .text_color(|| theme().muted_foreground);
@@ -600,16 +597,9 @@ fn pager(
             .focus_visible(focus_ring)
             .accessibility_label("Skip this question")
             .on_press(move || {
-                let n = at.get_untracked();
-                answers.clear(&asked.get()[n].0);
-                at.set((n + 1).min(count - 1));
+                let _ = nav.skip();
             })
-            .nav_focus_in_scope(10, 8, false, move || {
-                let n = at.get_untracked();
-                answers.clear(&asked.get()[n].0);
-                at.set((n + 1).min(count - 1));
-                true
-            })
+            .nav_focus_in_scope(10, 8, false, move || nav.skip())
             .child(label("Skip", Type::Step).font_weight(FontWeight::MEDIUM))
             .child(action_badge(ActionId::CardSkip, false, active));
         bindable(ActionId::CardSkip, btn)

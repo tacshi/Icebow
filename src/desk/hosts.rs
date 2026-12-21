@@ -507,6 +507,15 @@ impl Desk {
         if *self.first().place().home() == folder {
             return;
         }
+        self.stage.forget_host(host);
+        if self.pinned_machine.with_untracked(|p| p.as_ref() == Some(&folder)) {
+            self.pinned_machine.set(None);
+        }
+        self.pinned_offline.with(|p| {
+            if p.as_ref() == Some(&folder) {
+                *p = None;
+            }
+        });
         if let Some(id) = host.host_id() {
             self.met.with(|met| met.forget(&id));
         }
@@ -524,10 +533,19 @@ impl Desk {
     }
 
     pub(crate) fn forget(&self, host: &Host) {
+        let folder = host.place().home().clone();
+        self.stage.forget_host(host);
+        if self.pinned_machine.with_untracked(|p| p.as_ref() == Some(&folder)) {
+            self.pinned_machine.set(None);
+        }
+        self.pinned_offline.with(|p| {
+            if p.as_ref() == Some(&folder) {
+                *p = None;
+            }
+        });
         if *host == self.first() {
             host.unpair();
             if let Some(other) = self.hosts.get_untracked().into_iter().skip(1).find(|kept| kept.has_host()) {
-                self.pinned_offline.replace(None);
                 self.show(&other);
             }
         } else {

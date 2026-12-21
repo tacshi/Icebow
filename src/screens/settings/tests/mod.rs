@@ -796,3 +796,29 @@ fn proxy_mode_controls_mount_ios_system_segmented_control_and_switch_modes() -> 
     assert!(switched, "native segmented control change event must switch proxy mode to custom");
     Ok(())
 }
+
+#[test]
+fn read_log_tail_discards_partial_first_line_including_split_utf8_codepoints() {
+    let dir = std::env::temp_dir().join(format!("icebow-log-tail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("icebowd.log");
+
+    // Build a log > 64 KiB whose `len - 64 * 1024` seek offset lands mid-way inside a 4-byte emoji.
+    let tail_body = "line-after-seek-1\nline-after-seek-2\n";
+    let pad_within_window = (64 * 1024) - tail_body.len() - 3; // 2 trailing bytes of 🦀 + '\n'
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"prefix-line-before-window\n");
+    bytes.extend(std::iter::repeat_n(b'x', 128));
+    bytes.extend_from_slice("🦀".as_bytes()); // 4 bytes straddling the 64 KiB tail boundary
+    bytes.extend(std::iter::repeat_n(b'y', pad_within_window));
+    bytes.push(b'\n');
+    bytes.extend_from_slice(tail_body.as_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+
+    let tail = read_log_tail(&path, 120).expect("non-empty tail");
+    assert!(!tail.contains('\u{FFFD}'), "partial first line with split UTF-8 must be dropped: {tail}");
+    assert_eq!(tail, "line-after-seek-1\nline-after-seek-2");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -171,6 +171,13 @@ impl Sessions {
         if matches!(summary.state, SessionState::Running | SessionState::Waiting) {
             bail!("It is working: compact once it is done, or stop it first.");
         }
+        {
+            let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let worktrees = self.store().worktrees(session)?;
+            for worktree in worktrees {
+                worktree.make().map_err(|why| anyhow::anyhow!("{why:#}"))?;
+            }
+        }
         self.forget_recovery(session);
         let before_tokens = summary.context_usage.as_ref().map(|u| u.used);
         let compaction_id = format!("c-{}", self.starts.fetch_add(1, Ordering::Relaxed) + 1);

@@ -91,15 +91,38 @@ where
                 if here() { s.text_color(|| tokens::ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
             });
             let typed = signal(None::<String>);
+            let blur_key = named_key.clone();
+            let input_ref = element_ref();
+            let cancel_ref = input_ref;
             let name = input()
+                .element_ref(&input_ref)
                 .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
                 .on_change(move |text: &str| typed.set(Some(text.to_owned())))
                 .on_submit(move |_: &str| {
                     if let Some(name) = typed.get_untracked() {
                         typed.set(None);
-                        on_name(&named_key, name);
+                        let trimmed = name.trim();
+                        if !trimmed.is_empty() {
+                            on_name(&named_key, trimmed.to_owned());
+                        }
                     }
                     dismiss_keyboard();
+                })
+                .on_blur(move || {
+                    if let Some(name) = typed.get_untracked() {
+                        typed.set(None);
+                        let trimmed = name.trim();
+                        let current = device.with_untracked(|d| d.name.to_string());
+                        if !trimmed.is_empty() && trimmed != current {
+                            on_name(&blur_key, trimmed.to_owned());
+                        }
+                    }
+                })
+                .on_key_down(move |ev: &KeyEvent| {
+                    if matches!(ev.key.as_str(), "Escape" | "Esc") {
+                        typed.set(None);
+                        cancel_ref.blur();
+                    }
                 })
                 .label("Device name")
                 .caret_color(|| color(theme().ring))
@@ -234,16 +257,16 @@ pub fn pairing(
                 .h(px(cell.1))
                 .items_center()
                 .justify_center()
-                .rounded(tokens::corner(Corner::Medium))
+                .rounded(|| tokens::corner(Corner::Medium))
                 .border_1()
-                .border_color(theme().border)
-                .bg(theme().card)
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
                 .text_size(px(cell.2))
                 .font_weight(STRONG)
                 .tabular_nums()
         })
         .cell_class("focus:border-ring")
-        .caret_style(|s| s.w(px(1.5)).h(px(cell.2)).bg(theme().foreground));
+        .caret_style(move |s| s.w(px(1.5)).h(px(cell.2)).bg(|| theme().foreground));
     let ready = move || !tried() && code.with(|code| code.len() == DIGITS as usize);
     let says = move || SharedString::from(if tried() { "Pairing\u{2026}" } else { "Pair" });
     let pair = button(Variant::Primary, Size::Md, says)

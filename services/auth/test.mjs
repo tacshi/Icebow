@@ -103,6 +103,7 @@ test("POST /v1/token injects credentials using provider-specific format and disa
   assert.equal(nRes.status, 200);
   assert.equal(calls[1].init.headers.authorization, `Basic ${btoa("n-id:n-secret")}`);
   assert.equal(calls[1].init.headers["content-type"], "application/json");
+  assert.equal(calls[1].init.headers["notion-version"], "2022-06-28");
   const nBody = JSON.parse(calls[1].init.body);
   assert.equal(nBody.client_secret, undefined);
 
@@ -143,4 +144,18 @@ test("AUTH_TOKEN protects /v1/providers and /v1/token when set", async () => {
     ).status,
     401,
   );
+
+  for (const blank of ["", "   ", "\t\n"]) {
+    const blankEnv = { ...ENV, AUTH_TOKEN: blank };
+    assert.equal((await worker.fetch(new Request("https://auth.icebow.dev/v1/providers"), blankEnv)).status, 401);
+    assert.equal(
+      (
+        await worker.fetch(
+          new Request("https://auth.icebow.dev/v1/providers", { headers: { authorization: `Bearer ${blank}` } }),
+          blankEnv,
+        )
+      ).status,
+      401,
+    );
+  }
 });

@@ -61,7 +61,7 @@
       "focus": "passive",
       "state": {
         "issues": [],
-        "mode": "unconfigured",
+        "mode": "loading",
         "team_key": "",
         "error": ""
       }
@@ -81,6 +81,7 @@
       "description": "Searches Linear issues via the Linear GraphQL API by identifier, title, or description.",
       "read_only": true,
       "auto_allow": true,
+      "untrusted_output": true,
       "input_schema": {
         "type": "object",
         "properties": {

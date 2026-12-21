@@ -1089,7 +1089,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             .collect()
                     })
                     .unwrap_or_default();
-                let view = build_entries_with_dock(
+                let mut view = build_entries_with_dock(
                     current_mode,
                     &q,
                     &[],
@@ -1104,6 +1104,9 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     &results,
                     PalettePlatform::current(),
                 );
+                if actions.desk.own().is_none() {
+                    view.entries.retain(|e| !matches!(e.kind, EntryKind::Command(CommandId::OpenDiagnostics)));
+                }
                 return (view, vec![current]);
             }
             let recent_projects = actions.desk.merged_recent_projects();
@@ -1465,28 +1468,35 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             small_icon_button(Icon::Close, || "Close command palette".into()).test_id("palette-close").on_press(dismiss)
         });
 
+        let composing_ime = signal(false);
         let search_input = input()
             .flex_1()
             .min_w(px(0.0))
             .h(px(if mobile { 36.0 } else { 30.0 }))
-            .when(mobile, |i| {
-                i.text_size(px(16.0))
-                    .placeholder_color(|| color(theme().muted_foreground))
-                    .caret_color(|| color(theme().ring))
-                    .return_key_type(ReturnKeyType::Go)
-                    .auto_correct(false)
-            })
+            .placeholder_color(|| color(theme().muted_foreground))
+            .caret_color(|| color(theme().ring))
+            .label("Command palette search")
+            .submit_behavior(SubmitBehavior::Submit)
+            .when(mobile, |i| i.text_size(px(16.0)).return_key_type(ReturnKeyType::Go).auto_correct(false))
             .value(move || query.get())
             .placeholder(placeholder)
             .auto_focus(true)
             .test_id("palette-input")
+            .on_composition_change(move |comp: &Composition| composing_ime.set(comp.composing))
             .on_change(move |next: &str| {
                 query.set(next.to_owned());
                 selected.set(0);
                 list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
             })
-            .on_submit(move |_: &str| execute(selected.get_untracked()))
+            .on_submit(move |_: &str| {
+                if !composing_ime.get_untracked() {
+                    execute(selected.get_untracked());
+                }
+            })
             .on_key_press(move |key: &str| {
+                if composing_ime.get_untracked() {
+                    return;
+                }
                 if key == "Escape" {
                     dismiss();
                 }
@@ -1513,15 +1523,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let list = scroll()
             .flex_shrink(1.0)
             .min_h(px(0.0))
-            .when(mobile, |s| {
-                s.keyboard_taps(KeyboardTaps::Handled).keyboard_dismiss_mode(KeyboardDismissMode::OnDrag).style_with(
-                    move |st| {
-                        let safe = safe_area();
-                        let bottom = keyboard_height().0.max(safe.bottom.0);
-                        st.max_h(px((window().height.0 - safe.top.0 - bottom - 120.0).max(120.0)))
-                    },
-                )
-            })
+            .when(mobile, |s| s.keyboard_taps(KeyboardTaps::Handled).keyboard_dismiss_mode(KeyboardDismissMode::OnDrag))
             .when(!mobile, |s| s.max_h(px(420.0)))
             .element_ref(&list_scroll)
             .test_id("palette-list")
@@ -1678,8 +1680,26 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                     .text_color(|| theme().muted_foreground),
                 )
                 .child(
-                    label("\u{2318}K Switch \u{00b7} \u{21e7}\u{2318}P Commands", Type::Micro)
-                        .text_color(|| theme().muted_foreground),
+                    label(
+                        move || {
+                            let kb = actions.desk.keybindings();
+                            let sw = kb.palette_shortcut(ActionId::NavPaletteSessions);
+                            let cmds = kb.palette_shortcut(ActionId::NavPaletteCommands);
+                            let sw = if sw.is_empty() {
+                                if cfg!(target_os = "macos") { "\u{2318}K" } else { "Ctrl+K" }
+                            } else {
+                                sw.as_ref()
+                            };
+                            let cmds = if cmds.is_empty() {
+                                if cfg!(target_os = "macos") { "\u{21e7}\u{2318}P" } else { "Ctrl+Shift+P" }
+                            } else {
+                                cmds.as_ref()
+                            };
+                            SharedString::from(format!("{sw} Switch \u{00b7} {cmds} Commands"))
+                        },
+                        Type::Micro,
+                    )
+                    .text_color(|| theme().muted_foreground),
                 )
         });
 

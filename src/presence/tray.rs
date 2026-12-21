@@ -17,7 +17,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::timeline;
 
-const MAX_MENU_SESSIONS: usize = 4;
+pub(super) const MAX_MENU_SESSIONS: usize = 4;
 const MAX_TITLE_CHARS: usize = 34;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,18 +139,35 @@ fn needs_attention(session: &SessionSummary) -> Option<&'static str> {
     if session.state == SessionState::Waiting || session.request.is_some() {
         return Some("Needs approval");
     }
+    if session.state == SessionState::Stopped && session.gave_up() {
+        return Some("Stopped");
+    }
+    if session.stall_warning.is_some() {
+        return Some("Quiet");
+    }
     if let Some(ci) = &session.ci {
         match ci.state {
+            CiState::Offered => return Some("Watch CI?"),
             CiState::PrOffered => return Some("PR ready"),
             CiState::Failed => return Some("Checks failed"),
             _ => {}
         }
     }
+    if session
+        .pr_watch
+        .as_ref()
+        .and_then(|w| w.pending_offer.as_ref())
+        .is_some_and(|offer| !matches!(offer, icebow_proto::PrOffer::Unknown))
+    {
+        return Some("PR needs you");
+    }
     None
 }
 
 fn is_running(session: &SessionSummary) -> bool {
-    session.state == SessionState::Running || session.tasks.iter().any(timeline::live)
+    session.state == SessionState::Running
+        || (session.state == SessionState::Stopped && session.retrying())
+        || session.tasks.iter().any(timeline::live)
 }
 
 fn quota_summary(agent: &AgentOffer, now_ms: f64) -> Option<TrayQuota> {
@@ -193,6 +210,7 @@ fn quota_summary(agent: &AgentOffer, now_ms: f64) -> Option<TrayQuota> {
 }
 
 /// Pure projection from host state into a `TrayState` snapshot.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compute_state(
     visible: bool,
     host_name: &str,
@@ -201,6 +219,20 @@ pub(crate) fn compute_state(
     settings: Option<&HostSettings>,
     sessions: &[(PathBuf, SessionSummary)],
     now_ms: f64,
+) -> TrayState {
+    compute_state_with_limit(visible, host_name, connected, has_own_host, settings, sessions, now_ms, MAX_MENU_SESSIONS)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_state_with_limit(
+    visible: bool,
+    host_name: &str,
+    connected: bool,
+    has_own_host: bool,
+    settings: Option<&HostSettings>,
+    sessions: &[(PathBuf, SessionSummary)],
+    now_ms: f64,
+    max_sessions: usize,
 ) -> TrayState {
     let mut attention_items: Vec<(u64, TraySession)> = Vec::new();
     let mut running_items: Vec<(u64, TraySession)> = Vec::new();
@@ -266,7 +298,7 @@ pub(crate) fn compute_state(
     let header = format!("{name} \u{00b7} {status}");
 
     let menu_sessions: Vec<TraySession> =
-        attention_items.into_iter().chain(running_items).take(MAX_MENU_SESSIONS).map(|(_, item)| item).collect();
+        attention_items.into_iter().chain(running_items).take(max_sessions).map(|(_, item)| item).collect();
 
     let quotas = settings
         .map(|settings| settings.agents.iter().filter_map(|agent| quota_summary(agent, now_ms)).collect::<Vec<_>>())

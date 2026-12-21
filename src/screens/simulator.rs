@@ -266,11 +266,12 @@ fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElem
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
     let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
     let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
+    let bar_h = crate::ui::touch_target().max(HEAD);
     let tools = view()
         .flex_row()
         .items_center()
         .gap_1()
-        .h(px(HEAD))
+        .h(px(bar_h))
         .pl_3()
         .pr_1p5()
         .pointer_events(PointerEvents::BoxNone)
@@ -283,7 +284,7 @@ fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElem
         .top(px(0.0))
         .left(px(0.0))
         .right(px(0.0))
-        .h(px(HEAD + FADE))
+        .h(px(bar_h + FADE))
         .bg_linear_to_b()
         .gradient_from(|| theme().background.opacity(SCRIM))
         .gradient_via(|| theme().background.opacity(SCRIM * 0.8))
@@ -318,7 +319,7 @@ fn says(simulators: Simulators) -> impl IntoElement {
                 .gap_2()
                 .p_3()
                 .bg(|| theme().muted)
-                .child(label(words, Type::Meta).text_color(|| theme().muted_foreground))
+                .child(label(words, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
                 .child(when(refused, move || {
                     text_button(Variant::Default, Size::Sm, "Try again")
                         .on_press(move || simulators.try_again())

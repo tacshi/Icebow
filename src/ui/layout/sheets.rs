@@ -276,28 +276,48 @@ pub fn dialog_frame_with<T, B>(
         let rests = vec![SheetDetent::Medium, SheetDetent::Large];
         return result_sheet(name, of, on_close, tools, body, rests).into_element();
     }
-    let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close).nav_focus_in_trap(
-        0,
-        900,
-        false,
-        move || {
+    let name_for_dialog = name.clone();
+    let of = of.into_reactive();
+    let tools_slot = std::cell::RefCell::new(Some(view().flex_row().items_center().gap_1().child(tools)));
+    let body_slot = std::cell::RefCell::new(Some(view().child(body)));
+    let trapped_card = crate::keybindings::focus_scope(
+        crate::keybindings::NavZone::Session,
+        || true,
+        true,
+        Some(std::rc::Rc::new(move || {
             on_close();
             true
+        })),
+        move || {
+            let close = small_icon_button(Icon::Close, || "Close".into()).on_press(on_close).nav_focus_in_trap(
+                0,
+                900,
+                false,
+                move || {
+                    on_close();
+                    true
+                },
+            );
+            let tools_el = tools_slot.borrow_mut().take();
+            let body_el = body_slot.borrow_mut().take();
+            let actions = view().flex_row().items_center().gap_1().child(tools_el).child(close);
+            view()
+                .w(|| px(tokens::floating(DIALOG)))
+                .max_h(|| relative(if tokens::compact() { 0.85 } else { 0.8 }))
+                .overflow_hidden()
+                .rounded(|| tokens::corner(Corner::Large))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().card)
+                .shadow_xl()
+                .test_id("dialog")
+                .child(
+                    result_bar(None::<View>, None, name.clone(), of.clone(), None::<View>, actions)
+                        .pl(px(tokens::inset())),
+                )
+                .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name.clone()).child(body_el))
         },
     );
-    let actions = view().flex_row().items_center().gap_1().child(tools).child(close);
-    let card = view()
-        .w(|| px(tokens::floating(DIALOG)))
-        .max_h(|| relative(if tokens::compact() { 0.85 } else { 0.8 }))
-        .overflow_hidden()
-        .rounded(|| tokens::corner(Corner::Large))
-        .border_1()
-        .border_color(|| theme().border)
-        .bg(|| theme().card)
-        .shadow_xl()
-        .test_id("dialog")
-        .child(result_bar(None::<View>, None, name.clone(), of, None::<View>, actions).pl(px(tokens::inset())))
-        .child(scroll().flex_shrink(1.0).min_h(px(0.0)).label(name.clone()).child(body));
     let backdrop = overlay()
         .inset_0()
         .focusable(false)
@@ -310,7 +330,7 @@ pub fn dialog_frame_with<T, B>(
         .justify_center()
         .p(px(tokens::MARGIN))
         .pointer_events(PointerEvents::BoxNone)
-        .child(card);
+        .child(trapped_card);
     let room = overlay()
         .inset_0()
         .pt_safe_area()
@@ -319,7 +339,7 @@ pub fn dialog_frame_with<T, B>(
         .pointer_events(PointerEvents::BoxNone)
         .child(middle);
     nsh_base::dialog()
-        .label(name)
+        .label(name_for_dialog)
         .animation(ModalAnimation::Fade)
         .on_cancel(on_close)
         .child(backdrop)

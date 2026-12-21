@@ -177,7 +177,21 @@ impl Sessions {
                             }
                             continue;
                         }
-                        if warning_shown && !matches!(did, Did::Steers(_) | Did::Offers(_) | Did::Commands(_)) {
+                        let metadata_only = matches!(
+                            did,
+                            Did::Steers(_)
+                                | Did::Offers(_)
+                                | Did::Commands(_)
+                                | Did::AgentSession(_)
+                                | Did::Named(_)
+                                | Did::Forks(_)
+                                | Did::Replayed(_)
+                                | Did::Next(_)
+                                | Did::Allowed(_)
+                                | Did::ApprovedPreviewEval
+                                | Did::ContextUsage(_)
+                        );
+                        if warning_shown && !metadata_only {
                             self.keep_stall_warning(session, None);
                             warning_shown = false;
                         }

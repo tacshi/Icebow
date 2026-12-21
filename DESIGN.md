@@ -8,14 +8,14 @@ Show a waiting retry in the existing stopped strip under the conversation, with 
 
 # Quiet-turn stall monitor
 
-When a running turn goes quiet past its warning threshold (5 min for silent tools/idle turns, 45 s after an unacknowledged user steer), show a left-accented attention card (`stall_warning_strip`) under the live feed naming the quiet step, elapsed quiet duration, and auto-retry countdown, with `Retry now` (primary) and `Stop` beside it. Tint the session row's live indicator and `Quiet Xm` status label to `Ink::Attention` / `Ink::AttentionText` so quiet turns stand out in the Working list on desktop and mobile.
+When a running turn goes quiet past its warning threshold (5 min for silent tools/idle turns, 45 s after an unacknowledged user steer), show a left-accented attention card (`stall_warning_strip`) under the live feed naming the quiet step, elapsed quiet duration, and auto-recovery countdown, with `Keep waiting` (primary), `Ask agent` (when a status check-in is available), `Restart`, and `Stop` beside it. Tint the session row's live indicator and `Quiet Xm` status label to `Ink::Attention` / `Ink::AttentionText` so quiet turns stand out in the Working list on desktop and mobile.
 
 ## Motion inventory
 
 | Change | Tool & tokens | Reduced motion |
 | --- | --- | --- |
 | Quiet-turn warning banner appear / clear | Appears and clears in place without shifting conversation history | Instant |
-| `Retry now` & `Stop` button hover & press | Shared `icon_action_button` / `button` wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
+| `Keep waiting`, `Ask agent`, `Restart` & `Stop` button hover & press | Shared `action_button` / `button` wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
 | Sidebar row dot & `Quiet Xm` status tint (`Live` ↔ `Attention`) | Updates in place (`Ink::Live` ↔ `Ink::Attention` / `Ink::AttentionText`) | Instant |
 
 # TV Remote hint strip

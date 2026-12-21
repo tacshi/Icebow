@@ -282,17 +282,32 @@ fn embedded_tailscale_panel(
     let draft_hostname = signal(String::new());
     let validation_error = signal(Option::<String>::None);
     let pending_action = signal(Option::<PendingTsAction>::None);
+    let pending_seq = stored(0_u64);
     let copied_link = signal(false);
     let want_auto_open = stored(false);
     let last_opened_url = stored(Option::<String>::None);
-    let last_observed_state = stored((false, EmbeddedTailscaleState::Off));
+    let last_observed_state = stored((false, EmbeddedTailscaleState::Off, Option::<String>::None));
+
+    let arm_pending = move |action: PendingTsAction| {
+        let seq = pending_seq.with(|n| {
+            *n = n.wrapping_add(1);
+            *n
+        });
+        pending_action.set(Some(action));
+        drop(spawn(async move {
+            timer(Duration::from_secs(12)).await;
+            if pending_seq.try_with(|cur| *cur == seq).unwrap_or(false) {
+                let _ = pending_action.try_set(None);
+            }
+        }));
+    };
 
     // Automatically close Advanced when connecting/connected, clear pending busy state on state
     // transitions, and open the browser ONLY in response to an explicit sign-in action.
     effect(move || {
         let emb = status();
-        let prev = last_observed_state.with(|p| *p);
-        let curr = (emb.enabled, emb.state);
+        let prev = last_observed_state.with(|p| p.clone());
+        let curr = (emb.enabled, emb.state, emb.error.clone());
         if curr != prev {
             last_observed_state.replace(curr);
             pending_action.set(None);
@@ -373,7 +388,7 @@ fn embedded_tailscale_panel(
         show_advanced.set(false);
         advanced_opened.set(false);
         want_auto_open.replace(true);
-        pending_action.set(Some(PendingTsAction::Connecting));
+        arm_pending(PendingTsAction::Connecting);
         if let Err(err) = on_login(req) {
             pending_action.set(None);
             want_auto_open.replace(false);
@@ -384,7 +399,7 @@ fn embedded_tailscale_panel(
     let do_toggle = move |on: bool| {
         validation_error.set(None);
         want_auto_open.replace(false);
-        pending_action.set(Some(if on { PendingTsAction::Connecting } else { PendingTsAction::Stopping }));
+        arm_pending(if on { PendingTsAction::Connecting } else { PendingTsAction::Stopping });
         on_toggle(on);
     };
 
@@ -393,7 +408,7 @@ fn embedded_tailscale_panel(
         want_auto_open.replace(false);
         reset_drafts();
         show_advanced.set(false);
-        pending_action.set(Some(PendingTsAction::SigningOut));
+        arm_pending(PendingTsAction::SigningOut);
         on_logout();
     };
 
@@ -855,7 +870,12 @@ pub(super) fn reach_way_chosen(relays: &str, owning: bool) -> &'static str {
 }
 
 pub(super) fn rex_section_visible(settings: Option<&HostSettings>, owning: bool) -> bool {
-    settings.is_some_and(|s| reach_way_chosen(&s.relays, owning) == "tailscale")
+    settings.is_some_and(|s| {
+        !owning
+            && (reach_way_chosen(&s.relays, owning) == "tailscale"
+                || !s.rex_hosts.is_empty()
+                || s.tailscale.embedded.as_ref().is_some_and(|e| e.enabled))
+    })
 }
 
 fn reachability_group(own: Host, owning: Signal<bool>) -> impl IntoElement {

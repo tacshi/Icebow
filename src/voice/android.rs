@@ -48,9 +48,11 @@ struct Active {
     recognizer: GlobalRef,
     _listener: Proxy,
     tx: UnboundedSender<Event>,
+    finishing: bool,
 }
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+static FINISHING_GEN: AtomicU64 = AtomicU64::new(0);
 /// Completed proxies kept alive until the next main-thread post so a proxy
 /// is never dropped re-entrantly inside its own callback.
 static FINISHED_PROXIES: Mutex<Vec<Proxy>> = Mutex::new(Vec::new());
@@ -88,9 +90,56 @@ pub(super) fn start() -> Result<UnboundedReceiver<Event>, String> {
     Ok(rx)
 }
 
+pub(super) fn finish() {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    FINISHING_GEN.store(generation, Ordering::SeqCst);
+    post_to_main(move |env| finish_on_main(env, generation));
+}
+
 pub(super) fn stop() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
     post_to_main(|env| stop_on_main(env, true));
+}
+
+fn finish_on_main(env: &mut JNIEnv<'_>, generation: u64) {
+    let mut should_stop_now = false;
+    let mut started_finishing = false;
+    if let Ok(mut slot) = ACTIVE.lock()
+        && let Some(active) = slot.as_mut().filter(|a| a.generation == generation)
+    {
+        if active.finishing {
+            should_stop_now = true;
+        } else {
+            active.finishing = true;
+            started_finishing = true;
+            let _ = env.call_method(active.recognizer.as_obj(), "stopListening", "()V", &[]);
+            let _ = env.exception_clear();
+        }
+    }
+    if should_stop_now {
+        stop_on_main(env, true);
+        return;
+    }
+    if started_finishing {
+        let _ = thread::Builder::new().name("icebow-voice-finish".into()).spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(1500));
+            let still_finishing = ACTIVE
+                .lock()
+                .ok()
+                .is_some_and(|slot| slot.as_ref().is_some_and(|a| a.generation == generation && a.finishing));
+            if still_finishing {
+                post_to_main(move |env| {
+                    let matches = ACTIVE
+                        .lock()
+                        .ok()
+                        .is_some_and(|slot| slot.as_ref().is_some_and(|a| a.generation == generation && a.finishing));
+                    if matches {
+                        stop_on_main(env, true);
+                    }
+                });
+            }
+        });
+    }
 }
 
 fn post_to_main(task: impl FnOnce(&mut JNIEnv<'_>) + Send + 'static) {
@@ -226,7 +275,7 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
     let _ = env.exception_clear();
 
     if let Ok(mut slot) = ACTIVE.lock() {
-        *slot = Some(Active { generation, recognizer: recognizer.clone(), _listener: listener, tx });
+        *slot = Some(Active { generation, recognizer: recognizer.clone(), _listener: listener, tx, finishing: false });
     }
 
     if env
@@ -236,6 +285,10 @@ fn begin_listening(env: &mut JNIEnv<'_>, generation: u64, tx: UnboundedSender<Ev
         let _ = env.exception_clear();
         stop_on_main(env, false);
         return Err("Could not start listening from the microphone.".to_owned());
+    }
+
+    if FINISHING_GEN.load(Ordering::SeqCst) == generation {
+        finish_on_main(env, generation);
     }
 
     Ok(())

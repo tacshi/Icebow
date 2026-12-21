@@ -463,50 +463,67 @@ pub(crate) fn controller_connected_banner(kb: Keybindings) -> impl IntoElement {
                     .map(|info| SharedString::from(format!("{} connected", info.name)))
                     .unwrap_or_else(|| SharedString::from("Controller connected"))
             };
-            view().absolute().left_0().right_0().bottom_4().items_center().pointer_events(PointerEvents::BoxNone).child(
-                view()
-                    .bind_motion(&arrives)
-                    .flex_row()
-                    .items_center()
-                    .gap_2p5()
-                    .pl_3()
-                    .pr_1p5()
-                    .py_1p5()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(|| theme().border)
-                    .bg(|| theme().card)
-                    .shadow_lg()
-                    .role(AccessibilityRole::Status)
-                    .test_id("pad-connected-banner")
-                    .child(
-                        view()
-                            .flex_shrink_0()
-                            .text_color(|| crate::ui::ink(Ink::Live))
-                            .child(icon(Icon::Gamepad, 14.0)),
-                    )
-                    .child(label(title, Type::Step).font_weight(FontWeight::MEDIUM).text_color(|| theme().foreground))
-                    .child(
-                        button(Variant::Primary, Size::Xs, "Use Gamepad")
-                            .rounded_full()
-                            .test_id("pad-prompt-accept")
-                            .on_press(move || kb.accept_pad_prompt())
-                            .nav_focus_scoped(NavZone::Session, 90, 10, false, move || {
-                                kb.accept_pad_prompt();
-                                true
-                            }),
-                    )
-                    .child(
-                        small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
-                            .rounded_full()
-                            .test_id("pad-prompt-dismiss")
-                            .on_press(move || kb.dismiss_pad_prompt())
-                            .nav_focus_scoped(NavZone::Session, 90, 11, false, move || {
-                                kb.dismiss_pad_prompt();
-                                true
-                            }),
-                    ),
-            )
+            view()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_4()
+                .px_3()
+                .items_center()
+                .pointer_events(PointerEvents::BoxNone)
+                .child(
+                    view()
+                        .bind_motion(&arrives)
+                        .max_w(relative(1.0))
+                        .flex_row()
+                        .items_center()
+                        .gap_2p5()
+                        .pl_3()
+                        .pr_1p5()
+                        .py_1p5()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().card)
+                        .shadow_lg()
+                        .role(AccessibilityRole::Status)
+                        .test_id("pad-connected-banner")
+                        .child(
+                            view()
+                                .flex_shrink_0()
+                                .text_color(|| crate::ui::ink(Ink::Live))
+                                .child(icon(Icon::Gamepad, 14.0)),
+                        )
+                        .child(
+                            label(title, Type::Step)
+                                .font_weight(FontWeight::MEDIUM)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0))
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            button(Variant::Primary, Size::Xs, "Use Gamepad")
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .test_id("pad-prompt-accept")
+                                .on_press(move || kb.accept_pad_prompt())
+                                .nav_focus_scoped(NavZone::Session, 90, 10, false, move || {
+                                    kb.accept_pad_prompt();
+                                    true
+                                }),
+                        )
+                        .child(
+                            small_icon_button(Icon::Close, || SharedString::from("Dismiss"))
+                                .rounded_full()
+                                .test_id("pad-prompt-dismiss")
+                                .on_press(move || kb.dismiss_pad_prompt())
+                                .nav_focus_scoped(NavZone::Session, 90, 11, false, move || {
+                                    kb.dismiss_pad_prompt();
+                                    true
+                                }),
+                        ),
+                )
         },
     )
 }

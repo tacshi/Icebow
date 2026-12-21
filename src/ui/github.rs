@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use nsh_base::{DiffDecoration, DiffLayout, DiffViewEvent, LinkElement, diff_view, input, tab, tabs, theme};
+use nsh_base::{ButtonElement, DiffDecoration, DiffLayout, DiffViewEvent, diff_view, input, tab, tabs, theme};
 use nsh_core::{color::rgb, element::IntoChild, geometry::Axis, prelude::*};
 
 use super::{
@@ -225,12 +225,12 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
         .child(label(move || text.clone(), Type::Meta))
 }
 
-/// Inline link text for opening a session linked to a pull request or issue.
-pub fn gh_session_link(id: impl Into<SharedString>) -> LinkElement {
+/// Inline button text for opening a session linked to a pull request or issue.
+pub fn gh_session_link(id: impl Into<SharedString>) -> ButtonElement {
     let id: SharedString = id.into();
     let spoken = SharedString::from(format!("Open session {id}"));
     let reach = if is_desktop() { 0.0 } else { 12.0 };
-    nsh_base::link()
+    nsh_base::button()
         .flex_row()
         .flex_shrink_0()
         .items_center()
@@ -972,7 +972,7 @@ pub fn gh_comment_composer(
     on_change: impl Fn(String) + Copy + 'static,
     on_submit: impl Fn() + Copy + 'static,
 ) -> View {
-    let can_send = move || !disabled() && !value().trim().is_empty();
+    let can_send = move || !disabled() && !posting() && !value().trim().is_empty();
     let says = move || if posting() { "Posting\u{2026}" } else { "Comment" };
     let field = input()
         .multiline(true)
@@ -982,12 +982,13 @@ pub fn gh_comment_composer(
         .px_3()
         .py_2p5()
         .value(value)
+        .readonly(posting)
         .placeholder("Leave a comment\u{2026}")
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
         .label("Leave a comment")
         .on_change(move |text: &str| on_change(text.to_owned()))
-        .text_size(px(if tokens::fingers() { 16.0 } else { 14.0 }));
+        .text_size(|| px(if tokens::fingers() { 16.0 } else { 14.0 }));
     let bar = view()
         .flex_row()
         .items_center()

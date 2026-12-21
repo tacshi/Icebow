@@ -269,19 +269,29 @@ impl RemoteSidebarNav {
 /// Steps to the next (`dir = 1`, moving down) or previous (`dir = -1`, moving up) Rex session in
 /// the exact top-to-bottom order shown on the Rex sidebar tab (respecting active search).
 pub(super) fn step_rex_session(desk: Desk, rex_open: rex::Open, dir: isize) -> bool {
+    let query = untracked(|| desk.searching());
+    let trimmed = query.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let all: Vec<ListedRex> = untracked(|| {
+        let filter = rex_open.filter();
+        let hide_empty = rex_open.hide_empty();
         let mut out = Vec::new();
         for (host, group) in rex::collect_rex_servers_untracked(desk) {
-            for row in group.sessions {
-                if !row.is_empty() {
+            if trimmed.is_some() {
+                for row in group.sessions {
+                    if !row.is_empty() {
+                        out.push(ListedRex { host, row });
+                    }
+                }
+            } else {
+                let filtered =
+                    rex::filter_server_group(&group, filter, hide_empty, |tab| rex_open.effective_tab_state(host, tab));
+                for row in filtered.sessions {
                     out.push(ListedRex { host, row });
                 }
             }
         }
         out
     });
-    let query = untracked(|| desk.searching());
-    let trimmed = query.as_deref().map(str::trim).filter(|q| !q.is_empty());
     let visible: Vec<&ListedRex> = match trimmed {
         Some(q) => all.iter().filter(|item| rex::matches_session_query(&item.row, q)).collect(),
         None => all.iter().collect(),
@@ -732,11 +742,22 @@ fn build_inbox(
         let all = desk.sessions();
         let settled_visible = desk.settled_open().get() && !looking();
         let found_keys = debounced_found.get();
+        let mut open_ids: Vec<(PathBuf, SessionId)> = desk
+            .hosts()
+            .into_iter()
+            .filter_map(|host| host.open_session().map(|s| (host.place().home().clone(), s.id)))
+            .collect();
+        if let Some((beside_host, beside_id)) = desk.stage().beside() {
+            let entry = (beside_host.place().home().clone(), beside_id);
+            if !open_ids.contains(&entry) {
+                open_ids.push(entry);
+            }
+        }
         let pairs: Vec<(PathBuf, &SessionSummary)> =
             all.iter().map(|listed| (listed.host.place().home().clone(), &listed.session)).collect();
         visible_sessions_to_sync(
             &pairs,
-            &[],
+            &open_ids,
             settled_visible,
             show_all_done.get(),
             show_all_settled.get(),
@@ -1562,425 +1583,4 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
 }
 
 #[cfg(test)]
-mod tests {
-    use icebow_proto::{CiState, PrOffer};
-
-    use super::*;
-
-    #[test]
-    fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {
-        let now = 1_000_000_000.0;
-        let since = |minutes: f64| (now - minutes * 60_000.0) as u64;
-        let of = |state, since_ms, updated_ms| SessionSummary {
-            state,
-            since_ms,
-            updated_ms,
-            ..gone(&SessionId("w1".into()))
-        };
-        assert_eq!(when_line(&of(SessionState::Running, since(0.5), 0), now), "now");
-        assert_eq!(when_line(&of(SessionState::Running, since(12.0), 0), now), "12m");
-        assert_eq!(when_line(&of(SessionState::Running, since(95.0), 0), now), "1h");
-        assert_eq!(when_line(&of(SessionState::Running, 0, 0), now), "");
-        assert_eq!(when_line(&of(SessionState::Waiting, since(5.0), 0), now), "Needs you");
-        assert_eq!(when_line(&of(SessionState::Done, 0, since(3.0 * 24.0 * 60.0)), now), "3d");
-        let task = icebow_proto::Task {
-            id: "t1".into(),
-            name: "dev server".into(),
-            kind: String::new(),
-            state: icebow_proto::TaskState::Running,
-            says: String::new(),
-            since_ms: 0,
-            ended_ms: 0,
-            can_stop: true,
-        };
-        let serving = SessionSummary { tasks: vec![task], ..of(SessionState::Done, 0, since(3.0)) };
-        assert_eq!(when_line(&serving, now), "In the background");
-
-        let retrying = SessionSummary {
-            settled: false,
-            recovery: Some(icebow_proto::Recovery {
-                turn: 1,
-                attempts: 0,
-                limit: 2,
-                why: "The agent stopped unexpectedly.".into(),
-                retry_ms: 5_000,
-                given_up: false,
-            }),
-            ..of(SessionState::Stopped, since(1.0), since(0.1))
-        };
-        assert!(!ended(&retrying));
-        let keys: Vec<&str> = acts(&retrying, false, false).into_iter().map(|a| a.key).collect();
-        assert!(
-            !keys.contains(&SETTLE) && !keys.contains(&ARCHIVE),
-            "retrying row must not offer Settle/Archive: {keys:?}"
-        );
-
-        let quiet = SessionSummary {
-            settled: false,
-            stall_warning: Some(icebow_proto::StallWarning {
-                since_ms: since(5.0),
-                retry_at_ms: 0,
-                step: "Run single hung CI test".into(),
-                steered: false,
-                checked_in: false,
-                can_nudge: true,
-            }),
-            ..of(SessionState::Running, since(8.0), since(5.0))
-        };
-        assert_eq!(when_line(&quiet, now), "Quiet 5m");
-    }
-
-    #[test]
-    fn a_session_that_offers_what_follows_its_push_needs_you_until_it_is_put_away() {
-        let pushed = |state| icebow_proto::Ci {
-            state,
-            branch: "main".into(),
-            commit: "abc1234".into(),
-            failed: Vec::new(),
-            url: String::new(),
-            since_ms: 0,
-            pr: None,
-        };
-        let watched =
-            |offer| icebow_proto::PrWatchState { number: 7, pending_offer: Some(offer), ..Default::default() };
-        let ended = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
-        let merge = PrOffer::ReadyToMerge { pr: 7, head_sha: "abc1234".into() };
-        let offering = [
-            SessionSummary { ci: Some(pushed(CiState::Offered)), ..ended.clone() },
-            SessionSummary { ci: Some(pushed(CiState::PrOffered)), ..ended.clone() },
-            SessionSummary { pr_watch: Some(watched(merge)), ..ended.clone() },
-        ];
-        for session in &offering {
-            assert_eq!(shown_state(session), SessionState::Waiting, "{:?} waits on the person", session.ci);
-            assert_eq!(when_line(session, 0.0), "Needs you");
-            assert!(!resting(session), "it is not listed under Done");
-        }
-        let resting_still = [
-            SessionSummary { ci: Some(pushed(CiState::Passed)), ..ended.clone() },
-            SessionSummary { pr_watch: Some(watched(PrOffer::Unknown)), ..ended.clone() },
-            SessionSummary { settled: true, ..offering[0].clone() },
-            SessionSummary { archived: true, ..offering[2].clone() },
-        ];
-        for session in &resting_still {
-            assert_eq!(shown_state(session), SessionState::Done, "settled: {}", session.settled);
-        }
-        let running = SessionSummary { state: SessionState::Running, ..offering[2].clone() };
-        assert_eq!(shown_state(&running), SessionState::Running, "while a turn runs, it works");
-    }
-
-    #[test]
-    fn a_session_whose_agent_cannot_work_says_it_waits_for_it() {
-        let paused =
-            icebow_proto::Paused { agent: "claude-agent-acp".into(), name: "Claude Code".into(), ..Default::default() };
-        let waits = SessionSummary { paused: Some(paused), ..gone(&SessionId("w1".into())) };
-        assert_eq!(when_line(&waits, 0.0), "Waits for Claude Code");
-    }
-
-    #[test]
-    fn a_clock_that_runs_behind_the_hosts_still_says_now() {
-        assert_eq!(brief(1_000.0, 90_000), "now");
-    }
-
-    #[test]
-    fn non_archived_sessions_offer_pin_and_mute_actions() {
-        let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
-        let keys =
-            |muted, can_beside| acts(&done, muted, can_beside).into_iter().map(|act| act.key).collect::<Vec<_>>();
-        assert_eq!(keys(false, false), vec![PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
-        assert_eq!(keys(true, false), vec![PIN, SETTLE, ARCHIVE, UNMUTE, COPY_ID]);
-        assert_eq!(keys(false, true), vec![BESIDE, PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
-        let pinned = SessionSummary { pinned: true, ..done.clone() };
-        assert_eq!(
-            acts(&pinned, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>(),
-            vec![UNPIN, SETTLE, ARCHIVE, MUTE, COPY_ID]
-        );
-        let sidecar = SessionSummary {
-            role: Some(icebow_proto::SessionSidecar {
-                agent_id: "codex-acp".into(),
-                handle: "codex".into(),
-                label: "Codex".into(),
-                parent: SessionId("w0".into()),
-                parent_host: None,
-                access: icebow_proto::SidecarAccess::ReadOnly,
-                model: None,
-                effort: None,
-            }),
-            ..done.clone()
-        };
-        assert!(!acts(&sidecar, false, false).iter().any(|act| act.key == PIN), "a sidecar cannot be pinned");
-        assert!(acts(&sidecar, false, false).iter().any(|act| act.key == COPY_ID), "a sidecar can still copy its ID");
-        let archived = SessionSummary { archived: true, ..done.clone() };
-        let archived_keys: Vec<_> = acts(&archived, false, true).into_iter().map(|act| act.key).collect();
-        assert_eq!(archived_keys, vec![RESTORE, COPY_ID]);
-        let nameless = SessionSummary { id: SessionId(String::new()), ..done };
-        assert!(!acts(&nameless, false, false).iter().any(|act| act.key == COPY_ID), "empty id omits Copy ID");
-    }
-
-    #[test]
-    fn pinned_sessions_stay_in_pinned_unless_waiting_or_archived() {
-        let base = |state, settled, pinned| SessionSummary { state, settled, pinned, ..gone(&SessionId("w1".into())) };
-        let pinned_running = base(SessionState::Running, false, true);
-        assert!(in_pinned(&pinned_running));
-        assert!(!in_working(&pinned_running));
-        assert!(at_work(&pinned_running), "Glance still sees pinned running sessions as working");
-
-        let pinned_done = base(SessionState::Done, false, true);
-        assert!(in_pinned(&pinned_done));
-        assert!(!in_done(&pinned_done));
-
-        let pinned_settled = base(SessionState::Done, true, true);
-        assert!(in_pinned(&pinned_settled));
-        assert!(!in_settled(&pinned_settled));
-
-        let pinned_waiting = base(SessionState::Waiting, false, true);
-        assert!(needs_you(&pinned_waiting), "a waiting pinned session promotes to Needs you");
-        assert!(!in_pinned(&pinned_waiting));
-
-        let archived_pinned = SessionSummary { archived: true, ..pinned_done };
-        assert!(!in_pinned(&archived_pinned));
-    }
-
-    #[test]
-    fn visible_sessions_to_sync_skips_collapsed_settled_prioritizes_active_and_caps_per_host() {
-        let mk = |id: &str, state: SessionState, settled: bool, pinned: bool, created_ms: u64| SessionSummary {
-            state,
-            settled,
-            pinned,
-            created_ms,
-            ..gone(&SessionId(id.into()))
-        };
-        let waiting = mk("w-wait", SessionState::Waiting, false, false, 10);
-        let work_old = mk("w-work-old", SessionState::Running, false, false, 20);
-        let work_new = mk("w-work-new", SessionState::Running, false, false, 50);
-        let pinned = mk("w-pin", SessionState::Done, false, true, 15);
-        let done_mac = mk("w-done-mac", SessionState::Done, false, false, 30);
-        let done_pc = mk("w199", SessionState::Done, false, false, 40);
-        let settled_pc = mk("w-settled", SessionState::Done, true, false, 5);
-        let sidecar = SessionSummary {
-            role: Some(icebow_proto::SessionSidecar {
-                agent_id: "codex-acp".into(),
-                handle: "codex".into(),
-                label: "Codex".into(),
-                parent: SessionId("w-work-new".into()),
-                parent_host: None,
-                access: icebow_proto::SidecarAccess::ReadOnly,
-                model: None,
-                effort: None,
-            }),
-            ..mk("w-sidecar", SessionState::Done, false, false, 51)
-        };
-        let sessions = vec![
-            ("mac", &done_mac),
-            ("pc", &settled_pc),
-            ("pc", &done_pc),
-            ("mac", &work_old),
-            ("mac", &pinned),
-            ("mac", &waiting),
-            ("mac", &work_new),
-            ("mac", &sidecar),
-        ];
-        let open = vec![("mac", SessionId("w-work-new".into()))];
-
-        // Settled collapsed: synced in strict priority order, settled skipped, remote pc done included.
-        let collapsed = visible_sessions_to_sync(&sessions, &open, false, false, false, None, 48);
-        let ids: Vec<(&str, &str)> = collapsed.iter().map(|(h, id)| (*h, id.0.as_str())).collect();
-        assert_eq!(
-            ids,
-            vec![
-                ("mac", "w-work-new"),
-                ("mac", "w-sidecar"),
-                ("mac", "w-wait"),
-                ("mac", "w-work-old"),
-                ("mac", "w-pin"),
-                ("mac", "w-done-mac"),
-                ("pc", "w199"),
-            ]
-        );
-
-        // Settled expanded: settled session is now included.
-        let expanded = visible_sessions_to_sync(&sessions, &open, true, false, false, None, 48);
-        assert!(expanded.iter().any(|(h, id)| *h == "pc" && id.0 == "w-settled"));
-
-        // Search results take priority over Done even when Done is crowded and Settled is collapsed.
-        let found = vec![("pc", SessionId("w-settled".into()))];
-        let searched = visible_sessions_to_sync(&sessions, &open, false, false, false, Some(&found), 2);
-        let pc_ids: Vec<&str> = searched.iter().filter(|(h, _)| *h == "pc").map(|(_, id)| id.0.as_str()).collect();
-        assert_eq!(pc_ids, vec!["w-settled", "w199"]);
-        let mac_count = searched.iter().filter(|(h, _)| *h == "mac").count();
-        assert_eq!(mac_count, 2, "per-host cap must bound each host independently");
-    }
-
-    #[test]
-    fn sidebar_selection_highlights_at_most_one_session_across_hosts_and_rex() -> Result<(), String> {
-        use std::sync::{Mutex, OnceLock};
-
-        use nsh_engine::{EngineConfig, Points, Root};
-        use nsh_testing::Headless;
-
-        type BenchOutcome = Mutex<Option<Result<(), String>>>;
-        static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
-        let result = RESULT.get_or_init(|| Mutex::new(None));
-        *result.lock().unwrap() = None;
-
-        #[component]
-        fn InboxSelectionBench() -> impl IntoElement {
-            nsh_core::element::desktop::window().id("main").open(true).content(|| {
-                let root = std::env::temp_dir().join(format!("icebow-inbox-sel-{}", std::process::id()));
-                let mac_home = root.join("mac");
-                let pc_home = root.join("pc");
-                let _ = std::fs::create_dir_all(&mac_home);
-                let _ = std::fs::create_dir_all(&pc_home);
-
-                let outcome = (|| -> Result<(), String> {
-                    let desk = Desk::test_with_homes(&[mac_home.clone(), pc_home.clone()]);
-                    let rex_open = rex::Open::new();
-                    let hosts = untracked(|| desk.hosts());
-                    let (mac, pc) = (hosts[0], hosts[1]);
-                    let w1365 = SessionId("w1365".into());
-                    let w213 = SessionId("w213".into());
-
-                    // Even if both hosts somehow had an open session id, only the current host's
-                    // row is selected in the sidebar.
-                    desk.open_on(&mac, &w1365);
-                    pc.open(&w213);
-                    let mac_sel = untracked(|| is_row_selected(desk, rex_open, mac, &w1365));
-                    let pc_sel = untracked(|| is_row_selected(desk, rex_open, pc, &w213));
-                    if !mac_sel || pc_sel {
-                        return Err(format!("expected only mac selected (mac={mac_sel}, pc={pc_sel})"));
-                    }
-
-                    // While Rex is active, no Icebow session row is selected.
-                    rex_open.start_creating(desk, mac);
-                    let mac_sel_rex = untracked(|| is_row_selected(desk, rex_open, mac, &w1365));
-                    let pc_sel_rex = untracked(|| is_row_selected(desk, rex_open, pc, &w213));
-                    if mac_sel_rex || pc_sel_rex {
-                        return Err(format!(
-                            "expected no Icebow row selected while Rex is active (mac={mac_sel_rex}, pc={pc_sel_rex})"
-                        ));
-                    }
-
-                    let hosts_to_end = (mac, pc);
-                    let dir_to_clean = root.clone();
-                    cleanup(move || {
-                        hosts_to_end.0.end();
-                        hosts_to_end.1.end();
-                        let _ = std::fs::remove_dir_all(&dir_to_clean);
-                    });
-                    Ok(())
-                })();
-
-                *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
-                view().w(px(40.0)).h(px(20.0)).test_id("inbox-sel-bench-done").child(text("done"))
-            })
-        }
-
-        let mut cfg = EngineConfig::new(Root::of::<InboxSelectionBench>());
-        cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
-        let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
-        app.wait_for("id:inbox-sel-bench-done")?;
-        drop(app);
-        result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
-    }
-
-    #[test]
-    fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and_breaks_cycles() {
-        let mk =
-            |id: &str, state: SessionState, settled: bool, pinned: bool, from: Option<(&str, &str)>| SessionSummary {
-                state,
-                settled,
-                pinned,
-                from: from.map(|(sid, on)| icebow_proto::Asker {
-                    session: SessionId(sid.into()),
-                    title: String::new(),
-                    on: on.into(),
-                    hops: 1,
-                }),
-                ..gone(&SessionId(id.into()))
-            };
-
-        // 1. Done parent + Working child + cross-host Done child -> promotes to Working, Working child first.
-        let parent_done = mk("w1369", SessionState::Done, false, false, None);
-        let child_remote_done = mk("w214", SessionState::Done, false, false, Some(("w1369", "RockyMac")));
-        let child_working = mk("w1371", SessionState::Running, false, false, Some(("w1369", "")));
-
-        // 2. Settled parent + Waiting child -> promotes to NeedsYou.
-        let parent_settled = mk("w1320", SessionState::Done, true, false, None);
-        let child_waiting = mk("w1321", SessionState::Waiting, false, false, Some(("w1320", "RockyMac")));
-
-        // 3. Multi-level chain w1350 -> w1352 -> w1355 -> flattened to 1 level under w1350 with via cue.
-        let grand_root = mk("w1350", SessionState::Done, false, false, None);
-        let mid_child = mk("w1352", SessionState::Done, false, false, Some(("w1350", "")));
-        let grand_child = mk("w1355", SessionState::Done, false, false, Some(("w1352", "")));
-
-        // 4. Orphaned child (parent archived or offline host) stays top-level.
-        let archived_parent = SessionSummary { archived: true, ..mk("w1200", SessionState::Done, false, false, None) };
-        let orphan = mk("w1340", SessionState::Done, false, false, Some(("w1200", "")));
-        let offline_orphan = mk("w1341", SessionState::Done, false, false, Some(("w99", "OfflineBox")));
-
-        // 5. Cycle a <-> b resolves deterministically without dropping either session.
-        let cyc_a = mk("w800", SessionState::Done, false, false, Some(("w801", "")));
-        let cyc_b = mk("w801", SessionState::Done, false, false, Some(("w800", "")));
-
-        let items: Vec<((&str, &str), &SessionSummary)> = vec![
-            (("RockyMac", "w1369"), &parent_done),
-            (("ROCKYPC", "w214"), &child_remote_done),
-            (("RockyMac", "w1371"), &child_working),
-            (("RockyMac", "w1320"), &parent_settled),
-            (("RockyMac", "w1321"), &child_waiting),
-            (("RockyMac", "w1350"), &grand_root),
-            (("RockyMac", "w1352"), &mid_child),
-            (("RockyMac", "w1355"), &grand_child),
-            (("RockyMac", "w1200"), &archived_parent),
-            (("RockyMac", "w1340"), &orphan),
-            (("RockyMac", "w1341"), &offline_orphan),
-            (("RockyMac", "w800"), &cyc_a),
-            (("RockyMac", "w801"), &cyc_b),
-        ];
-
-        let threads = group_session_threads(&items, |(child_host, _), asker| {
-            let on = asker.on.trim();
-            let target_host = if on.is_empty() {
-                *child_host
-            } else if on == "RockyMac" {
-                "RockyMac"
-            } else if on == "ROCKYPC" {
-                "ROCKYPC"
-            } else {
-                return None;
-            };
-            let target_id = items.iter().find(|((h, id), _)| *h == target_host && *id == asker.session.0.as_str())?.0.1;
-            Some((target_host, target_id))
-        });
-
-        let by_root = |id: &str| threads.iter().find(|t| t.root.1 == id).cloned();
-
-        let t_1369 = by_root("w1369").expect("w1369 root thread");
-        assert_eq!(t_1369.bucket, InboxBucket::Working, "working child promotes Done parent to Working");
-        assert_eq!(
-            t_1369.children,
-            vec![(("RockyMac", "w1371"), None), (("ROCKYPC", "w214"), None)],
-            "working child sorts before done cross-host child"
-        );
-
-        let t_1320 = by_root("w1320").expect("w1320 root thread");
-        assert_eq!(t_1320.bucket, InboxBucket::NeedsYou, "waiting child promotes Settled parent to NeedsYou");
-        assert_eq!(t_1320.children, vec![(("RockyMac", "w1321"), None)]);
-
-        let t_1350 = by_root("w1350").expect("w1350 chain root");
-        assert_eq!(t_1350.bucket, InboxBucket::Done);
-        assert_eq!(
-            t_1350.children,
-            vec![(("RockyMac", "w1352"), None), (("RockyMac", "w1355"), Some("w1352".to_owned()))],
-            "grandchild flattens to 1 level with immediate parent cue"
-        );
-
-        assert!(by_root("w1200").is_none(), "archived parent is excluded");
-        let t_orphan = by_root("w1340").expect("orphan stays top-level");
-        assert!(t_orphan.children.is_empty());
-        let t_offline = by_root("w1341").expect("offline-parent child stays top-level");
-        assert!(t_offline.children.is_empty());
-
-        let t_cyc = by_root("w800").expect("cycle keeps earliest node as root");
-        assert_eq!(t_cyc.children, vec![(("RockyMac", "w801"), None)]);
-    }
-}
+mod tests;

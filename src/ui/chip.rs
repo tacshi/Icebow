@@ -121,12 +121,18 @@ pub fn where_chip(
 
 /// Clears the chosen folders inside `where_chip_group` in one tap so the next session runs without a project.
 fn clear_where_chip() -> ButtonElement {
-    let phone = !is_desktop() && !tokens::panes();
+    let touch = !is_desktop();
+    let phone = touch && !tokens::panes();
     let height = if phone { tray_chip_height() } else { tokens::small() };
+    let width = if phone { height } else { height - 4.0 };
+    let v_slop = if touch { ((tokens::touch_target() - height) / 2.0).max(0.0) } else { 0.0 };
+    let h_slop = if touch { ((tokens::touch_target() - width) / 2.0).max(0.0) } else { 0.0 };
     nsh_base::button()
         .h(px(height))
-        .w(px(if phone { height } else { height - 4.0 }))
-        .when(phone, |b| b.hit_slop(tray_chip_hit_slop(height)))
+        .w(px(width))
+        .when(touch, |b| {
+            b.hit_slop(EdgeInsets { top: px(v_slop), right: px(h_slop), bottom: px(v_slop), left: px(h_slop) })
+        })
         .flex_shrink_0()
         .items_center()
         .justify_center()

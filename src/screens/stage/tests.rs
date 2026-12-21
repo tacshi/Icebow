@@ -754,7 +754,8 @@ fn multi_tab_stage_collapses_unified_surface_into_single_switcher_row() -> Resul
     );
     assert!(
         scope_changes.origin.y.0 >= switcher.origin.y.0 - 0.5
-            && scope_changes.origin.y.0 + scope_changes.size.height.0 <= switcher.origin.y.0 + switcher.size.height.0 + 0.5,
+            && scope_changes.origin.y.0 + scope_changes.size.height.0
+                <= switcher.origin.y.0 + switcher.size.height.0 + 0.5,
         "inline scope tabs must live inside switcher row: switcher={switcher:?}, scope={scope_changes:?}"
     );
     app.press("id:hoisted-tool")?;
@@ -763,7 +764,10 @@ fn multi_tab_stage_collapses_unified_surface_into_single_switcher_row() -> Resul
     // Switching to Terminal (needs_sub_header == true) keeps its sub-bar and unmounts Files's tools.
     app.press("id:stage-tab-terminal")?;
     app.wait_for("id:terminal-sub-header")?;
-    assert!(app.screen().layout("id:hoisted-tool")?.is_none(), "hoisted tool must clear when switching to sub-bar surface");
+    assert!(
+        app.screen().layout("id:hoisted-tool")?.is_none(),
+        "hoisted tool must clear when switching to sub-bar surface"
+    );
     let sub_hdr = app.screen().layout("id:terminal-sub-header")?.ok_or("terminal sub-header missing")?.bounds;
     let term_body = app.screen().layout("id:subbar-surface-body")?.ok_or("terminal body missing")?.bounds;
     assert!(

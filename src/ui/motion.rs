@@ -15,8 +15,12 @@ const OUT: Easing = Easing::Bezier(0.2, 0.8, 0.2, 1.0);
 const IN: Easing = Easing::Bezier(0.4, 0.0, 1.0, 1.0);
 const SPRING: Easing = Easing::Bezier(0.3, 1.45, 0.5, 1.0);
 
+fn reduced() -> bool {
+    try_os().is_some() && nsh_core::prelude::reduce_motion()
+}
+
 pub fn press_scale(icon: bool) -> f32 {
-    if reduce_motion() {
+    if reduced() {
         1.0
     } else if icon {
         0.94
@@ -25,13 +29,31 @@ pub fn press_scale(icon: bool) -> f32 {
     }
 }
 
+fn instant_enter() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(0.0)).values(MotionChannel::Opacity, [1.0, 1.0])
+}
+
+fn instant_exit() -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(0.0)).values(MotionChannel::Opacity, [0.0, 0.0])
+}
+
+fn instant_idle(opacity: f32) -> MotionSpec {
+    MotionSpec::new(KeyframeTiming::new(0.0)).values(MotionChannel::Opacity, [opacity, opacity])
+}
+
 pub fn request_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(ARRIVE).easing(SPRING))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.96, 1.0])
 }
 
 pub fn result_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(ARRIVE).easing(SPRING))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.6, 1.0])
@@ -40,15 +62,24 @@ pub fn result_arrives() -> MotionSpec {
 
 /// What lies behind something over the window, dimming as it comes.
 pub fn dims() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
 }
 
 /// What lies behind something over the window, clearing as it goes.
 pub fn undims() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN)).values(MotionChannel::Opacity, [1.0, 0.0])
 }
 
 pub fn result_opens() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.985, 1.0])
@@ -56,6 +87,9 @@ pub fn result_opens() -> MotionSpec {
 }
 
 pub fn result_closes() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.985])
@@ -64,6 +98,9 @@ pub fn result_closes() -> MotionSpec {
 
 /// The Command Palette dropping gently into view.
 pub fn palette_opens() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(SINK).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.97, 1.0])
@@ -72,6 +109,9 @@ pub fn palette_opens() -> MotionSpec {
 
 /// The Command Palette receding smoothly on close.
 pub fn palette_closes() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(INSTANT).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.97])
@@ -80,6 +120,9 @@ pub fn palette_closes() -> MotionSpec {
 
 /// The transient top-right terminal minimap HUD arriving during tab switching or swiping.
 pub fn minimap_enters() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(INSTANT).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.94, 1.0])
@@ -87,6 +130,9 @@ pub fn minimap_enters() -> MotionSpec {
 
 /// The transient top-right terminal minimap HUD melting away after settling.
 pub fn minimap_leaves() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.96])
@@ -101,7 +147,7 @@ pub fn animate_popover(pop: nsh_base::PopoverElement, placement: Placement, alig
         _ => (0.0, 0.0),
     };
     pop.popup_style(move |s| {
-        if reduce_motion() {
+        if reduced() {
             s
         } else {
             let s = match (placement, align) {
@@ -117,13 +163,9 @@ pub fn animate_popover(pop: nsh_base::PopoverElement, placement: Placement, alig
             s.transition_all().duration(BASE).ease_out()
         }
     })
-    .popup_starting_style(
-        move |s| {
-            if reduce_motion() { s } else { s.opacity(0.0).scale(0.96).translate_y(px(enter_dy)) }
-        },
-    )
+    .popup_starting_style(move |s| if reduced() { s } else { s.opacity(0.0).scale(0.96).translate_y(px(enter_dy)) })
     .popup_ending_style(move |s| {
-        if reduce_motion() {
+        if reduced() {
             s
         } else {
             s.transition_all().duration(SINK).ease_in().opacity(0.0).scale(0.97).translate_y(px(exit_dy))
@@ -133,6 +175,9 @@ pub fn animate_popover(pop: nsh_base::PopoverElement, placement: Placement, alig
 
 /// A panel coming from the bar, dropping gently into place.
 pub fn panel_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.94, 1.0])
@@ -141,6 +186,9 @@ pub fn panel_arrives() -> MotionSpec {
 
 /// A panel going back up to the bar.
 pub fn panel_leaves() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.94])
@@ -148,21 +196,33 @@ pub fn panel_leaves() -> MotionSpec {
 }
 
 pub fn along_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.9, 1.0])
 }
 
 pub fn line_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
 }
 
 pub fn wait_shows() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(2.0 * WAIT).easing(OUT)).values(MotionChannel::Opacity, [0.0, 0.0, 1.0])
 }
 
 /// Expanding hairline radar ring for [`super::status::radar_beacon`].
 pub fn radar_ring() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.0);
+    }
     let timing = KeyframeTiming::new(2100.0).easing(OUT).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::Scale, [0.46, 0.92, 1.04, 1.04])
@@ -171,6 +231,9 @@ pub fn radar_ring() -> MotionSpec {
 
 /// Expanding hairline ping around the browser globe in the top live presence pill.
 pub fn globe_ping() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.0);
+    }
     let timing = KeyframeTiming::new(1900.0).easing(OUT).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::Scale, [0.76, 1.02, 1.08, 1.08])
@@ -179,6 +242,9 @@ pub fn globe_ping() -> MotionSpec {
 
 /// Staggered opacity wave for the inner or outer arc pair of [`super::status::broadcast_arcs`].
 pub fn broadcast_arc(outer: bool) -> MotionSpec {
+    if reduced() {
+        return instant_idle(if outer { 0.7 } else { 0.9 });
+    }
     let timing = KeyframeTiming::new(1900.0).easing(STEP_SMOOTH).infinite();
     let opacities = if outer { [0.16, 0.20, 0.95, 0.16] } else { [0.25, 1.0, 0.85, 0.25] };
     MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
@@ -199,24 +265,36 @@ fn orbit_samples(sample: impl Fn(f32) -> f32) -> [f32; STEP_ORBIT_STEPS + 1] {
 
 /// Soft inner filament glow breathing behind a working Think lightbulb.
 pub fn step_think_glow() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.28);
+    }
     let timing = KeyframeTiming::new(1800.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.14, 0.44]).values(MotionChannel::Scale, [0.76, 1.12])
 }
 
 /// Calm luminosity breath for a working Think lightbulb stroke.
 pub fn step_think_bulb() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1800.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0]).values(MotionChannel::Scale, [0.97, 1.03])
 }
 
 /// Crisp terminal cursor blink for the `_` bar of a running Command step.
 pub fn step_command_cursor() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1100.0).easing(Easing::EaseInOut).infinite();
     MotionSpec::new(timing).values(MotionChannel::Opacity, [1.0, 1.0, 0.12, 0.12, 1.0])
 }
 
 /// Smooth oval scanning sweep for a running Search loupe.
 pub fn step_search_scan() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(STEP_ORBIT_MS).easing(Easing::Linear).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, orbit_samples(|a| 1.15 * a.cos()))
@@ -226,12 +304,18 @@ pub fn step_search_scan() -> MotionSpec {
 
 /// Gentle left-to-right glance for the pupil inside a running Read eye.
 pub fn step_read_pupil() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1650.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::TranslateX, [-1.2, 1.2])
 }
 
 /// Subtle writing stroke motion for a running Edit/Write pencil.
 pub fn step_edit_write() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1200.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, [-0.85, 0.85])
@@ -241,18 +325,27 @@ pub fn step_edit_write() -> MotionSpec {
 
 /// Expanding soft halo pulse behind a running Web or Tool (MCP/plugin) glyph.
 pub fn step_halo_pulse() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.0);
+    }
     let timing = KeyframeTiming::new(1800.0).easing(OUT).infinite();
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.68, 1.14]).values(MotionChannel::Opacity, [0.28, 0.0])
 }
 
 /// Gentle vertical engagement pulse for a running Tool (MCP/plugin) plug icon.
 pub fn step_tool_pulse() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::TranslateY, [0.65, -0.65]).values(MotionChannel::Opacity, [0.76, 1.0])
 }
 
 /// Calm opacity + scale breath for running Subagent, Plan, and Web glyphs.
 pub fn step_gentle_breath(duration_ms: f32) -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing =
         KeyframeTiming::new(duration_ms).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.66, 1.0]).values(MotionChannel::Scale, [0.95, 1.04])
@@ -260,12 +353,18 @@ pub fn step_gentle_breath(duration_ms: f32) -> MotionSpec {
 
 /// Calm protective breath for the outer outline of a reviewing Guardian shield (S1).
 pub fn step_shield_shell() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1450.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0]).values(MotionChannel::Scale, [0.98, 1.02])
 }
 
 /// Vertical scan bar sweeping top-to-bottom inside a reviewing Guardian shield (S1).
 pub fn step_shield_scan() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.0);
+    }
     let timing = KeyframeTiming::new(1450.0).easing(STEP_SMOOTH).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateY, [-3.6, -1.2, 1.2, 3.6])
@@ -274,6 +373,9 @@ pub fn step_shield_scan() -> MotionSpec {
 
 /// Staggered wave pulse for one dot of the three-dot Working cadence (W3).
 pub fn step_working_dot(delay_ms: f32) -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.75);
+    }
     let timing = KeyframeTiming::new(1250.0).easing(STEP_SMOOTH).delay(delay_ms).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateY, [0.0, -1.6, 0.0, 0.0])
@@ -283,6 +385,9 @@ pub fn step_working_dot(delay_ms: f32) -> MotionSpec {
 
 /// Opposing inward compression glide for one arrow of a running Compaction glyph (A1).
 pub fn step_compact_arrow(dx: f32, dy: f32) -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, [dx, -dx * 0.65])
@@ -292,18 +397,27 @@ pub fn step_compact_arrow(dx: f32, dy: f32) -> MotionSpec {
 
 /// Live screen center dot pulse for a connecting/syncing Remote Host glyph (A2).
 pub fn step_remote_dot() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.74, 1.14]).values(MotionChannel::Opacity, [0.38, 1.0])
 }
 
 /// Expanding screen ping halo for a connecting/syncing Remote Host glyph (A2).
 pub fn step_remote_halo() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.0);
+    }
     let timing = KeyframeTiming::new(1400.0).easing(OUT).infinite();
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.6, 1.8]).values(MotionChannel::Opacity, [0.45, 0.0])
 }
 
 /// Gentle shackle lift-and-seat motion for a claiming/waiting Lock glyph (A3).
 pub fn step_lock_shackle() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateY, [0.0, -1.5, -1.5, 0.0])
@@ -312,30 +426,45 @@ pub fn step_lock_shackle() -> MotionSpec {
 
 /// Quiet opacity breath for the padlock body of a claiming/waiting Lock glyph (A3).
 pub fn step_lock_body() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0])
 }
 
 /// Incoming branch node pulse for a running GitHub/PR glyph (A4).
 pub fn step_github_node() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.42, 1.0])
 }
 
 /// Expanding ripple ring on the incoming branch node of a running GitHub/PR glyph (A4).
 pub fn step_github_ring() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(OUT).infinite();
     MotionSpec::new(timing).values(MotionChannel::Scale, [0.7, 1.75]).values(MotionChannel::Opacity, [0.45, 0.0])
 }
 
 /// Subtle viewport content bar pulse inside a running Stage Canvas glyph (A8).
 pub fn step_canvas_inner() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1600.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.35, 1.0]).values(MotionChannel::Scale, [0.88, 1.04])
 }
 
 /// Alternating child-node opacity signal for a running Subagent/Swarm fork glyph (A5).
 pub fn step_subagent_node(inverted: bool) -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     let opacities = if inverted { [1.0, 0.28] } else { [0.28, 1.0] };
     MotionSpec::new(timing).values(MotionChannel::Opacity, opacities)
@@ -343,6 +472,9 @@ pub fn step_subagent_node(inverted: bool) -> MotionSpec {
 
 /// Alternating subtle halo behind each child node of a running Subagent/Swarm fork glyph (A5).
 pub fn step_subagent_halo(inverted: bool) -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     let (scales, opacities) = if inverted { ([1.16, 0.72], [0.34, 0.08]) } else { ([0.72, 1.16], [0.08, 0.34]) };
     MotionSpec::new(timing).values(MotionChannel::Scale, scales).values(MotionChannel::Opacity, opacities)
@@ -350,6 +482,9 @@ pub fn step_subagent_halo(inverted: bool) -> MotionSpec {
 
 /// Sequential checklist row cascade for a running Plan clipboard glyph (A6).
 pub fn step_plan_row(second: bool) -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.8);
+    }
     let timing = KeyframeTiming::new(1600.0).easing(STEP_SMOOTH).infinite();
     let (opacities, shifts) = if second {
         ([0.30, 0.30, 1.0, 0.30], [-0.45, -0.45, 0.45, -0.45])
@@ -361,12 +496,18 @@ pub fn step_plan_row(second: bool) -> MotionSpec {
 
 /// Calm anchor breath for the speech bubble of a running inter-session Relay glyph.
 pub fn step_relay_bubble() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
     MotionSpec::new(timing).values(MotionChannel::Opacity, [0.78, 1.0])
 }
 
 /// Diagonal outward handoff stream for the outgoing arrow of a running inter-session Relay glyph.
 pub fn step_relay_arrow() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(1500.0).easing(STEP_SMOOTH).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::TranslateX, [-1.3, 0.0, 0.9, 1.6])
@@ -376,11 +517,17 @@ pub fn step_relay_arrow() -> MotionSpec {
 
 /// A breath of light with no change of size: a bar's while how far it has come is not known.
 pub fn glows() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.75);
+    }
     let timing = KeyframeTiming::new(BREATH).easing(Easing::Bezier(0.37, 0.0, 0.63, 1.0)).infinite();
     MotionSpec::new(timing.direction(PlaybackDirection::Alternate)).values(MotionChannel::Opacity, [0.3, 1.0])
 }
 
 pub fn arrives_below() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
     let timing = KeyframeTiming::new(FLOW).easing(Easing::Bezier(0.45, 0.0, 0.55, 1.0)).infinite();
     MotionSpec::new(timing)
         .values(MotionChannel::Opacity, [0.0, 1.0, 1.0, 0.0])
@@ -421,6 +568,9 @@ const ASIDE: f32 = 16.0;
 
 /// The open session shrinking into its tile as Glance opens, gone as it lands.
 pub fn shrinks_into(to: Onto) -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::TranslateX, [0.0, to.x])
         .values(MotionChannel::TranslateY, [0.0, to.y])
@@ -430,6 +580,9 @@ pub fn shrinks_into(to: Onto) -> MotionSpec {
 
 /// A session growing out of its tile to fill the pane as Glance closes on it.
 pub fn grows_from(from: Onto) -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(DIVE).easing(OUT))
         .values(MotionChannel::TranslateX, [from.x, 0.0])
         .values(MotionChannel::TranslateY, [from.y, 0.0])
@@ -439,6 +592,9 @@ pub fn grows_from(from: Onto) -> MotionSpec {
 
 /// The pane going under Glance with no tile to go into.
 pub fn sinks_away() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.98])
@@ -446,6 +602,9 @@ pub fn sinks_away() -> MotionSpec {
 
 /// The pane coming back from under Glance with no tile to grow from.
 pub fn comes_up() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::Scale, [0.98, 1.0])
@@ -454,6 +613,9 @@ pub fn comes_up() -> MotionSpec {
 /// A tile of Glance rising as it opens, `after` places from where the wave starts: the nearest
 /// first, the far ones together.
 pub fn tile_rises(after: usize) -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     let delay = WAVE_FROM + WAVE * after.min(WAVE_ENDS) as f32;
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT).delay(delay))
         .values(MotionChannel::Opacity, [0.0, 1.0])
@@ -463,12 +625,18 @@ pub fn tile_rises(after: usize) -> MotionSpec {
 
 /// The tile the open session shrinks into, showing as it lands there.
 pub fn tile_lands() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(INSTANT).easing(OUT).delay(BASE * 0.6))
         .values(MotionChannel::Opacity, [0.0, 1.0])
 }
 
 /// Glance's tiles going as it closes.
 pub fn tiles_sink() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::Scale, [1.0, 0.97])
@@ -476,6 +644,9 @@ pub fn tiles_sink() -> MotionSpec {
 
 /// New words taking the place of others: fading in, rising a few points.
 pub fn words_rise() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::TranslateY, [4.0, 0.0])
@@ -505,20 +676,20 @@ fn mark_pane_animating() {
 /// Whether a docked side pane (sessions sidebar or Right Stage) is currently running its layout
 /// slide animation.
 pub(super) fn pane_animating() -> bool {
-    !reduce_motion() && PANE_ANIMATING_UNTIL.with(|deadline| unix_ms() < deadline.get())
+    !reduced() && PANE_ANIMATING_UNTIL.with(|deadline| unix_ms() < deadline.get())
 }
 
 /// The frames the next change of layout moves glide there, easing in and out: for a change the
 /// person made, like the list of sessions coming or going.
 pub fn glides() {
-    if !reduce_motion() {
+    if !reduced() {
         animate_layout(LayoutAnimation { update: Some(GLIDE), ..LayoutAnimation::default() });
     }
 }
 
 /// The sessions sidebar sliding open or shut while its top-left controls stay put.
 pub fn sidebar_moves(slot: ElementRef) {
-    if !reduce_motion() {
+    if !reduced() {
         mark_pane_animating();
         slot.animate_layout(SIDEBAR);
     }
@@ -526,7 +697,7 @@ pub fn sidebar_moves(slot: ElementRef) {
 
 /// The docked Right Stage sliding open or shut in lockstep with the conversation beside it.
 pub fn stage_moves(slot: ElementRef) {
-    if !reduce_motion() {
+    if !reduced() {
         mark_pane_animating();
         slot.animate_layout(SIDEBAR);
     }
@@ -534,20 +705,23 @@ pub fn stage_moves(slot: ElementRef) {
 
 /// The docked TV remote hint strip sliding out from or tucking back up under the top bar.
 pub fn remote_strip_moves(slot: ElementRef, opening: bool) {
-    if !reduce_motion() {
+    if !reduced() {
         slot.animate_layout(if opening { REMOTE_STRIP_OPEN } else { REMOTE_STRIP_CLOSE });
     }
 }
 
 /// Content fading gently in as the docked TV remote hint strip slides open.
 pub fn remote_strip_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(INSTANT).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
 }
 
 /// The tiles of Glance that stay gliding into the places of those that go in the next change of
 /// layout, while what else it changes in the window changes at once.
 pub fn tiles_close_up(tiles: ElementRef) {
-    if !reduce_motion() {
+    if !reduced() {
         tiles.animate_layout(GLIDE);
     }
 }
@@ -555,13 +729,16 @@ pub fn tiles_close_up(tiles: ElementRef) {
 /// The Line gliding in the next change of layout, between the bottom of the pane and the middle
 /// of a home page, while what else that change moves moves at once.
 pub fn line_moves(line: ElementRef) {
-    if !reduce_motion() {
+    if !reduced() {
         line.animate_layout(GLIDE);
     }
 }
 
 /// The Line stepping down out of the way while Glance shows.
 pub fn line_steps_aside() -> MotionSpec {
+    if reduced() {
+        return instant_exit();
+    }
     MotionSpec::new(KeyframeTiming::new(SINK).easing(IN))
         .values(MotionChannel::Opacity, [1.0, 0.0])
         .values(MotionChannel::TranslateY, [0.0, ASIDE])
@@ -569,6 +746,9 @@ pub fn line_steps_aside() -> MotionSpec {
 
 /// The Line coming back up as Glance closes.
 pub fn line_comes_back() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
         .values(MotionChannel::Opacity, [0.0, 1.0])
         .values(MotionChannel::TranslateY, [ASIDE, 0.0])

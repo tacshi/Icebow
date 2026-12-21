@@ -840,18 +840,42 @@ async fn dispatch_jobs_start(ctx: &HostContext, params: &Value) -> Result<Value>
         })?;
     let timeout_secs = params["timeout_secs"].as_u64().unwrap_or(1800).clamp(1, 3600);
 
-    {
-        let scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
-        if scope.running_job_count() >= MAX_CONCURRENT_PLUGIN_JOBS {
+    let tracked_running = ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).running_job_ids();
+    for tracked_id in tracked_running {
+        match ctx.bridge.job_status(&JobId(tracked_id.clone()), 0).await {
+            Ok(status) if matches!(status.state, JobState::Running) => {}
+            Ok(_) | Err(_) => {
+                ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).finish_job(&tracked_id);
+            }
+        }
+    }
+
+    struct ReservedJobSlot<'a> {
+        scope: &'a Mutex<EffectScope>,
+        active: bool,
+    }
+    impl Drop for ReservedJobSlot<'_> {
+        fn drop(&mut self) {
+            if self.active {
+                self.scope.lock().unwrap_or_else(|p| p.into_inner()).release_reserved_job_slot();
+            }
+        }
+    }
+
+    let mut reservation = {
+        let mut scope = ctx.scope.lock().unwrap_or_else(|p| p.into_inner());
+        if !scope.try_reserve_job_slot() {
             bail!(
                 "Plugin `{}` already has {MAX_CONCURRENT_PLUGIN_JOBS} running host jobs. Wait or stop one first.",
                 ctx.plugin_id
             );
         }
-    }
+        ReservedJobSlot { scope: &ctx.scope, active: true }
+    };
 
     let job_id = ctx.bridge.job_start(&ctx.plugin_id, &command, &folder, timeout_secs).await?;
-    ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).track_job(job_id.0.clone());
+    reservation.active = false;
+    ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).commit_reserved_job(job_id.0.clone());
     Ok(json!({
         "job_id": job_id.0,
         "state": "running",
@@ -1248,13 +1272,24 @@ pub(in crate::host::plugins) fn sanitize_tray_url(raw: &str) -> Result<String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    let allowed = trimmed.starts_with("https://")
-        || trimmed.starts_with("http://127.0.0.1:")
-        || trimmed.starts_with("http://127.0.0.1/")
-        || trimmed.starts_with("http://localhost:")
-        || trimmed.starts_with("http://localhost/");
+    let authority_has_userinfo = trimmed
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .is_some_and(|auth| auth.contains('@'));
+    let allowed = !authority_has_userinfo
+        && reqwest::Url::parse(trimmed).ok().is_some_and(|parsed| {
+            parsed.username().is_empty()
+                && parsed.password().is_none()
+                && match parsed.scheme() {
+                    "https" => parsed.host_str().is_some(),
+                    "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
+                    _ => false,
+                }
+        });
     if !allowed {
-        bail!("Plugin tray link `url` must use `https://` (or loopback `http://127.0.0.1` / `http://localhost`).");
+        bail!(
+            "Plugin tray link `url` must use `https://` (or loopback `http://127.0.0.1` / `http://localhost`) without embedded credentials."
+        );
     }
     Ok(trimmed.to_owned())
 }

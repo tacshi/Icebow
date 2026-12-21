@@ -130,8 +130,22 @@ pub(super) fn local_notice_token() -> &'static str {
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
         {
             use std::io::Read;
-            let mut file = std::fs::File::open("/dev/urandom").expect("/dev/urandom unavailable");
-            file.read_exact(&mut raw).expect("failed to read /dev/urandom");
+            let ok = std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut raw)).is_ok();
+            if !ok {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos() as u64);
+                let mut state =
+                    nanos ^ (u64::from(std::process::id()).rotate_left(17)) ^ (&raw as *const _ as usize as u64);
+                for chunk in raw.chunks_exact_mut(8) {
+                    state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let mut z = state;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    z ^= z >> 31;
+                    chunk.copy_from_slice(&z.to_le_bytes());
+                }
+            }
         }
         raw.iter().map(|b| format!("{b:02x}")).collect()
     })
@@ -291,15 +305,35 @@ fn push_here(desk: Desk) {
     let taken_back = stored(std::collections::HashSet::<PathBuf>::new());
     let prefs = desk.prefs();
     effect(move || {
-        let elsewhere: Vec<Host> = desk.hosts().into_iter().filter(|host| host.elsewhere()).collect();
+        let elsewhere: Vec<(Host, bool)> = desk
+            .hosts()
+            .into_iter()
+            .filter(|host| host.elsewhere())
+            .map(|host| {
+                let connected = host.connected();
+                let _ = host.settings();
+                (host, connected)
+            })
+            .collect();
         if elsewhere.is_empty() {
             return;
         }
+        for (host, connected) in &elsewhere {
+            if !*connected {
+                let home = host.place().home().clone();
+                given.with(|given| given.retain(|(at, _, _)| *at != home));
+            }
+        }
         if !prefs.notifications() {
             given.with(|given| given.clear());
-            for host in elsewhere {
-                if taken_back.with(|taken| taken.insert(host.place().home().clone())) {
-                    host.ask(icebow_proto::Call::Unpush {});
+            for (host, connected) in elsewhere {
+                if connected
+                    && taken_back.with(|taken| taken.insert(host.place().home().clone()))
+                    && !host.ask(icebow_proto::Call::Unpush {})
+                {
+                    taken_back.with(|taken| {
+                        taken.remove(host.place().home());
+                    });
                 }
             }
             return;
@@ -314,12 +348,20 @@ fn push_here(desk: Desk) {
             });
         }
         let Some(token) = token.get() else { return };
-        for host in elsewhere {
+        for (host, connected) in elsewhere {
+            if !connected {
+                continue;
+            }
             let Some(host_id) = host.host_id() else { continue };
-            if given.with(|given| given.insert((host.place().home().clone(), host_id.0.clone(), token.hex.clone()))) {
+            let key = (host.place().home().clone(), host_id.0.clone(), token.hex.clone());
+            if given.with(|given| !given.contains(&key)) {
                 let derived = token.key.as_deref().and_then(|master| icebow_link::push_host_key(master, &host_id));
                 let (hex, sandbox) = (token.hex.clone(), token.sandbox);
-                host.ask(icebow_proto::Call::Push { token: hex, sandbox, key: derived });
+                if host.ask(icebow_proto::Call::Push { token: hex, sandbox, key: derived }) {
+                    given.with(|given| {
+                        given.insert(key);
+                    });
+                }
             }
         }
     });

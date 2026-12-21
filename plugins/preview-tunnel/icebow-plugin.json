@@ -9,7 +9,7 @@
     "command": ["node", "server.mjs"],
     "persistent": true
   },
-  "inject": ["canvas", "tools", "storage"],
+  "inject": ["canvas", "dock", "tools"],
   "permissions": {
     "network": ["*"],
     "filesystem": "none"
@@ -26,6 +26,14 @@
         "detectedServers": [],
         "providers": { "cloudflared": false, "tailscale": false }
       }
+    }
+  ],
+  "dock": [
+    {
+      "id": "panel",
+      "label": "Tunnels",
+      "icon": "globe",
+      "canvas": "panel"
     }
   ],
   "tools": [
