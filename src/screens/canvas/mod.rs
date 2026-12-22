@@ -228,7 +228,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
     let html_producer = producer.clone();
     let html_id = id.clone();
     let raw_html = computed(move || {
-        let nonce = reload_nonce.get();
+        let nonce = reload_nonce.try_get().unwrap_or(0);
         let mut html = host.canvas(&html_scope, &html_producer, &html_id).map(|c| c.html).unwrap_or_default();
         if nonce > 0 {
             html.push_str(&format!("\n<!-- reload:{nonce} -->"));
@@ -903,11 +903,15 @@ impl Surface for CanvasSurface {
                             button(Variant::Default, Size::Sm, "Reload")
                                 .on_press(move || {
                                     error_msg.set(None);
-                                    reload_nonce.update(|n| *n += 1);
+                                    if let Some(n) = untracked(|| reload_nonce.try_get()) {
+                                        let _ = reload_nonce.try_set(n.wrapping_add(1));
+                                    }
                                 })
                                 .nav_focus_scoped(NavZone::Stage, 1, 10, false, move || {
                                     error_msg.set(None);
-                                    reload_nonce.update(|n| *n += 1);
+                                    if let Some(n) = untracked(|| reload_nonce.try_get()) {
+                                        let _ = reload_nonce.try_set(n.wrapping_add(1));
+                                    }
                                     true
                                 }),
                         )
@@ -981,9 +985,15 @@ impl Surface for CanvasSurface {
                 ))
                 .child(
                     small_icon_button(Icon::Refresh, || SharedString::from("Reload canvas"))
-                        .on_press(move || reload_nonce.update(|n| *n += 1))
+                        .on_press(move || {
+                            if let Some(n) = untracked(|| reload_nonce.try_get()) {
+                                let _ = reload_nonce.try_set(n.wrapping_add(1));
+                            }
+                        })
                         .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                            reload_nonce.update(|n| *n += 1);
+                            if let Some(n) = untracked(|| reload_nonce.try_get()) {
+                                let _ = reload_nonce.try_set(n.wrapping_add(1));
+                            }
                             true
                         }),
                 )
@@ -1001,10 +1011,16 @@ impl Surface for CanvasSurface {
                     }),
                 )
                 .child(
-                    tool_button(Icon::Share, || "Share canvas".into(), move || share_open.get())
-                        .on_press(move || share_open.update(|open| *open = !*open))
+                    tool_button(Icon::Share, || "Share canvas".into(), move || share_open.try_get().unwrap_or(false))
+                        .on_press(move || {
+                            if let Some(open) = untracked(|| share_open.try_get()) {
+                                let _ = share_open.try_set(!open);
+                            }
+                        })
                         .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
-                            share_open.update(|open| *open = !*open);
+                            if let Some(open) = untracked(|| share_open.try_get()) {
+                                let _ = share_open.try_set(!open);
+                            }
                             true
                         }),
                 )
@@ -1355,6 +1371,16 @@ pub(crate) fn sync_canvases(desk: Desk) {
     let stage = desk.stage();
     let registered = stored(RefCell::new((Option::<PathBuf>::None, HashMap::<SurfaceId, Owner>::new())));
 
+    cleanup(move || {
+        let mut stale = Vec::new();
+        let _ = registered.try_with(|cell| {
+            stale.extend(cell.borrow_mut().1.drain().map(|(_, owner)| owner));
+        });
+        for owner in stale {
+            stage.defer_dispose(owner);
+        }
+    });
+
     let sync_registered = move |host: Host, canvases: Vec<Canvas>| {
         let host_home = host.place().home().clone();
         let wanted: HashSet<SurfaceId> =
@@ -1376,7 +1402,7 @@ pub(crate) fn sync_canvases(desk: Desk) {
         });
         for (id, owner) in stale {
             stage.unregister(&id);
-            owner.dispose();
+            stage.defer_dispose(owner);
         }
         for canvas in canvases {
             let surface_id = SurfaceId::canvas_scoped(&canvas.scope, &canvas.producer, &canvas.id);

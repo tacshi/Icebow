@@ -171,7 +171,7 @@ pub(super) fn settle_canvas_send(
     if let Err(why) = outcome {
         let delivery = Delivery::Failed(why.into());
         // Numbered past what is shown, for a later send still under way not to hide this.
-        let seq = notice.with_untracked(|now| now.as_ref().map_or(seq, |now| now.seq + 1));
+        let seq = untracked(|| notice.try_get()).flatten().map_or(seq, |now| now.seq + 1);
         let _ = notice.try_set(Some(SentNotice { seq, count: 1, payload, delivery }));
         return;
     }
@@ -179,11 +179,10 @@ pub(super) fn settle_canvas_send(
     if !is_shown() {
         return;
     }
-    notice.update(|now| {
-        if let Some(now) = now {
-            now.delivery = Delivery::Sent;
-        }
-    });
+    if let Some(Some(mut now)) = untracked(|| notice.try_get()) {
+        now.delivery = Delivery::Sent;
+        let _ = notice.try_set(Some(now));
+    }
     owner.run(move || {
         spawn(async move {
             timer(duration).await;
@@ -208,12 +207,13 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
     let SentStripProps { notice, presentation, on_back_to_chat, on_retry } = props;
     let chat_hidden = computed(move || matches!(presentation.get(), Presentation::Full | Presentation::Sheet));
 
-    let is_failed =
-        move || notice.with(|now| now.as_ref().is_some_and(|now| matches!(now.delivery, Delivery::Failed(_))));
-    let is_sending = move || notice.with(|now| now.as_ref().is_some_and(|now| now.delivery == Delivery::Sending));
+    let is_failed = move || {
+        notice.try_get().flatten().is_some_and(|now| matches!(now.delivery, Delivery::Failed(_)))
+    };
+    let is_sending = move || notice.try_get().flatten().is_some_and(|now| now.delivery == Delivery::Sending);
 
     when(
-        move || notice.with(Option::is_some) && (chat_hidden.get() || is_failed()),
+        move || notice.try_get().flatten().is_some() && (chat_hidden.get() || is_failed()),
         move || {
             let arrives = motion().entering(words_rise());
             let back_press = Rc::clone(&on_back_to_chat);
@@ -227,17 +227,17 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
                 })
             };
             let count_text = move || {
-                let count = notice.with(|now| now.as_ref().map_or(0, |now| now.count));
+                let count = notice.try_get().flatten().map_or(0, |now| now.count);
                 if count > 1 { SharedString::from(format!("\u{00d7}{count}")) } else { SharedString::default() }
             };
             let has_count = move || !count_text().is_empty();
-            let detail = move || match notice.get() {
+            let detail = move || match notice.try_get().flatten() {
                 Some(SentNotice { delivery: Delivery::Failed(why), .. }) => why,
                 Some(now) => SharedString::from(format_canvas_sent_preview(&now.payload)),
                 None => SharedString::default(),
             };
             let retry = move || {
-                let Some(now) = notice.get_untracked() else { return };
+                let Some(now) = untracked(|| notice.try_get()).flatten() else { return };
                 on_retry(now.payload);
             };
             let has_detail = move || !detail().is_empty();

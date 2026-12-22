@@ -778,3 +778,243 @@ fn multi_tab_stage_collapses_unified_surface_into_single_switcher_row() -> Resul
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+struct OwnedToolSurface {
+    id: SurfaceId,
+    tag: &'static str,
+    share_open: Signal<bool>,
+    toggled: &'static AtomicBool,
+}
+
+impl Surface for OwnedToolSurface {
+    fn spec(&self) -> SurfaceSpec {
+        SurfaceSpec {
+            id: self.id.clone(),
+            scope: SurfaceScope::Host,
+            title: computed(|| SharedString::from("Canvas")),
+            close_label: computed(|| SharedString::from("Hide Canvas")),
+            icon: Icon::Canvas,
+            symbol: "macwindow",
+            min_width: 360.0,
+            can_split_bottom: false,
+            keep_alive: true,
+            available: computed(|| true),
+            badge: computed(|| None),
+        }
+    }
+
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
+        let share_open = self.share_open;
+        let toggled = self.toggled;
+        let test_id = format!("owned-tool-{}", self.tag);
+        // Intentionally uses strict `.get()` so any stale surface retained after its root owner
+        // was disposed will immediately panic during reactive flush or style reconciliation.
+        Some(
+            crate::ui::tool_button(Icon::Share, || "Share canvas".into(), move || share_open.get())
+                .test_id(&test_id)
+                .on_press(move || {
+                    share_open.update(|open| *open = !*open);
+                    toggled.store(share_open.get_untracked(), Ordering::SeqCst);
+                })
+                .into_element(),
+        )
+    }
+
+    fn body(&self, _ctx: SurfaceContext) -> AnyElement {
+        view().flex_1().test_id(&format!("owned-body-{}", self.tag)).into_element()
+    }
+}
+
+#[test]
+fn reregistering_surface_with_same_id_replaces_mounted_pane_and_defers_owner_disposal() -> Result<(), String> {
+    use std::cell::RefCell;
+
+    use nsh_core::element::create_root;
+
+    static OLD_TOGGLED: AtomicBool = AtomicBool::new(false);
+    static NEW_TOGGLED: AtomicBool = AtomicBool::new(false);
+    static OLD_OWNER_DISPOSED: AtomicBool = AtomicBool::new(false);
+    OLD_TOGGLED.store(false, Ordering::SeqCst);
+    NEW_TOGGLED.store(false, Ordering::SeqCst);
+    OLD_OWNER_DISPOSED.store(false, Ordering::SeqCst);
+
+    let dir = std::env::temp_dir().join(format!("icebow-stage-reregister-test-{}", std::process::id()));
+
+    #[component]
+    fn ReregisterBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let dir = std::env::temp_dir().join(format!("icebow-stage-reregister-test-{}", std::process::id()));
+            let prefs = Prefs::start(dir);
+            let glancing = signal(false);
+            let stage = Stage::new(prefs, glancing);
+            let canvas_id = SurfaceId::canvas("demo", "board");
+
+            stage.register(SubBarSurface);
+            let (first_owner, first_surface) = create_root(|| {
+                cleanup(|| OLD_OWNER_DISPOSED.store(true, Ordering::SeqCst));
+                OwnedToolSurface {
+                    id: canvas_id.clone(),
+                    tag: "v1",
+                    share_open: signal(false),
+                    toggled: &OLD_TOGGLED,
+                }
+            });
+            stage.register(first_surface);
+            stage.open(SurfaceId::terminal());
+            stage.open(canvas_id.clone());
+
+            let active_owner = stored(RefCell::new(Some(first_owner)));
+            let canvas_id_swap = canvas_id.clone();
+            let swap_surface = move || {
+                let stale = active_owner.with(|cell| cell.borrow_mut().take());
+                if let Some(old_owner) = stale {
+                    stage.unregister(&canvas_id_swap);
+                    stage.defer_dispose(old_owner);
+                }
+                let (next_owner, next_surface) = create_root(|| OwnedToolSurface {
+                    id: canvas_id_swap.clone(),
+                    tag: "v2",
+                    share_open: signal(false),
+                    toggled: &NEW_TOGGLED,
+                });
+                active_owner.with(|cell| *cell.borrow_mut() = Some(next_owner));
+                stage.register(next_surface);
+                stage.open(canvas_id_swap.clone());
+            };
+
+            let field = LineField::default();
+            let controls = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap_2()
+                .child(
+                    crate::ui::pressable()
+                        .h(px(32.0))
+                        .test_id("swap-same-id")
+                        .on_press(swap_surface)
+                        .child(label("Swap canvas", Type::Body)),
+                )
+                .child(
+                    crate::ui::pressable()
+                        .h(px(32.0))
+                        .test_id("close-terminal")
+                        .on_press(move || stage.close_surface(&SurfaceId::terminal()))
+                        .child(label("Close terminal", Type::Body)),
+                );
+            view().flex_1().flex_row().min_h(px(0.0)).child(controls).child(docked_with(
+                stage,
+                move || glancing.get(),
+                || true,
+                field,
+            ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<ReregisterBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(1440.0), Points(900.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:stage-switcher")?;
+    app.wait_for("id:owned-body-v1")?;
+
+    // Unregister + defer_dispose v1 and immediately re-register v2 under the exact same SurfaceId
+    // (the host-switch scenario for host-scoped canvases).
+    app.press("id:swap-same-id")?;
+    app.wait_for("id:owned-body-v2")?;
+    app.wait(Duration::from_millis(20))?;
+    assert!(OLD_OWNER_DISPOSED.load(Ordering::SeqCst), "old surface root owner should be disposed after unmount");
+
+    // Closing the other tab flips the single-pane header on and mounts `header_tools` inside
+    // `surface_pane`. Before the fix, `each` retained v1's pane and panicked on v1's disposed signal.
+    app.press("id:close-terminal")?;
+    app.wait_for("id:owned-tool-v2")?;
+    app.press("id:owned-tool-v2")?;
+    assert!(NEW_TOGGLED.load(Ordering::SeqCst), "v2 header tool must toggle v2's live signal");
+    assert!(!OLD_TOGGLED.load(Ordering::SeqCst), "v1 surface must no longer be mounted");
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
+fn unregistering_active_canvas_surface_defers_owner_disposal_without_panic() -> Result<(), String> {
+    use std::cell::RefCell;
+
+    use nsh_core::element::create_root;
+
+    static TOGGLED: AtomicBool = AtomicBool::new(false);
+    static OWNER_DISPOSED: AtomicBool = AtomicBool::new(false);
+    TOGGLED.store(false, Ordering::SeqCst);
+    OWNER_DISPOSED.store(false, Ordering::SeqCst);
+
+    let dir = std::env::temp_dir().join(format!("icebow-stage-unregister-test-{}", std::process::id()));
+
+    #[component]
+    fn UnregisterBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            let dir = std::env::temp_dir().join(format!("icebow-stage-unregister-test-{}", std::process::id()));
+            let prefs = Prefs::start(dir);
+            let glancing = signal(false);
+            let stage = Stage::new(prefs, glancing);
+            let canvas_id = SurfaceId::canvas("demo", "transient");
+
+            stage.register(SubBarSurface);
+            let (owner, surface) = create_root(|| {
+                cleanup(|| OWNER_DISPOSED.store(true, Ordering::SeqCst));
+                OwnedToolSurface {
+                    id: canvas_id.clone(),
+                    tag: "solo",
+                    share_open: signal(false),
+                    toggled: &TOGGLED,
+                }
+            });
+            stage.register(surface);
+            stage.open(SurfaceId::terminal());
+            stage.open(canvas_id.clone());
+
+            let active_owner = stored(RefCell::new(Some(owner)));
+            let remove_surface = move || {
+                let stale = active_owner.with(|cell| cell.borrow_mut().take());
+                if let Some(old_owner) = stale {
+                    stage.unregister(&canvas_id);
+                    stage.defer_dispose(old_owner);
+                }
+            };
+
+            let field = LineField::default();
+            let controls = view().flex_1().min_w(px(0.0)).child(
+                crate::ui::pressable()
+                    .h(px(32.0))
+                    .test_id("unregister-canvas")
+                    .on_press(remove_surface)
+                    .child(label("Remove canvas", Type::Body)),
+            );
+            view().flex_1().flex_row().min_h(px(0.0)).child(controls).child(docked_with(
+                stage,
+                move || glancing.get(),
+                || true,
+                field,
+            ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<UnregisterBench>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(1440.0), Points(900.0));
+    let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+    app.wait_for("id:stage-switcher")?;
+    app.wait_for("id:owned-body-solo")?;
+
+    // Unregistering while multi-tabbed closes the canvas tab (collapsing the switcher to a single
+    // tab) and removes its pane in the same reactive flush; deferred owner disposal avoids racing
+    // with unmount while still disposing the root owner on the next turn.
+    app.press("id:unregister-canvas")?;
+    app.wait_for("id:subbar-surface-body")?;
+    app.wait(Duration::from_millis(20))?;
+    assert!(OWNER_DISPOSED.load(Ordering::SeqCst), "unregistered surface root owner should be disposed");
+    assert!(app.screen().layout("id:owned-body-solo")?.is_none(), "unregistered pane must be unmounted");
+    assert!(app.screen().layout("id:owned-tool-solo")?.is_none(), "unregistered tools must be unmounted");
+
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
