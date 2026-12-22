@@ -987,3 +987,117 @@ fn set_sidecar_access_updates_in_place_without_reset_and_can_retry() {
     let child_after = after.iter().find(|s| s.id == child).unwrap();
     assert_eq!(child_after.role.as_ref().map(|r| r.access), Some(SidecarAccess::Workspace));
 }
+
+#[test]
+fn human_sidecar_consult_clears_parent_draft_across_devices_while_wait_and_errors_preserve_it() {
+    let home = home("sidecars-draft-clear");
+    let _host = sidecar_host(&home);
+    let (mac, mac_updates) = device(&home);
+    let (phone, phone_updates) = device(&home);
+    connected(&mac_updates);
+    connected(&phone_updates);
+
+    // Start a parent session.
+    assert!(mac.send("Implement feature X", &[], None, None));
+    let parent = until(&mac_updates, |u| match u {
+        Update::Started(id) => Some(id.clone()),
+        _ => None,
+    });
+    sessions_when(&mac_updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+    // Mac syncs an unfinished @second draft; phone sees it live (rev 1).
+    assert!(mac.does(Call::Draft {
+        session: parent.clone(),
+        text: "@second Review carefully, than ru".into(),
+        origin: "mac-1".into(),
+    }));
+    sessions_when(&phone_updates, |list| {
+        list.iter()
+            .find(|s| s.id == parent)
+            .and_then(|s| s.draft.as_ref())
+            .is_some_and(|d| d.text == "@second Review carefully, than ru" && d.rev == 1)
+    });
+
+    // A failing consult (unknown provider) must not wipe the unsent draft.
+    assert!(
+        icebow_client::ask_once(
+            &home,
+            Call::Consult(ConsultSidecar {
+                session: Some(parent.clone()),
+                agent: "no-such-provider".into(),
+                text: "Review carefully".into(),
+                ..ConsultSidecar::default()
+            }),
+        )
+        .is_err()
+    );
+    let draft_after_err = icebow_client::ask_once(
+        &home,
+        Call::Draft {
+            session: parent.clone(),
+            text: "@second Review carefully, than ru".into(),
+            origin: "mac-1".into(),
+        },
+    );
+    assert!(draft_after_err.is_ok());
+
+    // Human composer consult (wait_seconds: None) clears the parent draft across devices (rev 2).
+    assert!(mac.does(Call::Consult(ConsultSidecar {
+        session: Some(parent.clone()),
+        agent: "second".into(),
+        text: "Review carefully, then run tests".into(),
+        ..ConsultSidecar::default()
+    })));
+    let cleared = sessions_when(&phone_updates, |list| {
+        list.iter()
+            .find(|s| s.id == parent)
+            .and_then(|s| s.draft.as_ref())
+            .is_some_and(|d| d.text.is_empty() && d.origin.is_empty() && d.rev == 2)
+    });
+    assert!(cleared.iter().any(|s| s.role.as_ref().is_some_and(|r| r.parent == parent && r.handle == "second")));
+    let child = until(&mac_updates, |u| match u {
+        Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
+        _ => None,
+    });
+    sessions_when(&mac_updates, |list| list.iter().any(|s| s.id == child && s.state == SessionState::Done));
+
+    // User types a new draft while an agent/MCP wait-mode consult runs; wait-mode consult must preserve the draft.
+    assert!(phone.does(Call::Draft {
+        session: parent.clone(),
+        text: "Unsent note for main".into(),
+        origin: "ios-2".into(),
+    }));
+    sessions_when(&mac_updates, |list| {
+        list.iter()
+            .find(|s| s.id == parent)
+            .and_then(|s| s.draft.as_ref())
+            .is_some_and(|d| d.text == "Unsent note for main" && d.rev == 3)
+    });
+    let waited = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            session: Some(parent.clone()),
+            agent: "second".into(),
+            text: "Quick background check".into(),
+            wait_seconds: Some(30),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(waited["state"], "done");
+
+    // Verify a follow-up human composer consult clears the parent draft (rev 4, proving rev 3 stayed intact).
+    assert!(mac.does(Call::Consult(ConsultSidecar {
+        session: Some(parent.clone()),
+        agent: "second".into(),
+        text: "Follow up on the findings".into(),
+        ..ConsultSidecar::default()
+    })));
+    let cleared_again = sessions_when(&phone_updates, |list| {
+        list.iter()
+            .find(|s| s.id == parent)
+            .and_then(|s| s.draft.as_ref())
+            .is_some_and(|d| d.text.is_empty() && d.origin.is_empty() && d.rev == 4)
+    });
+    assert_eq!(cleared_again.iter().find(|s| s.id == parent).unwrap().draft.as_ref().unwrap().rev, 4);
+}

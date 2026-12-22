@@ -28,8 +28,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, Seq,
-    SessionId, SessionSummary, Shell, Simulator, StepDetail,
+    Call, Cells, Computer, ConsultSidecar, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request,
+    Saying, Seq, SessionId, SessionSummary, Shell, Simulator, StepDetail,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
@@ -489,17 +489,19 @@ impl Host {
         self.sessions.answer_team_call(call, self.home(), from, screen, agent_peer, ui_client).await
     }
 
+    pub(crate) async fn consult_on(&self, req: ConsultSidecar, screen: Screen, agent_peer: bool) -> Result<Value> {
+        if let Some(ref parent) = req.session {
+            self.reject_if_sidecar(parent, "consult")?;
+        }
+        self.sessions.consult_sidecar_async(&req, screen, agent_peer).await
+    }
+
     pub(crate) async fn answer_on(&self, call: Call, from: Option<&DeviceId>, screen: Screen) -> Result<Value> {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
             Call::Send(said) => sessions.take_said(said, screen).await,
-            Call::Consult(req) => {
-                if let Some(ref parent) = req.session {
-                    self.reject_if_sidecar(parent, "consult")?;
-                }
-                sessions.consult_sidecar_async(&req, screen).await
-            }
+            Call::Consult(req) => self.consult_on(req, screen, false).await,
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
             Call::SetSidecarAccess { session, access, retry } => {
                 let sessions = Arc::clone(sessions);
