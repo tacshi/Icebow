@@ -386,7 +386,11 @@ pub extern "system" fn Java_dev_icebow_app_notices_NoticeBridge_nativeHandleActi
                 log::warn!("notices: rejected unverified Android push action for {}", session.0);
                 return 0;
             }
-            Box::new(move || crate::desk::home_of(&host_id).or_else(|| crate::desk::home_of_in(&files_dir, &host_id)))
+            Box::new(move || {
+                crate::desk::home_of(&host_id)
+                    .or_else(|| crate::desk::home_of_in(&files_dir.join("nsh").join("dev.icebow.app"), &host_id))
+                    .or_else(|| crate::desk::home_of_in(&files_dir, &host_id))
+            })
         }
         "local" => {
             if !constant_time_eq_hex(&verified, local_notice_token()) {

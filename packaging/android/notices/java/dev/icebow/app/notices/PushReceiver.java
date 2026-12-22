@@ -1,5 +1,6 @@
 package dev.icebow.app.notices;
 
+import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -25,11 +26,13 @@ public final class PushReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (ACTION_REGISTRATION.equals(action)) {
             FcmRegistrar.onRegistrationBroadcast(context.getApplicationContext(), intent);
+            acknowledgeBroadcast();
             return;
         }
         if (!ACTION_RECEIVE.equals(action)) {
             return;
         }
+        acknowledgeBroadcast();
         Bundle extras = intent.getExtras();
         if (extras == null) {
             return;
@@ -131,5 +134,11 @@ public final class PushReceiver extends BroadcastReceiver {
                 allow,
                 deny,
                 verified);
+    }
+
+    private void acknowledgeBroadcast() {
+        if (isOrderedBroadcast()) {
+            setResultCode(Activity.RESULT_OK);
+        }
     }
 }
