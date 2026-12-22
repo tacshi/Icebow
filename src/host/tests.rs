@@ -465,7 +465,6 @@ fn pending_role_reconciles_once_matching_role_step_arrives() {
         computer: Some("ROCKYPC".into()),
         role_steps_before: 1,
         sending_since_ms: 1_000,
-        already_bound: false,
     }];
 
     // Earlier Role step (before role_steps_before) does not clear the new pending consult.
@@ -482,6 +481,63 @@ fn pending_role_reconciles_once_matching_role_step_arrives() {
         &[role_step("codex", None), role_step("Claude", Some(peer))]
     ));
     assert!(pending.is_empty());
+}
+
+#[test]
+fn pending_sidecar_messages_reconcile_only_when_follow_up_person_step_lands() {
+    let person_step = |text: &str| Step {
+        text: text.to_owned(),
+        at: 1,
+        seq: 1,
+        by: By::Person,
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: None,
+        spawned: None,
+        compacted: None,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        point: None,
+        detail: None,
+    };
+    let mut pending = vec![PendingSidecarMessage {
+        seq: 1,
+        text: "Apply the patch".into(),
+        at_ms: 1_000,
+        busy: "Sending\u{2026}".into(),
+        person_steps_before: Some(1),
+    }];
+
+    // Only the original person step is present: keep the optimistic follow-up message.
+    assert!(!reconcile_pending_sidecar_messages_with_steps(&mut pending, &[person_step("Initial check")]));
+    assert_eq!(pending.len(), 1);
+
+    // Once the follow-up By::Person step arrives, reconcile cleanly.
+    assert!(reconcile_pending_sidecar_messages_with_steps(
+        &mut pending,
+        &[person_step("Initial check"), person_step("Apply the patch")]
+    ));
+    assert!(pending.is_empty());
+
+    // When steps were not loaded yet (person_steps_before: None), match on trailing person text.
+    let mut unloaded = vec![PendingSidecarMessage {
+        seq: 2,
+        text: "Follow up on ROCKYPC".into(),
+        at_ms: 2_000,
+        busy: "Packing context \u{00b7} ROCKYPC\u{2026}".into(),
+        person_steps_before: None,
+    }];
+    assert!(!reconcile_pending_sidecar_messages_with_steps(&mut unloaded, &[person_step("Earlier question")]));
+    assert_eq!(unloaded.len(), 1);
+    assert!(reconcile_pending_sidecar_messages_with_steps(
+        &mut unloaded,
+        &[person_step("Earlier question"), person_step("Follow up on ROCKYPC")]
+    ));
+    assert!(unloaded.is_empty());
 }
 
 #[test]

@@ -122,6 +122,7 @@ impl Host {
 
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let now = self.timeline_now(session);
+        let live = now.live;
         let first = Self::initial_said(session);
         let mut blocks = self
             .steps_signal(&session.id)
@@ -130,6 +131,28 @@ impl Host {
             if let Some(entries) = pending.get(&session.id) {
                 for entry in entries {
                     blocks.push(Block::Role(entry.to_role_card()));
+                }
+            }
+        });
+        self.pending_sidecar_messages.with(|pending| {
+            if let Some(entries) = pending.get(&session.id) {
+                for entry in entries {
+                    blocks.push(Block::Said(timeline::Said {
+                        text: entry.text.clone(),
+                        at: entry.at_ms,
+                        ..timeline::Said::default()
+                    }));
+                }
+                if !live && let Some(last) = entries.last() {
+                    blocks.push(Block::Work(timeline::Work {
+                        entries: Vec::new(),
+                        from_ms: last.at_ms,
+                        to_ms: 0,
+                        stands: timeline::Stands::Live,
+                        busy: Some(last.busy.clone()),
+                        keep_open: true,
+                        subagents_live: false,
+                    }));
                 }
             }
         });

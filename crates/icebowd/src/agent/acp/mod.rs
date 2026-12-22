@@ -1307,6 +1307,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
                 self.deferred_chosen.clear();
+                if !self.start.read_only && !self.chosen.iter().any(|(id, _)| shape::is_mode_option(&self.options, id))
+                {
+                    self.restore_workspace_mode();
+                }
                 self.queue(Said { turn, of, text, files, wakes: false }).await
             }
             Ask::Choose(chosen) => {
@@ -1427,11 +1431,13 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         self.access_notice = Some(
                             "[Icebow] Sidecar permissions changed to Workspace: you may now edit files and run commands.",
                         );
+                        self.restore_workspace_mode();
                     } else {
                         self.access_notice = Some(
                             "[Icebow] Sidecar permissions changed to Read-only: inspect files and diffs only; do not edit files or run mutating commands.",
                         );
                     }
+                    self.choose().await;
                 }
                 Ok(())
             }

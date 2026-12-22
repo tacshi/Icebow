@@ -762,6 +762,9 @@ impl Sessions {
             }
             let remote_ctx = req.remote_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
             if let Some((child_id, existing_access)) = existing {
+                if existing_access != req.access {
+                    self.apply_sidecar_access_in_place(&child_id, req.access)?;
+                }
                 let (places, mirror_notes) =
                     self.apply_remote_mirrors(&remote_parent, Some(&child_id), &req.remote_mirrors);
                 if let Some(event) = self.store().add_session_places(&child_id, &places)? {
@@ -787,7 +790,7 @@ impl Sessions {
                 } else {
                     format!("{}\n\nUser request:\n{prompt}", prefix_parts.join("\n\n"))
                 };
-                (remote_parent, existing_access, child_id, Some(of), full, None)
+                (remote_parent, req.access, child_id, Some(of), full, None)
             } else {
                 let access = req.access;
                 let (mut places, mirror_notes) = self.apply_remote_mirrors(&remote_parent, None, &req.remote_mirrors);
@@ -865,8 +868,11 @@ impl Sessions {
             }
 
             let folders = self.folders(&parent)?;
-            let existing = self.bound_sidecar(&parent, &offer.id, &agent_name, req.access)?;
-            let (child, of, asked_for_sidecar, pending_sync) = if let Some(child_id) = existing {
+            let existing = self.bound_sidecar(&parent, &offer.id, &agent_name)?;
+            let (child, of, asked_for_sidecar, pending_sync) = if let Some((child_id, existing_access)) = existing {
+                if existing_access != req.access {
+                    self.apply_sidecar_access_in_place(&child_id, req.access)?;
+                }
                 let sync = self.prepare_sidecar_followup(&child_id, Some(req.context_mode))?;
                 let said = Item::Said {
                     delivery: None,
@@ -1041,21 +1047,22 @@ impl Sessions {
         Ok(invoked)
     }
 
-    /// Returns an existing reusable sidecar for `(parent, agent_id)`, resetting it if its stored
-    /// session is missing, uses another agent, or has a different access boundary.
+    /// Returns an existing reusable sidecar for `(parent, agent_id)` along with its current access
+    /// boundary, resetting it only if its stored session is missing, archived/settled, or uses
+    /// another agent. Access changes are applied in place without discarding conversation history.
     fn bound_sidecar(
         self: &Arc<Self>,
         parent: &SessionId,
         agent_id: &str,
         agent_name: &str,
-        access: SidecarAccess,
-    ) -> Result<Option<SessionId>> {
+    ) -> Result<Option<(SessionId, SidecarAccess)>> {
         let Some(child) = Self::sidecar_child(&self.shared, parent, agent_id)? else { return Ok(None) };
-        let fits = self.store().summary(&child)?.is_some_and(|summary| {
-            summary.agent == agent_name && summary.role.as_ref().is_none_or(|meta| meta.access == access)
+        let existing = self.store().summary(&child)?.and_then(|summary| {
+            (!summary.archived && !summary.settled && summary.agent == agent_name)
+                .then(|| summary.role.as_ref().map_or(SidecarAccess::ReadOnly, |meta| meta.access))
         });
-        if fits {
-            return Ok(Some(child));
+        if let Some(current_access) = existing {
+            return Ok(Some((child, current_access)));
         }
         self.reset_local_sidecar(parent, agent_id)?;
         Ok(None)
@@ -1069,15 +1076,7 @@ impl Sessions {
         Ok(())
     }
 
-    /// Updates an existing sidecar session's [`SidecarAccess`] level in place without resetting
-    /// its conversation history, and optionally steers or continues it to retry blocked actions.
-    pub(in crate::host) fn set_sidecar_access(
-        self: &Arc<Self>,
-        session: &SessionId,
-        access: SidecarAccess,
-        retry: bool,
-        screen: Screen,
-    ) -> Result<()> {
+    fn apply_sidecar_access_in_place(&self, session: &SessionId, access: SidecarAccess) -> Result<()> {
         let Some(summary) = self.store().summary(session)? else {
             bail!("That session is no longer on this host.");
         };
@@ -1092,6 +1091,19 @@ impl Sessions {
                 let _ = live.asks.send(Ask::SetReadOnly(access == SidecarAccess::ReadOnly));
             }
         }
+        Ok(())
+    }
+
+    /// Updates an existing sidecar session's [`SidecarAccess`] level in place without resetting
+    /// its conversation history, and optionally steers or continues it to retry blocked actions.
+    pub(in crate::host) fn set_sidecar_access(
+        self: &Arc<Self>,
+        session: &SessionId,
+        access: SidecarAccess,
+        retry: bool,
+        screen: Screen,
+    ) -> Result<()> {
+        self.apply_sidecar_access_in_place(session, access)?;
         if retry {
             let prompt = match access {
                 SidecarAccess::Workspace => {

@@ -234,6 +234,26 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
     }
 
+    /// Queues the agent's preferred workspace mode (from `last_chosen`, else leaving a strict
+    /// `read-only` CLI mode such as Codex's) after `start.read_only` flips to `false`.
+    pub(super) fn restore_workspace_mode(&mut self) {
+        let preferred = self.last_chosen.iter().find_map(|(id, value)| {
+            if !shape::is_mode_option(&self.options, id) {
+                return None;
+            }
+            let flat = value.to_lowercase().replace(['-', '_', ' '], "");
+            (flat != "readonly").then(|| (id.clone(), value.clone()))
+        });
+        let target = preferred.or_else(|| shape::workspace_mode(&self.options));
+        if let Some((mode_id, value)) = target {
+            if self.choosing.as_ref().is_some_and(|c| c.option == mode_id && c.value == value) {
+                return;
+            }
+            self.chosen.retain(|(id, _)| id != &mode_id && !shape::is_mode_option(&self.options, id));
+            self.chosen.push_front((mode_id, value));
+        }
+    }
+
     /// Asks the agent's session for the next of what was chosen that it does not have yet. It is
     /// not waited for, so a choice reaches the agent while it works, as a model chosen in Claude
     /// Code answers from its next request on; a turn begins once what was chosen is set. Defers

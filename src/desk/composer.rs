@@ -814,9 +814,18 @@ impl Desk {
                             draft.context_mode,
                             None,
                             None,
+                            None,
                         );
                         return;
                     }
+                }
+                let existing_bound = untracked(|| {
+                    let open = host.open_session()?;
+                    self.active_sidecar_for(host, &open.id, &offer.agent.id, &offer.handle, Some(&target_host_id))
+                        .map(|bound| (bound.host, bound.session.id))
+                });
+                if let Some((bound_host, ref bound_id)) = existing_bound {
+                    self.stage.open_beside(host, &bound_host, bound_id);
                 }
                 host.consult_sidecar(
                     text,
@@ -830,8 +839,17 @@ impl Desk {
                     draft.context_mode,
                     Some(target_host_id),
                     offer.remote_computer.clone().map(SharedString::from),
+                    existing_bound,
                 );
                 return;
+            }
+            let existing_bound = untracked(|| {
+                let open = host.open_session()?;
+                self.active_sidecar_for(host, &open.id, &offer.agent.id, &offer.handle, None)
+                    .map(|bound| (bound.host, bound.session.id))
+            });
+            if let Some((bound_host, ref bound_id)) = existing_bound {
+                self.stage.open_beside(host, &bound_host, bound_id);
             }
             host.consult_sidecar(
                 text,
@@ -845,6 +863,7 @@ impl Desk {
                 draft.context_mode,
                 None,
                 None,
+                existing_bound,
             );
             return;
         }
@@ -880,10 +899,20 @@ impl Desk {
         host.send(text, pointed, mentioned_ids);
     }
 
-    /// Current inline sidecar overrides for `agent_id` (falling back to defaults when unset or
-    /// belonging to another provider).
+    /// Current inline sidecar overrides for `agent_id`, seeding `access` from any active bound
+    /// sidecar on the open session when no explicit per-draft override is set.
     pub(crate) fn sidecar_draft_for(&self, agent_id: &str) -> SidecarDraft {
-        self.sidecar_draft.get().filter(|d| d.agent_id == agent_id).unwrap_or_else(|| SidecarDraft::for_agent(agent_id))
+        if let Some(draft) = self.sidecar_draft.get().filter(|d| d.agent_id == agent_id) {
+            return draft;
+        }
+        let mut draft = SidecarDraft::for_agent(agent_id);
+        let host = self.current();
+        if let Some(open) = host.open_session()
+            && let Some(bound) = self.active_sidecar_for_agent(host, &open.id, agent_id)
+        {
+            draft.access = bound.sidecar.access;
+        }
+        draft
     }
 
     /// Updates inline sidecar overrides for `agent_id` from the route bar or `@model` completion.
