@@ -1182,9 +1182,38 @@ impl Setup {
         self.rex.get().is_some_and(|r| r.statuses().iter().any(|h| h.enabled))
     }
 
+    fn forges_line_of(connected: &[icebow_proto::ForgeConnectionSummary]) -> String {
+        let hosts: Vec<String> = connected
+            .iter()
+            .map(|on| match on.account.trim() {
+                "" => on.host.clone(),
+                account => format!("{} ({account})", on.host),
+            })
+            .collect();
+        if hosts.is_empty() {
+            return String::new();
+        }
+        format!("{}. Browse their repositories, PRs and issues with `forge`; no checkout needed.", hosts.join(", "))
+    }
+
+    fn forges_line(&self) -> String {
+        if self.github() { Self::forges_line_of(&self.forges.connected()) } else { String::new() }
+    }
+
+    /// Whether there is a code host to read from here. GitHub counts when its CLI is installed.
+    pub(super) fn has_forges(&self) -> bool {
+        self.github() && (crate::files::github::gh_installed() || !self.forges.connected().is_empty())
+    }
+
     /// What Icebow tells the agent of a session that `has` what it has, in the person's words.
     pub(super) fn told(&self, has: &Has) -> String {
-        self.theirs().told(has, &self.machine_line(), &self.providers_line(), &self.rex_line())
+        let here = told::Here {
+            machine: self.machine_line(),
+            providers: self.providers_line(),
+            rex: self.rex_line(),
+            forges: self.forges_line(),
+        };
+        self.theirs().told(has, &here)
     }
 
     /// The person's words for what Icebow tells the agents it starts here.
@@ -1328,8 +1357,12 @@ impl Setup {
         let taking = self.taking().map(|(name, _)| name);
         let mut all_agents: Vec<AgentOffer> = agents.collect();
         all_agents.extend(self.profile_offers());
-        let providers_line = self.providers_line_of(&all_agents);
-        let rex_line = self.rex_line();
+        let here = told::Here {
+            machine: machine_line,
+            providers: self.providers_line_of(&all_agents),
+            rex: self.rex_line(),
+            forges: self.forges_line(),
+        };
         HostSettings {
             name: Settings::host_name(&self.shared).unwrap_or_default(),
             checked_ms: self.agents.checked_ms(),
@@ -1356,7 +1389,7 @@ impl Setup {
             rex_hosts: Vec::new(),
             home: self.shared.home().to_string_lossy().into_owned(),
             unasked: self.pairing.unasked(&HostId(THIS_COMPUTER.to_owned())),
-            instructions: theirs.listed(self.shared.home(), &machine_line, &providers_line, &rex_line),
+            instructions: theirs.listed(self.shared.home(), &here),
             own_words: theirs.own().to_owned(),
             guardian: self.guardian(),
             keep_awake: self.keep_awake(),

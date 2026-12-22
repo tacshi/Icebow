@@ -371,10 +371,21 @@ fn rex_line_lists_enabled_hosts_with_their_state() {
         host("Booting", true, icebow_proto::RexHostState::Connecting, 0, 0),
         host("Broken", true, icebow_proto::RexHostState::Error, 0, 0),
     ]);
-    assert_eq!(
-        line,
-        "LinuxBox (3 sessions, 1 blocked), IdleBox (no sessions), Booting (connecting), Broken (error)."
-    );
+    assert_eq!(line, "LinuxBox (3 sessions, 1 blocked), IdleBox (no sessions), Booting (connecting), Broken (error).");
+}
+
+#[test]
+fn forges_line_lists_connected_hosts_with_their_accounts() {
+    let on = |host: &str, account: &str| icebow_proto::ForgeConnectionSummary {
+        kind: icebow_proto::ForgeKind::Codeberg,
+        host: host.into(),
+        configured: true,
+        account: account.into(),
+        secret_version: 0,
+    };
+    assert_eq!(Setup::forges_line_of(&[]), "");
+    let line = Setup::forges_line_of(&[on("codeberg.org", "rockyshi"), on("git.home.lan", "")]);
+    assert!(line.starts_with("codeberg.org (rockyshi), git.home.lan. ") && line.contains("`forge`"), "{line}");
 }
 
 #[test]

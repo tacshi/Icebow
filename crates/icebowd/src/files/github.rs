@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    BranchLeft, CheckItem, CheckRollup, GitHubComment, GitHubKind, IssueDetail, IssueSummary, MergeMethod,
+    BranchLeft, CheckItem, CheckRollup, ForgeRepo, GitHubComment, GitHubKind, IssueDetail, IssueSummary, MergeMethod,
     Mergeability, OpenPull, PullDetail, PullFile, PullRequest, PullSummary, ReviewDecision, ReviewThread,
     ReviewVerdict,
 };
@@ -25,6 +25,7 @@ const RATE_TTL_MS: u64 = 5 * 60 * 1000;
 const DEFAULT_MIN_QUOTA: u64 = 500;
 const DEFAULT_TAIL_LINES: u32 = 200;
 const MAX_TAIL_LINES: u32 = 2000;
+const REPOS_PAGE: usize = 100;
 
 fn gh() -> std::ffi::OsString {
     if let Some(explicit) = std::env::var_os("ICEBOW_GH").filter(|v| !v.is_empty()) {
@@ -434,47 +435,107 @@ fn read_branch_pr(newest: Option<&Value>) -> BranchPr {
     }
 }
 
-/// Lists pull requests in `folder` for the project GitHub browser.
-pub(crate) async fn list_pulls(folder: &Path, state: &str, query: &str) -> Result<Vec<PullSummary>> {
+/// `args` with `repo` named in them, or as they are when it is empty and `gh` is to take the
+/// repository from its folder.
+fn in_repo<'a>(repo: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let named = (!repo.is_empty()).then_some(["--repo", repo]);
+    args.iter().copied().chain(named.into_iter().flatten()).collect()
+}
+
+/// The repository meant: `repo`, or the one `folder` is a checkout of when it is empty.
+fn slug_of(folder: &Path, repo: &str) -> String {
+    if repo.is_empty() { repo_slug(folder).unwrap_or_default() } else { repo.to_owned() }
+}
+
+/// Whether GitHub CLI is on this computer. Whether it is signed in takes asking it.
+pub(crate) fn gh_installed() -> bool {
+    let gh = std::path::PathBuf::from(gh());
+    let on_path =
+        || std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(&gh).is_file()));
+    gh.is_file() || on_path()
+}
+
+/// Page `page` of the repositories the person can reach, the most recently updated first, and
+/// whether another may follow.
+pub(crate) async fn repos_page(folder: &Path, page: u32) -> Result<(Vec<ForgeRepo>, bool)> {
+    let path = format!(
+        "/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&per_page={REPOS_PAGE}&page={page}"
+    );
+    let told = ask_json(folder, &["api", "--hostname", "github.com", &path]).await?;
+    let items = told.as_array().context("GitHub (`gh`) returned unexpected output.")?;
+    Ok((items.iter().filter_map(parse_repo).collect(), items.len() == REPOS_PAGE))
+}
+
+fn parse_repo(repo: &Value) -> Option<ForgeRepo> {
+    let text = |key: &str| repo[key].as_str().unwrap_or_default().to_owned();
+    Some(ForgeRepo {
+        kind: icebow_proto::ForgeKind::GitHub,
+        host: "github.com".to_owned(),
+        full_name: repo["full_name"].as_str()?.to_owned(),
+        description: text("description"),
+        private: repo["private"].as_bool().unwrap_or(false),
+        archived: repo["archived"].as_bool().unwrap_or(false),
+        default_branch: text("default_branch"),
+        html_url: text("html_url"),
+        updated_ms: parse_iso_ms(repo["updated_at"].as_str()),
+    })
+}
+
+/// Lists up to `limit` pull requests of `repo`, or of `folder`'s own repository when it is empty.
+pub(crate) async fn list_pulls(
+    folder: &Path,
+    repo: &str,
+    state: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<PullSummary>> {
     let state = match state {
         "closed" | "merged" | "all" => state,
         _ => "open",
     };
     let fields = "number,title,url,state,author,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
                   mergeable,reviewDecision,statusCheckRollup,comments,updatedAt,labels";
-    let mut args = vec!["pr", "list", "--state", state, "--limit", "30", "--json", fields];
+    let limit = limit.to_string();
+    let mut args = in_repo(repo, &["pr", "list", "--state", state, "--limit", &limit, "--json", fields]);
     let query = query.trim();
     if !query.is_empty() {
         args.extend(["--search", query]);
     }
     let told = ask_json(folder, &args).await?;
-    let repo = repo_slug(folder).unwrap_or_default();
+    let repo = slug_of(folder, repo);
     let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
     Ok(items.iter().filter_map(|v| parse_pull_summary(v, &repo)).collect())
 }
 
-/// Lists issues in `folder` for the project GitHub browser.
-pub(crate) async fn list_issues(folder: &Path, state: &str, query: &str) -> Result<Vec<IssueSummary>> {
+/// Lists up to `limit` issues of `repo`, or of `folder`'s own repository when it is empty.
+pub(crate) async fn list_issues(
+    folder: &Path,
+    repo: &str,
+    state: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<IssueSummary>> {
     let state = match state {
         "closed" | "all" => state,
         _ => "open",
     };
     let fields = "number,title,url,state,author,comments,updatedAt,labels";
-    let mut args = vec!["issue", "list", "--state", state, "--limit", "30", "--json", fields];
+    let limit = limit.to_string();
+    let mut args = in_repo(repo, &["issue", "list", "--state", state, "--limit", &limit, "--json", fields]);
     let query = query.trim();
     if !query.is_empty() {
         args.extend(["--search", query]);
     }
     let told = ask_json(folder, &args).await?;
-    let repo = repo_slug(folder).unwrap_or_default();
+    let repo = slug_of(folder, repo);
     let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
     Ok(items.iter().filter_map(|v| parse_issue_summary(v, &repo)).collect())
 }
 
 /// Pull request `number` as GitHub tells it: its full in-app details and, once it is merged, the
 /// branch it was merged from.
-pub(crate) async fn pull(folder: &Path, number: u64) -> Result<(PullDetail, Option<MergedBranch>)> {
-    let slug = repo_slug(folder).unwrap_or_default();
+pub(crate) async fn pull(folder: &Path, repo: &str, number: u64) -> Result<(PullDetail, Option<MergedBranch>)> {
+    let slug = slug_of(folder, repo);
     if let Ok(mut told) = graphql_pull_detail(folder, &slug, number).await {
         load_older_thread_comments(folder, &mut told).await?;
         if let Some(detail) = parse_graphql_pull_detail(&told, &slug) {
@@ -484,17 +545,17 @@ pub(crate) async fn pull(folder: &Path, number: u64) -> Result<(PullDetail, Opti
     let num = number.to_string();
     let fields = "number,title,url,state,author,body,isDraft,isCrossRepository,headRefName,baseRefName,headRefOid,\
                   mergeable,reviewDecision,statusCheckRollup,comments,updatedAt,labels,additions,deletions,changedFiles";
-    let told = ask_json(folder, &["pr", "view", &num, "--json", fields]).await?;
+    let told = ask_json(folder, &in_repo(repo, &["pr", "view", &num, "--json", fields])).await?;
     let detail = parse_view_pull_detail(&told, &slug).context("Could not read pull request details.")?;
     Ok((detail, None))
 }
 
 /// Fetches full in-app details for issue `number`.
-pub(crate) async fn issue_detail(folder: &Path, number: u64) -> Result<IssueDetail> {
+pub(crate) async fn issue_detail(folder: &Path, repo: &str, number: u64) -> Result<IssueDetail> {
     let num = number.to_string();
     let fields = "number,title,url,state,author,body,comments,updatedAt,labels";
-    let told = ask_json(folder, &["issue", "view", &num, "--json", fields]).await?;
-    let repo = repo_slug(folder).unwrap_or_default();
+    let told = ask_json(folder, &in_repo(repo, &["issue", "view", &num, "--json", fields])).await?;
+    let repo = slug_of(folder, repo);
     let summary = parse_issue_summary(&told, &repo).context("Could not read issue details.")?;
     let body = told["body"].as_str().unwrap_or_default().to_owned();
     let comments = parse_comments(told["comments"].as_array().map(Vec::as_slice).unwrap_or_default());
@@ -1609,6 +1670,19 @@ mod tests {
             open_pull(&fork),
             Some(OpenPull { number: 13, title: "Add Staithes".into(), branch: "main".into(), fork: true, draft: true })
         );
+    }
+
+    #[test]
+    fn a_repository_named_is_asked_of_gh_by_name_and_an_unnamed_one_is_left_to_its_folder() {
+        assert_eq!(in_repo("ada/dots", &["pr", "list"]), ["pr", "list", "--repo", "ada/dots"]);
+        assert_eq!(in_repo("", &["pr", "list"]), ["pr", "list"]);
+        assert_eq!(slug_of(Path::new("/nowhere"), "ada/dots"), "ada/dots");
+        let told = json!({ "full_name": "ada/dots", "description": null, "private": true, "archived": false,
+                           "default_branch": "main", "html_url": "https://github.com/ada/dots",
+                           "updated_at": "2026-04-12T10:20:30Z" });
+        let repo = parse_repo(&told).unwrap();
+        assert!(repo.private && !repo.archived && repo.updated_ms > 0);
+        assert_eq!((repo.full_name.as_str(), repo.host.as_str()), ("ada/dots", "github.com"));
     }
 
     #[test]

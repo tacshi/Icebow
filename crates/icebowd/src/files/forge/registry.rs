@@ -6,10 +6,10 @@
 
 use std::{path::Path, sync::Arc};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use icebow_proto::{
-    ForgeKind, ForgeRemote, GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail, PullFile,
-    PullSummary, ReviewVerdict,
+    ForgeKind, ForgeRemote, ForgeRepo, GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail,
+    PullFile, PullSummary, ReviewVerdict,
 };
 
 use super::{
@@ -121,6 +121,10 @@ impl ForgeRegistry {
     }
 }
 
+fn no_forge_at<T>(host: &str) -> ForgeFuture<'_, Result<T>> {
+    Box::pin(async move { bail!("No code host is known at {host}. Connect it in Settings \u{2192} Connectors.") })
+}
+
 impl ForgeProvider for ForgeRegistry {
     fn parse_repo_slug(&self, url: &str) -> Option<String> {
         self.parse_remote_url(url).map(|r| r.repo)
@@ -150,34 +154,60 @@ impl ForgeProvider for ForgeRegistry {
         self.provider_for_folder(folder).open_pulls(folder)
     }
 
+    fn list_repos<'a>(
+        &'a self,
+        ctx: ForgeCtx<'a>,
+        query: &'a str,
+        limit: usize,
+    ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>> {
+        match self.provider_for_ctx(ctx) {
+            Some(provider) => provider.list_repos(ctx, query, limit),
+            None => no_forge_at(ctx.host),
+        }
+    }
+
     fn list_pulls<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
-        self.provider_for_folder(folder).list_pulls(folder, state, query)
+        match self.provider_for_ctx(ctx) {
+            Some(provider) => provider.list_pulls(ctx, state, query, limit),
+            None => no_forge_at(ctx.host),
+        }
     }
 
     fn list_issues<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
-        self.provider_for_folder(folder).list_issues(folder, state, query)
+        match self.provider_for_ctx(ctx) {
+            Some(provider) => provider.list_issues(ctx, state, query, limit),
+            None => no_forge_at(ctx.host),
+        }
     }
 
     fn pull<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         number: u64,
     ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
-        self.provider_for_folder(folder).pull(folder, number)
+        match self.provider_for_ctx(ctx) {
+            Some(provider) => provider.pull(ctx, number),
+            None => no_forge_at(ctx.host),
+        }
     }
 
-    fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
-        self.provider_for_folder(folder).issue_detail(folder, number)
+    fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
+        match self.provider_for_ctx(ctx) {
+            Some(provider) => provider.issue_detail(ctx, number),
+            None => no_forge_at(ctx.host),
+        }
     }
 
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>> {
@@ -356,6 +386,26 @@ mod tests {
             ]
         );
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn a_host_no_forge_is_known_at_is_refused_rather_than_taken_for_github() {
+        let home = std::env::temp_dir().join(format!("icebow-forge-unknown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let reg = ForgeRegistry::open(&home);
+        let at = |host: &str| ForgeRemote { kind: ForgeKind::Gitea, host: host.into(), repo: "ada/icebow".into() };
+        let unknown = at("git.example");
+        let ctx = ForgeCtx::at(&home, &unknown);
+        for why in [
+            reg.list_repos(ctx, "", 5).await.map(drop).unwrap_err(),
+            reg.list_pulls(ctx, "open", "", 5).await.map(drop).unwrap_err(),
+            reg.list_issues(ctx, "open", "", 5).await.map(drop).unwrap_err(),
+            reg.pull(ctx, 1).await.map(drop).unwrap_err(),
+            reg.issue_detail(ctx, 1).await.map(drop).unwrap_err(),
+        ] {
+            assert!(why.to_string().contains("No code host is known at git.example"), "{why}");
+        }
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -1472,6 +1472,13 @@ impl HostConnectors {
 }
 
 impl crate::files::forge::ForgeOAuthSource for HostConnectors {
+    fn account(&self, provider: &str) -> Option<String> {
+        let works = |on: &ConnectorAccountSummary| {
+            on.secret_version > 0 && matches!(on.status, ConnectorStatus::Connected | ConnectorStatus::Expiring)
+        };
+        self.list_accounts_for_provider(provider).into_iter().find(works).map(|on| on.label)
+    }
+
     fn access_token<'a>(
         &'a self,
         provider: &'a str,

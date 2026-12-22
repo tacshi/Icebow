@@ -11,11 +11,11 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::{
-    ALLOW, BOARD, BROWSE_MAIN_FILES, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW,
+    ALLOW, BOARD, BROWSE_MAIN_FILES, CANVAS_OPEN, CANVAS_READ, CANVAS_UPDATE, CI_LOGS, CLAIM, CONSULT, DRAW, FORGE,
     GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS, MESSAGE, MESSAGE_REX,
     PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, PROPOSE_PLUGIN, READ_MAIN, READ_MAIN_DIFF,
     READ_MAIN_FILE, READ_PLUGIN_SKILL, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER,
-    START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id,
+    START, START_DEV_SERVER, START_REX, STOP_DEV_SERVER, Telling, WAIT, WATCH_BACKGROUND, WATCH_PR, call_id, forge,
     format::{
         listed_terminals, listed_with_options, now_ms, told, told_dev_server_started, told_dev_server_stopped,
         told_job, words,
@@ -719,6 +719,7 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
                 other => Err(format!("{name}: unknown action `{other}` (use \"read\" or \"post\").")),
             }
         }
+        FORGE => Ok((forge::invoke(home, session, given)?, None)),
         other => plugin_mcp::invoke(home, session, other, given),
     }
 }

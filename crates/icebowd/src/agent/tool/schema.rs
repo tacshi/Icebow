@@ -7,7 +7,7 @@ use super::{
     DISABLED_TOOLS_ENV, DRAW, GH_APPROVAL, LINK_GITHUB, LIST, LIST_AGENTS, LIST_REX, LIST_SIDECARS, LIST_TERMINALS,
     MESSAGE, MESSAGE_REX, PREVIEW_ACT, PREVIEW_CONSOLE, PREVIEW_INSPECT, PREVIEW_OPEN, READ_MAIN, READ_MAIN_DIFF,
     READ_MAIN_FILE, READ_REX, READ_SIDECAR, READ_TERMINAL, RELEASE, REMOTE_JOB, RUN_ON_COMPUTER, START,
-    START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, plugin_mcp,
+    START_DEV_SERVER, START_REX, STOP_DEV_SERVER, WAIT, WATCH_BACKGROUND, WATCH_PR, forge, plugin_mcp,
 };
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -679,6 +679,7 @@ pub(super) fn tools() -> Value {
     list.push(watch_background_schema());
     list.extend(rex_tools());
     list.push(board_schema());
+    list.push(forge::schema());
     list.push(plugin_mcp::propose_plugin_schema());
     Value::Array(list)
 }

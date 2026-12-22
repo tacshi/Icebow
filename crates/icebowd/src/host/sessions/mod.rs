@@ -1334,7 +1334,13 @@ impl Sessions {
     }
 
     fn apply_context_disabled_tools(&self, disabled: &mut Vec<String>, github: bool) {
-        extend_context_disabled_tools(disabled, github, self.has_paired_computers(), self.setup.has_rex_hosts());
+        let has = Reaches {
+            github,
+            forges: self.setup.has_forges(),
+            computers: self.has_paired_computers(),
+            rex: self.setup.has_rex_hosts(),
+        };
+        extend_context_disabled_tools(disabled, &has);
     }
 
     async fn agent_exited(self: &Arc<Self>, session: SessionId, id: u64, browser: Option<agent::Browser>) {
@@ -1792,12 +1798,18 @@ fn is_compact_slash(said: &Saying) -> bool {
         && compact::parse_compact_slash(said.text.trim()).is_some()
 }
 
-fn extend_context_disabled_tools(
-    disabled: &mut Vec<String>,
+/// What there is for a session's tools to reach; those with nothing to are kept from its agent.
+#[derive(Default)]
+struct Reaches {
+    /// A repository of its own on a forge.
     github: bool,
-    has_paired_computers: bool,
-    has_rex_hosts: bool,
-) {
+    /// Code hosts connected here, whether or not it has a repository.
+    forges: bool,
+    computers: bool,
+    rex: bool,
+}
+
+fn extend_context_disabled_tools(disabled: &mut Vec<String>, has: &Reaches) {
     let mut disable = |tools: &[&str]| {
         for &name in tools {
             if !disabled.iter().any(|existing| existing == name) {
@@ -1805,13 +1817,16 @@ fn extend_context_disabled_tools(
             }
         }
     };
-    if !github {
+    if !has.github {
         disable(agent::GITHUB_TOOLS);
     }
-    if !has_paired_computers {
+    if !has.forges {
+        disable(agent::FORGE_TOOLS);
+    }
+    if !has.computers {
         disable(agent::REMOTE_JOB_TOOLS);
     }
-    if !has_rex_hosts {
+    if !has.rex {
         disable(agent::REX_TOOLS);
     }
 }

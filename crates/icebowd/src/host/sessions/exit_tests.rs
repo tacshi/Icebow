@@ -69,16 +69,18 @@ fn default_branching_isolates_human_sessions_from_trunk_and_keeps_agent_helpers_
 }
 
 #[test]
-fn context_disables_github_remote_job_and_rex_tools_only_when_unavailable() {
+fn context_disables_github_forge_remote_job_and_rex_tools_only_when_unavailable() {
+    use super::Reaches;
+
     let mut none = Vec::new();
-    super::extend_context_disabled_tools(&mut none, false, false, false);
-    for &tool in crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS).chain(crate::agent::REX_TOOLS)
-    {
+    super::extend_context_disabled_tools(&mut none, &Reaches::default());
+    let (forge, rex) = (crate::agent::FORGE_TOOLS, crate::agent::REX_TOOLS);
+    for &tool in crate::agent::GITHUB_TOOLS.iter().chain(crate::agent::REMOTE_JOB_TOOLS).chain(forge).chain(rex) {
         assert!(none.iter().any(|name| name == tool), "expected {tool} disabled: {none:?}");
     }
 
     let mut github_only = Vec::new();
-    super::extend_context_disabled_tools(&mut github_only, true, false, false);
+    super::extend_context_disabled_tools(&mut github_only, &Reaches { github: true, ..Reaches::default() });
     for &tool in crate::agent::GITHUB_TOOLS {
         assert!(!github_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
     }
@@ -86,8 +88,16 @@ fn context_disables_github_remote_job_and_rex_tools_only_when_unavailable() {
         assert!(github_only.iter().any(|name| name == tool), "expected {tool} disabled");
     }
 
+    // A general session has no repository, and still reads the code hosts connected here.
+    let mut forges_only = Vec::new();
+    super::extend_context_disabled_tools(&mut forges_only, &Reaches { forges: true, ..Reaches::default() });
+    assert!(!forges_only.iter().any(|name| name == "forge"), "{forges_only:?}");
+    for &tool in crate::agent::GITHUB_TOOLS {
+        assert!(forges_only.iter().any(|name| name == tool), "expected {tool} disabled");
+    }
+
     let mut rex_only = Vec::new();
-    super::extend_context_disabled_tools(&mut rex_only, false, false, true);
+    super::extend_context_disabled_tools(&mut rex_only, &Reaches { rex: true, ..Reaches::default() });
     for &tool in crate::agent::REX_TOOLS {
         assert!(!rex_only.iter().any(|name| name == tool), "did not expect {tool} disabled");
     }
@@ -96,11 +106,11 @@ fn context_disables_github_remote_job_and_rex_tools_only_when_unavailable() {
     }
 
     let mut all = vec!["draw".to_owned()];
-    super::extend_context_disabled_tools(&mut all, true, true, true);
+    super::extend_context_disabled_tools(&mut all, &Reaches { github: true, forges: true, computers: true, rex: true });
     assert_eq!(all, vec!["draw"]);
 
     let mut dup = vec!["link_github_item".to_owned(), "run_on_computer".to_owned(), "message_rex".to_owned()];
-    super::extend_context_disabled_tools(&mut dup, false, false, false);
+    super::extend_context_disabled_tools(&mut dup, &Reaches::default());
     assert_eq!(dup.iter().filter(|name| name.as_str() == "link_github_item").count(), 1);
     assert_eq!(dup.iter().filter(|name| name.as_str() == "run_on_computer").count(), 1);
     assert_eq!(dup.iter().filter(|name| name.as_str() == "message_rex").count(), 1);

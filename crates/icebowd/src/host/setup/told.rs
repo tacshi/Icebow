@@ -31,6 +31,32 @@ enum Tail {
     Machine,
     Providers,
     Rex,
+    Forges,
+}
+
+/// What there is on this computer, in a line each; an empty one leaves its piece out.
+#[derive(Debug, Default)]
+pub(super) struct Here {
+    pub machine: String,
+    pub providers: String,
+    pub rex: String,
+    pub forges: String,
+}
+
+impl Tail {
+    /// What to say after a piece's words, with the session's folders `handed` and `received`.
+    fn said(self, here: &Here, handed: &Path, received: &Path) -> Option<String> {
+        let line = match self {
+            Tail::Handed => return Some(handed.display().to_string()),
+            Tail::Received => return Some(received.display().to_string()),
+            Tail::Machine => &here.machine,
+            Tail::Providers => &here.providers,
+            Tail::Rex => &here.rex,
+            Tail::Forges => &here.forges,
+        };
+        let line = line.trim();
+        (!line.is_empty()).then(|| line.to_owned())
+    }
 }
 
 struct Piece {
@@ -53,7 +79,7 @@ const fn theirs(id: &'static str, name: &'static str, words: &'static str, goes:
     Piece { id, name, words, goes, then: None, changeable: true }
 }
 
-const PIECES: [Piece; 8] = [
+const PIECES: [Piece; 9] = [
     Piece {
         id: "icebow",
         name: "Working inside Icebow",
@@ -66,6 +92,7 @@ const PIECES: [Piece; 8] = [
     working("machine", "This computer", "This computer:", Goes::Every, Tail::Machine),
     working("providers", "Available providers", "Available providers on this host:", Goes::Tools, Tail::Providers),
     working("rex", "Rex servers", "Rex servers:", Goes::Tools, Tail::Rex),
+    working("forges", "Connected forges", "Connected forges:", Goes::Tools, Tail::Forges),
     working(
         "handing",
         "Handing over files",
@@ -165,21 +192,14 @@ impl Theirs {
 
     /// What Icebow tells the agent of a session that `has` what it has, in the person's words where
     /// they put theirs, and without the pieces they turned off or removed.
-    pub(super) fn told(&self, has: &Has, machine: &str, providers: &str, rex: &str) -> String {
-        let machine = machine.trim();
-        let providers = providers.trim();
-        let rex = rex.trim();
+    pub(super) fn told(&self, has: &Has, here: &Here) -> String {
         let said = PIECES
             .iter()
             .filter(|piece| piece.goes.to(has) && !self.is_off(piece) && !self.is_deleted(piece))
             .filter_map(|piece| {
                 let words = self.words(piece).trim();
                 match piece.then {
-                    Some(Tail::Handed) => Some(format!("{words} {}", has.handed.display())),
-                    Some(Tail::Received) => Some(format!("{words} {}", has.received.display())),
-                    Some(Tail::Machine) => (!machine.is_empty()).then(|| format!("{words} {machine}")),
-                    Some(Tail::Providers) => (!providers.is_empty()).then(|| format!("{words} {providers}")),
-                    Some(Tail::Rex) => (!rex.is_empty()).then(|| format!("{words} {rex}")),
+                    Some(tail) => Some(format!("{words} {}", tail.said(here, has.handed, has.received)?)),
                     None => Some(words.to_owned()),
                 }
             });
@@ -192,28 +212,13 @@ impl Theirs {
     }
 
     /// Each piece Icebow tells agents on this host, as Settings shows it: the folders named after
-    /// some as each session's own under `home`, and this computer's hardware/OS summary.
-    pub(super) fn listed(&self, home: &Path, machine: &str, providers: &str, rex: &str) -> Vec<Instruction> {
-        let machine = machine.trim();
-        let providers = providers.trim();
-        let rex = rex.trim();
-        let named = |tail: Tail| -> Option<String> {
-            match tail {
-                Tail::Handed => Some(home.join("handed").join("<session>").display().to_string()),
-                Tail::Received => Some(home.join("received").join("<session>").display().to_string()),
-                Tail::Machine => (!machine.is_empty()).then(|| machine.to_owned()),
-                Tail::Providers => (!providers.is_empty()).then(|| providers.to_owned()),
-                Tail::Rex => (!rex.is_empty()).then(|| rex.to_owned()),
-            }
-        };
+    /// some as each session's own under `home`, and what there is on this computer.
+    pub(super) fn listed(&self, home: &Path, here: &Here) -> Vec<Instruction> {
+        let (handed, received) = (home.join("handed").join("<session>"), home.join("received").join("<session>"));
         let shown = |piece: &Piece| {
             let changed = self.changed(piece);
             let icebows = match piece.then {
-                Some(tail) => match named(tail) {
-                    Some(suffix) if suffix.is_empty() => piece.words.to_owned(),
-                    Some(suffix) => format!("{} {suffix}", piece.words),
-                    None => return None,
-                },
+                Some(tail) => format!("{} {}", piece.words, tail.said(here, &handed, &received)?),
                 None => piece.words.to_owned(),
             };
             Some(Instruction {
@@ -350,6 +355,10 @@ mod tests {
         Has { tools, git, handed: Path::new("/icebow/handed/w8"), received: Path::new("/icebow/received/w8") }
     }
 
+    fn macbook() -> Here {
+        Here { machine: "MacBook Pro (macOS 15, arm64)".into(), ..Here::default() }
+    }
+
     fn words(id: &str) -> &'static str {
         PIECES.iter().find(|piece| piece.id == id).map(|piece| piece.words).unwrap()
     }
@@ -367,31 +376,37 @@ mod tests {
         let machine = "Studio PC (Windows 11, x86_64 \u{b7} 16 cores \u{b7} 64 GB RAM)";
         let providers = "Claude Code (@claude, id: claude-agent-acp), Codex (@codex, id: codex-acp).";
         let rex = "LinuxBox (2 sessions, 1 blocked). Call `list_rex`, `start_rex`, `message_rex`, or `read_rex`.";
-        let bare = theirs.told(&has(true, false), machine, providers, rex);
+        let forges = "codeberg.org (rockyshi). Browse them with `forge`.";
+        let here =
+            Here { machine: machine.into(), providers: providers.into(), rex: rex.into(), forges: forges.into() };
+        let bare = theirs.told(&has(true, false), &here);
+        assert!(bare.contains(&format!("Connected forges: {forges}")), "{bare}");
         assert!(bare.contains(&format!("This computer: {machine}")), "{bare}");
         assert!(bare.contains(&format!("Available providers on this host: {providers}")), "{bare}");
         assert!(bare.contains(&format!("Rex servers: {rex}")), "{bare}");
         assert!(bare.contains(words("tools")), "{bare}");
         assert!(!bare.contains(words("tidying")), "{bare}");
-        let in_git = theirs.told(&has(true, true), machine, providers, rex);
+        let in_git = theirs.told(&has(true, true), &here);
         assert!(in_git.contains(words("tidying")) && in_git.contains(words("tools")), "{in_git}");
-        let without_tools = theirs.told(&has(false, true), machine, providers, rex);
+        let without_tools = theirs.told(&has(false, true), &here);
         assert!(without_tools.contains(words("tidying")) && !without_tools.contains(words("tools")));
         assert!(!without_tools.contains("Available providers on this host:"), "{without_tools}");
         assert!(!without_tools.contains("Rex servers:"), "{without_tools}");
-        let without_machine = theirs.told(&has(true, false), "", "", "");
+        assert!(!without_tools.contains("Connected forges:"), "{without_tools}");
+        let without_machine = theirs.told(&has(true, false), &Here::default());
         assert!(!without_machine.contains("This computer:"), "{without_machine}");
         assert!(!without_machine.contains("Available providers on this host:"), "{without_machine}");
         assert!(!without_machine.contains("Rex servers:"), "{without_machine}");
+        assert!(!without_machine.contains("Connected forges:"), "{without_machine}");
     }
 
     #[test]
     fn an_agent_is_told_where_to_hand_files_and_with_icebows_tools_where_they_come_back() {
         let theirs = Theirs::default();
-        let told_with = theirs.told(&has(true, false), "MacBook Pro (macOS 15, arm64)", "", "");
+        let told_with = theirs.told(&has(true, false), &macbook());
         assert!(told_with.contains(&format!("{} /icebow/handed/w8\n\n", words("handing"))), "{told_with}");
         assert!(told_with.contains(&format!("{} /icebow/received/w8\n\n", words("others"))), "{told_with}");
-        let told_without = theirs.told(&has(false, false), "MacBook Pro (macOS 15, arm64)", "", "");
+        let told_without = theirs.told(&has(false, false), &macbook());
         assert!(told_without.ends_with(&format!("{} /icebow/handed/w8", words("handing"))), "{told_without}");
         assert!(!told_without.contains("preview_*"), "{told_without}");
     }
@@ -405,7 +420,7 @@ mod tests {
             "Answer in French.".to_owned(),
             "Use British spelling.\n".to_owned(),
         );
-        let told = theirs.told(&has(true, true), "MacBook Pro (macOS 15, arm64)", "", "");
+        let told = theirs.told(&has(true, true), &macbook());
         assert!(told.contains("\n\nLeave every branch as it is.\n\n"), "{told}");
         assert!(!told.contains(words("tidying")), "{told}");
         assert!(!told.contains("preview_*"), "a removed template is not told: {told}");
@@ -447,14 +462,19 @@ mod tests {
         );
         let listed = theirs.listed(
             Path::new("/icebow"),
-            "Studio PC (Windows 11, x86_64)",
-            "Codex (@codex)",
-            "LinuxBox (1 session)",
+            &Here {
+                machine: "Studio PC (Windows 11, x86_64)".into(),
+                providers: "Codex (@codex)".into(),
+                rex: "LinuxBox (1 session)".into(),
+                forges: "codeberg.org.".into(),
+            },
         );
         let of = |id: &str| listed.iter().find(|piece| piece.id == id).unwrap();
         assert_eq!(of("machine").icebows, "This computer: Studio PC (Windows 11, x86_64)");
         assert_eq!(of("providers").icebows, "Available providers on this host: Codex (@codex)");
         assert_eq!(of("rex").icebows, "Rex servers: LinuxBox (1 session)");
+        assert_eq!(of("forges").icebows, "Connected forges: codeberg.org.");
+        assert!(!of("forges").changeable);
         assert!(!of("providers").changeable);
         assert!(!of("machine").changeable);
         assert!(!of("rex").changeable);

@@ -4,10 +4,14 @@ use std::path::Path;
 
 use anyhow::Result;
 use icebow_proto::{
-    GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail, PullFile, PullSummary, ReviewVerdict,
+    ForgeRepo, GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail, PullFile, PullSummary,
+    ReviewVerdict,
 };
 
-use super::{ForgeCtx, ForgeFuture, ForgeProvider};
+use super::{
+    ForgeCtx, ForgeFuture, ForgeProvider,
+    common::{first_matching, repo_named},
+};
 use crate::files::{
     self, BranchPr, PrLinkMeta,
     github::{self, MergedBranch, PrSnapshot, QuotaStatus},
@@ -45,34 +49,49 @@ impl ForgeProvider for GitHubProvider {
         Box::pin(github::open_pulls(folder))
     }
 
+    fn list_repos<'a>(
+        &'a self,
+        ctx: ForgeCtx<'a>,
+        query: &'a str,
+        limit: usize,
+    ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>> {
+        Box::pin(first_matching(
+            limit,
+            move |repo| repo_named(repo, query),
+            move |page| github::repos_page(ctx.folder, page),
+        ))
+    }
+
     fn list_pulls<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
-        Box::pin(github::list_pulls(folder, state, query))
+        Box::pin(github::list_pulls(ctx.folder, ctx.repo, state, query, limit))
     }
 
     fn list_issues<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
-        Box::pin(github::list_issues(folder, state, query))
+        Box::pin(github::list_issues(ctx.folder, ctx.repo, state, query, limit))
     }
 
     fn pull<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         number: u64,
     ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
-        Box::pin(github::pull(folder, number))
+        Box::pin(github::pull(ctx.folder, ctx.repo, number))
     }
 
-    fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
-        Box::pin(github::issue_detail(folder, number))
+    fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
+        Box::pin(github::issue_detail(ctx.folder, ctx.repo, number))
     }
 
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>> {

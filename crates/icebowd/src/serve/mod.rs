@@ -147,6 +147,7 @@ fn is_allowed_agent_local_call(call: &Call) -> bool {
             | Call::ReadMainDiff { .. }
             | Call::ReadMainFile { .. }
             | Call::BrowseMainFiles { .. }
+            | Call::ForgeQuery { .. }
             | Call::GitHubLink { .. }
             | Call::GitHubWatchPr { .. }
             | Call::GitHubCiLogs { .. }
@@ -1213,6 +1214,7 @@ impl Connection {
                 | Call::Attach { .. }
                 | Call::GitHubList { .. }
                 | Call::GitHubDetail { .. }
+                | Call::ForgeQuery { .. }
                 | Call::GitHubLink { .. }
                 | Call::GitHubMerge { .. }
                 | Call::GitHubDeleteBranch { .. }
@@ -1926,6 +1928,7 @@ mod tests {
             Call::Survey { computer: None },
             Call::Terminals {},
             Call::RexList { host: None },
+            Call::ForgeQuery { session: SessionId("w1".into()), query: icebow_proto::ForgeQuery::Hosts },
             Call::TeamRead { session: SessionId("w1".into()), since_post: None },
             Call::BoardPost {
                 session: SessionId("w1".into()),
