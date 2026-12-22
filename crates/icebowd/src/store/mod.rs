@@ -625,6 +625,7 @@ fn projects(
     let seen = |mut project: Project| {
         project.logo = logos.get(&project.path).cloned();
         if let Some(repository) = branches.get(&project.path) {
+            project.repository = true;
             project.branch.clone_from(&repository.branch);
             if repository.slug.is_some() {
                 project.github_repo.clone_from(&repository.slug);
@@ -885,15 +886,17 @@ impl Store {
         if added == 0 {
             return Ok(None);
         }
-        self.branches.insert(
-            path.into_owned(),
-            Repository {
-                branch: folder.branch.clone(),
-                slug: folder.slug.clone(),
-                forge: folder.forge,
-                forge_host: folder.forge_host.clone(),
-            },
-        );
+        if folder.repository {
+            self.branches.insert(
+                path.into_owned(),
+                Repository {
+                    branch: folder.branch.clone(),
+                    slug: folder.slug.clone(),
+                    forge: folder.forge,
+                    forge_host: folder.forge_host.clone(),
+                },
+            );
+        }
         let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
@@ -1089,15 +1092,39 @@ impl Store {
         Ok((active, archived))
     }
 
-    /// Keeps the branch each repository was seen on, by its path, and tells the projects again
-    /// when one differs from what was kept: every project told carries the branch kept for it.
+    /// Keeps the branch and remote each repository was seen on, by its path, persists newly
+    /// discovered git/forge metadata on the project row, and tells the projects again when one
+    /// differs from what was kept.
     pub(crate) fn branches_seen(&mut self, seen: HashMap<String, Repository>) -> Result<Option<Event>> {
         let switched = seen.iter().any(|(path, branch)| self.branches.get(path) != Some(branch));
         if !switched {
             return Ok(None);
         }
-        self.branches.extend(seen);
         let tx = immediate_tx(&mut self.db)?;
+        for (path, repo) in &seen {
+            let slug = repo.slug.as_deref().unwrap_or("");
+            let (github, forge, forge_host) = if slug.is_empty() {
+                (false, "", "")
+            } else {
+                let kind = repo.forge.unwrap_or(ForgeKind::GitHub);
+                (kind.is_github(), kind.as_str(), repo.forge_host.as_deref().unwrap_or(""))
+            };
+            tx.execute(
+                "UPDATE projects
+                 SET repository = 1,
+                     github = CASE WHEN ?2 != '' THEN ?3 ELSE github END,
+                     forge = CASE WHEN ?2 != '' THEN ?4 ELSE forge END,
+                     forge_host = CASE WHEN ?2 != '' THEN ?5 ELSE forge_host END,
+                     forge_repo = CASE WHEN ?2 != '' THEN ?2 ELSE forge_repo END
+                 WHERE path = ?1
+                   AND (
+                       repository = 0
+                       OR (?2 != '' AND (github != ?3 OR forge != ?4 OR forge_host != ?5 OR forge_repo != ?2))
+                   )",
+                params![path, slug, github, forge, forge_host],
+            )?;
+        }
+        self.branches.extend(seen);
         let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
