@@ -1440,6 +1440,7 @@ impl Connection {
                 errands_only()?;
                 host.answer_on(call, device.as_ref(), screen).await
             }
+            Call::Consult(req) => host.consult_on(req, screen, agent_peer).await,
             call @ (Call::TeamRead { .. }
             | Call::BoardPost { .. }
             | Call::TeamDeliverRemote { .. }
