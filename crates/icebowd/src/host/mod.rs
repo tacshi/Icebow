@@ -767,6 +767,7 @@ impl Host {
                 Ok(json!({ "prefix": prefix, "query": query, "source_items": items }))
             }
             Call::PluginCardAction { session, plugin, card_id, action_id, payload } => {
+                self.shared.store().check_card_action(&session, &plugin, &card_id, &action_id, &payload)?;
                 let result = self.plugins.card_action(&session, &plugin, &card_id, &action_id, payload).await?;
                 Ok(json!({ "result": result }))
             }

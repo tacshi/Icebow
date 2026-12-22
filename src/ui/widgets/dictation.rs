@@ -1,0 +1,88 @@
+//! Dictation held on a remote's mic button: heard by the remote's own microphone where it has one,
+//! else by this device's.
+
+use std::rc::Rc;
+
+use nsh_core::prelude::*;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::{keybindings::Keybindings, voice};
+
+/// Takes what has been heard so far in one hold, each time it grows.
+pub(crate) type Heard = Box<dyn Fn(&str)>;
+
+/// A mic button's press or release; `false` leaves it to whoever is next.
+pub(crate) type MicEdge = Rc<dyn Fn() -> bool>;
+
+/// The press and release of a held mic. `into` is asked at each press where the words are to go,
+/// and `None` leaves the mic alone. The microphone is let go of when the caller's view goes.
+pub(crate) fn held_mic(kb: Keybindings, into: impl Fn() -> Option<Heard> + 'static) -> (MicEdge, MicEdge) {
+    let holding = signal(false);
+    let holds = stored(0_u64);
+    // Whether the last press was taken here, so that its release is too.
+    let taken = stored(false);
+    let drive = move |mut events: UnboundedReceiver<voice::Event>, hold: u64, heard: Heard| {
+        spawn(async move {
+            while let Some(event) = events.recv().await {
+                if holds.with(|latest| *latest != hold) {
+                    break;
+                }
+                match event {
+                    voice::Event::Partial(spoken) | voice::Event::Final(spoken) => {
+                        if !spoken.trim().is_empty() {
+                            heard(spoken.trim());
+                        }
+                    }
+                    voice::Event::Stopped | voice::Event::Error(_) => break,
+                    voice::Event::Started | voice::Event::Level(_) => {}
+                }
+            }
+        });
+    };
+    let press: MicEdge = Rc::new(move || {
+        let Some(heard) = into() else {
+            return false;
+        };
+        taken.replace(true);
+        if !voice::available() || holding.get_untracked() {
+            return true;
+        }
+        holding.set(true);
+        let hold = holds.with(|latest| {
+            *latest = latest.wrapping_add(1);
+            *latest
+        });
+        // The remote's microphone, where it has one and dictation can take it.
+        let remote = kb.start_external_mic_pcm().and_then(|(sound, _)| {
+            let events = voice::start_pcm_stream(16_000.0, sound).ok();
+            if events.is_none() {
+                kb.stop_external_mic_pcm();
+            }
+            events
+        });
+        match remote.or_else(|| voice::start().ok()) {
+            Some(events) => drive(events, hold, heard),
+            None => holding.set(false),
+        }
+        true
+    });
+    let release: MicEdge = Rc::new(move || {
+        if !taken.replace(false) {
+            return false;
+        }
+        if holding.get_untracked() {
+            holding.set(false);
+            kb.stop_external_mic_pcm();
+            voice::finish();
+        }
+        true
+    });
+    cleanup(move || {
+        if untracked(|| holding.try_get()).unwrap_or(false) {
+            let _ = holding.try_set(false);
+            kb.stop_external_mic_pcm();
+            voice::stop();
+        }
+    });
+    (press, release)
+}

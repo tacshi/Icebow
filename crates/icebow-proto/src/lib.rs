@@ -19,6 +19,10 @@ pub use control::{
     STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer,
     StepStatus, StepSubagent, Todo, TodoState,
 };
+pub use control::{
+    PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
+    parse_card_blocks, submitting_action,
+};
 pub use device::{
     Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,
     Permissions, Picture, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot,

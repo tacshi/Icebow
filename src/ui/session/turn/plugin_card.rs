@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use icebow_proto::{PluginCardAction, PluginCardTone};
+use icebow_proto::PluginCardAction;
 use nsh_base::{text_view, theme};
 use nsh_core::prelude::*;
 
@@ -13,19 +13,11 @@ use crate::{
         button::{NavFocusable, Size as ButtonSize, Variant, action_button, bindable},
         icons::{Icon, ProviderLogo, icon, provider_badge},
         text::{STRONG, Type, label},
-        tokens::{self, Corner, Ink},
+        tokens::{self, Corner},
     },
 };
 
-fn tone_dot_color(tone: PluginCardTone) -> AdaptiveColor {
-    match tone {
-        PluginCardTone::Neutral | PluginCardTone::Unknown => theme().muted_foreground,
-        PluginCardTone::Info => tokens::ink(Ink::Live),
-        PluginCardTone::Success => tokens::ink(Ink::Success),
-        PluginCardTone::Warning => tokens::ink(Ink::Attention),
-        PluginCardTone::Danger => theme().destructive,
-    }
-}
+use super::card_blocks::{CardForm, tone_dot_color};
 
 fn plugin_display_label(raw: &str) -> String {
     let trimmed = raw.trim();
@@ -95,20 +87,26 @@ pub(super) fn plugin_card(
             .markdown(move || Some(body()))
     });
 
+    let form = CardForm::new(shown);
+    let press = move |action: &PluginCardAction| -> bool {
+        if untracked(|| form.waits(action)) {
+            return false;
+        }
+        let card = untracked(shown);
+        on_go(Going::PluginCardAction {
+            plugin: card.plugin,
+            card_id: card.card_id,
+            action_id: SharedString::from(action.id.clone()),
+            open_canvas: SharedString::from(action.open_canvas.clone()),
+            payload: untracked(|| form.payload()),
+        });
+        true
+    };
+
     let active_sig = signal(false);
     let active = move || active_sig.get();
     if let Some(kb) = current_keybindings() {
-        let fire_index = move |idx: usize| -> bool {
-            let cur = untracked(shown);
-            let Some(act) = cur.actions.get(idx) else { return false };
-            on_go(Going::PluginCardAction {
-                plugin: cur.plugin,
-                card_id: cur.card_id,
-                action_id: SharedString::from(act.id.clone()),
-                open_canvas: SharedString::from(act.open_canvas.clone()),
-            });
-            true
-        };
+        let fire_index = move |idx: usize| -> bool { untracked(shown).actions.get(idx).is_some_and(press) };
         let fire_primary = move || -> bool {
             let cur = untracked(shown);
             let target = cur.actions.iter().position(|a| a.primary).or_else(|| (!cur.actions.is_empty()).then_some(0));
@@ -132,13 +130,13 @@ pub(super) fn plugin_card(
             },
         );
         effect(move || active_sig.set(kb.is_active_card(card_id)));
+        form.reach_by_remote(kb, active, fire_primary);
     }
 
     let action_row = when(has_actions, move || {
         let one = move |act: ReadSignal<PluginCardAction>, index: ReadSignal<usize>| {
             dynamic(move || {
                 let current = act.get();
-                let act_id = SharedString::from(current.id);
                 let lbl_text = SharedString::from(current.label);
                 let lbl = move || lbl_text.clone();
                 let is_primary = current.primary;
@@ -152,51 +150,19 @@ pub(super) fn plugin_card(
                     ActionId::card_choice(idx).unwrap_or(ActionId::CardSecondary)
                 };
                 let variant = if is_primary { Variant::Primary } else { Variant::Default };
-                let act_id_nav = act_id.clone();
-                let on_go_press = on_go;
-                let on_go_nav = on_go;
-                let trigger = move || {
-                    let cur = untracked(shown);
-                    let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
-                    on_go_press(Going::PluginCardAction {
-                        plugin: cur.plugin,
-                        card_id: cur.card_id,
-                        action_id: act_id.clone(),
-                        open_canvas,
+                let waits = move || form.waits(&act.get());
+                let fire = move || press(&act.get_untracked());
+                let btn = action_button(variant, ButtonSize::Sm, lbl, slot, active)
+                    .disabled(waits)
+                    .disabled_style(|s| s.opacity(0.5))
+                    .on_press(move || {
+                        let _ = fire();
                     });
-                };
-                let btn = action_button(variant, ButtonSize::Sm, lbl, slot, active).on_press(trigger);
                 let order = (20 + idx * 10).min(u16::MAX as usize) as u16;
                 let btn = if is_primary {
-                    btn.nav_focus_ring_in_scope_when(
-                        10,
-                        order,
-                        false,
-                        || true,
-                        move || {
-                            let cur = untracked(shown);
-                            let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
-                            on_go_nav(Going::PluginCardAction {
-                                plugin: cur.plugin,
-                                card_id: cur.card_id,
-                                action_id: act_id_nav.clone(),
-                                open_canvas,
-                            });
-                            true
-                        },
-                    )
+                    btn.nav_focus_ring_in_scope_when(10, order, false, move || !waits(), fire)
                 } else {
-                    btn.nav_focus_in_scope(10, order, false, move || {
-                        let cur = untracked(shown);
-                        let open_canvas = act.with_untracked(|a| SharedString::from(a.open_canvas.clone()));
-                        on_go_nav(Going::PluginCardAction {
-                            plugin: cur.plugin,
-                            card_id: cur.card_id,
-                            action_id: act_id_nav.clone(),
-                            open_canvas,
-                        });
-                        true
-                    })
+                    btn.nav_focus_in_scope(10, order, false, fire)
                 };
                 bindable(slot, btn)
             })
@@ -219,5 +185,6 @@ pub(super) fn plugin_card(
         .border_color(|| theme().border)
         .child(header)
         .child(prose_body)
+        .child(form.blocks())
         .child(action_row)
 }

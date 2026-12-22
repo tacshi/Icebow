@@ -945,6 +945,7 @@ fn updated_plugin_card_with_same_plugin_and_card_id_updates_in_place() {
             card_id: "linear-ICE-2".into(),
             subtitle: "Todo · High".into(),
             body: "Original body".into(),
+            blocks: Vec::new(),
             tone: icebow_proto::PluginCardTone::Warning,
             actions: vec![icebow_proto::PluginCardAction {
                 id: "state:In Progress".into(),
@@ -961,6 +962,7 @@ fn updated_plugin_card_with_same_plugin_and_card_id_updates_in_place() {
             card_id: "linear-ICE-2".into(),
             subtitle: "Done · High".into(),
             body: "Original body".into(),
+            blocks: Vec::new(),
             tone: icebow_proto::PluginCardTone::Success,
             actions: vec![icebow_proto::PluginCardAction {
                 id: "open_board".into(),

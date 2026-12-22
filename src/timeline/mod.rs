@@ -1,9 +1,12 @@
 pub(crate) mod naming;
 
+use std::collections::BTreeMap;
+
 use icebow_client::{By, Step};
 use icebow_proto::{
-    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone,
-    PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
+    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardBlock,
+    PluginCardTone, PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState,
+    Todo,
 };
 use nsh_core::prelude::SharedString;
 
@@ -61,13 +64,29 @@ pub(crate) struct Back {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Going {
-    Fork { before: Option<u64>, words: Option<SharedString> },
+    Fork {
+        before: Option<u64>,
+        words: Option<SharedString>,
+    },
     Rewind(u64),
     Edit(u64, SharedString),
-    Canvas { producer: SharedString, id: SharedString },
+    Canvas {
+        producer: SharedString,
+        id: SharedString,
+    },
     File(SharedString),
-    PluginCardAction { plugin: SharedString, card_id: SharedString, action_id: SharedString, open_canvas: SharedString },
-    Compact { instructions: Option<SharedString>, mode: CompactMode },
+    PluginCardAction {
+        plugin: SharedString,
+        card_id: SharedString,
+        action_id: SharedString,
+        open_canvas: SharedString,
+        /// What the card's fields hold, `null` for a card that has none.
+        payload: serde_json::Value,
+    },
+    Compact {
+        instructions: Option<SharedString>,
+        mode: CompactMode,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,6 +414,27 @@ pub(crate) struct CanvasCard {
     pub rev: u64,
 }
 
+/// What the person has put into the fields of one session's plugin cards, by plugin, card and
+/// field. Kept apart from the views: a card that updates, or a session left and come back to, loses
+/// none of it.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CardInputs(BTreeMap<String, BTreeMap<String, BTreeMap<String, serde_json::Value>>>);
+
+impl CardInputs {
+    pub(crate) fn typed(&self, plugin: &str, card: &str, field: &str) -> Option<serde_json::Value> {
+        self.0.get(plugin)?.get(card)?.get(field).cloned()
+    }
+
+    pub(crate) fn fill(&mut self, plugin: &str, card: &str, field: &str, value: serde_json::Value) {
+        let card = self.0.entry(plugin.to_owned()).or_default().entry(card.to_owned()).or_default();
+        card.insert(field.to_owned(), value);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PluginCardData {
     pub plugin: SharedString,
@@ -402,6 +442,7 @@ pub(crate) struct PluginCardData {
     pub title: SharedString,
     pub subtitle: SharedString,
     pub body: SharedString,
+    pub blocks: Vec<PluginCardBlock>,
     pub tone: PluginCardTone,
     pub actions: Vec<PluginCardAction>,
 }
@@ -1116,6 +1157,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                     title: step.text.clone().into(),
                     subtitle: card.subtitle.clone().into(),
                     body: card.body.clone().into(),
+                    blocks: card.blocks.clone(),
                     tone: card.tone,
                     actions: card.actions.clone(),
                 };

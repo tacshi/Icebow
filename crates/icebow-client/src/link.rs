@@ -1,8 +1,8 @@
 use icebow_proto::{
     Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
-    HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginHapticCommand,
-    PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, SessionId, SessionSummary,
-    Shell, Simulator, SimulatorPicture, TerminalId,
+    HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardBlock, PluginCardTone,
+    PluginHapticCommand, PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project,
+    SessionId, SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +29,8 @@ pub struct PluginCardRef {
     pub card_id: String,
     pub subtitle: String,
     pub body: String,
+    #[serde(default)]
+    pub blocks: Vec<PluginCardBlock>,
     pub tone: PluginCardTone,
     pub actions: Vec<PluginCardAction>,
 }

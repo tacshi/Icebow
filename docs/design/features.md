@@ -296,3 +296,24 @@ Docked, the Team panel is one column: `Members` or `Board`, and a member opened 
 | Side row hover & selection | `transition_colors` (`INSTANT`, ease-out) on `Ink::Selection` | Instant |
 | Choosing a member or the Board | Swaps in place | Instant |
 | Resizing the side list | Follows the pointer | Same |
+
+# Plugin card blocks
+
+A plugin posts data and every client draws it (`ui/session/turn/card_blocks.rs`). Under the card's Markdown, in the plugin's order, above its actions:
+
+- **List:** a title, a quieter line under it, and a detail at the row's end, ruled between rows. A tone other than neutral adds a dot.
+- **Table:** each column as wide as its longest cell (56 to 240pt), scrolled sideways when the card is narrower. Numeric columns line up at the end.
+- **Fields:** a text field under its name; a select and a toggle at the end of their name's row.
+- While a required field is blank it says `Required`, and the submitting action is disabled. Other actions are not.
+- What was typed or chosen stays through card updates, a change of session, a send that failed and the app closing (`<home>/card_inputs.json`, one for each computer).
+- The host refuses a submit that is missing a field, and says why.
+- **TV Remote**, on the active card: up and down light a field, and past the last one scroll on. Left and right turn a select or a toggle, `OK` turns it or gives a text field the keyboard, the mic dictates into a lit text field, holding `OK` submits, and back puts the light out.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Toggle thumb and track | The settings toggle's `transition_transform` / `transition_colors` | Instant |
+| Blocks arriving or updating, `Required` coming and going | Swaps in place | Same |
+| The remote's light moving between fields | Swaps in place | Same |
+

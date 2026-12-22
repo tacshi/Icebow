@@ -64,7 +64,7 @@ pub(crate) use motion::{
     swipe_spring, words_rise,
 };
 pub(crate) use session::turn::{
-    Unfolded, brief_text, history,
+    KeptInputs, Unfolded, brief_text, history,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
     reading, reading_document, said_by_person,
     todos::todos_card,
@@ -101,6 +101,7 @@ pub(crate) use tokens::{
     grouped_here, ink, small, take_the_systems_colours, touch_target, wide_stage,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
+pub(crate) use widgets::dictation::{Heard, held_mic};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_bar::{
     WheelDirection, key_attach_menu_button, key_bar_divider, key_bar_frame_with_leading, key_button, key_circle_button,

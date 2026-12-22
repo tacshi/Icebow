@@ -137,6 +137,36 @@ impl Store {
         Ok(events)
     }
 
+    /// Refuses a press of a card's action that its plugin should not get, going by the card as it
+    /// stands in `session` (see [`icebow_proto::check_card_action`]).
+    pub(crate) fn check_card_action(
+        &self,
+        session: &SessionId,
+        plugin: &str,
+        card_id: &str,
+        action_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<()> {
+        let sid = self.row(session)?;
+        let mut newest = self.db.prepare(
+            "SELECT body FROM items WHERE session_id = ?1 AND instr(body, '\"card_id\"') > 0 ORDER BY seq DESC",
+        )?;
+        let mut rows = newest.query(params![sid])?;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(0)?;
+            let Ok(icebow_proto::Item::PluginCard { plugin: by, card_id: id, blocks, actions, .. }) =
+                serde_json::from_str(&body)
+            else {
+                continue;
+            };
+            if by == plugin && id == card_id {
+                return icebow_proto::check_card_action(&blocks, &actions, action_id, payload)
+                    .map_err(anyhow::Error::msg);
+            }
+        }
+        Ok(())
+    }
+
     /// Appends an `Item::PluginCard` into `session`'s conversation log.
     pub(crate) fn append_plugin_card(
         &mut self,

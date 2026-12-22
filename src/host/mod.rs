@@ -198,12 +198,14 @@ fn handle_lifecycle(
                 since.get_or_insert_with(unix_ms);
             });
             host.flush_cache_now();
+            host.flush_card_inputs();
         }
         Lifecycle::Inactive => {
             behind_since_ms.with(|since| {
                 since.get_or_insert_with(unix_ms);
             });
             host.flush_cache_now();
+            host.flush_card_inputs();
         }
         Lifecycle::Active => {
             let woke_from_background = away.replace(false);
@@ -497,6 +499,7 @@ pub(crate) struct Host {
     /// The stretches of each session's work the person opened to their steps or folded, by their
     /// place in its conversation.
     unfolded: Stored<HashMap<SessionId, Signal<Folds>>>,
+    cards: card_inputs::KeptCards,
     background: Signal<Option<Background>>,
     /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
     tray: Signal<Option<SessionId>>,
@@ -723,6 +726,7 @@ impl Host {
                 sent_along: signal(HashMap::new()),
                 pending_first_attachments: signal(HashMap::new()),
                 unfolded: stored(HashMap::new()),
+                cards: card_inputs::KeptCards::load(place.home()),
                 background: signal(None),
                 tray: signal(None),
                 pictures: shared.pictures,
@@ -978,6 +982,7 @@ impl Host {
         self.sent_along.set(HashMap::new());
         self.pending_first_attachments.set(HashMap::new());
         self.unfolded.with(HashMap::clear);
+        self.cards.forget(self.place().home());
         self.open_as(None);
         self.starting.set(None);
         self.started_view.set(None);
@@ -2132,6 +2137,7 @@ impl Host {
 }
 
 mod cache;
+mod card_inputs;
 mod hear;
 mod pictures;
 mod rex;

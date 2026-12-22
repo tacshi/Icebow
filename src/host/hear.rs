@@ -599,6 +599,7 @@ impl Host {
         self.unfolded.with(|all| {
             all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || Self::is_session_known(sessions, id))
         });
+        self.cards.retain(|id| Self::is_session_known(sessions, id));
     }
 
     fn hear_sessions(&self, sessions: Vec<SessionSummary>) {

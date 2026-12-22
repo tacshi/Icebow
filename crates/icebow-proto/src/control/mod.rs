@@ -1,5 +1,11 @@
+mod card;
 pub mod checks;
 mod items;
+
+pub use card::{
+    PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
+    parse_card_blocks, submitting_action,
+};
 
 pub use items::{
     Brought, ConsultSidecar, Delivery, Item, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror,
