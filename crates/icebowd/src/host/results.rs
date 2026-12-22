@@ -2,9 +2,9 @@
 //! each behind a door of its own, and opened in the person's editor.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::Read,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::UNIX_EPOCH,
 };
@@ -139,46 +139,129 @@ pub(super) fn session_attached_roots(icebow_home: &Path, attached_files: &[Hande
         .collect()
 }
 
+/// Directories owned exclusively by `session` that relative links (such as `./app.dmg` or
+/// `./walkthrough.md`) may resolve against in addition to the session's project folders.
+fn session_relative_roots(
+    icebow_home: &Path,
+    user_home: Option<&Path>,
+    session: &SessionId,
+    agent_session: Option<&str>,
+    attached_files: &[HandedFile],
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if attached::valid_session(session) {
+        roots.push(icebow_home.join("handed").join(&session.0));
+        roots.push(icebow_home.join("received").join(&session.0));
+        roots.push(icebow_home.join("shown").join(&session.0));
+    }
+    roots.extend(session_attached_roots(icebow_home, attached_files));
+    if let (Some(home), Some(conv)) = (user_home, safe_agent_session_id(agent_session)) {
+        for brain in [
+            home.join(".gemini").join("antigravity-cli").join("brain").join(conv),
+            home.join(".gemini").join("antigravity").join("brain").join(conv),
+        ] {
+            if brain.is_dir() {
+                roots.push(brain);
+            }
+        }
+    }
+    roots
+}
+
 struct ReadableFile {
     folder: PathBuf,
     file: PathBuf,
     lines: Option<(u32, u32)>,
 }
 
-/// Resolves a linked file path (a `file://` URL, `~/` path, absolute path, or path relative to the
-/// session's first folder) if and only if it is an existing file inside `folders`, a worktree's
-/// `origins`, or `extra_roots`. When `raw_path` points into a worktree's origin repository, prefers
-/// the matching file inside the worktree if it exists there.
-#[cfg(test)]
-fn resolve_readable(
-    folders: &[PathBuf],
-    extra_roots: &[PathBuf],
-    user_home: Option<&Path>,
-    raw_path: &str,
-) -> Option<ReadableFile> {
-    resolve_readable_with_origins(folders, &[], extra_roots, user_home, raw_path)
+const BUILD_OUTPUT_SUBDIRS: &[&str] = &[
+    "dist",
+    "release",
+    "releases",
+    "artifacts",
+    "out",
+    "output",
+    "packaging",
+    "build",
+    "target/release",
+    "target/release/bundle/dmg",
+];
+
+fn percent_decode_path(raw: &str) -> Option<String> {
+    if !raw.contains('%') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(hex) = raw.get(i + 1..i + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            if byte == 0 {
+                return None;
+            }
+            out.push(byte);
+            changed = true;
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    if !changed {
+        return None;
+    }
+    String::from_utf8(out).ok()
 }
 
-fn resolve_readable_with_origins(
+fn strip_leading_dot_slash(mut raw: &str) -> &str {
+    loop {
+        if let Some(rest) = raw.strip_prefix("./").or_else(|| raw.strip_prefix(".\\")) {
+            raw = rest;
+        } else {
+            return raw;
+        }
+    }
+}
+
+/// Ensures a relative path never climbs above its base directory via `..` and names at least one
+/// normal path segment.
+fn stays_within_relative(path: &Path) -> bool {
+    let mut depth: usize = 0;
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => {
+                if depth == 0 {
+                    return false;
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    depth > 0
+}
+
+fn is_bare_filename(raw: &str) -> bool {
+    if raw.is_empty() || raw.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    let mut components = Path::new(raw).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+fn authorize_resolved(
     folders: &[PathBuf],
     origins: &[(PathBuf, PathBuf)],
     extra_roots: &[PathBuf],
-    user_home: Option<&Path>,
-    raw_path: &str,
+    file: PathBuf,
+    lines: Option<(u32, u32)>,
 ) -> Option<ReadableFile> {
-    let (clean, lines) = split_fragment(raw_path.trim());
-    if clean.is_empty() {
-        return None;
-    }
-    let file = if let Some(path) = attached::path_at(clean) {
-        path.canonicalize().ok().filter(|file| file.is_file())?
-    } else if let Some(rest) = clean.strip_prefix("~/") {
-        user_home?.join(rest).canonicalize().ok().filter(|file| file.is_file())?
-    } else if clean.contains("://") {
-        return None;
-    } else {
-        folders.iter().find_map(|folder| folder.join(clean).canonicalize().ok().filter(|file| file.is_file()))?
-    };
     if let Some((folder, file)) = folders.iter().find_map(|folder| {
         let folder = folder.canonicalize().ok()?;
         file.starts_with(&folder).then(|| (folder, file.clone()))
@@ -205,6 +288,246 @@ fn resolve_readable_with_origins(
     }
     let folder = file.parent().map(Path::to_path_buf).unwrap_or_else(|| file.clone());
     Some(ReadableFile { folder, file, lines })
+}
+
+fn resolve_under_root(
+    root: &Path,
+    rel: &str,
+    folders: &[PathBuf],
+    origins: &[(PathBuf, PathBuf)],
+    extra_roots: &[PathBuf],
+    lines: Option<(u32, u32)>,
+) -> Option<ReadableFile> {
+    if !stays_within_relative(Path::new(rel)) {
+        return None;
+    }
+    let file = root.join(rel).canonicalize().ok().filter(|file| file.is_file())?;
+    authorize_resolved(folders, origins, extra_roots, file, lines)
+}
+
+fn find_in_handed_subdirs(handed_dir: &Path, filename: &str) -> Option<PathBuf> {
+    const MAX_DEPTH: usize = 3;
+    const MAX_ENTRIES: usize = 256;
+    let canon_handed = handed_dir.canonicalize().ok()?;
+    let mut queue = VecDeque::from([(handed_dir.to_path_buf(), 0_usize)]);
+    let mut seen = 0_usize;
+    let mut best: Option<(u64, PathBuf)> = None;
+    while let Some((dir, depth)) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                break;
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                if depth < MAX_DEPTH {
+                    queue.push_back((entry.path(), depth + 1));
+                }
+                continue;
+            }
+            if !kind.is_file() || entry.file_name().to_string_lossy() != filename {
+                continue;
+            }
+            let Ok(canon) = entry.path().canonicalize() else { continue };
+            if !canon.is_file() || !canon.starts_with(&canon_handed) {
+                continue;
+            }
+            let mtime = std::fs::metadata(&canon).map(|m| modified_ms(&m)).unwrap_or(0);
+            if best.as_ref().is_none_or(|(best_mtime, _)| mtime > *best_mtime) {
+                best = Some((mtime, canon));
+            }
+        }
+        if seen > MAX_ENTRIES {
+            break;
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+fn find_in_build_subdirs(roots: &[PathBuf], filename: &str) -> Option<PathBuf> {
+    const MAX_NESTED_DIRS: usize = 32;
+    let mut best: Option<(u64, PathBuf)> = None;
+    let mut consider = |candidate: PathBuf, canon_root: &Path| {
+        let Ok(canon) = candidate.canonicalize() else { return };
+        if !canon.is_file() || !canon.starts_with(canon_root) {
+            return;
+        }
+        let mtime = std::fs::metadata(&canon).map(|m| modified_ms(&m)).unwrap_or(0);
+        if best.as_ref().is_none_or(|(best_mtime, _)| mtime > *best_mtime) {
+            best = Some((mtime, canon));
+        }
+    };
+    for root in roots {
+        let Ok(canon_root) = root.canonicalize() else { continue };
+        for sub in BUILD_OUTPUT_SUBDIRS {
+            let dir = root.join(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            consider(dir.join(filename), &canon_root);
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten().take(MAX_NESTED_DIRS) {
+                let Ok(kind) = entry.file_type() else { continue };
+                if kind.is_dir() && !kind.is_symlink() {
+                    consider(entry.path().join(filename), &canon_root);
+                }
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// Resolves a linked file path (a `file://` URL, `~/` path, absolute path, or relative path) if
+/// and only if it is an existing file inside `folders`, a worktree's `origins`, or `extra_roots`.
+/// Relative links check `folders`, session-owned `relative_roots` (such as `handed/<session>`),
+/// worktree `origins`, and common build output subdirectories for bare filenames. When `raw_path`
+/// points into a worktree's origin repository, prefers the matching file inside the worktree if it
+/// exists there.
+#[cfg(test)]
+fn resolve_readable(
+    folders: &[PathBuf],
+    extra_roots: &[PathBuf],
+    user_home: Option<&Path>,
+    raw_path: &str,
+) -> Option<ReadableFile> {
+    resolve_readable_with_origins(folders, &[], extra_roots, user_home, raw_path)
+}
+
+#[cfg(test)]
+fn resolve_readable_with_origins(
+    folders: &[PathBuf],
+    origins: &[(PathBuf, PathBuf)],
+    extra_roots: &[PathBuf],
+    user_home: Option<&Path>,
+    raw_path: &str,
+) -> Option<ReadableFile> {
+    resolve_readable_with_session_roots(folders, origins, &[], extra_roots, None, None, user_home, raw_path)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_readable_with_session_roots(
+    folders: &[PathBuf],
+    origins: &[(PathBuf, PathBuf)],
+    relative_roots: &[PathBuf],
+    extra_roots: &[PathBuf],
+    handed_dir: Option<&Path>,
+    received_dir: Option<&Path>,
+    user_home: Option<&Path>,
+    raw_path: &str,
+) -> Option<ReadableFile> {
+    let (clean, lines) = split_fragment(raw_path.trim());
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(found) = resolve_clean_path(
+        folders,
+        origins,
+        relative_roots,
+        extra_roots,
+        handed_dir,
+        received_dir,
+        user_home,
+        clean,
+        lines,
+    ) {
+        return Some(found);
+    }
+    if !clean.starts_with("file://")
+        && let Some(decoded) = percent_decode_path(clean)
+    {
+        return resolve_clean_path(
+            folders,
+            origins,
+            relative_roots,
+            extra_roots,
+            handed_dir,
+            received_dir,
+            user_home,
+            &decoded,
+            lines,
+        );
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_clean_path(
+    folders: &[PathBuf],
+    origins: &[(PathBuf, PathBuf)],
+    relative_roots: &[PathBuf],
+    extra_roots: &[PathBuf],
+    handed_dir: Option<&Path>,
+    received_dir: Option<&Path>,
+    user_home: Option<&Path>,
+    clean: &str,
+    lines: Option<(u32, u32)>,
+) -> Option<ReadableFile> {
+    if let Some(path) = attached::path_at(clean) {
+        let file = path.canonicalize().ok().filter(|file| file.is_file())?;
+        return authorize_resolved(folders, origins, extra_roots, file, lines);
+    }
+    if let Some(rest) = clean.strip_prefix("~/") {
+        let file = user_home?.join(rest).canonicalize().ok().filter(|file| file.is_file())?;
+        return authorize_resolved(folders, origins, extra_roots, file, lines);
+    }
+    if clean.contains("://") {
+        return None;
+    }
+    if !stays_within_relative(Path::new(clean)) {
+        return None;
+    }
+    for folder in folders {
+        if let Some(found) = resolve_under_root(folder, clean, folders, origins, extra_roots, lines) {
+            return Some(found);
+        }
+    }
+    for root in relative_roots {
+        if let Some(found) = resolve_under_root(root, clean, folders, origins, extra_roots, lines) {
+            return Some(found);
+        }
+    }
+    let stripped = strip_leading_dot_slash(clean);
+    if let (Some(handed), Some(rest)) =
+        (handed_dir, stripped.strip_prefix("handed/").or_else(|| stripped.strip_prefix("handed\\")))
+        && let Some(found) = resolve_under_root(handed, rest, folders, origins, extra_roots, lines)
+    {
+        return Some(found);
+    }
+    if let (Some(received), Some(rest)) =
+        (received_dir, stripped.strip_prefix("received/").or_else(|| stripped.strip_prefix("received\\")))
+        && let Some(found) = resolve_under_root(received, rest, folders, origins, extra_roots, lines)
+    {
+        return Some(found);
+    }
+    for (_, origin) in origins {
+        if let Some(found) = resolve_under_root(origin, clean, folders, origins, extra_roots, lines) {
+            return Some(found);
+        }
+    }
+    if is_bare_filename(stripped) {
+        if let Some(handed) = handed_dir
+            && let Some(file) = find_in_handed_subdirs(handed, stripped)
+            && let Some(found) = authorize_resolved(folders, origins, extra_roots, file, lines)
+        {
+            return Some(found);
+        }
+        if let Some(file) = find_in_build_subdirs(folders, stripped)
+            && let Some(found) = authorize_resolved(folders, origins, extra_roots, file, lines)
+        {
+            return Some(found);
+        }
+        let origin_paths: Vec<PathBuf> = origins.iter().map(|(_, origin)| origin.clone()).collect();
+        if let Some(file) = find_in_build_subdirs(&origin_paths, stripped)
+            && let Some(found) = authorize_resolved(folders, origins, extra_roots, file, lines)
+        {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Resolves `raw_path` to a folder when it is one of `folders` or a folder inside one of them.
@@ -248,6 +571,91 @@ fn image_mime_for(path: &Path) -> Option<&'static str> {
 
 fn is_pdf_file(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn is_known_binary_file(path: &Path) -> bool {
+    if is_pdf_file(path) {
+        return true;
+    }
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "dmg"
+            | "iso"
+            | "pkg"
+            | "mpkg"
+            | "msi"
+            | "exe"
+            | "deb"
+            | "rpm"
+            | "apk"
+            | "ipa"
+            | "appimage"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "7z"
+            | "rar"
+            | "mp3"
+            | "m4a"
+            | "wav"
+            | "flac"
+            | "aac"
+            | "ogg"
+            | "opus"
+            | "aiff"
+            | "aif"
+            | "wma"
+            | "mid"
+            | "midi"
+            | "mp4"
+            | "mov"
+            | "mkv"
+            | "webm"
+            | "avi"
+            | "m4v"
+            | "wmv"
+            | "flv"
+            | "heic"
+            | "heif"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "avif"
+            | "psd"
+            | "raw"
+            | "dng"
+            | "icns"
+            | "ico"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "pages"
+            | "numbers"
+            | "key"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "epub"
+            | "sqlite"
+            | "sqlite3"
+            | "db"
+            | "parquet"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "wasm"
+    )
 }
 
 fn is_markdown_file(path: &Path) -> bool {
@@ -760,6 +1168,50 @@ impl Results {
         Ok(())
     }
 
+    fn resolve_session_file(&self, session: &SessionId, path: &str) -> Result<(Option<ReadableFile>, Vec<PathBuf>)> {
+        let (folders, origins, agent_session, attached_files) = {
+            let store = self.store();
+            (
+                store.folders(session)?,
+                store.worktree_origins(session).unwrap_or_default(),
+                store.agent_session(session).ok().flatten(),
+                store.attached(session).unwrap_or_default(),
+            )
+        };
+        let user_home = crate::projects::home_dir();
+        let mut extra =
+            extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
+        extra.extend(session_attached_roots(self.shared.home(), &attached_files));
+        let relative = session_relative_roots(
+            self.shared.home(),
+            user_home.as_deref(),
+            session,
+            agent_session.as_deref(),
+            &attached_files,
+        );
+        let (handed_dir, received_dir) = if attached::valid_session(session) {
+            (
+                Some(self.shared.home().join("handed").join(&session.0)),
+                Some(self.shared.home().join("received").join(&session.0)),
+            )
+        } else {
+            (None, None)
+        };
+        let found = resolve_readable_with_session_roots(
+            &folders,
+            &origins,
+            &relative,
+            &extra,
+            handed_dir.as_deref(),
+            received_dir.as_deref(),
+            user_home.as_deref(),
+            path,
+        );
+        let mut picture_roots = folders;
+        picture_roots.extend(extra);
+        Ok((found, picture_roots))
+    }
+
     /// Opens `path`, a file of `session`'s folders or agent artifact folders, in the editor this
     /// host opens things in. Only allowed files, and only in an editor: what opens it never runs it.
     pub(super) fn open_file(&self, session: &SessionId, path: &str, screen: Screen) -> Result<()> {
@@ -770,22 +1222,8 @@ impl Results {
         if let Some(folder) = resolve_folder(&self.store().folders(session)?, path) {
             return editor.open(&folder, &[]);
         }
-        let (folders, origins, agent_session, attached_files) = {
-            let store = self.store();
-            (
-                store.folders(session)?,
-                store.worktree_origins(session).unwrap_or_default(),
-                store.agent_session(session).ok().flatten(),
-                store.attached(session).unwrap_or_default(),
-            )
-        };
-        let user_home = crate::projects::home_dir();
-        let mut extra =
-            extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
-        extra.extend(session_attached_roots(self.shared.home(), &attached_files));
-        let ReadableFile { folder, file, lines } =
-            resolve_readable_with_origins(&folders, &origins, &extra, user_home.as_deref(), path)
-                .context("That file cannot be opened from this session.")?;
+        let (found, _) = self.resolve_session_file(session, path)?;
+        let ReadableFile { folder, file, lines } = found.context("That file cannot be opened from this session.")?;
         editor.open(&folder, &[(file, lines.map(|(start, _)| start))])
     }
 
@@ -796,22 +1234,9 @@ impl Results {
         if !attached::valid_session(session) || self.store().summary(session)?.is_none() {
             bail!("That session is no longer on this host.")
         }
-        let (folders, origins, agent_session, attached_files) = {
-            let store = self.store();
-            (
-                store.folders(session)?,
-                store.worktree_origins(session).unwrap_or_default(),
-                store.agent_session(session).ok().flatten(),
-                store.attached(session).unwrap_or_default(),
-            )
-        };
-        let user_home = crate::projects::home_dir();
-        let mut extra =
-            extra_readable_roots_scoped(self.shared.home(), user_home.as_deref(), session, agent_session.as_deref());
-        extra.extend(session_attached_roots(self.shared.home(), &attached_files));
+        let (found, picture_roots) = self.resolve_session_file(session, path)?;
         let ReadableFile { file, lines, .. } =
-            resolve_readable_with_origins(&folders, &origins, &extra, user_home.as_deref(), path)
-                .context("That file is not available to display from this session.")?;
+            found.context("That file is not available to display from this session.")?;
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
         let display_path = clean_display_path(&file);
         let can_open = self.editor(screen).is_some();
@@ -857,7 +1282,7 @@ impl Results {
                 download,
             });
         }
-        if is_pdf_file(&file) {
+        if is_known_binary_file(&file) {
             return Ok(ShownFile {
                 name,
                 path: display_path,
@@ -889,9 +1314,7 @@ impl Results {
         };
         let markdown = is_markdown_file(&file);
         let text = if markdown {
-            let mut roots = folders;
-            roots.extend(extra);
-            attached::keep_pictures_in(self.shared.home(), session, file.parent(), &roots, &text)
+            attached::keep_pictures_in(self.shared.home(), session, file.parent(), &picture_roots, &text)
         } else {
             text
         };
@@ -1289,6 +1712,138 @@ mod tests {
 
         // Unrelated directory remains rejected.
         assert!(resolve_readable_with_origins(&folders, &origins, &[], None, &secret.to_string_lossy()).is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn relative_links_resolve_handed_received_build_outputs_origins_and_encoded_names() {
+        let tmp = std::env::temp_dir().join(format!("icebow-rel-download-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let project = tmp.join("worktree/GPTVoice");
+        let origin = tmp.join("origin/GPTVoice");
+        let user_home = tmp.join("user");
+        let icebow_home = tmp.join("icebow");
+        let session = SessionId("w88".into());
+        let other_session = SessionId("w89".into());
+        let handed = icebow_home.join("handed").join(&session.0);
+        let handed_sub = handed.join("release");
+        let other_handed = icebow_home.join("handed").join(&other_session.0);
+        let received = icebow_home.join("received").join(&session.0);
+        let attached_dir = icebow_home.join("attached").join("0123456789abcdef");
+        let brain = user_home.join(".gemini/antigravity-cli/brain/conv-88");
+        let skill = user_home.join(".agents/skills/demo");
+        let dist = project.join("dist");
+        let packaging_sub = project.join("packaging/macos");
+        for dir in [
+            &project,
+            &origin,
+            &handed_sub,
+            &other_handed,
+            &received,
+            &attached_dir,
+            &brain,
+            &skill,
+            &dist,
+            &packaging_sub,
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let handed_dmg = handed.join("gptvoice-0.1.0-arm64.dmg");
+        let handed_nested = handed_sub.join("nested-build.dmg");
+        let handed_spaced = handed.join("GPTVoice 0.1.0.dmg");
+        let other_secret = other_handed.join("secret.dmg");
+        let received_zip = received.join("logs.zip");
+        let attached_pdf = attached_dir.join("spec.pdf");
+        let walkthrough = brain.join("walkthrough.md");
+        let skill_doc = skill.join("SKILL.md");
+        let dist_dmg = dist.join("dist-only.dmg");
+        let pkg_dmg = packaging_sub.join("pkg-only.dmg");
+        let origin_dmg = origin.join("origin-only.dmg");
+        let secret_parent = tmp.join("outside.txt");
+        for (path, body) in [
+            (&handed_dmg, b"dmg-bytes".as_slice()),
+            (&handed_nested, b"nested"),
+            (&handed_spaced, b"spaced"),
+            (&other_secret, b"other"),
+            (&received_zip, b"zip"),
+            (&attached_pdf, b"%PDF-1.4"),
+            (&walkthrough, b"# Walkthrough"),
+            (&skill_doc, b"# Skill"),
+            (&dist_dmg, b"dist-dmg"),
+            (&pkg_dmg, b"pkg-dmg"),
+            (&origin_dmg, b"origin-dmg"),
+            (&secret_parent, b"nope"),
+        ] {
+            std::fs::write(path, body).unwrap();
+        }
+
+        let attached_files =
+            vec![HandedFile { name: "spec.pdf".into(), bytes: 8, at: "0123456789abcdef".into(), place: String::new() }];
+        let mut extra = extra_readable_roots_scoped(&icebow_home, Some(&user_home), &session, Some("conv-88"));
+        extra.extend(session_attached_roots(&icebow_home, &attached_files));
+        let relative =
+            session_relative_roots(&icebow_home, Some(&user_home), &session, Some("conv-88"), &attached_files);
+        let folders = [project.clone()];
+        let origins = [(project.clone(), origin.clone())];
+        let resolve = |raw: &str| {
+            resolve_readable_with_session_roots(
+                &folders,
+                &origins,
+                &relative,
+                &extra,
+                Some(&handed),
+                Some(&received),
+                Some(&user_home),
+                raw,
+            )
+            .map(|r| r.file)
+        };
+
+        // Handed files resolve from `./name`, bare `name`, `handed/name`, nested subdir, and percent-encoded paths.
+        assert_eq!(resolve("./gptvoice-0.1.0-arm64.dmg"), Some(handed_dmg.canonicalize().unwrap()));
+        assert_eq!(resolve("gptvoice-0.1.0-arm64.dmg"), Some(handed_dmg.canonicalize().unwrap()));
+        assert_eq!(resolve("./handed/gptvoice-0.1.0-arm64.dmg"), Some(handed_dmg.canonicalize().unwrap()));
+        assert_eq!(resolve("handed/gptvoice-0.1.0-arm64.dmg"), Some(handed_dmg.canonicalize().unwrap()));
+        assert_eq!(resolve("./nested-build.dmg"), Some(handed_nested.canonicalize().unwrap()));
+        assert_eq!(resolve("./GPTVoice%200.1.0.dmg"), Some(handed_spaced.canonicalize().unwrap()));
+
+        // Works even when the session has no project folders at all.
+        let no_folders = resolve_readable_with_session_roots(
+            &[],
+            &[],
+            &relative,
+            &extra,
+            Some(&handed),
+            Some(&received),
+            Some(&user_home),
+            "./gptvoice-0.1.0-arm64.dmg",
+        );
+        assert_eq!(no_folders.map(|r| r.file), Some(handed_dmg.canonicalize().unwrap()));
+
+        // Received, attached, scoped brain, build output subdirs, and worktree origin all resolve cleanly.
+        assert_eq!(resolve("./logs.zip"), Some(received_zip.canonicalize().unwrap()));
+        assert_eq!(resolve("received/logs.zip"), Some(received_zip.canonicalize().unwrap()));
+        assert_eq!(resolve("./spec.pdf"), Some(attached_pdf.canonicalize().unwrap()));
+        assert_eq!(resolve("./walkthrough.md"), Some(walkthrough.canonicalize().unwrap()));
+        assert_eq!(resolve("./dist-only.dmg"), Some(dist_dmg.canonicalize().unwrap()));
+        assert_eq!(resolve("./pkg-only.dmg"), Some(pkg_dmg.canonicalize().unwrap()));
+        assert_eq!(resolve("./origin-only.dmg"), Some(origin_dmg.canonicalize().unwrap()));
+
+        // Security: traversal, other sessions, and non-session shared roots (skills) remain blocked for relative links.
+        assert_eq!(resolve("../outside.txt"), None);
+        assert_eq!(resolve("../../outside.txt"), None);
+        assert_eq!(resolve("../w89/secret.dmg"), None);
+        assert_eq!(resolve("handed/../w89/secret.dmg"), None);
+        assert_eq!(resolve("./SKILL.md"), None);
+        assert_eq!(resolve("./secret.dmg"), None);
+        assert_eq!(resolve("%2e%2e/w89/secret.dmg"), None);
+
+        // Known binary extensions are classified immediately as binary without text sniffing.
+        assert!(is_known_binary_file(&handed_dmg));
+        assert!(is_known_binary_file(&received_zip));
+        assert!(is_known_binary_file(&attached_pdf));
+        assert!(!is_known_binary_file(&walkthrough));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
