@@ -624,24 +624,56 @@ pub fn history(
                             asked: SharedString::default(),
                             host: None,
                             computer: None,
+                            sending: false,
+                            read_only: true,
+                            sending_since_ms: None,
                         },
                     })
                 };
                 let roles = use_context::<RoleCards>();
                 let kept = stored(roles.clone());
                 let has_roles = roles.is_some();
+                let slow_sending = signal(false);
+                effect(move || {
+                    const SLOW_THRESHOLD_MS: u64 = 3_000;
+                    let since = shown().sending_since_ms;
+                    let Some(since_ms) = since else {
+                        if slow_sending.get_untracked() {
+                            slow_sending.set(false);
+                        }
+                        return;
+                    };
+                    let now_ms = nsh_core::time::unix_ms() as u64;
+                    let elapsed = now_ms.saturating_sub(since_ms);
+                    if elapsed >= SLOW_THRESHOLD_MS {
+                        slow_sending.set(true);
+                        return;
+                    }
+                    slow_sending.set(false);
+                    let remaining = SLOW_THRESHOLD_MS - elapsed;
+                    spawn(async move {
+                        timer(Duration::from_millis(remaining)).await;
+                        if untracked(|| shown().sending_since_ms == Some(since_ms)) {
+                            let _ = slow_sending.try_set(true);
+                        }
+                    });
+                });
                 let notice = move || {
                     let card = shown();
                     let roles = kept.get();
-                    let status = roles.as_ref().and_then(|roles| (roles.status)(&card.child, card.host.as_ref()));
+                    let status = if card.sending {
+                        None
+                    } else {
+                        roles.as_ref().and_then(|roles| (roles.status)(&card.child, card.host.as_ref()))
+                    };
                     let reachable = match (&roles, card.host.as_ref()) {
                         (Some(roles), Some(host)) => (roles.reachable)(host),
                         _ => true,
                     };
-                    let mut built = role_notice(&card, status.as_ref(), reachable);
-                    // When the interactive permission switcher is shown on an online role card,
+                    let mut built = role_notice(&card, status.as_ref(), reachable, slow_sending.get());
+                    // When the interactive permission switcher is shown on an online, bound role card,
                     // keep only the peer computer name in the static tag so Read-only isn't shown twice.
-                    if has_roles && reachable {
+                    if has_roles && reachable && !card.sending {
                         built.tag = card
                             .computer
                             .as_deref()
@@ -690,28 +722,36 @@ pub fn history(
                             .is_some_and(|s| s.read_only && s.blocked)
                     };
                     let test_id = SharedString::from(format!("role-access-{}", untracked(shown).handle));
-                    when(reachable, move || {
-                        crate::ui::SidecarAccessPicker {
-                            handle,
-                            access,
-                            computer,
-                            can_retry,
-                            align: Align::End,
-                            zone: crate::keybindings::NavZone::Session,
-                            test_id: test_id.clone(),
-                            on_pick: move |next, retry| {
-                                let card = untracked(shown);
-                                roles_for_pick.with(|r| (r.set_access)(&card.child, card.host.as_ref(), next, retry));
-                            },
-                        }
-                        .build()
-                    })
+                    when(
+                        move || reachable() && !shown().sending,
+                        move || {
+                            crate::ui::SidecarAccessPicker {
+                                handle,
+                                access,
+                                computer,
+                                can_retry,
+                                align: Align::End,
+                                zone: crate::keybindings::NavZone::Session,
+                                test_id: test_id.clone(),
+                                on_pick: move |next, retry| {
+                                    let card = untracked(shown);
+                                    if !card.sending {
+                                        roles_for_pick
+                                            .with(|r| (r.set_access)(&card.child, card.host.as_ref(), next, retry));
+                                    }
+                                },
+                            }
+                            .build()
+                        },
+                    )
                     .into_element()
                 });
                 let open = roles.map(|roles| {
                     let open: Rc<dyn Fn()> = Rc::new(move || {
                         let card = untracked(shown);
-                        (roles.open)(&card.child, card.host.as_ref());
+                        if !card.sending {
+                            (roles.open)(&card.child, card.host.as_ref());
+                        }
                     });
                     open
                 });

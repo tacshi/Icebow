@@ -586,6 +586,9 @@ impl Host {
         if self.pending_first_attachments.with_untracked(|all| all.keys().any(|id| !keep_pending(id))) {
             self.pending_first_attachments.update(|all| all.retain(|id, _| keep_pending(id)));
         }
+        if self.pending_roles.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
+            self.pending_roles.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+        }
         let starting_active = starting_id.is_some();
         self.unfolded.with(|all| {
             all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || Self::is_session_known(sessions, id))
@@ -645,6 +648,16 @@ impl Host {
                 && fleeting_sig.with_untracked(|now| now.saying.is_some())
             {
                 fleeting_sig.update(|now| now.saying = None);
+            }
+            if self.pending_roles.with_untracked(|all| all.contains_key(&session)) {
+                self.pending_roles.update(|all| {
+                    if let Some(entries) = all.get_mut(&session) {
+                        reconcile_pending_roles_with_steps(entries, &steps);
+                        if entries.is_empty() {
+                            all.remove(&session);
+                        }
+                    }
+                });
             }
             steps_sig.set(Some(steps));
             self.bump_timeline_rev(&session);
@@ -746,10 +759,14 @@ impl Host {
     }
 
     fn hear_taken(&self, said: Said) {
-        if let Some(outgoing) = self.outgoing.with(|all| all.remove(&said))
-            && let Some(session) = outgoing.line.1
-        {
-            self.quiet_sends.with(|all| all.push(session));
+        if let Some(outgoing) = self.outgoing.with(|all| all.remove(&said)) {
+            if let Some(seq) = outgoing.pending_role {
+                if let Some(parent) = outgoing.line.1 {
+                    self.mark_pending_role_taken(parent, seq);
+                }
+            } else if let Some(session) = outgoing.line.1 {
+                self.quiet_sends.with(|all| all.push(session));
+            }
         }
     }
 

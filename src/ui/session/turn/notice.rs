@@ -1,8 +1,8 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::OnceLock};
 
 use icebow_proto::{Quote, SessionId, SessionState};
 use nsh_base::{text_view, text_view::MarkdownOptions, theme};
-use nsh_core::prelude::*;
+use nsh_core::{prelude::*, shader::Shader};
 
 use super::{
     prose::{numbered_code_blocks, quotable},
@@ -30,6 +30,8 @@ pub(super) enum Tone {
     Destructive,
     /// Review comments or general automated wakes (`Ink::Live`).
     Live,
+    /// Optimistic `@provider` consult in flight before the host acknowledges it (Direction C: Paper Sheen).
+    Sending,
     /// Something resting that asks nothing of the person, as a role sidecar that is done.
     Quiet,
 }
@@ -125,10 +127,44 @@ pub struct RoleCards {
 /// A `@provider` sidecar's card in the main timeline, in PR Watch's grammar: `@codex`, its
 /// state as the badge, "Read-only" as the tag, what it says now, and what it was asked as the
 /// prompt. `reachable` is false only when the computer hosting a cross-host sidecar is offline;
-/// a connected computer that hasn't listed the sidecar yet is not offline.
-pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>, reachable: bool) -> AutomatedNotice {
-    let remote_offline = card.host.is_some() && !reachable;
+/// a connected computer that hasn't listed the sidecar yet is not offline. When `card.sending`
+/// is true, the card renders in its in-flight Paper Sheen state until the host acknowledges it.
+pub(super) fn role_notice(
+    card: &RoleCard,
+    status: Option<&RoleCardStatus>,
+    reachable: bool,
+    slow_sending: bool,
+) -> AutomatedNotice {
     let computer = card.computer.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    let subject =
+        (!card.agent.is_empty() && !card.agent.eq_ignore_ascii_case(&card.handle)).then(|| card.agent.clone());
+    let icon = if card.agent.is_empty() { Icon::At } else { Icon::of_agent(&card.agent) };
+    if card.sending {
+        let tag = match (card.read_only, computer) {
+            (true, Some(comp)) => SharedString::from(format!("Read-only \u{00b7} {comp}")),
+            (true, None) => SharedString::from("Read-only"),
+            (false, Some(comp)) => SharedString::from(comp.to_owned()),
+            (false, None) => SharedString::from(""),
+        };
+        let summary = match (computer, slow_sending) {
+            (Some(comp), false) => SharedString::from(format!("Packing context \u{00b7} {comp}\u{2026}")),
+            (Some(comp), true) => SharedString::from(format!("Still reaching {comp}\u{2026}")),
+            (None, false) => SharedString::from("Sending\u{2026}"),
+            (None, true) => SharedString::from("Still sending\u{2026}"),
+        };
+        return AutomatedNotice {
+            source: SharedString::from(format!("@{}", card.handle)),
+            subject,
+            badge: Some(SharedString::from("Sending")),
+            summary,
+            prompt: card.asked.clone(),
+            icon,
+            tag,
+            action: None,
+            ..AutomatedNotice::new(Tone::Sending)
+        };
+    }
+    let remote_offline = card.host.is_some() && !reachable;
     let (badge, tone) = if remote_offline {
         (Some("Offline"), Tone::Quiet)
     } else {
@@ -148,9 +184,6 @@ pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>, reac
         status.map(|status| status.says.clone()).filter(|says| !says.trim().is_empty())
     };
     let read_only = status.is_none_or(|status| status.read_only);
-    let subject =
-        (!card.agent.is_empty() && !card.agent.eq_ignore_ascii_case(&card.handle)).then(|| card.agent.clone());
-    let icon = if card.agent.is_empty() { Icon::At } else { Icon::of_agent(&card.agent) };
     let tag = match (read_only, computer) {
         (true, Some(comp)) => SharedString::from(format!("Read-only \u{00b7} {comp}")),
         (true, None) => SharedString::from("Read-only"),
@@ -371,11 +404,59 @@ fn fallback_summary(body: &str) -> String {
     unmarked.replace("**", "").replace('`', "")
 }
 
+/// Direction C ("Paper Sheen") GPU fill shader for in-flight sending cards: a calm,
+/// aspect-normalized diagonal luster sweep over a subtly veiled paper surface, strictly driven
+/// by semantic theme tokens and paused whenever settled or under reduced motion.
+const PAPER_SHEEN_WGSL: &str = r#"
+struct Uniforms {
+    base_color: vec4f,
+    sheen_tint: vec4f,
+    sheen_peak: vec4f,
+    intensity: f32,
+}
+
+fn shade(uv: vec2f) -> vec4f {
+    let period = 2.15;
+    let phase = fract(nsh.time / period);
+    let eased = phase * phase * (3.0 - 2.0 * phase);
+    let aspect = clamp(nsh.size.x / max(nsh.size.y, 1.0), 1.0, 12.0);
+    let diag = uv.x - (uv.y - 0.5) * (0.34 / aspect);
+    let center = mix(-0.35, 1.35, eased);
+    let dist = abs(diag - center);
+    let band = smoothstep(0.24, 0.0, dist);
+    let peak = smoothstep(0.085, 0.0, dist);
+    let tint_mix = band * uniforms.sheen_tint.a * uniforms.intensity;
+    let peak_mix = peak * uniforms.sheen_peak.a * uniforms.intensity;
+    var rgb = mix(uniforms.base_color.rgb, uniforms.sheen_tint.rgb, tint_mix);
+    rgb = mix(rgb, uniforms.sheen_peak.rgb, peak_mix);
+    return vec4f(rgb, uniforms.base_color.a);
+}
+"#;
+
+fn paper_sheen_shader() -> Option<Shader> {
+    static COMPILED: OnceLock<Option<Shader>> = OnceLock::new();
+    COMPILED.get_or_init(|| Shader::compile(PAPER_SHEEN_WGSL).ok()).clone()
+}
+
+/// Slightly veiled card surface (78% card blended toward page background) used while an
+/// optimistic sending card awaits host acknowledgement.
+fn veiled_card_surface() -> AdaptiveColor {
+    let t = theme();
+    AdaptiveColor { light: t.card.light.mix(t.background.light, 0.22), dark: t.card.dark.mix(t.background.dark, 0.22) }
+}
+
+/// Subtle highlight crest for the Paper Sheen sweep: warm paper luster in light mode,
+/// restrained cool mist in dark mode so foreground text contrast stays well above AA.
+fn paper_sheen_peak() -> AdaptiveColor {
+    let t = theme();
+    AdaptiveColor { light: t.card.light.alpha(0.55), dark: t.foreground.dark.alpha(0.06) }
+}
+
 fn accent_color(tone: Tone) -> AdaptiveColor {
     match tone {
         Tone::Attention => tokens::ink(Ink::Attention),
         Tone::Destructive => theme().destructive,
-        Tone::Live => tokens::ink(Ink::Live),
+        Tone::Live | Tone::Sending => tokens::ink(Ink::Live),
         Tone::Quiet => theme().muted_foreground.opacity(0.45),
     }
 }
@@ -385,7 +466,7 @@ fn badge_bg(tone: Tone) -> AdaptiveColor {
         Tone::Attention => tokens::ink(Ink::AttentionWash),
         Tone::Destructive => theme().destructive.opacity(0.12),
         Tone::Live => tokens::ink(Ink::LiveWash),
-        Tone::Quiet => theme().muted,
+        Tone::Sending | Tone::Quiet => theme().muted,
     }
 }
 
@@ -394,8 +475,25 @@ fn badge_fg(tone: Tone) -> AdaptiveColor {
         Tone::Attention => tokens::ink(Ink::AttentionText),
         Tone::Destructive => theme().destructive,
         Tone::Live => tokens::ink(Ink::Live),
-        Tone::Quiet => theme().muted_foreground,
+        Tone::Sending | Tone::Quiet => theme().muted_foreground,
     }
+}
+
+/// Three staggered micro-dots shown inside the `Sending` status pill while in transit.
+fn sending_dots() -> impl IntoElement {
+    let dot = |delay_ms: f32| {
+        let pulse = motion().entering(motion::sending_dot(delay_ms));
+        view().bind_motion(&pulse).size(px(3.5)).rounded_full().bg(|| tokens::ink(Ink::Live))
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(2.5))
+        .mr(px(1.5))
+        .accessibility_elements_hidden(true)
+        .child(dot(0.0))
+        .child(dot(160.0))
+        .child(dot(320.0))
 }
 
 /// Header action button for role, offer, and spawned-session cards.
@@ -529,6 +627,8 @@ pub(super) fn automated_card_with(
         effect(move || active_sig.set(kb.is_active_card(card_id)));
     }
     let tone = move || notice().tone;
+    let sending = move || tone() == Tone::Sending;
+    let born_sending = untracked(sending);
     let source = move || notice().source;
     let shown_source = move || header_source(notice().icon, source());
     let subject = move || notice().subject;
@@ -550,7 +650,11 @@ pub(super) fn automated_card_with(
                 .rounded_full()
                 .bg(move || badge_bg(tone()))
                 .role(AccessibilityRole::Status)
-                .child(view().size(px(5.0)).rounded_full().bg(move || accent_color(tone())))
+                .child(when(sending, sending_dots))
+                .child(when(
+                    move || !sending(),
+                    move || view().size(px(5.0)).rounded_full().bg(move || accent_color(tone())),
+                ))
                 .child(
                     label(move || badge().unwrap_or_default(), Type::Micro)
                         .font_weight(STRONG)
@@ -619,7 +723,15 @@ pub(super) fn automated_card_with(
                     },
                 ))
                 .child(open_it.map(|open_it| {
-                    when(has_action, move || card_action_button(action, source, active, Rc::clone(&open_it)))
+                    when(has_action, move || {
+                        let btn = card_action_button(action, source, active, Rc::clone(&open_it));
+                        if born_sending {
+                            let arrives = motion().entering(motion::card_action_arrives());
+                            view().bind_motion(&arrives).child(btn).into_element()
+                        } else {
+                            btn
+                        }
+                    })
                 })),
         );
 
@@ -686,15 +798,45 @@ pub(super) fn automated_card_with(
         },
     );
 
+    let rail = view()
+        .w(px(3.5))
+        .flex_shrink_0()
+        .child(when(sending, || {
+            let breath = motion().entering(motion::sending_rail_breath());
+            view().flex_1().w_full().bind_motion(&breath).bg(|| tokens::ink(Ink::Live))
+        }))
+        .child(when(move || !sending(), move || view().flex_1().w_full().bg(move || accent_color(tone()))));
+
+    let sheen = when(
+        move || sending() && shaders_available() && paper_sheen_shader().is_some(),
+        move || {
+            let compiled = paper_sheen_shader().expect("checked paper_sheen_shader is Some");
+            shader()
+                .source(compiled)
+                .uniform("base_color", move || color(veiled_card_surface()))
+                .uniform("sheen_tint", move || color(tokens::ink(Ink::Live).opacity(0.09)))
+                .uniform("sheen_peak", move || color(paper_sheen_peak()))
+                .uniform("intensity", move || if sending() && !motion::is_reduced() { 1.0_f32 } else { 0.0_f32 })
+                .paused(move || !sending() || motion::is_reduced())
+                .render_scale(0.5)
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+        },
+    );
+
     let card = view()
+        .relative()
         .w_full()
         .flex_row()
         .rounded(|| tokens::corner(Corner::Large))
         .overflow_hidden()
-        .bg(|| theme().card)
+        .bg(move || if sending() { veiled_card_surface() } else { theme().card })
         .border_1()
         .border_color(|| theme().border)
-        .child(view().w(px(3.5)).flex_shrink_0().bg(move || accent_color(tone())))
+        .child(sheen)
+        .child(rail)
         .child(
             view()
                 .flex_1()
@@ -704,11 +846,21 @@ pub(super) fn automated_card_with(
                 .gap_1p5()
                 .child(header)
                 .child(
-                    label(summary, Type::Step).number_of_lines(4_u32).text_pretty().text_color(|| theme().foreground),
+                    label(summary, Type::Step)
+                        .number_of_lines(4_u32)
+                        .text_pretty()
+                        .text_color(move || if sending() { theme().muted_foreground } else { theme().foreground }),
                 )
                 .child(toggle)
                 .child(expanded),
         );
+
+    let card = if born_sending {
+        let arrives = motion().entering(motion::role_card_arrives());
+        card.bind_motion(&arrives)
+    } else {
+        card
+    };
 
     view()
         .group()
@@ -778,6 +930,9 @@ mod tests {
             asked: "Review the changes".into(),
             host: None,
             computer: None,
+            sending: false,
+            read_only: true,
+            sending_since_ms: None,
         };
         let status = |state, says: &str, viewing| RoleCardStatus {
             state,
@@ -786,7 +941,7 @@ mod tests {
             read_only: true,
             blocked: false,
         };
-        let working = role_notice(&card, Some(&status(SessionState::Running, "Reading store.rs", false)), true);
+        let working = role_notice(&card, Some(&status(SessionState::Running, "Reading store.rs", false)), true, false);
         assert_eq!(working.source.as_ref(), "@codex");
         assert_eq!(working.subject, None);
         assert_eq!(working.badge.as_deref(), Some("Working"));
@@ -800,30 +955,72 @@ mod tests {
             ..card.clone()
         };
         let remote_notice =
-            role_notice(&remote_card, Some(&status(SessionState::Running, "Reading diff", false)), true);
+            role_notice(&remote_card, Some(&status(SessionState::Running, "Reading diff", false)), true, false);
         assert_eq!(remote_notice.tag.as_ref(), "Read-only \u{00b7} ROCKYPC");
         assert_eq!(working.prompt.as_ref(), "Review the changes");
         assert_eq!((working.tag.as_ref(), working.icon), ("Read-only", Icon::of_agent("Codex")));
         assert_eq!(working.action, Some(CardAction::Open));
 
-        let done = role_notice(&card, Some(&status(SessionState::Done, "", true)), true);
+        let done = role_notice(&card, Some(&status(SessionState::Done, "", true)), true, false);
         assert_eq!((done.badge, done.tone), (None, Tone::Quiet));
         assert_eq!(done.summary.as_ref(), "Review the changes");
         assert_eq!(done.action, Some(CardAction::Viewing));
 
         let remote_card =
             RoleCard { host: Some(icebow_proto::HostId("peer-1".into())), computer: Some("ROCKYPC".into()), ..card };
-        let offline = role_notice(&remote_card, None, false);
+        let offline = role_notice(&remote_card, None, false, false);
         assert_eq!(offline.badge.as_deref(), Some("Offline"));
         assert_eq!(offline.summary.as_ref(), "ROCKYPC is offline");
         assert_eq!(offline.tag.as_ref(), "Read-only \u{00b7} ROCKYPC");
         assert_eq!(offline.action, None);
 
         // Connected, but the peer hasn't listed the sidecar yet: not offline, still openable.
-        let unlisted = role_notice(&remote_card, None, true);
+        let unlisted = role_notice(&remote_card, None, true, false);
         assert_eq!(unlisted.badge, None);
         assert_eq!(unlisted.summary.as_ref(), "Review the changes");
         assert_eq!(unlisted.action, Some(CardAction::Open));
+    }
+
+    #[test]
+    fn a_sending_role_card_shows_transit_state_and_escalates_slow_wait() {
+        let remote = RoleCard {
+            handle: "claude".into(),
+            label: "Claude Code".into(),
+            agent: "Claude Code".into(),
+            child: SessionId(String::new()),
+            asked: "Review the protocol changes".into(),
+            host: Some(icebow_proto::HostId("peer-1".into())),
+            computer: Some("ROCKYPC".into()),
+            sending: true,
+            read_only: true,
+            sending_since_ms: Some(1_000),
+        };
+        let in_flight = role_notice(&remote, None, true, false);
+        assert_eq!(in_flight.source.as_ref(), "@claude");
+        assert_eq!(in_flight.subject.as_deref(), Some("Claude Code"));
+        assert_eq!(in_flight.badge.as_deref(), Some("Sending"));
+        assert_eq!(in_flight.tone, Tone::Sending);
+        assert_eq!(in_flight.tag.as_ref(), "Read-only \u{00b7} ROCKYPC");
+        assert_eq!(in_flight.summary.as_ref(), "Packing context \u{00b7} ROCKYPC\u{2026}");
+        assert_eq!(in_flight.prompt.as_ref(), "Review the protocol changes");
+        assert_eq!(in_flight.action, None);
+
+        let slow = role_notice(&remote, None, true, true);
+        assert_eq!(slow.tone, Tone::Sending);
+        assert_eq!(slow.summary.as_ref(), "Still reaching ROCKYPC\u{2026}");
+
+        let local = RoleCard { host: None, computer: None, read_only: false, ..remote };
+        let local_fast = role_notice(&local, None, true, false);
+        assert_eq!(local_fast.tag.as_ref(), "");
+        assert_eq!(local_fast.summary.as_ref(), "Sending\u{2026}");
+        let local_slow = role_notice(&local, None, true, true);
+        assert_eq!(local_slow.summary.as_ref(), "Still sending\u{2026}");
+    }
+
+    #[test]
+    fn paper_sheen_shader_compiles_cleanly() {
+        let compiled = Shader::compile(PAPER_SHEEN_WGSL);
+        assert!(compiled.is_ok(), "Paper Sheen WGSL shader failed to compile: {:?}", compiled.err());
     }
 
     #[test]
@@ -936,5 +1133,75 @@ mod tests {
                 app.press("id:open-reviewer").unwrap();
             }
         }
+    }
+
+    #[component]
+    fn SendingRoleHarness() -> impl IntoElement {
+        let body = || {
+            let sending = signal(true);
+            let notice_card = move || {
+                let card = RoleCard {
+                    handle: "claude".into(),
+                    label: "Claude Code".into(),
+                    agent: "Claude Code".into(),
+                    child: SessionId(if sending.get() { String::new() } else { "w42".into() }),
+                    asked: "Review protocol changes".into(),
+                    host: Some(icebow_proto::HostId("peer-1".into())),
+                    computer: Some("ROCKYPC".into()),
+                    sending: sending.get(),
+                    read_only: true,
+                    sending_since_ms: sending.get().then_some(1_000),
+                };
+                let live = (!sending.get()).then(|| RoleCardStatus {
+                    state: SessionState::Running,
+                    says: SharedString::from("Starting"),
+                    viewing: false,
+                    read_only: true,
+                    blocked: false,
+                });
+                role_notice(&card, live.as_ref(), true, false)
+            };
+            let open_it: Rc<dyn Fn()> = Rc::new(|| {});
+            view()
+                .w(px(520.0))
+                .gap_2()
+                .child(automated_card(notice_card, |_| {}, view(), signal(false), Some(open_it)))
+                .child(
+                    nsh_base::button()
+                        .test_id("ack-host")
+                        .on_press(move || sending.set(false))
+                        .child(label(|| SharedString::from("Ack"), Type::Meta)),
+                )
+        };
+        if is_desktop() {
+            nsh_core::element::desktop::window().id("main").open(true).content(body).into_element()
+        } else {
+            body().into_element()
+        }
+    }
+
+    #[test]
+    fn sending_role_card_morphs_in_place_to_working_on_host_ack() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut config = EngineConfig::new(Root::of::<SendingRoleHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = nsh_core::Size::new(Points(900.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+
+        // In-flight state: Sending badge + transit summary + Prompt accessible, Open hidden.
+        app.wait_for("Sending").unwrap();
+        app.wait_for("Packing context \u{00b7} ROCKYPC\u{2026}").unwrap();
+        app.wait_for("Read-only \u{00b7} ROCKYPC").unwrap();
+        assert_eq!(app.screen().count("id:open-claude").unwrap(), 0);
+
+        // Simulate host acknowledgement: morphs in place to Working + Starting + Open button.
+        app.press("id:ack-host").unwrap();
+        app.wait_for("Working").unwrap();
+        app.wait_for("Starting").unwrap();
+        app.wait_for("id:open-claude").unwrap();
+        assert_eq!(app.screen().count("text:/^Sending$/").unwrap(), 0);
     }
 }

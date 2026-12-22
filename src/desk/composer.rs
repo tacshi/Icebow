@@ -805,11 +805,14 @@ impl Desk {
                         target.consult_sidecar(
                             text,
                             &offer.agent.id,
+                            &offer.handle,
+                            &offer.agent.name,
                             body,
                             draft.model,
                             draft.effort,
                             draft.access,
                             draft.context_mode,
+                            None,
                             None,
                         );
                         return;
@@ -818,23 +821,29 @@ impl Desk {
                 host.consult_sidecar(
                     text,
                     &offer.agent.id,
+                    &offer.handle,
+                    &offer.agent.name,
                     body,
                     draft.model,
                     draft.effort,
                     draft.access,
                     draft.context_mode,
                     Some(target_host_id),
+                    offer.remote_computer.clone().map(SharedString::from),
                 );
                 return;
             }
             host.consult_sidecar(
                 text,
                 &offer.agent.id,
+                &offer.handle,
+                &offer.agent.name,
                 body,
                 draft.model,
                 draft.effort,
                 draft.access,
                 draft.context_mode,
+                None,
                 None,
             );
             return;
