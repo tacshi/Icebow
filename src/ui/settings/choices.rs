@@ -3,19 +3,19 @@
 
 use std::rc::Rc;
 
-use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, tab, tabs, theme};
+use nsh_base::{popover, tab, tabs, theme, ButtonElement, MenuButtonItem, PopoverEvent};
 use nsh_core::{geometry::Axis, platform::Os, prelude::*};
-use nsh_system_controls::{SegmentedControlItem, segmented_control};
+use nsh_system_controls::{segmented_control, SegmentedControlItem};
 
 use super::rows::{card, row_button, setting};
 use crate::{
-    keybindings::{NavZone, current_focus_scope, focus_scope},
+    keybindings::{current_focus_scope, focus_scope, NavZone},
     ui::{
-        button::{NavFocusable, Size, focus_ring, system_menu},
-        icons::{Icon, data_url, icon},
+        button::{focus_ring, system_menu, NavFocusable, Size},
+        icons::{data_url, icon, Icon},
         motion,
-        text::{Type, label},
-        tokens::{self, Corner, Ink, grouped},
+        text::{label, Type},
+        tokens::{self, grouped, Corner, Ink},
     },
 };
 
@@ -113,8 +113,24 @@ fn segmented_text_bar(
             .on_change(move |index: &u32| keys.get(*index as usize).copied().into_iter().for_each(on_choose));
         return if fill { control.w_full().into_element() } else { control.into_element() };
     }
-    let seg_h = if compact { if is_desktop() { 24.0 } else { 28.0 } } else { tokens::control() - 6.0 };
-    let text_step = if compact { if is_desktop() { Type::Micro } else { Type::Meta } } else { Type::Step };
+    let seg_h = if compact {
+        if is_desktop() {
+            24.0
+        } else {
+            28.0
+        }
+    } else {
+        tokens::control() - 6.0
+    };
+    let text_step = if compact {
+        if is_desktop() {
+            Type::Micro
+        } else {
+            Type::Meta
+        }
+    } else {
+        Type::Step
+    };
     let pad = if compact { 2.0 } else { 3.0 };
     let tab_hit_slop = (!is_desktop()).then(|| {
         let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
@@ -208,6 +224,11 @@ pub fn scope_pick(
                 .into_element();
         }
         let scale = motion::press_scale(false);
+        let seg_h = tokens::control() - 6.0;
+        let tab_hit_slop = (!is_desktop()).then(|| {
+            let reach_y = ((tokens::touch_target() - seg_h) / 2.0).max(0.0);
+            EdgeInsets { top: px(reach_y), right: px(0.0), bottom: px(reach_y), left: px(0.0) }
+        });
         let item = move |one: ReadSignal<Pick>, _| {
             let key = stored(one.with_untracked(|one| one.key.clone()));
             let on = move || chosen() == key.get();
@@ -220,9 +241,10 @@ pub fn scope_pick(
                 .gap_1p5()
                 .min_w(px(0.0))
                 .flex_shrink(1.0)
-                .h(px(tokens::control() - 6.0))
+                .h(px(seg_h))
                 .px_3()
                 .rounded(|| tokens::corner(Corner::Small))
+                .when(tab_hit_slop.is_some(), |t| t.hit_slop(tab_hit_slop.unwrap()))
                 .text_color(|| theme().muted_foreground)
                 .transition_all()
                 .duration(motion::INSTANT)
@@ -257,7 +279,11 @@ pub fn scope_pick(
             .child(each(all, |one: &Pick| one.key.clone(), item))
             .into_element()
     });
-    if grouped() { view().mt_2().mb_4().child(control) } else { view().mb_5().child(control) }
+    if grouped() {
+        view().mt_2().mb_4().child(control)
+    } else {
+        view().mb_5().child(control)
+    }
 }
 
 const SWATCH: f32 = 52.0;
@@ -369,7 +395,11 @@ pub fn ways(
             .rounded_full()
             .border(px(1.5))
             .style_with(move |s| {
-                if on.get() { s.border_color(|| tokens::ink(Ink::Live)) } else { s.border_color(|| theme().border) }
+                if on.get() {
+                    s.border_color(|| tokens::ink(Ink::Live))
+                } else {
+                    s.border_color(|| theme().border)
+                }
             })
             .child(
                 view()
@@ -577,7 +607,15 @@ fn pick_trigger(
         return if is_desktop() { trigger } else { trigger.min_w(px(tokens::touch_target())) };
     }
     let quiet = style == PickStyle::Quiet;
-    let trigger_h = if quiet { if is_desktop() { 26.0 } else { 30.0 } } else { tokens::control() };
+    let trigger_h = if quiet {
+        if is_desktop() {
+            26.0
+        } else {
+            30.0
+        }
+    } else {
+        tokens::control()
+    };
     nsh_base::button()
         .h(px(trigger_h))
         .max_w(px(240.0))

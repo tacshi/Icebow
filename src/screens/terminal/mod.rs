@@ -767,27 +767,40 @@ fn mobile_terminal_action_items(shells: Shells) -> Vec<MenuButtonItem> {
     let can_open = shells.can_open_shell();
     let mut actions = Vec::new();
     if can_open {
-        actions.push(MenuButtonItem::new("act:new", "New shell").icon("plus"));
-        actions.push(MenuButtonItem::new("act:split-right", "Split right").icon("rectangle.split.2x1"));
-        actions.push(MenuButtonItem::new("act:split-down", "Split down").icon("rectangle.split.1x2"));
+        actions.push(MenuButtonItem::new("act:new", "New shell").icon("plus").svg(Icon::Plus.bar_symbol()));
+        actions.push(
+            MenuButtonItem::new("act:split-right", "Split right")
+                .icon("rectangle.split.2x1")
+                .svg(Icon::SideBySide.bar_symbol()),
+        );
+        actions.push(
+            MenuButtonItem::new("act:split-down", "Split down")
+                .icon("rectangle.split.1x2")
+                .svg(Icon::Stacked.bar_symbol()),
+        );
     }
     if can_float {
         actions.push(
             MenuButtonItem::new("act:float", if is_floating { "Dock pane" } else { "Float pane" })
-                .icon("macwindow.on.rectangle"),
+                .icon("macwindow.on.rectangle")
+                .svg(Icon::FloatPane.bar_symbol()),
         );
     }
     if is_split && !is_floating {
         actions.push(
-            MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" }).icon(if is_zoomed {
-                "arrow.down.right.and.arrow.up.left"
-            } else {
-                "arrow.up.left.and.arrow.down.right"
-            }),
+            MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" })
+                .icon(if is_zoomed {
+                    "arrow.down.right.and.arrow.up.left"
+                } else {
+                    "arrow.up.left.and.arrow.down.right"
+                })
+                .svg(if is_zoomed { Icon::Shrink.bar_symbol() } else { Icon::Expand.bar_symbol() }),
         );
     }
     if !active_pinned && !heads.is_empty() {
-        actions.push(MenuButtonItem::new("act:close", "Close tab").icon("xmark").destructive(true));
+        actions.push(
+            MenuButtonItem::new("act:close", "Close tab").icon("xmark").svg(Icon::Close.bar_symbol()).destructive(true),
+        );
     }
     actions
 }

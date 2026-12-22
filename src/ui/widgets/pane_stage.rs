@@ -15,7 +15,7 @@ use crate::{
         icons::{Icon, icon, icon_of},
         motion::INSTANT,
         text::{STRONG, Type, label},
-        tokens::{Corner, Ink, corner, ink},
+        tokens::{Corner, Ink, corner, ink, touch_target},
         widgets::terminal::pager_page_stride,
     },
 };
@@ -42,7 +42,7 @@ pub fn pane_card_z_index(floating_z: Option<usize>) -> i32 {
 }
 
 pub fn pane_head_height() -> f32 {
-    if is_desktop() { 30.0 } else { 44.0 }
+    if is_desktop() { 30.0 } else { touch_target() }
 }
 
 pub fn divider_grip() -> f32 {
@@ -58,7 +58,7 @@ pub fn pane_action_btn_size() -> f32 {
 }
 
 pub fn pane_action_btn_slop() -> f32 {
-    if is_desktop() { 0.0 } else { 4.0 }
+    if is_desktop() { 0.0 } else { ((touch_target() - pane_action_btn_size()) / 2.0).max(0.0) }
 }
 
 pub fn pane_action_icon_size() -> f32 {

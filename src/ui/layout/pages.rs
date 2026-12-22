@@ -1,3 +1,5 @@
+use nsh_core::HeaderTitleAlign;
+
 use super::*;
 enum PageTitle {
     Plain(Memo<BarTitle>),
@@ -35,6 +37,7 @@ pub(super) fn bar_title_max_width(bar_width: f32, trail_count: usize) -> f32 {
 pub struct PageBar {
     title: Box<dyn Fn() -> SharedString>,
     title_view: Option<PageTitle>,
+    title_align: HeaderTitleAlign,
     lead: Option<BarButton>,
     trail: Vec<BarButton>,
     animation: Option<ScreenAnimation>,
@@ -42,7 +45,14 @@ pub struct PageBar {
 
 impl PageBar {
     pub fn new(title: impl Fn() -> SharedString + 'static) -> Self {
-        Self { title: Box::new(title), title_view: None, lead: None, trail: Vec::new(), animation: None }
+        Self {
+            title: Box::new(title),
+            title_view: None,
+            title_align: HeaderTitleAlign::Left,
+            lead: None,
+            trail: Vec::new(),
+            animation: None,
+        }
     }
 
     /// A `BarTitle` (including loading/away badges) paired with a quiet single-line subtitle
@@ -54,6 +64,7 @@ impl PageBar {
         Self {
             title: Box::new(move || title.with(BarTitle::full)),
             title_view: Some(PageTitle::WithSubtitle(title, subtitle)),
+            title_align: HeaderTitleAlign::Left,
             lead: None,
             trail: Vec::new(),
             animation: None,
@@ -65,6 +76,7 @@ impl PageBar {
         Self {
             title: Box::new(move || title.with(BarTitle::full)),
             title_view: Some(PageTitle::Plain(title)),
+            title_align: HeaderTitleAlign::Left,
             lead: None,
             trail: Vec::new(),
             animation: None,
@@ -72,7 +84,7 @@ impl PageBar {
     }
 
     pub fn with_title_view(self, view: impl IntoElement) -> Self {
-        Self { title_view: Some(PageTitle::Custom(view.into_element())), ..self }
+        Self { title_view: Some(PageTitle::Custom(view.into_element())), title_align: HeaderTitleAlign::Center, ..self }
     }
 
     pub fn lead(self, button: BarButton) -> Self {
@@ -90,7 +102,7 @@ impl PageBar {
     }
 
     fn over(self, page: NavPage, page_width: Signal<f32>) -> NavPage {
-        let Self { title, title_view, lead, trail, animation } = self;
+        let Self { title, title_view, title_align, lead, trail, animation } = self;
         let (squeezed, ground) = (squeezed(), tokens::page());
         let trail_for_budget = trail.clone();
         let budget = computed(move || {
@@ -114,6 +126,7 @@ impl PageBar {
         let page = page
             .header_visible(move || !squeezed())
             .title(title)
+            .header_title_align(title_align)
             .header_style_with(move |s| {
                 s.bg(ground).text_color(|| theme().foreground).tint_color(|| theme().foreground)
             })

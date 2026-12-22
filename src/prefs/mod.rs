@@ -1240,9 +1240,9 @@ impl Prefs {
     }
 }
 
-/// Whether the person may hide the quota strip here: on a computer or an iPad, not a phone.
+/// Whether the person may hide the quota strip here: on a computer or a tablet, not a phone.
 pub(crate) fn quota_strip_hideable() -> bool {
-    is_desktop() || (cfg!(target_os = "ios") && idiom() == nsh_core::platform::Idiom::Pad)
+    is_desktop() || idiom() == nsh_core::platform::Idiom::Pad
 }
 
 fn resolve_local_host(folder: &Path, explicit: Option<bool>) -> LocalHost {

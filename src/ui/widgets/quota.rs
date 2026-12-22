@@ -1260,7 +1260,7 @@ pub fn quota_strip(
             .gap_1p5()
             .px_2p5()
             .py_1p5()
-            .min_h(px(if tokens::fingers() { 44.0 } else { 36.0 }))
+            .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 36.0 }))
             .transition_all()
             .duration(motion::INSTANT)
             .ease_out()

@@ -18,7 +18,7 @@ use crate::{
         Act, Corner, Icon, Ink, NavFocusable, RexIconBadge, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct,
         SwipeTone, Type, corner, fingers, icon, ink, label, looks_like_shell_prompt_title, offering, panes,
         rex_empty_pill, rex_pill_card, rex_pill_divider, rex_pill_inner_radius, rex_server_header,
-        rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu,
+        rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu, touch_target,
     },
 };
 
@@ -237,9 +237,10 @@ pub(in crate::screens) fn sidebar_server_block(
 
     let menu_server_id = server_id.clone();
     let menu_btn_size = if is_desktop() { 24.0 } else { 32.0 };
+    let menu_btn_slop = ((touch_target() - menu_btn_size) / 2.0).max(0.0);
     let menu_trigger = view()
         .size(px(menu_btn_size))
-        .when(!is_desktop(), |v| v.hit_slop(EdgeInsets::all(px(6.0))))
+        .when(!is_desktop(), |v| v.hit_slop(EdgeInsets::all(px(menu_btn_slop))))
         .items_center()
         .justify_center()
         .rounded_full()
@@ -253,9 +254,11 @@ pub(in crate::screens) fn sidebar_server_block(
             vec![MenuButtonItem::section(
                 "Server",
                 vec![
-                    MenuButtonItem::new("new", "New session").icon("plus"),
-                    MenuButtonItem::new("refresh", "Refresh").icon("arrow.clockwise"),
-                    MenuButtonItem::new("settings", "Network settings\u{2026}").icon("gearshape"),
+                    MenuButtonItem::new("new", "New session").icon("plus").svg(Icon::Plus.bar_symbol()),
+                    MenuButtonItem::new("refresh", "Refresh").icon("arrow.clockwise").svg(Icon::Refresh.bar_symbol()),
+                    MenuButtonItem::new("settings", "Network settings\u{2026}")
+                        .icon("gearshape")
+                        .svg(Icon::Settings.bar_symbol()),
                 ],
             )]
         },
@@ -755,23 +758,23 @@ pub(in crate::screens) fn sidebar_search_row(
 pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
     let mut acts = Vec::with_capacity(5);
     if can_ack {
-        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle"));
+        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle").with_icon(Icon::Settle));
     }
-    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square"));
-    acts.push(Act::new("rename", "Rename session", "pencil"));
-    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise"));
-    acts.push(Act::destructive("delete", "Delete session", "trash"));
+    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square").with_icon(Icon::MessageForward));
+    acts.push(Act::new("rename", "Rename session", "pencil").with_icon(Icon::Edit));
+    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise").with_icon(Icon::Refresh));
+    acts.push(Act::destructive("delete", "Delete session", "trash").with_icon(Icon::Close));
     acts
 }
 
 pub(super) fn tab_context_acts(can_ack: bool) -> Vec<Act> {
     let mut acts = Vec::with_capacity(4);
     if can_ack {
-        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle"));
+        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle").with_icon(Icon::Settle));
     }
-    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square"));
-    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise"));
-    acts.push(Act::destructive("close", "Close tab", "xmark.circle"));
+    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square").with_icon(Icon::MessageForward));
+    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise").with_icon(Icon::Refresh));
+    acts.push(Act::destructive("close", "Close tab", "xmark.circle").with_icon(Icon::Close));
     acts
 }
 

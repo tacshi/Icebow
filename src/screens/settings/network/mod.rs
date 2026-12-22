@@ -684,7 +684,7 @@ fn embedded_tailscale_panel(
         move || {
             let make_input =
                 |val: Signal<String>, placeholder: &'static str, field_label: &'static str, secret: bool| {
-                    let height = if crate::ui::fingers() { 44.0 } else { 36.0 };
+                    let height = if crate::ui::fingers() { crate::ui::touch_target() } else { 36.0 };
                     let text_px = if crate::ui::fingers() { 16.0 } else { 14.0 };
                     let mut field = input()
                         .value(move || val.get())

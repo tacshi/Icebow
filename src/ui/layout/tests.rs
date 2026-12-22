@@ -333,7 +333,7 @@ fn mobile_result_sheet_puts_middle_beside_tools_on_one_row() -> Result<(), Strin
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Size as ButtonSize, Variant, button, picker_button, small_icon_button, system_menu};
+    use crate::ui::{button, picker_button, small_icon_button, system_menu, Size as ButtonSize, Variant};
 
     #[component]
     fn ScreenSheetBench() -> impl IntoElement {
@@ -394,7 +394,7 @@ fn stacked_page_constrains_tall_scroll_content_and_keeps_footer_on_screen() -> R
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Size as ButtonSize, Variant, button};
+    use crate::ui::{button, Size as ButtonSize, Variant};
 
     #[component]
     fn StackedTallBench() -> impl IntoElement {
@@ -449,7 +449,7 @@ fn stepped_aside_foot_overlay_does_not_block_taps_on_bottom_pane_dock() -> Resul
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Icon, TerminalDockTab, steps_aside, terminal_tab_dock};
+    use crate::ui::{steps_aside, terminal_tab_dock, Icon, TerminalDockTab};
 
     #[component]
     fn IpadRexDockBench() -> impl IntoElement {
@@ -657,7 +657,7 @@ fn stepped_aside_composer_hides_buttons_so_rex_clicks_never_hit_icebow_controls(
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Size as ButtonSize, Variant, button, session::steps_aside};
+    use crate::ui::{button, session::steps_aside, Size as ButtonSize, Variant};
 
     #[component]
     fn SteppedAsideBench() -> impl IntoElement {
@@ -737,7 +737,7 @@ fn desktop_scope_blur_covers_scope_row_and_hides_when_stepped_aside() -> Result<
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Line, LineField, Size as ButtonSize, Variant, button, place_mark, session::steps_aside};
+    use crate::ui::{button, place_mark, session::steps_aside, Line, LineField, Size as ButtonSize, Variant};
 
     #[component]
     fn DesktopScopeBlurBench() -> impl IntoElement {
@@ -899,7 +899,7 @@ fn mobile_composer_blur_covers_scope_and_hides_without_line_or_when_aside() -> R
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Line, LineField, Size as ButtonSize, Variant, button, session::steps_aside};
+    use crate::ui::{button, session::steps_aside, Line, LineField, Size as ButtonSize, Variant};
 
     #[component]
     fn MobileComposerBlurBench() -> impl IntoElement {
@@ -1258,7 +1258,7 @@ fn phone_capsule_foot_reduces_total_room_below_and_renders_nav_subtitle() -> Res
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{Line, LineField, place_subtitle};
+    use crate::ui::{place_subtitle, Line, LineField};
 
     #[component]
     fn PhoneCapsuleFrameBench() -> impl IntoElement {
@@ -1421,7 +1421,7 @@ fn page_bar_long_title_and_subtitle_fit_between_nav_buttons_and_react_to_trail_a
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
 
-    use crate::ui::{BarButton, Icon, place_subtitle};
+    use crate::ui::{place_subtitle, BarButton, Icon};
 
     const LONG_TITLE: &str = "I suggest removing these on iPhone as we can use the dropdown below. Do you agree?";
 
@@ -1638,4 +1638,59 @@ fn pull_command_gesture_triggers_past_threshold_and_rearms_after_release() -> Re
     side.drag("id:inbox", Point::new(Points(0.0), Points(180.0)), DragOptions::default())?;
     side.wait_for("text:SidePulls: 1")?;
     Ok(())
+}
+
+#[test]
+fn page_bar_with_title_view_centers_header_on_android_and_plain_stays_start_aligned() {
+    use nsh_core::{
+        element::{Environment, Root},
+        platform::Os,
+        ApproxTextEngine, Core, HeaderTitleAlign, MountItem,
+    };
+
+    #[component]
+    fn CenteredTabsBarBench() -> impl IntoElement {
+        let title_view = nav_bar_tabs(|| false, || None, |_| {});
+        let page = stacked(
+            "list",
+            Some(PageBar::new(|| "Sessions".into()).with_title_view(title_view)),
+            || {},
+            view().flex_1(),
+        );
+        stack(page, None::<View>)
+    }
+
+    #[component]
+    fn PlainTitleBarBench() -> impl IntoElement {
+        let page = stacked("detail", Some(PageBar::titled(|| BarTitle::plain("Settings"))), || {}, view().flex_1());
+        stack(page, None::<View>)
+    }
+
+    let align_for = |root: Root| -> HeaderTitleAlign {
+        let mut core = Core::new(ApproxTextEngine, Size::new(Points(400.0), Points(800.0)));
+        let mut env = Environment::default();
+        env.os = Os::Android;
+        core.set_environment(env);
+        core.mount_root(&root);
+        let batch = core.commit().expect("commit layout");
+        batch
+            .items
+            .iter()
+            .find_map(|item| match item {
+                MountItem::ScreenConfig { config, .. } => Some(config.title_align),
+                _ => None,
+            })
+            .expect("screen config emitted")
+    };
+
+    assert_eq!(
+        align_for(Root::of::<CenteredTabsBarBench>()),
+        HeaderTitleAlign::Center,
+        "custom PageBar title views (e.g. Sessions | Rex tabs) must center on Android"
+    );
+    assert_eq!(
+        align_for(Root::of::<PlainTitleBarBench>()),
+        HeaderTitleAlign::Left,
+        "plain Material top app bar titles stay start-aligned on Android"
+    );
 }

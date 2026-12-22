@@ -1010,7 +1010,7 @@ fn render_row(
         .flex_row()
         .items_center()
         .gap_2p5()
-        .when(mobile, |v| v.px_3().py_2().min_h(px(44.0)))
+        .when(mobile, |v| v.px_3().py_2().min_h(px(crate::ui::touch_target())))
         .when(!mobile, |v| v.px_2p5().py_1p5())
         .rounded(|| corner(Corner::Medium))
         .hover(|s| s.bg(|| theme().muted))

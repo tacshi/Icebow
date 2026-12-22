@@ -1527,26 +1527,34 @@ const UNMUTE: &str = "unmute";
 const COPY_ID: &str = "copy-id";
 
 fn acts(session: &SessionSummary, muted: bool, can_beside: bool, has_active_sidecars: bool) -> Vec<Act> {
-    let act = Act::new;
-    let archive = act(ARCHIVE, "Archive", "archivebox");
+    let act = |key, name, symbol, glyph| Act::new(key, name, symbol).with_icon(glyph);
+    let archive = act(ARCHIVE, "Archive", "archivebox", Icon::Archive);
     let mut items = Vec::new();
     if can_beside && !session.archived {
-        items.push(act(BESIDE, "Open beside", "rectangle.split.2x1"));
+        items.push(act(BESIDE, "Open beside", "rectangle.split.2x1", Icon::SideBySide));
     }
     if !session.archived && session.role.is_none() {
-        items.push(if session.pinned { act(UNPIN, "Unpin", "pin.slash") } else { act(PIN, "Pin", "pin") });
+        items.push(if session.pinned {
+            act(UNPIN, "Unpin", "pin.slash", Icon::Pin)
+        } else {
+            act(PIN, "Pin", "pin", Icon::Pin)
+        });
     }
     match (session.archived, ended(session) && !has_active_sidecars, session.settled) {
-        (true, ..) => items.push(act(RESTORE, "Bring back", "arrow.uturn.backward")),
-        (false, true, false) => items.extend([act(SETTLE, "Settle", "checkmark.circle"), archive]),
+        (true, ..) => items.push(act(RESTORE, "Bring back", "arrow.uturn.backward", Icon::Rewind)),
+        (false, true, false) => items.extend([act(SETTLE, "Settle", "checkmark.circle", Icon::Settle), archive]),
         (false, true, true) => items.push(archive),
         (false, false, _) => {}
     }
     if !session.archived {
-        items.push(if muted { act(UNMUTE, "Unmute", "bell") } else { act(MUTE, "Mute", "bell.slash") });
+        items.push(if muted {
+            act(UNMUTE, "Unmute", "bell", Icon::Bell)
+        } else {
+            act(MUTE, "Mute", "bell.slash", Icon::BellOff)
+        });
     }
     if !session.id.0.is_empty() {
-        items.push(act(COPY_ID, "Copy ID", "doc.on.doc"));
+        items.push(act(COPY_ID, "Copy ID", "doc.on.doc", Icon::Copy));
     }
     items
 }

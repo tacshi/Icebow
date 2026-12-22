@@ -25,7 +25,7 @@ use crate::{
     ui::{
         BASE, Corner, INSTANT, Icon, Ink, LineField, MARGIN, NavFocusable, STRONG, SwipeRule, Type, across_width,
         arriving, compact, corner, icon_of, ink, label, panes, room_above, room_below, sized_icon_button, small,
-        stage_moves, swipe_committed, swipe_exit, swipe_spring, wide_stage,
+        stage_moves, swipe_committed, swipe_exit, swipe_spring, touch_target, wide_stage,
     },
 };
 
@@ -34,7 +34,7 @@ const GRIP: f32 = 6.0;
 const DOUBLE_TAP_MS: f64 = 400.0;
 
 fn stage_head_height() -> f32 {
-    if is_desktop() { HEAD } else { 44.0 }
+    if is_desktop() { HEAD } else { touch_target() }
 }
 
 fn stage_action_btn_size() -> f32 {
@@ -42,7 +42,7 @@ fn stage_action_btn_size() -> f32 {
 }
 
 fn stage_action_btn_slop() -> f32 {
-    if is_desktop() { 0.0 } else { 4.0 }
+    if is_desktop() { 0.0 } else { ((touch_target() - stage_action_btn_size()) / 2.0).max(0.0) }
 }
 
 fn stage_action_icon_size() -> f32 {

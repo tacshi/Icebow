@@ -329,26 +329,42 @@ pub(in crate::screens::panels::rex) fn mobile_pane_menu_items_with(
     }
     let mut actions = Vec::new();
     if show_continue {
-        actions.push(MenuButtonItem::new("act:continue", "Continue in Icebow").icon("arrow.up.right.square"));
+        actions.push(
+            MenuButtonItem::new("act:continue", "Continue in Icebow")
+                .icon("arrow.up.right.square")
+                .svg(Icon::MessageForward.bar_symbol()),
+        );
     }
     actions.extend([
-        MenuButtonItem::new("act:add", "New tab").icon("plus"),
-        MenuButtonItem::new("act:split-right", "Split right").icon("rectangle.split.2x1"),
-        MenuButtonItem::new("act:split-down", "Split down").icon("rectangle.split.1x2"),
+        MenuButtonItem::new("act:add", "New tab").icon("plus").svg(Icon::Plus.bar_symbol()),
+        MenuButtonItem::new("act:split-right", "Split right")
+            .icon("rectangle.split.2x1")
+            .svg(Icon::SideBySide.bar_symbol()),
+        MenuButtonItem::new("act:split-down", "Split down").icon("rectangle.split.1x2").svg(Icon::Stacked.bar_symbol()),
     ]);
     if is_split || is_zoomed {
         actions.push(
-            MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" }).icon(if is_zoomed {
-                "arrow.down.right.and.arrow.up.left"
-            } else {
-                "arrow.up.left.and.arrow.down.right"
-            }),
+            MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" })
+                .icon(if is_zoomed {
+                    "arrow.down.right.and.arrow.up.left"
+                } else {
+                    "arrow.up.left.and.arrow.down.right"
+                })
+                .svg(if is_zoomed { Icon::Shrink.bar_symbol() } else { Icon::Expand.bar_symbol() }),
         );
     }
     actions.push(
-        MenuButtonItem::new("act:reconnect", "Reconnect terminal stream").icon("arrow.clockwise").disabled(loading),
+        MenuButtonItem::new("act:reconnect", "Reconnect terminal stream")
+            .icon("arrow.clockwise")
+            .svg(Icon::Refresh.bar_symbol())
+            .disabled(loading),
     );
-    actions.push(MenuButtonItem::new("act:close", "Close this pane").icon("xmark").destructive(true));
+    actions.push(
+        MenuButtonItem::new("act:close", "Close this pane")
+            .icon("xmark")
+            .svg(Icon::Close.bar_symbol())
+            .destructive(true),
+    );
     sections.push(MenuButtonItem::section("Actions", actions));
     sections
 }

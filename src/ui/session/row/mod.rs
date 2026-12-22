@@ -852,18 +852,25 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
 pub struct Act {
     pub key: &'static str,
     pub name: &'static str,
-    /// Its SF Symbol, in the system's menu.
+    /// Its SF Symbol, in the system's menu on Apple platforms.
     pub symbol: &'static str,
+    /// Its vector glyph, rasterized for Android system menus.
+    pub glyph: Option<Icon>,
     pub destructive: bool,
 }
 
 impl Act {
     pub const fn new(key: &'static str, name: &'static str, symbol: &'static str) -> Self {
-        Self { key, name, symbol, destructive: false }
+        Self { key, name, symbol, glyph: None, destructive: false }
     }
 
     pub const fn destructive(key: &'static str, name: &'static str, symbol: &'static str) -> Self {
-        Self { key, name, symbol, destructive: true }
+        Self { key, name, symbol, glyph: None, destructive: true }
+    }
+
+    pub const fn with_icon(mut self, glyph: Icon) -> Self {
+        self.glyph = Some(glyph);
+        self
     }
 }
 
@@ -896,7 +903,13 @@ pub fn offering(
         .items(move || {
             acts()
                 .iter()
-                .map(|act| MenuButtonItem::new(act.key, act.name).icon(act.symbol).destructive(act.destructive))
+                .map(|act| {
+                    let item = MenuButtonItem::new(act.key, act.name).icon(act.symbol).destructive(act.destructive);
+                    match act.glyph {
+                        Some(glyph) => item.svg(glyph.bar_symbol()),
+                        None => item,
+                    }
+                })
                 .collect::<Vec<_>>()
         })
         .on_select(move |key: &SharedString| {

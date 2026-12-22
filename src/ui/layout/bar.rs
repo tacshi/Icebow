@@ -196,9 +196,17 @@ impl BarButton {
         Some(item.on_press(move || press()))
     }
 
+    fn is_shown_fn(&self) -> impl Fn() -> bool + Copy + 'static {
+        let shown = self.shown.clone();
+        let menu = self.menu.clone();
+        copied(Rc::new(move || {
+            shown.as_ref().is_none_or(|shown| shown()) && menu.as_ref().is_none_or(|menu| !menu().is_empty())
+        }))
+    }
+
     /// Icebow's, while it is shown.
     pub(super) fn drawn(self) -> impl IntoElement {
-        let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
+        let shown = self.is_shown_fn();
         when(shown, move || {
             let (name, press) = (copied(self.name.clone()), self.press.clone());
             let mut button = match (&self.waits, &self.open) {
@@ -253,15 +261,14 @@ impl BarButton {
 
     /// Drawn as a round touch target inside a floating bottom [`capsule`].
     fn in_capsule(self) -> impl IntoElement {
-        let shown = copied(self.shown.clone().unwrap_or_else(|| Rc::new(|| true)));
+        let shown = self.is_shown_fn();
         when(shown, move || {
             let scale = motion::press_scale(true);
             let (name, press) = (copied(self.name.clone()), self.press.clone());
             let waits = self.waits.as_ref().map(|(waits, _)| copied(waits.clone()));
             let open = self.open.as_ref().map(|(open, _)| copied(open.clone()));
             let mut button = nsh_base::button()
-                .h(px(tokens::control()))
-                .w(px(44.0))
+                .size(px(tokens::control()))
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
@@ -365,7 +372,9 @@ fn bar_menu_items(actions: &[BarAction]) -> Vec<MenuButtonItem> {
     actions
         .iter()
         .map(|action| {
-            let item = MenuButtonItem::new(action.key.clone(), action.name.clone()).icon(action.symbol);
+            let item = MenuButtonItem::new(action.key.clone(), action.name.clone())
+                .icon(action.symbol)
+                .svg(action.icon.bar_symbol());
             if action.checked { item.checked(true) } else { item }
         })
         .collect()
@@ -563,9 +572,14 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].id.as_ref(), "look-at-screen");
         assert_eq!(items[0].icon.as_deref(), Some("display"));
+        assert!(
+            items[0].svg.as_deref().is_some_and(|s| s.starts_with("<svg ") && !s.contains("currentColor")),
+            "Android system menus require inline SVG icons without currentColor"
+        );
         assert_eq!(items[0].checked, None);
         assert_eq!(items[1].id.as_ref(), "terminal-button");
         assert_eq!(items[1].icon.as_deref(), Some("terminal"));
+        assert!(items[1].svg.as_deref().is_some_and(|s| s.starts_with("<svg ")));
         assert_eq!(items[1].checked, Some(true));
 
         let empty = BarButton::menu("computer-tools", Icon::Computer, "display", || "Computer tools".into(), Vec::new);
@@ -619,5 +633,43 @@ mod tests {
             BarButton::new("screen", Icon::Screen, "monochrome:display", || "Screen".into(), || {})
                 .waiting(|| true, "display.trianglebadge.exclamationmark");
         assert_eq!(waiting_badged_symbol.badge_text(), None);
+    }
+
+    #[test]
+    fn android_capsule_buttons_meet_48dp_target_and_hide_empty_menus() -> Result<(), String> {
+        use nsh_core::platform::{Idiom, Os};
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn CapsuleBench() -> impl IntoElement {
+            let settings = BarButton::new("open-settings", Icon::Settings, "gearshape", || "Settings".into(), || {});
+            let empty_menu = BarButton::menu("empty-menu", Icon::Computer, "display", || "Empty".into(), Vec::new);
+            let drawn_empty = BarButton::menu("drawn-empty", Icon::More, "ellipsis", || "Empty".into(), Vec::new);
+            view().flex_row().child(capsule([settings, empty_menu])).child(drawn_empty.drawn())
+        }
+
+        for (os, expected) in [(Os::Ios, 44.0_f32), (Os::Android, 48.0_f32)] {
+            let mut cfg = EngineConfig::new(Root::of::<CapsuleBench>());
+            cfg.environment.os = os;
+            cfg.environment.idiom = Idiom::Phone;
+            cfg.viewport = Size::new(Points(360.0), Points(800.0));
+            let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+            app.wait_for("id:open-settings")?;
+            let size = app.screen().layout("id:open-settings")?.ok_or("missing open-settings")?.bounds.size;
+            assert!(
+                (size.width.0 - expected).abs() <= 0.5 && (size.height.0 - expected).abs() <= 0.5,
+                "{os:?}: capsule button must be square {expected}x{expected}, got {size:?}"
+            );
+            assert!(
+                app.screen().layout("id:empty-menu")?.is_none(),
+                "{os:?}: empty menu button must stay hidden in capsule"
+            );
+            assert!(
+                app.screen().layout("id:drawn-empty")?.is_none(),
+                "{os:?}: empty menu button must stay hidden when drawn"
+            );
+        }
+        Ok(())
     }
 }

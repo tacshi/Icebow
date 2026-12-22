@@ -4,18 +4,18 @@
 
 use std::rc::Rc;
 
-use nsh_base::{MenuButtonItem, theme};
+use nsh_base::{theme, MenuButtonItem};
 use nsh_core::prelude::*;
 
 use crate::{
     host::RexSizeMismatch,
     keybindings::NavZone,
     ui::{
-        Corner, INSTANT, Icon, NavFocusable, Type, corner, hint_on, icon, icon_of, mono,
+        corner, hint_on, icon, icon_of, mono,
         pane_stage::{
-            self, PaneActionIds, SharedPaneActions, pane_action_btn_size, pane_action_btn_slop, pane_action_icon_size,
+            self, pane_action_btn_size, pane_action_btn_slop, pane_action_icon_size, PaneActionIds, SharedPaneActions,
         },
-        press_scale, small_icon_button, system_menu,
+        press_scale, small_icon_button, system_menu, touch_target, Corner, Icon, NavFocusable, Type, INSTANT,
     },
 };
 
@@ -73,7 +73,8 @@ pub(in crate::screens::panels::rex) fn rex_fit_chip(
     if desktop {
         chip.child(hint_on(tip, Placement::Bottom))
     } else {
-        chip.hit_slop(EdgeInsets { top: px(9.0), right: px(4.0), bottom: px(9.0), left: px(4.0) })
+        let reach_y = ((touch_target() - height) / 2.0).max(0.0);
+        chip.hit_slop(EdgeInsets { top: px(reach_y), right: px(4.0), bottom: px(reach_y), left: px(4.0) })
     }
 }
 
@@ -187,11 +188,19 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                     vec![MenuButtonItem::section(
                         "Actions",
                         vec![
-                            MenuButtonItem::new("act:copy", "Copy output").icon("doc.on.doc"),
-                            MenuButtonItem::new("act:continue", "Continue in Icebow").icon("arrow.up.right.square"),
-                            MenuButtonItem::new("act:add", "New tab").icon("plus").disabled(adding()),
+                            MenuButtonItem::new("act:copy", "Copy output")
+                                .icon("doc.on.doc")
+                                .svg(Icon::Copy.bar_symbol()),
+                            MenuButtonItem::new("act:continue", "Continue in Icebow")
+                                .icon("arrow.up.right.square")
+                                .svg(Icon::MessageForward.bar_symbol()),
+                            MenuButtonItem::new("act:add", "New tab")
+                                .icon("plus")
+                                .svg(Icon::Plus.bar_symbol())
+                                .disabled(adding()),
                             MenuButtonItem::new("act:reconnect", "Reconnect terminal stream")
                                 .icon("arrow.clockwise")
+                                .svg(Icon::Refresh.bar_symbol())
                                 .disabled(loading()),
                         ],
                     )]

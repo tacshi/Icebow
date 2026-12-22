@@ -17,7 +17,10 @@ use crate::{
     host::Host,
     keybindings::NavZone,
     stage::{Presentation, Surface, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Corner, INSTANT, Icon, NavFocusable, Size, Type, Variant, button, corner, icon_of, label, small_icon_button},
+    ui::{
+        Corner, INSTANT, Icon, NavFocusable, Size, Type, Variant, button, corner, icon_of, label, small_icon_button,
+        touch_target,
+    },
 };
 
 mod localhost;
@@ -973,7 +976,12 @@ impl Surface for PreviewSurface {
         };
 
         let compact_nav = |btn: nsh_base::ButtonElement| {
-            if is_desktop() { btn } else { btn.size(px(32.0)).hit_slop(EdgeInsets::all(px(6.0))) }
+            if is_desktop() {
+                btn
+            } else {
+                let slop = ((touch_target() - 32.0) / 2.0).max(0.0);
+                btn.size(px(32.0)).hit_slop(EdgeInsets::all(px(slop)))
+            }
         };
         let back_btn = compact_nav(
             small_icon_button(Icon::ArrowLeft, || "Back".into())

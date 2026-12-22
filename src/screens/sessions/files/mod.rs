@@ -22,6 +22,7 @@ use crate::{
     ui::{
         BarButton, Corner, GhDetailTab, GitHubTone, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type,
         action_tooltip, bindable, corner, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button,
+        touch_target,
     },
 };
 use changes::ChangesTab;
@@ -90,7 +91,7 @@ impl FilesSurface {
         let stage = desk.stage();
         let file = FileSurface::new(desk);
         let back = move || stage.leave_folder_file();
-        let bar_h = if is_desktop() { 34.0 } else { 44.0 };
+        let bar_h = if is_desktop() { 34.0 } else { touch_target() };
         let bar = view()
             .flex_row()
             .flex_shrink_0()

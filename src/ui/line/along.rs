@@ -355,7 +355,11 @@ impl Adding {
 
 /// The ways to add as the system's menu shows them, each named by its stable id.
 pub(super) fn add_items(ways: &[Adding]) -> Vec<MenuButtonItem> {
-    ways.iter().map(|way| MenuButtonItem::new(way.id(), way.name().to_string()).icon(way.symbol())).collect()
+    ways.iter()
+        .map(|way| {
+            MenuButtonItem::new(way.id(), way.name().to_string()).icon(way.symbol()).svg(way.glyph().bar_symbol())
+        })
+        .collect()
 }
 
 pub(super) fn added(ways: &[Adding], id: &str) -> Option<Adding> {

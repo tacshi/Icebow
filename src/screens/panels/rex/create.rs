@@ -13,7 +13,7 @@ use crate::{
     screens::settings,
     ui::{
         Corner, FolderBrowser, Icon, Ink, Listing, NavFocusable, STRONG, Size, Type, Variant, button, corner,
-        gh_meta_pill, hint_on, icon, ink, label, note, pressable,
+        gh_meta_pill, hint_on, icon, ink, label, note, pressable, touch_target,
     },
 };
 
@@ -215,7 +215,7 @@ where
     let NewPaneDrafts { chosen_host, label_draft, cwd_draft, cmd_draft, browsing_folders } = drafts;
 
     let btn_size = if is_desktop() { Size::Sm } else { Size::Md };
-    let input_height = if is_desktop() { 36.0 } else { 44.0 };
+    let input_height = if is_desktop() { 36.0 } else { touch_target() };
 
     let submit_action = move || {
         let rex_host = chosen_host.get_untracked();

@@ -18,7 +18,7 @@ use crate::{
     stage::{Presentation, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         BarButton, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, brief_text, button, corner,
-        crisp_ring, fingers, icon, ink, label, pressable, small_icon_button, tool_button,
+        crisp_ring, fingers, icon, ink, label, pressable, small_icon_button, tool_button, touch_target,
     },
 };
 
@@ -383,7 +383,7 @@ fn roster(
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .min_h(px(if touch { 44.0 } else { 36.0 }))
+                    .min_h(px(if touch { touch_target() } else { 36.0 }))
                     .rounded(|| corner(Corner::Small))
                     .bg(|| ink(Ink::AttentionWash))
                     .border_1()
