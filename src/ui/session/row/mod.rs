@@ -27,6 +27,37 @@ pub struct Origin {
     pub spoken: SharedString,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidecarRowState {
+    Attention,
+    Working,
+    Unread,
+}
+
+/// Subtle background sidecar activity indicator surfaced on a parent session row when a bound
+/// sidecar needs attention, is actively working, or has an unread reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarRowBadge {
+    pub handle: SharedString,
+    pub state: SidecarRowState,
+    pub count: usize,
+}
+
+impl SidecarRowBadge {
+    pub(super) fn spoken(&self) -> SharedString {
+        let what = match self.state {
+            SidecarRowState::Attention => "needs you",
+            SidecarRowState::Working => "working",
+            SidecarRowState::Unread => "new reply",
+        };
+        if self.count > 1 {
+            SharedString::from(format!("{} sidecars {what}", self.count))
+        } else {
+            SharedString::from(format!("@{} sidecar {what}", self.handle))
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Face {
     pub state: SessionState,
@@ -60,6 +91,8 @@ pub struct Face {
     pub beside: bool,
     /// Running turn has gone unusually quiet and is approaching automatic stall recovery.
     pub quiet: bool,
+    /// Subtle background sidecar activity badge (working / needs you / unread reply).
+    pub sidecar: Option<SidecarRowBadge>,
 }
 
 /// How much of a receding row shows.
@@ -98,6 +131,7 @@ fn row_name(face: &Face) -> SharedString {
     let muted = if face.muted { "muted" } else { "" };
     let beside = if face.beside { "open beside" } else { "" };
     let quiet = if face.quiet { "quiet" } else { "" };
+    let sidecar = face.sidecar.as_ref().map(SidecarRowBadge::spoken).unwrap_or_default();
     let parts = [
         face.title.as_str(),
         project.trim(),
@@ -106,6 +140,7 @@ fn row_name(face: &Face) -> SharedString {
         holds.as_str(),
         spoken(face.state),
         quiet,
+        sidecar.as_str(),
         pinned,
         beside,
         muted,
@@ -901,6 +936,7 @@ mod tests {
             pinned: false,
             beside: false,
             quiet: false,
+            sidecar: None,
         };
 
         let spawned = face(
@@ -923,6 +959,16 @@ mod tests {
         let mut pinned_row = direct.clone();
         pinned_row.pinned = true;
         assert_eq!(row_name(&pinned_row), "Onboarding experience design, Icebow w114, Running, pinned");
+        let mut sidecar_row = direct.clone();
+        sidecar_row.sidecar =
+            Some(SidecarRowBadge { handle: "claude".into(), state: SidecarRowState::Unread, count: 1 });
+        assert_eq!(
+            row_name(&sidecar_row),
+            "Onboarding experience design, Icebow w114, Running, @claude sidecar new reply"
+        );
+        sidecar_row.sidecar =
+            Some(SidecarRowBadge { handle: "claude".into(), state: SidecarRowState::Attention, count: 2 });
+        assert_eq!(row_name(&sidecar_row), "Onboarding experience design, Icebow w114, Running, 2 sidecars needs you");
 
         #[component]
         fn RowHarness() -> impl IntoElement {
@@ -944,6 +990,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             let direct_face = move || Face {
                 state: SessionState::Running,
@@ -963,6 +1010,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -1012,6 +1060,7 @@ mod tests {
             pinned: false,
             beside: false,
             quiet: false,
+            sidecar: None,
         };
 
         let own = mk("w1187", Some("w1187"));
@@ -1051,6 +1100,7 @@ mod tests {
                     pinned: false,
                     beside: false,
                     quiet: false,
+                    sidecar: None,
                 }
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
@@ -1145,6 +1195,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let swipes =
@@ -1224,6 +1275,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             let remote_row = move || Face {
                 state: SessionState::Running,
@@ -1243,6 +1295,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             let local_with_claim = move || Face {
                 state: SessionState::Done,
@@ -1262,6 +1315,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             let remote_with_claim = move || Face {
                 state: SessionState::Running,
@@ -1281,6 +1335,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view()
@@ -1376,6 +1431,7 @@ mod tests {
             pinned: false,
             beside: false,
             quiet: false,
+            sidecar: None,
         };
         assert_eq!(row_name(&claimed_face), "Hold screen verification, Icebow w1319, holds screen, Running");
     }
@@ -1407,6 +1463,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             let child_face = move || Face {
                 state: SessionState::Running,
@@ -1426,6 +1483,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             let fold = SessionFold {
                 count: Rc::new(|| 2),
@@ -1528,6 +1586,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             let spawned_row = move || Face {
                 state: SessionState::Running,
@@ -1547,6 +1606,7 @@ mod tests {
                 pinned: false,
                 beside: false,
                 quiet: false,
+                sidecar: None,
             };
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 let row = SessionRow(settled_row).listed(

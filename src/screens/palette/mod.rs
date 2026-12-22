@@ -754,7 +754,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     return;
                 }
                 rex_open.close();
-                desk.stage().open_beside(untracked(|| desk.current()), &host, id);
+                desk.open_sidecar(&host, id);
             }
         }
         EntryKind::RexPane { host_idx, target, .. } => {
@@ -1078,6 +1078,7 @@ fn collect_open_sidecars(
             let state = crate::timeline::shown_state(&bound.session);
             let viewing =
                 stage.is_beside(&bound.host, &bound.session.id) && stage.is_surface_visible(&SurfaceId::session());
+            let unread = desk.is_sidecar_unread(&bound.host, &bound.session.id);
             let subtitle = super::tray::sidecar_detail_line(
                 &bound.sidecar.handle,
                 &agent,
@@ -1086,6 +1087,7 @@ fn collect_open_sidecars(
                 connected,
                 computer.as_deref(),
                 viewing,
+                unread,
             );
             SidecarPaletteRow {
                 host_idx: host_index(bound.host),

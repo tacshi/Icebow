@@ -132,7 +132,6 @@ fn session_is_settled(host: Host, id: &icebow_proto::SessionId) -> bool {
 /// not match the newly active `(host, session)`. Closing the last open surface automatically
 /// closes the Stage while leaving unrelated surfaces (Terminal, Simulator, etc.) open.
 fn close_settled_surfaces(
-    desk: Desk,
     stage: Stage,
     prev: Option<&(Host, icebow_proto::SessionId)>,
     active: Option<&(Host, icebow_proto::SessionId)>,
@@ -210,15 +209,13 @@ fn close_settled_surfaces(
 
         if let Some((host, session)) = stage.beside() {
             let summary = host.session(&session);
-            let resolved_parent = summary
-                .as_ref()
-                .and_then(|s| s.role.as_ref())
-                .and_then(|r| desk.resolve_sidecar_parent_host(host, r).map(|ph| (ph, r.parent.clone())));
-            let parent_settled = resolved_parent.as_ref().is_some_and(|(ph, pid)| session_is_settled(*ph, pid));
-            let beside_settled = summary.is_some_and(|s| s.settled || s.archived) || parent_settled;
-            let parent_is_active = resolved_parent.as_ref().is_some_and(|(ph, pid)| active_pair == Some((ph, pid)));
-            if !parent_is_active && should_close_session_surface(&host, &session, beside_settled, active_pair) {
-                stage.close_beside();
+            let is_bound_sidecar =
+                stage.beside_parent().is_some() || summary.as_ref().is_some_and(|s| s.role.is_some());
+            if !is_bound_sidecar {
+                let beside_settled = summary.is_some_and(|s| s.settled || s.archived);
+                if should_close_session_surface(&host, &session, beside_settled, active_pair) {
+                    stage.close_beside();
+                }
             }
         }
     });
@@ -295,7 +292,7 @@ pub(crate) fn controller(desk: Desk) {
         let prev_session = prev.1.map(|id| (prev.0, id));
         let next_session = now.1.map(|id| (now.0, id));
         untracked(|| {
-            close_settled_surfaces(desk, stage, prev_session.as_ref(), next_session.as_ref());
+            close_settled_surfaces(stage, prev_session.as_ref(), next_session.as_ref());
             if let Some((host, session)) = &next_session
                 && stage.is_surface_open(&SurfaceId::files())
             {
@@ -320,7 +317,13 @@ pub(crate) fn controller(desk: Desk) {
             && host.has_sessions()
             && host.session(&id).is_none()
         {
-            untracked(|| stage.close_beside());
+            untracked(|| {
+                if stage.beside_parent().is_some() {
+                    stage.suspend_beside();
+                } else {
+                    stage.close_beside();
+                }
+            });
         }
     });
 

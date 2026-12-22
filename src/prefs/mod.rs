@@ -33,6 +33,15 @@ const WELCOMED: &str = "welcomed";
 const PROXY_MODE: &str = "proxy_mode";
 const PROXY_URL: &str = "proxy_url";
 const PROXY_NO_PROXY: &str = "proxy_no_proxy";
+const SIDECAR_PANE: &str = "sidecar_pane";
+
+/// Persisted per-session Right Stage sidecar state (whether the sidecar pane is open for a
+/// parent session and which bound sidecar was last focused there).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedSidecarPane {
+    pub open: bool,
+    pub focused: Option<(PathBuf, String)>,
+}
 
 /// Which local editor opens files and folders from paired remote computers on desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -584,6 +593,7 @@ struct Chosen {
     proxy_mode: ProxyMode,
     proxy_url: String,
     proxy_no_proxy: String,
+    sidecar_panes: HashMap<(PathBuf, String), SavedSidecarPane>,
 }
 
 impl Default for Chosen {
@@ -613,6 +623,7 @@ impl Default for Chosen {
             proxy_mode: ProxyMode::System,
             proxy_url: String::new(),
             proxy_no_proxy: String::new(),
+            sidecar_panes: HashMap::new(),
         }
     }
 }
@@ -703,6 +714,32 @@ impl Chosen {
                 (PROXY_NO_PROXY, no_proxy) => {
                     chosen.proxy_no_proxy = ProxySettings::normalize_no_proxy(no_proxy);
                 }
+                (SIDECAR_PANE, raw) => {
+                    let mut parts = raw.split('\t');
+                    if let (Some(parent_home), Some(parent_id), Some(open_raw)) =
+                        (parts.next(), parts.next(), parts.next())
+                        && !parent_home.is_empty()
+                        && !parent_id.is_empty()
+                    {
+                        let open = match open_raw {
+                            "1" | "on" | "true" => Some(true),
+                            "0" | "off" | "false" => Some(false),
+                            _ => None,
+                        };
+                        if let Some(open) = open {
+                            let focused = match (parts.next(), parts.next()) {
+                                (Some(sh), Some(sid)) if !sh.is_empty() && !sid.is_empty() => {
+                                    Some((PathBuf::from(sh), sid.to_owned()))
+                                }
+                                _ => None,
+                            };
+                            chosen.sidecar_panes.insert(
+                                (PathBuf::from(parent_home), parent_id.to_owned()),
+                                SavedSidecarPane { open, focused },
+                            );
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -785,6 +822,27 @@ impl Chosen {
         }
         if !self.proxy_no_proxy.trim().is_empty() {
             out.push_str(&format!("{PROXY_NO_PROXY}={}\n", clean_line(self.proxy_no_proxy.trim())));
+        }
+        let mut panes: Vec<(&(PathBuf, String), &SavedSidecarPane)> = self.sidecar_panes.iter().collect();
+        panes.sort_by(|a, b| a.0.cmp(b.0));
+        for ((parent_home, parent_id), pane) in panes {
+            let parent_home = clean_cell(&parent_home.to_string_lossy());
+            let parent_id = clean_cell(parent_id);
+            if parent_home.is_empty() || parent_id.is_empty() {
+                continue;
+            }
+            let open = if pane.open { "1" } else { "0" };
+            if let Some((sidecar_home, sidecar_id)) = &pane.focused {
+                let sidecar_home = clean_cell(&sidecar_home.to_string_lossy());
+                let sidecar_id = clean_cell(sidecar_id);
+                if !sidecar_home.is_empty() && !sidecar_id.is_empty() {
+                    out.push_str(&format!(
+                        "{SIDECAR_PANE}={parent_home}\t{parent_id}\t{open}\t{sidecar_home}\t{sidecar_id}\n"
+                    ));
+                    continue;
+                }
+            }
+            out.push_str(&format!("{SIDECAR_PANE}={parent_home}\t{parent_id}\t{open}\n"));
         }
         static NEXT_PREFS_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = NEXT_PREFS_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1136,6 +1194,45 @@ impl Prefs {
         icebow_link::set_proxy(clean) || changed
     }
 
+    pub(crate) fn sidecar_panes(&self) -> HashMap<(PathBuf, String), SavedSidecarPane> {
+        self.chosen.with_untracked(|chosen| chosen.sidecar_panes.clone())
+    }
+
+    pub(crate) fn set_sidecar_pane(&self, parent_home: PathBuf, parent_id: String, pane: Option<SavedSidecarPane>) {
+        if parent_home.as_os_str().is_empty() || parent_id.is_empty() {
+            return;
+        }
+        let key = (parent_home, parent_id);
+        let unchanged = self.chosen.with_untracked(|chosen| chosen.sidecar_panes.get(&key) == pane.as_ref());
+        if unchanged {
+            return;
+        }
+        self.keep(|chosen| match pane {
+            Some(entry) => {
+                chosen.sidecar_panes.insert(key, entry);
+            }
+            None => {
+                chosen.sidecar_panes.remove(&key);
+            }
+        });
+    }
+
+    pub(crate) fn prune_sidecar_panes(&self, remove: &[(PathBuf, String)]) {
+        if remove.is_empty() {
+            return;
+        }
+        let any_present =
+            self.chosen.with_untracked(|chosen| remove.iter().any(|key| chosen.sidecar_panes.contains_key(key)));
+        if !any_present {
+            return;
+        }
+        self.keep(|chosen| {
+            for key in remove {
+                chosen.sidecar_panes.remove(key);
+            }
+        });
+    }
+
     fn keep(&self, change: impl FnOnce(&mut Chosen)) {
         self.chosen.update(change);
         let chosen = self.chosen.get_untracked();
@@ -1211,6 +1308,19 @@ mod tests {
                     proxy_mode: ProxyMode::Custom,
                     proxy_url: "http://127.0.0.1:7890".to_owned(),
                     proxy_no_proxy: "localhost,.local".to_owned(),
+                    sidecar_panes: HashMap::from([
+                        (
+                            (PathBuf::from("/local"), "w-aaa111".to_owned()),
+                            SavedSidecarPane {
+                                open: true,
+                                focused: Some((PathBuf::from("/local"), "w-side01".to_owned())),
+                            },
+                        ),
+                        (
+                            (PathBuf::from("/remote"), "w-bbb222".to_owned()),
+                            SavedSidecarPane { open: false, focused: None },
+                        ),
+                    ]),
                 };
                 entry.write(&folder);
                 assert_eq!(Chosen::read(&folder), entry);
@@ -1244,6 +1354,7 @@ mod tests {
                 proxy_mode: ProxyMode::System,
                 proxy_url: String::new(),
                 proxy_no_proxy: String::new(),
+                sidecar_panes: HashMap::new(),
             }
         );
         std::fs::write(

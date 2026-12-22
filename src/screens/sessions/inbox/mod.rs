@@ -1540,6 +1540,14 @@ pub(super) fn face(
         let muted = desk.is_muted(&host, &session.id);
         let computer = host.computer_name();
         let from = session.from.as_ref().map(|asker| session_origin(asker, &computer));
+        let sidecar = desk.sidecar_row_activity(host, &session.id).map(|(handle, kind, count)| {
+            let state = match kind {
+                crate::desk::sidecars::SidecarActivityKind::Attention => crate::ui::SidecarRowState::Attention,
+                crate::desk::sidecars::SidecarActivityKind::Working => crate::ui::SidecarRowState::Working,
+                crate::desk::sidecars::SidecarActivityKind::Unread => crate::ui::SidecarRowState::Unread,
+            };
+            crate::ui::SidecarRowBadge { handle: handle.into(), state, count }
+        });
         Face {
             state: shown_state(&session),
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
@@ -1558,6 +1566,7 @@ pub(super) fn face(
             pinned: session.pinned,
             beside: desk.stage().is_beside(&host, &session.id),
             quiet: session.active_stall_warning().is_some(),
+            sidecar,
         }
     }
 }

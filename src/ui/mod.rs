@@ -15,7 +15,7 @@ mod widgets;
 
 pub(crate) use button::{
     NavFocusable, Size, TILE, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph,
-    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, glyph_tile, hint_on,
+    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, glyph_tile, hint_on, hint_with_detail,
     icon_action_button, icon_button, icon_text_button, picked_tile_row, picker_button, pressable, provider_tile,
     sidebar_icon_button, sized_icon_button, small_icon_button, small_icon_button_of, small_icon_button_sized,
     system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
@@ -71,9 +71,10 @@ pub(crate) use session::turn::{
 };
 pub(crate) use session::{
     Act, Answers, ErrandSelection, Face, Glanced, InlineCanvasRenderer, NestedSessionRow, Origin, RoleCardStatus,
-    RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, Spot, SwipeAct, SwipeTone, Waiting, asking_card,
-    errand_request_body, glance, glanced, nested_tree, offer_card, offering, picture, plan_name, plan_tile_bound,
-    questions_form, request_card, stall_warning_strip, steps_aside, stopped_strip, unfolded, waiting_list,
+    RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge, SidecarRowState, Spot, SwipeAct,
+    SwipeTone, Waiting, asking_card, errand_request_body, glance, glanced, nested_tree, offer_card, offering, picture,
+    plan_name, plan_tile_bound, questions_form, request_card, stall_warning_strip, steps_aside, stopped_strip,
+    unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,

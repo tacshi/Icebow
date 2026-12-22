@@ -8,6 +8,7 @@ pub(crate) mod plugins;
 pub(crate) mod projects;
 pub(crate) mod quota;
 pub(crate) mod routing;
+pub(crate) mod sidecars;
 pub(crate) mod sign_in;
 mod tsnet;
 
@@ -190,7 +191,12 @@ pub(crate) struct Desk {
     plugins: DesktopPlugins,
     stage: Stage,
     sign_ins: sign_in::SignIns,
-    sidecar_draft: Signal<Option<SidecarDraft>>,
+    sidecar_drafts: Signal<HashMap<(PathBuf, Option<SessionId>), SidecarDraft>>,
+    sidecar_panes: Signal<HashMap<order::SessionKey, sidecars::SessionSidecarPane>>,
+    sidecar_activity: Stored<sidecars::SidecarActivityTracker>,
+    sidecar_unread_version: Signal<u64>,
+    sidecar_reply_drafts: Stored<HashMap<order::SessionKey, String>>,
+    seen_closed_sidecar: Stored<u64>,
     asked: Signal<Option<crate::ui::Asked>>,
     offered: Signal<usize>,
     pending_request: Signal<Option<DeskRequest>>,
@@ -228,6 +234,7 @@ impl Desk {
         let own_host = hosts.iter().copied().find(|host| !host.elsewhere());
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
+        let initial_sidecar_panes = load_sidecar_panes(prefs);
         let client_tsnet = tsnet::ClientTsnet::start(homes[0].clone(), true);
         let desk = Self {
             hosts: signal(hosts),
@@ -254,7 +261,12 @@ impl Desk {
             plugins,
             stage,
             sign_ins: sign_in::SignIns::new(),
-            sidecar_draft: signal(None),
+            sidecar_drafts: signal(HashMap::new()),
+            sidecar_panes: signal(initial_sidecar_panes),
+            sidecar_activity: stored(sidecars::SidecarActivityTracker::default()),
+            sidecar_unread_version: signal(0),
+            sidecar_reply_drafts: stored(HashMap::new()),
+            seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
             pending_request: signal(None),
@@ -270,6 +282,8 @@ impl Desk {
                 untracked(|| desk.flush_draft_for(&prev_home, &prev_session));
             }
         });
+        desk.watch_role_invocations();
+        desk.watch_sidecars();
         desk
     }
 
@@ -283,6 +297,7 @@ impl Desk {
         let hosts = vec![Host::start_test(Place::Elsewhere { home: home.clone(), code: None }, shared)];
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
+        let initial_sidecar_panes = load_sidecar_panes(prefs);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), false);
         Self {
             hosts: signal(hosts),
@@ -309,7 +324,12 @@ impl Desk {
             plugins,
             stage,
             sign_ins: sign_in::SignIns::new(),
-            sidecar_draft: signal(None),
+            sidecar_drafts: signal(HashMap::new()),
+            sidecar_panes: signal(initial_sidecar_panes),
+            sidecar_activity: stored(sidecars::SidecarActivityTracker::default()),
+            sidecar_unread_version: signal(0),
+            sidecar_reply_drafts: stored(HashMap::new()),
+            seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
             pending_request: signal(None),
@@ -336,6 +356,7 @@ impl Desk {
         shown.set(hosts[0].place().home().clone());
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
+        let initial_sidecar_panes = load_sidecar_panes(prefs);
         let initial_shared_config = load_shared_config(&home);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), own_now);
         let desk = Self {
@@ -363,7 +384,12 @@ impl Desk {
             plugins,
             stage,
             sign_ins: sign_in::SignIns::new(),
-            sidecar_draft: signal(None),
+            sidecar_drafts: signal(HashMap::new()),
+            sidecar_panes: signal(initial_sidecar_panes),
+            sidecar_activity: stored(sidecars::SidecarActivityTracker::default()),
+            sidecar_unread_version: signal(0),
+            sidecar_reply_drafts: stored(HashMap::new()),
+            seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
             pending_request: signal(None),
@@ -414,6 +440,7 @@ impl Desk {
             }
         });
         desk.watch_role_invocations();
+        desk.watch_sidecars();
         desk.watch_drafts();
         desk.watch_shared_config();
         desk.watch_hosts();
@@ -456,26 +483,357 @@ impl Desk {
                     let fresh = seen_roles.with(|map| {
                         let prev = map.get(&home).copied().unwrap_or(0);
                         if tick > prev {
-                            map.insert(home, tick);
+                            map.insert(home.clone(), tick);
                             true
                         } else {
                             false
                         }
                     });
                     if fresh {
-                        if !self.is_open(&host, &parent) {
-                            self.open_on(&host, &parent);
-                        }
                         let sidecar_host = match remote_host.as_ref() {
                             Some(id) => self.host_by_id(id).filter(|h| h.connected()),
                             None => Some(host),
                         };
-                        if let Some(sidecar_host) = sidecar_host {
-                            self.stage.open_beside(self.current(), &sidecar_host, &child);
+                        let Some(sidecar_host) = sidecar_host else { continue };
+                        let parent_key = (home.clone(), parent.clone());
+                        let sidecar_key = (sidecar_host.place().home().clone(), child.clone());
+                        self.set_sidecar_pane_state(
+                            parent_key.clone(),
+                            sidecars::SessionSidecarPane { open: true, focused: Some(sidecar_key) },
+                        );
+                        let current = self.current();
+                        let active_key = current.open_session().map(|s| (current.place().home().clone(), s.id));
+                        let parent_is_draft = host.session(&parent).is_none_or(|s| s.turns == 0);
+                        if sidecars::should_auto_focus_invoked_sidecar(
+                            active_key.as_ref(),
+                            &parent_key,
+                            parent_is_draft,
+                        ) {
+                            if !self.is_open(&host, &parent) {
+                                self.open_on(&host, &parent);
+                            }
+                            self.open_sidecar_for_parent(host, &parent, &sidecar_host, &child);
                         }
                     }
                 }
             });
+        });
+    }
+
+    /// Unified reactive coordinator for per-session sidecar following, explicit close tracking,
+    /// background working/unread activity tracking, and archived-session cleanup.
+    fn watch_sidecars(self) {
+        effect(move || {
+            let hosts = self.hosts();
+            let current = self.current();
+            let _ = current.line_of();
+            for host in &hosts {
+                let _ = host.has_sessions();
+                let _ = host.sessions();
+            }
+            let _ = self.sidecar_panes.get();
+            let _ = self.stage.closed_sidecar();
+            let _ = self.stage.beside();
+            let _ = self.stage.beside_parent();
+            let _ = self.stage.is_surface_open(&crate::stage::SurfaceId::session());
+            let _ = self.stage.is_surface_visible(&crate::stage::SurfaceId::session());
+            let _ = self.glancing();
+            self.reconcile_sidecars();
+        });
+    }
+
+    /// Synchronously reconciles explicit sidecar close events, background unread tracking,
+    /// archived-parent cleanup, and strict per-session sidecar following in Right Stage.
+    ///
+    /// Called both reactively from [`Self::watch_sidecars`] and synchronously inside session
+    /// navigation methods (`open_on`, `go_home`, `work_on`, `chat_on`, `start_in`,
+    /// `close_active_sidecar`) so switching sessions never flashes a foreign sidecar for a frame.
+    fn reconcile_sidecars(&self) {
+        untracked(|| {
+            let hosts = self.hosts();
+            let current = self.current();
+            let (current_home, active_session) = current.line_of();
+            let closed_event = self.stage.closed_sidecar();
+            let stage_beside = self.stage.beside();
+            let stage_beside_parent = self.stage.beside_parent();
+            let stage_session_open = self.stage.is_surface_open(&crate::stage::SurfaceId::session());
+            let stage_session_visible = self.stage.is_surface_visible(&crate::stage::SurfaceId::session());
+            let glancing = self.glancing();
+
+            // 1. Apply any explicit user close FIRST so step 4 never reopens a just-closed
+            //    sidecar.
+            if let Some((parent_home, parent_id, seq)) = closed_event {
+                let fresh = self.seen_closed_sidecar.with(|prev| {
+                    if seq > *prev {
+                        *prev = seq;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if fresh {
+                    self.record_sidecar_closed(parent_home, parent_id);
+                }
+            }
+
+            // 2. Reconcile background working/unread state across all bound sidecars.
+            let mut synced_hosts = Vec::new();
+            let mut snapshots = Vec::new();
+            for host in &hosts {
+                if host.has_sessions() {
+                    synced_hosts.push(host.place().home().clone());
+                }
+                let host_home = host.place().home().clone();
+                for session in host.sessions() {
+                    if session.role.is_some() {
+                        snapshots.push(sidecars::SidecarSnapshot {
+                            key: (host_home.clone(), session.id),
+                            state: session.state,
+                            turns: session.turns,
+                            updated_ms: session.updated_ms,
+                            settled: session.settled,
+                            archived: session.archived,
+                        });
+                    }
+                }
+            }
+            let viewed_sidecar = if !glancing && stage_session_visible {
+                stage_beside.as_ref().and_then(|(h, id)| {
+                    h.session(id).is_some_and(|s| s.role.is_some()).then(|| (h.place().home().clone(), id.clone()))
+                })
+            } else {
+                None
+            };
+            let unread_changed =
+                self.sidecar_activity.with(|t| t.reconcile(&synced_hosts, &snapshots, viewed_sidecar.as_ref()));
+            if unread_changed {
+                self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
+            }
+
+            // 3. Prune persisted sidecar pane state for parents that were archived or deleted.
+            let mut prune_keys: Vec<order::SessionKey> = Vec::new();
+            self.sidecar_panes.with_untracked(|panes| {
+                for (parent_home, parent_id) in panes.keys() {
+                    if let Some(host) = hosts.iter().find(|h| h.place().home() == parent_home)
+                        && host.has_sessions()
+                        && host.session(parent_id).is_none_or(|s| s.archived)
+                    {
+                        prune_keys.push((parent_home.clone(), parent_id.clone()));
+                    }
+                }
+            });
+            if !prune_keys.is_empty() {
+                self.sidecar_panes.update(|panes| {
+                    for key in &prune_keys {
+                        panes.remove(key);
+                    }
+                });
+                let pref_keys: Vec<(PathBuf, String)> =
+                    prune_keys.iter().map(|(h, id)| (h.clone(), id.0.clone())).collect();
+                self.prefs.prune_sidecar_panes(&pref_keys);
+            }
+
+            // 4. Enforce strict per-session sidecar following in Right Stage.
+            let beside_is_sidecar = stage_beside_parent.is_some()
+                || stage_beside.as_ref().is_some_and(|(h, id)| h.session(id).is_some_and(|s| s.role.is_some()));
+
+            if let Some(parent_id) = active_session {
+                let active_key = (current_home, parent_id.clone());
+                let pane = self.sidecar_panes.with_untracked(|panes| panes.get(&active_key).cloned());
+                let bound_keys = self.ordered_bound_sidecar_keys(current, &parent_id);
+                if let Some((sidecar_home, sidecar_id)) =
+                    sidecars::resolve_session_sidecar_to_show(pane.as_ref(), &bound_keys)
+                {
+                    let already_showing = stage_session_open
+                        && stage_beside_parent.as_ref() == Some(&active_key)
+                        && stage_beside
+                            .as_ref()
+                            .is_some_and(|(h, id)| h.place().home() == &sidecar_home && id == &sidecar_id);
+                    if !already_showing
+                        && let Some(sidecar_host) = hosts.iter().find(|h| h.place().home() == &sidecar_home).copied()
+                    {
+                        self.stage.open_beside_for_parent(current, &sidecar_host, &sidecar_id, active_key);
+                        if !glancing {
+                            self.mark_sidecar_viewed(&(sidecar_home, sidecar_id));
+                        }
+                    }
+                } else if beside_is_sidecar {
+                    self.stage.suspend_beside();
+                }
+            } else if beside_is_sidecar {
+                self.stage.suspend_beside();
+            }
+        });
+    }
+
+    fn ordered_bound_sidecar_keys(&self, parent_host: Host, parent_id: &SessionId) -> Vec<order::SessionKey> {
+        let mut entries = self.sidecars_for(parent_host, parent_id);
+        entries.sort_by_key(|entry| entry.session.settled);
+        entries.into_iter().map(|entry| (entry.host.place().home().clone(), entry.session.id)).collect()
+    }
+
+    fn set_sidecar_pane_state(&self, parent_key: order::SessionKey, next: sidecars::SessionSidecarPane) {
+        let changed = self.sidecar_panes.with_untracked(|panes| panes.get(&parent_key) != Some(&next));
+        if !changed {
+            return;
+        }
+        let saved = next.to_saved();
+        self.sidecar_panes.update(|panes| {
+            panes.insert(parent_key.clone(), next);
+        });
+        self.prefs.set_sidecar_pane(parent_key.0, parent_key.1.0, Some(saved));
+    }
+
+    fn record_sidecar_closed(&self, parent_home: PathBuf, parent_id: SessionId) {
+        let parent_key = (parent_home, parent_id);
+        let focused = self.sidecar_panes.with_untracked(|panes| panes.get(&parent_key).and_then(|p| p.focused.clone()));
+        self.set_sidecar_pane_state(parent_key, sidecars::SessionSidecarPane { open: false, focused });
+    }
+
+    fn mark_sidecar_viewed(&self, key: &order::SessionKey) {
+        if self.sidecar_activity.with(|t| t.mark_viewed(key)) {
+            self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
+        }
+    }
+
+    /// Opens bound sidecar `(sidecar_host, sidecar_id)` in Right Stage under its owning parent
+    /// session, recording open + focused state for that parent and clearing any unread badge.
+    pub(crate) fn open_sidecar(&self, sidecar_host: &Host, sidecar_id: &SessionId) {
+        let parent = untracked(|| {
+            let summary = sidecar_host.session(sidecar_id)?;
+            let role = summary.role.as_ref()?;
+            let parent_host = self.resolve_sidecar_parent_host(*sidecar_host, role)?;
+            Some((parent_host, role.parent.clone()))
+        });
+        if let Some((parent_host, parent_id)) = parent {
+            batch(|| {
+                if !untracked(|| self.is_open(&parent_host, &parent_id)) {
+                    self.open_on(&parent_host, &parent_id);
+                }
+                self.open_sidecar_for_parent(parent_host, &parent_id, sidecar_host, sidecar_id);
+            });
+        } else {
+            self.stage.open_beside(self.current(), sidecar_host, sidecar_id);
+        }
+    }
+
+    /// Opens bound sidecar `(sidecar_host, sidecar_id)` for `(parent_host, parent_id)` in Right
+    /// Stage, persisting open + focused state and clearing unread immediately.
+    pub(crate) fn open_sidecar_for_parent(
+        &self,
+        parent_host: Host,
+        parent_id: &SessionId,
+        sidecar_host: &Host,
+        sidecar_id: &SessionId,
+    ) {
+        let parent_key = (parent_host.place().home().clone(), parent_id.clone());
+        let sidecar_key = (sidecar_host.place().home().clone(), sidecar_id.clone());
+        batch(|| {
+            self.set_sidecar_pane_state(
+                parent_key.clone(),
+                sidecars::SessionSidecarPane { open: true, focused: Some(sidecar_key.clone()) },
+            );
+            self.mark_sidecar_viewed(&sidecar_key);
+            self.stage.open_beside_for_parent(self.current(), sidecar_host, sidecar_id, parent_key);
+        });
+    }
+
+    /// Explicitly closes the currently shown sidecar in Right Stage, persisting collapsed state
+    /// for its owning parent session while remembering which sidecar was focused.
+    pub(crate) fn close_active_sidecar(&self) {
+        batch(|| {
+            self.stage.close_beside();
+            self.reconcile_sidecars();
+        });
+    }
+
+    /// Resets `(parent_host, parent_id)`'s bound sidecar for `agent`, strictly scoped to that
+    /// parent session and sidecar (clearing its open/focused pane state, unread state, and unsent
+    /// reply draft without affecting any other session).
+    pub(crate) fn reset_sidecar(
+        &self,
+        parent_host: Host,
+        parent_id: &SessionId,
+        agent: &str,
+        child_host: Host,
+        child_id: &SessionId,
+    ) {
+        let parent_key = (parent_host.place().home().clone(), parent_id.clone());
+        let child_key = (child_host.place().home().clone(), child_id.clone());
+        parent_host.ask(Call::ResetSidecar { session: parent_id.clone(), agent: agent.to_owned() });
+        batch(|| {
+            if self.sidecar_activity.with(|t| t.forget(&child_key)) {
+                self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
+            }
+            self.sidecar_reply_drafts.with(|drafts| {
+                drafts.remove(&child_key);
+            });
+            let next_focused = self.sidecar_panes.with_untracked(|panes| {
+                panes.get(&parent_key).and_then(|p| p.focused.clone()).filter(|f| f != &child_key)
+            });
+            self.set_sidecar_pane_state(
+                parent_key,
+                sidecars::SessionSidecarPane { open: false, focused: next_focused },
+            );
+            if untracked(|| self.stage.beside()).is_some_and(|(h, id)| h == child_host && id == *child_id) {
+                self.stage.suspend_beside();
+            }
+        });
+    }
+
+    /// The last focused bound sidecar `(host_home, session_id)` remembered for `(parent_host, parent_id)`.
+    pub(crate) fn focused_sidecar_for(&self, parent_host: Host, parent_id: &SessionId) -> Option<order::SessionKey> {
+        let key = (parent_host.place().home().clone(), parent_id.clone());
+        self.sidecar_panes.with(|panes| panes.get(&key).and_then(|p| p.focused.clone()))
+    }
+
+    /// Whether bound sidecar `(sidecar_host, sidecar_id)` has an unread reply completed in the
+    /// background while collapsed or while viewing another session.
+    pub(crate) fn is_sidecar_unread(&self, sidecar_host: &Host, sidecar_id: &SessionId) -> bool {
+        let _ = self.sidecar_unread_version.get();
+        let key = (sidecar_host.place().home().clone(), sidecar_id.clone());
+        self.sidecar_activity.with(|t| t.is_unread(&key))
+    }
+
+    /// Subtle background sidecar activity summary for `(parent_host, parent_id)`'s row in the
+    /// session list: `Some((handle, kind, count))` when any active bound sidecar needs attention,
+    /// is working, or has an unread reply.
+    pub(crate) fn sidecar_row_activity(
+        &self,
+        parent_host: Host,
+        parent_id: &SessionId,
+    ) -> Option<(String, sidecars::SidecarActivityKind, usize)> {
+        let _ = self.sidecar_unread_version.get();
+        let bound = self.sidecars_for(parent_host, parent_id);
+        let items: Vec<(String, icebow_proto::SessionState, bool, bool)> = bound
+            .into_iter()
+            .filter(|entry| !entry.session.archived && !entry.session.settled)
+            .map(|entry| {
+                let key = (entry.host.place().home().clone(), entry.session.id.clone());
+                let unread = self.sidecar_activity.with(|t| t.is_unread(&key));
+                (entry.sidecar.handle, entry.session.state, entry.session.request.is_some(), unread)
+            })
+            .collect();
+        sidecars::summarize_row_activity(
+            items.iter().map(|(h, state, req, unread)| (h.as_str(), *state, *req, *unread)),
+        )
+    }
+
+    /// Returns the unsent follow-up reply draft scoped to sidecar `(host, id)`.
+    pub(crate) fn sidecar_reply_draft(&self, host: Host, id: &SessionId) -> String {
+        let key = (host.place().home().clone(), id.clone());
+        self.sidecar_reply_drafts.with(|drafts| drafts.get(&key).cloned().unwrap_or_default())
+    }
+
+    /// Stores (or clears when empty) the unsent follow-up reply draft scoped to sidecar `(host, id)`.
+    pub(crate) fn set_sidecar_reply_draft(&self, host: Host, id: &SessionId, text: String) {
+        let key = (host.place().home().clone(), id.clone());
+        self.sidecar_reply_drafts.with(|drafts| {
+            if text.is_empty() {
+                drafts.remove(&key);
+            } else {
+                drafts.insert(key, text);
+            }
         });
     }
 
@@ -1208,6 +1566,7 @@ impl Desk {
                     host.work_in_projects(next_projects);
                 }
                 self.show(host);
+                self.reconcile_sidecars();
             });
             self.sync_draft_target();
         }
@@ -1225,6 +1584,7 @@ impl Desk {
             host.close_session();
             host.work_in_no_folder();
             self.show(host);
+            self.reconcile_sidecars();
         });
         self.sync_draft_target();
     }
@@ -1236,6 +1596,7 @@ impl Desk {
             host.close_session();
             host.work_in(project);
             self.show(host);
+            self.reconcile_sidecars();
         });
         self.sync_draft_target();
     }
@@ -1511,6 +1872,7 @@ impl Desk {
             }
             self.show(host);
             host.open(session);
+            self.reconcile_sidecars();
         });
     }
 
@@ -1533,6 +1895,7 @@ impl Desk {
             for host in self.hosts.get_untracked() {
                 host.close_session();
             }
+            self.reconcile_sidecars();
         });
     }
 
@@ -1748,6 +2111,14 @@ impl Desk {
         found.sort_by_key(|(rank, _)| *rank);
         Some(found.into_iter().map(|(_, listed)| listed).collect())
     }
+}
+
+fn load_sidecar_panes(prefs: Prefs) -> HashMap<order::SessionKey, sidecars::SessionSidecarPane> {
+    prefs
+        .sidecar_panes()
+        .into_iter()
+        .map(|((home, id), saved)| ((home, SessionId(id)), sidecars::SessionSidecarPane::from_saved(saved)))
+        .collect()
 }
 
 fn is_quota_link(link: &str) -> bool {

@@ -310,6 +310,8 @@ pub fn pull_request_chip(
 pub enum SidecarChipTone {
     /// Sidecars exist and are idle/done.
     Quiet,
+    /// At least one bound sidecar finished a reply while collapsed or while viewing another session.
+    Unread,
     /// At least one bound sidecar is actively working.
     Live,
     /// At least one bound sidecar needs attention or approval.
@@ -322,7 +324,7 @@ impl SidecarChipTone {
     fn chip_bg(self, viewing: bool) -> AdaptiveColor {
         match self {
             Self::Attention => tokens::ink(Ink::AttentionWash),
-            Self::Live => tokens::ink(Ink::LiveWash),
+            Self::Live | Self::Unread => tokens::ink(Ink::LiveWash),
             Self::Quiet | Self::Offline if viewing => theme().muted,
             Self::Quiet | Self::Offline => theme().background.opacity(0.0),
         }
@@ -331,7 +333,7 @@ impl SidecarChipTone {
     fn chip_fg(self, viewing: bool) -> AdaptiveColor {
         match self {
             Self::Attention => tokens::ink(Ink::AttentionText),
-            Self::Live => theme().foreground,
+            Self::Live | Self::Unread => theme().foreground,
             Self::Quiet if viewing => theme().foreground,
             Self::Quiet => theme().muted_foreground,
             Self::Offline => theme().muted_foreground.opacity(0.75),
@@ -341,14 +343,14 @@ impl SidecarChipTone {
     fn dot_color(self) -> Option<AdaptiveColor> {
         match self {
             Self::Attention => Some(tokens::ink(Ink::Attention)),
-            Self::Live => Some(tokens::ink(Ink::Live)),
+            Self::Live | Self::Unread => Some(tokens::ink(Ink::Live)),
             Self::Quiet | Self::Offline => None,
         }
     }
 }
 
 /// Compact 1-tap sidecar chip under the Line (matching `pull_request_chip` and `running_chip`):
-/// shows the provider glyph, optional live/attention dot, and `@handle` (or `@handle +N`).
+/// shows the provider glyph, optional live/unread/attention indicator, and `@handle` (or `@handle +N`).
 pub fn sidecar_chip(
     agent: impl Fn() -> SharedString + Copy + 'static,
     says: impl Fn() -> SharedString + Copy + 'static,
@@ -366,16 +368,22 @@ pub fn sidecar_chip(
         }
     };
     let height = tray_chip_height();
-    let dot = when(
-        move || tone().dot_color().is_some(),
-        move || {
-            view()
-                .size(px(6.0))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(move || tone().dot_color().unwrap_or_else(|| theme().muted_foreground))
-        },
-    );
+    let indicator = dynamic(move || match tone() {
+        SidecarChipTone::Live => view()
+            .size(px(11.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .child(crisp_ring(Ink::Live, 11.0))
+            .into_element(),
+        SidecarChipTone::Attention | SidecarChipTone::Unread => view()
+            .size(px(6.0))
+            .rounded_full()
+            .flex_shrink_0()
+            .bg(move || tone().dot_color().unwrap_or_else(|| theme().muted_foreground))
+            .into_element(),
+        SidecarChipTone::Quiet | SidecarChipTone::Offline => view().hidden().into_element(),
+    });
     let glyph = view().flex_shrink_0().child(icon_of(
         move || {
             let name = agent();
@@ -404,7 +412,7 @@ pub fn sidecar_chip(
         .focus_visible(focus_ring)
         .selected(viewing)
         .accessibility_label(move || Some(spoken()))
-        .child(dot)
+        .child(indicator)
         .child(glyph)
         .child(one_line(says));
     if is_desktop() {
