@@ -240,11 +240,13 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
     // `when` branch, either of which would otherwise cancel the in-flight task and leave `state`
     // stuck on `Publishing`.
     let trigger_publish: Rc<dyn Fn()> = Rc::new(move || {
-        if matches!(state.get_untracked(), ShareState::Publishing) {
+        if matches!(untracked(|| state.try_get()), None | Some(ShareState::Publishing)) {
             return;
         }
-        state.set(ShareState::Publishing);
-        copied_url.set(false);
+        if !state.try_set(ShareState::Publishing) {
+            return;
+        }
+        let _ = copied_url.try_set(false);
         let publish = Rc::clone(&publish);
         let on_published = Rc::clone(&on_published);
         owner.run(move || {
@@ -271,17 +273,17 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
     });
 
     when(
-        move || open.get(),
+        move || open.try_get().unwrap_or(false),
         move || {
             let publish_action = Rc::clone(&trigger_publish);
             let save_html_action = Rc::clone(&trigger_export);
             let open_drop_action = Rc::clone(&trigger_export);
             focus_scope(
                 NavZone::Stage,
-                move || open.get(),
+                move || open.try_get().unwrap_or(false),
                 true,
                 Some(Rc::new(move || {
-                    open.set(false);
+                    let _ = open.try_set(false);
                     true
                 })),
                 move || {
@@ -320,9 +322,11 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                 )
                                 .child(
                                     small_icon_button(Icon::Close, || "Close share panel".into())
-                                        .on_press(move || open.set(false))
+                                        .on_press(move || {
+                                            let _ = open.try_set(false);
+                                        })
                                         .nav_focus_in_trap(0, 100, false, move || {
-                                            open.set(false);
+                                            let _ = open.try_set(false);
                                             true
                                         }),
                                 ),
@@ -344,7 +348,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                             let retry_nav = Rc::clone(&publish_action);
                             let republish_now = Rc::clone(&publish_action);
                             let republish_nav = Rc::clone(&publish_action);
-                            match state.get() {
+                            match state.try_get().unwrap_or(ShareState::Idle) {
                                 ShareState::Idle => view()
                                     .gap_1()
                                     .child(
@@ -568,7 +572,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                     .text_color(|| theme().muted_foreground),
                                 )
                                 .child(dynamic(move || {
-                                    exported.get().map(|snap| {
+                                    exported.try_get().flatten().map(|snap| {
                                         let reveal_target = snap.path.clone();
                                         view()
                                             .flex_row()

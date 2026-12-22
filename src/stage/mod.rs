@@ -661,6 +661,16 @@ pub(crate) struct OpenedPreview {
     pub nonce: u64,
 }
 
+/// One registered surface entry in [`Stage`], tagged with a monotonic `generation` so replacing
+/// or re-registering a surface under the same [`SurfaceId`] forces Stage views to unmount the old
+/// instance instead of holding onto a stale [`Surface`] whose reactive owner may be disposed.
+#[derive(Clone)]
+struct RegisteredSurface {
+    generation: u64,
+    spec: SurfaceSpec,
+    surface: Rc<dyn Surface>,
+}
+
 /// Reactive controller for the Right Stage, registered surfaces, and surface occupant state.
 #[derive(Clone, Copy)]
 pub(crate) struct Stage {
@@ -675,7 +685,8 @@ pub(crate) struct Stage {
     focused: Signal<bool>,
     focused_surface: Signal<Option<SurfaceId>>,
     focus_tick: Signal<u64>,
-    registry: Stored<Vec<(SurfaceSpec, Rc<dyn Surface>)>>,
+    registry: Stored<Vec<RegisteredSurface>>,
+    next_surface_gen: Stored<u64>,
     registry_version: Signal<u64>,
     beside: Signal<Option<(Host, SessionId)>>,
     /// Owning parent session `(home, id)` when `beside` is a bound `@provider` sidecar.
@@ -714,6 +725,7 @@ impl Stage {
             focused_surface: signal(None),
             focus_tick: signal(0),
             registry: stored(Vec::new()),
+            next_surface_gen: stored(0),
             registry_version: signal(0),
             beside: signal(None),
             beside_parent: signal(None),
@@ -736,11 +748,16 @@ impl Stage {
         let entry: Rc<dyn Surface> = Rc::new(surface);
         let spec = self.owner.run(|| entry.spec());
         let id = spec.id.clone();
+        let generation = self.next_surface_gen.with(|next| {
+            *next = next.wrapping_add(1);
+            *next
+        });
+        let registered = RegisteredSurface { generation, spec, surface: entry };
         self.registry.with(|all| {
-            if let Some(existing) = all.iter_mut().find(|(s, _)| s.id == id) {
-                *existing = (spec, entry);
+            if let Some(existing) = all.iter_mut().find(|item| item.spec.id == id) {
+                *existing = registered;
             } else {
-                all.push((spec, entry));
+                all.push(registered);
             }
         });
         self.registry_version.update(|v| *v += 1);
@@ -749,33 +766,73 @@ impl Stage {
     #[allow(dead_code)]
     pub(crate) fn unregister(&self, id: &SurfaceId) {
         self.close_surface(id);
-        self.registry.with(|all| all.retain(|(spec, _)| &spec.id != id));
+        self.registry.with(|all| all.retain(|item| &item.spec.id != id));
         self.registry_version.update(|v| *v += 1);
+    }
+
+    /// Disposes `owner` on a later engine turn under `Stage`'s long-lived owner, after the current
+    /// reactive flush and commit have unmounted any Stage views referencing its signals.
+    pub(crate) fn defer_dispose(&self, owner: nsh_core::element::Owner) {
+        if !owner.is_live() {
+            return;
+        }
+        if !self.owner.is_live() {
+            owner.dispose();
+            return;
+        }
+        self.owner.run(move || {
+            drop(set_timeout(std::time::Duration::ZERO, move || {
+                owner.dispose();
+            }));
+        });
     }
 
     pub(crate) fn surfaces(&self) -> Vec<(SurfaceSpec, Rc<dyn Surface>)> {
         let _ = self.registry_version.get();
-        self.registry.with(|all| all.clone())
+        self.registry.with(|all| all.iter().map(|item| (item.spec.clone(), item.surface.clone())).collect())
     }
 
+    #[allow(dead_code)]
     pub(crate) fn surface_ids(&self) -> Vec<SurfaceId> {
         let _ = self.registry_version.get();
-        self.registry.with(|all| all.iter().map(|(spec, _)| spec.id.clone()).collect())
+        self.registry.with(|all| all.iter().map(|item| item.spec.id.clone()).collect())
+    }
+
+    pub(crate) fn surface_keys(&self) -> Vec<(SurfaceId, u64)> {
+        let _ = self.registry_version.get();
+        self.registry.with(|all| all.iter().map(|item| (item.spec.id.clone(), item.generation)).collect())
+    }
+
+    pub(crate) fn surface_generation(&self, id: &SurfaceId) -> Option<u64> {
+        let _ = self.registry_version.get();
+        self.registry.with(|all| all.iter().find(|item| &item.spec.id == id).map(|item| item.generation))
+    }
+
+    pub(crate) fn surface_entry(&self, id: &SurfaceId, generation: u64) -> Option<(SurfaceSpec, Rc<dyn Surface>)> {
+        let _ = self.registry_version.get();
+        self.registry.with(|all| {
+            all.iter()
+                .find(|item| &item.spec.id == id && item.generation == generation)
+                .map(|item| (item.spec.clone(), item.surface.clone()))
+        })
     }
 
     pub(crate) fn spec_of(&self, id: &SurfaceId) -> Option<SurfaceSpec> {
         let _ = self.registry_version.get();
-        self.registry.with(|all| all.iter().find(|(spec, _)| &spec.id == id).map(|(spec, _)| spec.clone()))
+        self.registry.with(|all| all.iter().find(|item| &item.spec.id == id).map(|item| item.spec.clone()))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn surface_with_spec(&self, id: &SurfaceId) -> Option<(SurfaceSpec, Rc<dyn Surface>)> {
         let _ = self.registry_version.get();
-        self.registry.with(|all| all.iter().find(|(spec, _)| &spec.id == id).cloned())
+        self.registry.with(|all| {
+            all.iter().find(|item| &item.spec.id == id).map(|item| (item.spec.clone(), item.surface.clone()))
+        })
     }
 
     pub(crate) fn surface(&self, id: &SurfaceId) -> Option<Rc<dyn Surface>> {
         let _ = self.registry_version.get();
-        self.registry.with(|all| all.iter().find(|(spec, _)| &spec.id == id).map(|(_, s)| s.clone()))
+        self.registry.with(|all| all.iter().find(|item| &item.spec.id == id).map(|item| item.surface.clone()))
     }
 
     #[allow(dead_code)]
@@ -972,7 +1029,9 @@ impl Stage {
         let last = self.state.with_untracked(|s| s.last_surface.clone());
         let is_available = |id: &SurfaceId| {
             self.registry.with(|all| {
-                all.iter().find(|(spec, _)| &spec.id == id).is_some_and(|(spec, _)| spec.available.get_untracked())
+                all.iter()
+                    .find(|item| &item.spec.id == id)
+                    .is_some_and(|item| item.spec.available.get_untracked())
             })
         };
         let target = last
@@ -983,7 +1042,7 @@ impl Stage {
             })
             .or_else(|| {
                 self.registry.with(|all| {
-                    all.iter().find(|(spec, _)| spec.available.get_untracked()).map(|(spec, _)| spec.id.clone())
+                    all.iter().find(|item| item.spec.available.get_untracked()).map(|item| item.spec.id.clone())
                 })
             });
         let Some(id) = target else { return false };
@@ -1126,9 +1185,10 @@ impl Stage {
         let drop_ids: Vec<SurfaceId> = open
             .into_iter()
             .filter(|id| {
-                let Some((spec, _)) = surfaces.iter().find(|(spec, _)| &spec.id == id) else {
+                let Some(entry) = surfaces.iter().find(|item| &item.spec.id == id) else {
                     return true;
                 };
+                let spec = &entry.spec;
                 if !untracked(|| spec.available.get()) {
                     return true;
                 }

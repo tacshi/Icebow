@@ -691,14 +691,23 @@ fn switcher_bar(
     } else {
         EdgeInsets { top: px(6.0), right: px(4.0), bottom: px(6.0), left: px(2.0) }
     };
+    let open_keys = move || {
+        open()
+            .into_iter()
+            .map(|id| {
+                let generation = stage.surface_generation(&id);
+                (id, generation)
+            })
+            .collect::<Vec<_>>()
+    };
     let pills = each(
-        open,
-        |id: &SurfaceId| id.clone(),
-        move |id, idx| {
-            let target = id.get_untracked();
+        open_keys,
+        |key: &(SurfaceId, Option<u64>)| key.clone(),
+        move |key, idx| {
+            let (target, generation) = key.get_untracked();
             let chosen = target.clone();
             let selected = computed(move || primary().as_ref() == Some(&target));
-            let pair = stage.surface_with_spec(&chosen);
+            let pair = generation.and_then(|generation| stage.surface_entry(&chosen, generation));
             let spec = pair.as_ref().map(|(s, _)| s.clone());
             let surface = pair.map(|(_, s)| s);
             let glyph = spec.as_ref().map_or(Icon::Terminal, |s| s.icon);
@@ -842,13 +851,15 @@ fn switcher_bar(
 
     // Hoist the active top surface's `header_tools` into this unified row whenever that surface
     // does not render its own sub-header bar beneath the switcher.
-    let primary_id = computed(move || shown.primary());
+    let primary_key = computed(move || {
+        shown.primary().and_then(|id| stage.surface_generation(&id).map(|generation| (id, generation)))
+    });
     let hoisted_tools = dynamic(move || {
-        let Some(id) = primary_id.get() else {
+        let Some((id, generation)) = primary_key.get() else {
             return view().into_element();
         };
         untracked(|| {
-            let Some(surface) = stage.surface(&id) else {
+            let Some((_, surface)) = stage.surface_entry(&id, generation) else {
                 return view().into_element();
             };
             if surface.needs_sub_header() {
@@ -1224,7 +1235,7 @@ fn stage_inner(
         )
     };
 
-    let surface_ids = move || stage.surface_ids();
+    let surface_keys = move || stage.surface_keys();
     let host = view()
         .flex_1()
         .min_h(px(0.0))
@@ -1236,11 +1247,11 @@ fn stage_inner(
             }
         })
         .child(each(
-            surface_ids,
-            |id: &SurfaceId| id.clone(),
-            move |id, _| {
-                let id = id.get_untracked();
-                stage.surface_with_spec(&id).map(|(spec, surface)| {
+            surface_keys,
+            |key: &(SurfaceId, u64)| key.clone(),
+            move |key, _| {
+                let (id, generation) = key.get_untracked();
+                stage.surface_entry(&id, generation).map(|(spec, surface)| {
                     surface_pane(
                         glancing,
                         stage,
