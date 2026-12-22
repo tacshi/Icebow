@@ -267,6 +267,13 @@ impl Host {
     /// prompts, for changes that landed, for CI and for branches switched in its projects.
     pub(crate) fn begin(self: &Arc<Self>, configured_relays: Option<icebow_link::Relays>) {
         self.setup.keep_agents_up_to_date();
+        if self.setup.github() {
+            let setup = self.setup.clone();
+            let forges = self.forges.clone();
+            tokio::spawn(async move {
+                setup.note_github(&forges.github_status().await);
+            });
+        }
         self.plugins.begin();
         self.watch_wake();
         self.pushes.watch();
@@ -1086,8 +1093,14 @@ impl Host {
                 let account = self.forges.verify_connection(kind, &host, token.as_deref()).await?;
                 Ok(json!({ "account": account }))
             }
-            Call::ProbeForgeCli {} => {
+            Call::ProbeForgeCli {} | Call::ForgeCliLogout { .. } => {
+                if let Call::ForgeCliLogout { kind } = call {
+                    self.forges.cli_logout(kind).await?;
+                }
                 let clis = self.forges.probe_cli().await;
+                for cli in &clis {
+                    self.setup.note_github(cli);
+                }
                 Ok(json!({ "clis": clis }))
             }
             Call::ImportForgeCli { kind, host } => {
@@ -1098,12 +1111,6 @@ impl Host {
             Call::StartForgeCliLogin { kind } => {
                 let (code, url) = self.forges.start_cli_login(kind).await?;
                 Ok(json!({ "code": code, "url": url }))
-            }
-            Call::ForgeCliLogout { kind } => {
-                self.forges.cli_logout(kind).await?;
-                self.shared.tell(Change::Settings);
-                let clis = self.forges.probe_cli().await;
-                Ok(json!({ "clis": clis }))
             }
             Call::RemoveForgeConnection { kind, host } => {
                 let connectors = self.forges.remove(kind, &host)?;

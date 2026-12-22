@@ -325,9 +325,13 @@ impl ForgeConnectors {
         all
     }
 
+    pub(crate) async fn github_status(&self) -> ForgeCliStatus {
+        probe_one_cli(ForgeKind::GitHub, "github.com", "gh").await
+    }
+
     /// GitHub, which is signed in to through its CLI, unless that is missing or says no one is.
     pub(crate) async fn github(&self) -> Option<ForgeConnectionSummary> {
-        let gh = probe_one_cli(ForgeKind::GitHub, "github.com", "gh").await;
+        let gh = self.github_status().await;
         let ForgeCliStatus { kind, host, account, installed, signed_out, .. } = gh;
         (installed && !signed_out).then_some(ForgeConnectionSummary {
             kind,
@@ -576,10 +580,7 @@ impl ForgeConnectors {
 
     /// Probes locally installed forge CLIs (`gh`, `glab`) and reports whether they are signed in.
     pub(crate) async fn probe_cli(&self) -> Vec<ForgeCliStatus> {
-        let (gh, glab) = tokio::join!(
-            probe_one_cli(ForgeKind::GitHub, "github.com", "gh"),
-            probe_one_cli(ForgeKind::GitLab, "gitlab.com", "glab"),
-        );
+        let (gh, glab) = tokio::join!(self.github_status(), probe_one_cli(ForgeKind::GitLab, "gitlab.com", "glab"),);
         vec![gh, glab]
     }
 
@@ -702,7 +703,7 @@ impl ForgeConnectors {
         if let Some(prev) = self.cli_login.lock().unwrap_or_else(|p| p.into_inner()).take() {
             prev.abort();
         }
-        let status = probe_one_cli(ForgeKind::GitHub, "github.com", "gh").await;
+        let status = self.github_status().await;
         if !status.authenticated {
             return Ok(());
         }
