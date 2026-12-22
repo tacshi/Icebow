@@ -84,6 +84,7 @@ fn an_agent_is_greeted_in_the_version_it_names_and_told_the_tools() {
             READ_REX,
             START_REX,
             BOARD,
+            FORGE,
             PROPOSE_PLUGIN,
         ]
     );
@@ -763,6 +764,14 @@ fn preview_tools_are_listed_and_gate_eval() {
     );
     assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__icebow__preview_open" })), None);
     assert_eq!(auto_allow_read_only(&json!({ "name": "mcp__icebow__preview_act" })), None);
+}
+
+#[test]
+fn the_forge_tool_only_reads_so_it_needs_no_approval_even_from_a_read_only_agent() {
+    let call = json!({ "name": "mcp__icebow__forge", "rawInput": { "action": "repos" } });
+    assert_eq!(auto_allow(&call), busy(FORGE));
+    assert_eq!(auto_allow_read_only(&call), busy(FORGE));
+    assert!(busy(FORGE).is_some());
 }
 
 #[test]

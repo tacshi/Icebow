@@ -96,6 +96,8 @@ pub(crate) struct ForgeCtx<'a> {
     /// Optional explicit repository slug (e.g. `"owner/repo"` or `"group/sub/repo"`). When empty,
     /// providers derive it from `folder`'s git remote.
     pub repo: &'a str,
+    /// The forge's host, or empty for the one `folder`'s git remote is on.
+    pub host: &'a str,
 }
 
 pub(crate) trait ForgeProvider: Send + Sync {
@@ -111,10 +113,11 @@ pub(crate) trait ForgeProvider: Send + Sync {
     fn open_pulls<'a>(&'a self, folder: &'a Path) -> ForgeFuture<'a, Vec<OpenPull>>;
 
     // --- Browse, detail & watch ---
-    fn list_pulls<'a>(&'a self, folder: &'a Path, state: &'a str, query: &'a str) -> ForgeFuture<'a, Result<Vec<PullSummary>>>;
-    fn list_issues<'a>(&'a self, folder: &'a Path, state: &'a str, query: &'a str) -> ForgeFuture<'a, Result<Vec<IssueSummary>>>;
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>>;
-    fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>>;
+    fn list_repos<'a>(&'a self, ctx: ForgeCtx<'a>, query: &'a str, limit: usize) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>>;
+    fn list_pulls<'a>(&'a self, ctx: ForgeCtx<'a>, state: &'a str, query: &'a str, limit: usize) -> ForgeFuture<'a, Result<Vec<PullSummary>>>;
+    fn list_issues<'a>(&'a self, ctx: ForgeCtx<'a>, state: &'a str, query: &'a str, limit: usize) -> ForgeFuture<'a, Result<Vec<IssueSummary>>>;
+    fn pull<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>>;
+    fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>>;
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>>;
     fn pull_files<'a>(&'a self, folder: &'a Path, number: u64, expected_head: &'a str) -> ForgeFuture<'a, Result<(String, Vec<PullFile>)>>;
     fn pr_watch_snapshot<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrSnapshot>>;
@@ -133,6 +136,8 @@ pub(crate) trait ForgeProvider: Send + Sync {
     fn revert_pr<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<u64>>;
 }
 ```
+
+**Agents read connected forges through one `forge` MCP tool** (`hosts`, `repos`, `pulls`, `issues`, `pull`, `issue`), in any session and without a checkout. `icebowd` answers it (`Call::ForgeQuery`, `crates/icebowd/src/host/git/forge.rs`) with the credentials in its vault, which are never handed out. It is offered when the GitHub integration is on and either a forge is connected (by sign-in key or browser sign-in) or `gh` is installed.
 
 *(In Step 2, `ForgeCtx` expands with `remote: ForgeRemote` and `token: Option<String>`, and `ForgeRegistry` dispatches per-repo based on `git remote get-url origin` + configured self-hosted domains.)*
 

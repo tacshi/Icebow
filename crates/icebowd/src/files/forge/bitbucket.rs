@@ -7,9 +7,9 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeKind, ForgeRemote, GitHubComment, GitHubKind,
-    IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest, PullSummary,
-    ReviewDecision, ReviewThread, ReviewVerdict,
+    BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeKind, ForgeRemote, ForgeRepo, GitHubComment,
+    GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest,
+    PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -18,8 +18,8 @@ use super::{
     ForgeCtx, ForgeFuture, ForgeProvider,
     auth::ForgeConnectors,
     common::{
-        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, merged_branch, parse_iso_ms, split_git_remote,
-        split_unified_diff,
+        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, merged_branch, parse_iso_ms,
+        split_git_remote, split_unified_diff,
     },
 };
 use crate::{
@@ -32,6 +32,8 @@ use crate::{
 
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bitbucket gives at most this many pull requests a page, and 100 of anything else.
+const LARGEST_PULLS_PAGE: usize = 50;
 
 pub(crate) struct BitbucketProvider {
     connections: Arc<ForgeConnectors>,
@@ -99,6 +101,10 @@ impl BitbucketProvider {
 
     fn remote_of(&self, folder: &Path) -> Result<ForgeRemote> {
         self.detect_remote(folder).context("This repository does not have a Bitbucket origin remote.")
+    }
+
+    fn remote_at(&self, ctx: ForgeCtx<'_>) -> Result<ForgeRemote> {
+        self.target(ctx).context("This repository does not have a Bitbucket origin remote.")
     }
 
     fn target(&self, ctx: ForgeCtx<'_>) -> Option<ForgeRemote> {
@@ -187,6 +193,15 @@ impl BitbucketProvider {
             API_TIMEOUT,
         )
         .await
+    }
+
+    /// Page `page` of the list at `path`, which has a query already, and whether another follows.
+    async fn page(&self, host: &str, path: &str, per_page: usize, page: u32) -> Result<(Vec<Value>, bool)> {
+        let page_of = if page == 1 { String::new() } else { format!("&page={page}") };
+        let path = format!("{path}&pagelen={per_page}{page_of}");
+        let mut told = self.api_json(host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+        let Value::Array(items) = told["values"].take() else { bail!("Bitbucket returned unexpected JSON.") };
+        Ok((items, told["next"].is_string()))
     }
 
     /// Every item of a paginated list.
@@ -385,14 +400,44 @@ impl ForgeProvider for BitbucketProvider {
         })
     }
 
+    fn list_repos<'a>(
+        &'a self,
+        ctx: ForgeCtx<'a>,
+        query: &'a str,
+        limit: usize,
+    ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>> {
+        Box::pin(async move {
+            // Bitbucket lists the repositories of one workspace at a time, and no longer all of them.
+            let spaces = self.all_pages(ctx.host, "/user/workspaces").await?;
+            let filter = match query.trim() {
+                "" => String::new(),
+                query => format!("&q={}", encode_path_segment(&format!("name ~ {}", quoted(query)))),
+            };
+            let filter = &filter;
+            let slugs = spaces.iter().filter_map(|space| space["workspace"]["slug"].as_str());
+            let asked = slugs.map(|slug| async move {
+                let path = format!("/repositories/{}?role=member&sort=-updated_on{filter}", encode_path_segment(slug));
+                let told = self.page(ctx.host, &path, limit, 1).await;
+                told.with_context(|| format!("Could not list the repositories of Bitbucket workspace {slug}."))
+            });
+            let told = futures_util::future::try_join_all(asked).await?;
+            let mut repos: Vec<ForgeRepo> =
+                told.iter().flat_map(|(items, _)| items).filter_map(|v| parse_repo(v, ctx.host)).collect();
+            repos.sort_by_key(|repo| std::cmp::Reverse(repo.updated_ms));
+            repos.truncate(limit);
+            Ok(repos)
+        })
+    }
+
     fn list_pulls<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let state_qs = match state {
                 "all" => "state=OPEN&state=MERGED&state=DECLINED",
@@ -400,27 +445,33 @@ impl ForgeProvider for BitbucketProvider {
                 "closed" => "state=DECLINED",
                 _ => "state=OPEN",
             };
-            let mut path = format!("/repositories/{ws}/{slug}/pullrequests?{state_qs}&pagelen=30");
+            let mut path = format!("/repositories/{ws}/{slug}/pullrequests?{state_qs}");
             if !query.trim().is_empty() {
                 path.push_str("&q=");
                 path.push_str(&encode_path_segment(&format!("title ~ {}", quoted(query.trim()))));
             }
-            let list = self.api_json(&remote.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
-            Ok(list["values"]
-                .as_array()
-                .map(|arr| arr.iter().filter_map(|v| parse_pull_summary(v, &remote)).collect())
-                .unwrap_or_default())
+            let (remote, path) = (&remote, &path);
+            first_matching(
+                limit,
+                |_| true,
+                |page| async move {
+                    let (items, more) = self.page(&remote.host, path, limit.min(LARGEST_PULLS_PAGE), page).await?;
+                    Ok((items.iter().filter_map(|v| parse_pull_summary(v, remote)).collect(), more))
+                },
+            )
+            .await
         })
     }
 
     fn list_issues<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let mut filters = Vec::new();
             match state {
@@ -431,7 +482,7 @@ impl ForgeProvider for BitbucketProvider {
             if !query.trim().is_empty() {
                 filters.push(format!("title ~ {}", quoted(query.trim())));
             }
-            let mut path = format!("/repositories/{ws}/{slug}/issues?pagelen=30");
+            let mut path = format!("/repositories/{ws}/{slug}/issues?pagelen={limit}");
             if !filters.is_empty() {
                 path.push_str("&q=");
                 path.push_str(&encode_path_segment(&filters.join(" AND ")));
@@ -446,11 +497,11 @@ impl ForgeProvider for BitbucketProvider {
 
     fn pull<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         number: u64,
     ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let mut summary =
                 parse_pull_summary(&pr, &remote).context("Bitbucket returned an invalid pull request.")?;
@@ -482,9 +533,9 @@ impl ForgeProvider for BitbucketProvider {
         })
     }
 
-    fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
+    fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let (ws, slug) = split_workspace_repo(&remote.repo)?;
             let issue = self
                 .api_json(
@@ -902,6 +953,20 @@ fn parse_open_pull(pr: &Value) -> Option<OpenPull> {
     })
 }
 
+fn parse_repo(repo: &Value, host: &str) -> Option<ForgeRepo> {
+    Some(ForgeRepo {
+        kind: ForgeKind::Bitbucket,
+        host: host.to_owned(),
+        full_name: repo["full_name"].as_str()?.to_owned(),
+        description: repo["description"].as_str().unwrap_or_default().to_owned(),
+        private: repo["is_private"].as_bool().unwrap_or(false),
+        archived: false,
+        default_branch: repo["mainbranch"]["name"].as_str().unwrap_or_default().to_owned(),
+        html_url: repo["links"]["html"]["href"].as_str().unwrap_or_default().to_owned(),
+        updated_ms: parse_iso_ms(repo["updated_on"].as_str()),
+    })
+}
+
 fn parse_pull_summary(pr: &Value, remote: &ForgeRemote) -> Option<PullSummary> {
     let number = pr["id"].as_u64()?;
     Some(PullSummary {
@@ -1158,12 +1223,12 @@ mod tests {
         let base = spawn_mock_bb(routes, seen.clone()).await;
         let bb = BitbucketProvider::with_api_base(conns, base);
 
-        let pulls = bb.list_pulls(&repo_dir, "open", "").await.unwrap();
+        let pulls = bb.list_pulls(ForgeCtx::of(&repo_dir), "open", "", 30).await.unwrap();
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].forge, ForgeKind::Bitbucket);
         assert_eq!(pulls[0].review_decision, ReviewDecision::Approved);
 
-        let (detail, _) = bb.pull(&repo_dir, 33).await.unwrap();
+        let (detail, _) = bb.pull(ForgeCtx::of(&repo_dir), 33).await.unwrap();
         assert_eq!(detail.threads.len(), 1);
         assert_eq!(detail.threads[0].path, "src/main.rs");
         assert_eq!(detail.summary.checks, CheckRollup::Passed);
@@ -1187,6 +1252,50 @@ mod tests {
         let rev_sha = bb.submit_review(&repo_dir, 33, ReviewVerdict::Approve, "", Some("babe5678cafe")).await.unwrap();
         assert_eq!(rev_sha, "babe5678cafe");
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn bitbucket_gathers_the_repositories_of_every_workspace_and_pages_pull_requests() {
+        let home = std::env::temp_dir().join(format!("icebow-bb-repos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::Bitbucket, "bitbucket.org", Some("bb-token"), None).unwrap();
+        let repos = |name: &str, on: &str| {
+            json!({ "values": [{
+                "full_name": name, "is_private": true, "updated_on": on, "mainbranch": { "name": "main" },
+                "links": { "html": { "href": format!("https://bitbucket.org/{name}") } }
+            }] })
+        };
+        let pulls = |from: u64, next: bool| {
+            let mut page =
+                json!({ "values": (from..from + 50).map(|n| json!({ "id": n, "title": "t" })).collect::<Vec<_>>() });
+            if next {
+                page["next"] = json!("https://api.bitbucket.org/next");
+            }
+            page
+        };
+        let get = |path: &str, body: Value| ("GET".to_owned(), format!("/2.0{path}"), 200, body.to_string());
+        let list = "role=member&sort=-updated_on&q=name%20~%20%22we%22&pagelen=20";
+        let routes = Arc::new(Mutex::new(vec![
+            get(
+                "/user/workspaces?pagelen=100&page=1",
+                json!({ "values": [{ "workspace": { "slug": "acme" } }, { "workspace": { "slug": "ada" } }] }),
+            ),
+            get(&format!("/repositories/acme?{list}"), repos("acme/web", "2026-04-12T10:20:30Z")),
+            get(&format!("/repositories/ada?{list}"), repos("ada/web", "2026-05-12T10:20:30Z")),
+            get("/repositories/acme/web/pullrequests?state=OPEN&pagelen=50", pulls(1, true)),
+            get("/repositories/acme/web/pullrequests?state=OPEN&pagelen=50&page=2", pulls(51, false)),
+        ]));
+        let base = spawn_mock_bb(routes, Arc::new(Mutex::new(Vec::new()))).await;
+        let bb = BitbucketProvider::with_api_base(conns, base);
+        let web = ForgeRemote { kind: ForgeKind::Bitbucket, host: "bitbucket.org".into(), repo: "acme/web".into() };
+        let ctx = ForgeCtx::at(&home, &web);
+        let repos = bb.list_repos(ctx, "we", 20).await.unwrap();
+        let told: Vec<_> = repos.iter().map(|r| (r.full_name.as_str(), r.private)).collect();
+        assert_eq!(told, [("ada/web", true), ("acme/web", true)], "the most recently updated first");
+        let pulls = bb.list_pulls(ctx, "open", "", 80).await.unwrap();
+        assert_eq!((pulls.len(), pulls[79].number), (80, 80));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

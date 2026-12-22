@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::{
     device::{Area, HostActivity, Key, KeyModifiers, MouseButton, PointerPhase, Simulator, SimulatorId, Touch},
     errand::{JobId, JobShell, JobSync},
-    git::{Branching, ForgeKind, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
+    git::{Branching, ForgeKind, ForgeQuery, GitHubApproval, GitHubKind, GitHubLink, MergeMethod, ReviewVerdict},
     id::{DeviceId, HostId, ProjectId, Seq, SessionId},
     plugin::{PluginHapticCommand, PluginProposal},
     session::Event,
@@ -337,6 +337,9 @@ pub enum Call {
     },
     #[serde(rename = "github.detail")]
     GitHubDetail { project: ProjectId, kind: GitHubKind, number: u64 },
+    /// Reads the code hosts connected here for an agent, whether or not `session` has a checkout.
+    #[serde(rename = "forge.query")]
+    ForgeQuery { session: SessionId, query: ForgeQuery },
     #[serde(rename = "github.link")]
     GitHubLink { session: SessionId, link: GitHubLink },
     #[serde(rename = "github.unlink")]

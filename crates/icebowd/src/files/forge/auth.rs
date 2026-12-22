@@ -133,6 +133,8 @@ pub(crate) fn oauth_provider_for(kind: ForgeKind, host: &str) -> Option<&'static
 /// Hands out short-lived browser sign-in tokens for public code hosts; implemented by the host's
 /// OAuth connection store so forge calls refresh expiring tokens without keeping them here.
 pub(crate) trait ForgeOAuthSource: Send + Sync {
+    /// The name of an account at `provider` that is signed in here, if there is one.
+    fn account(&self, provider: &str) -> Option<String>;
     fn access_token<'a>(
         &'a self,
         provider: &'a str,
@@ -304,6 +306,36 @@ impl ForgeConnectors {
                 }
             })
             .collect()
+    }
+
+    /// The code hosts something can be asked of here, GitHub aside: those with a sign-in key, and
+    /// the public ones with an account connected through browser sign-in or a token in the
+    /// environment, which [`Self::list`] does not know of.
+    pub(crate) fn connected(&self) -> Vec<ForgeConnectionSummary> {
+        let mut all: Vec<_> = self.list().into_iter().filter(|on| on.configured).collect();
+        for kind in [ForgeKind::GitLab, ForgeKind::Codeberg, ForgeKind::Bitbucket] {
+            let Some(host) = public_host(kind).filter(|host| all.iter().all(|on| on.host != *host)) else { continue };
+            let signed_in = || self.oauth.get()?.account(oauth_provider_for(kind, host)?);
+            let in_env = || self.env_token(kind, host).map(|_| String::new());
+            if let Some(account) = in_env().or_else(signed_in) {
+                let host = host.to_owned();
+                all.push(ForgeConnectionSummary { kind, host, configured: true, account, secret_version: 0 });
+            }
+        }
+        all
+    }
+
+    /// GitHub, which is signed in to through its CLI, unless that is missing or says no one is.
+    pub(crate) async fn github(&self) -> Option<ForgeConnectionSummary> {
+        let gh = probe_one_cli(ForgeKind::GitHub, "github.com", "gh").await;
+        let ForgeCliStatus { kind, host, account, installed, signed_out, .. } = gh;
+        (installed && !signed_out).then_some(ForgeConnectionSummary {
+            kind,
+            host,
+            configured: true,
+            account,
+            secret_version: 0,
+        })
     }
 
     /// Reads the token for `(kind, host)` from the OS Keychain, falling back to environment vars.
@@ -956,6 +988,38 @@ mod tests {
         assert!(normalize_host("https://bad host/path").is_err());
         assert!(normalize_host("../etc").is_err());
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn hosts_signed_in_to_through_a_browser_count_as_connected_and_ones_without_a_key_do_not() {
+        struct Signed;
+        impl ForgeOAuthSource for Signed {
+            fn account(&self, provider: &str) -> Option<String> {
+                (provider == "codeberg").then(|| "rockyshi".to_owned())
+            }
+            fn access_token<'a>(
+                &'a self,
+                provider: &'a str,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+                Box::pin(async move { self.account(provider).map(|_| "oauth-secret".to_owned()) })
+            }
+        }
+        let home = std::env::temp_dir().join(format!("icebow-forge-connected-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::Gitea, "git.home.lan", Some("gt-secret"), Some("ada")).unwrap();
+        conns.set(ForgeKind::GitLab, "git.corp.internal", None, Some("ada")).unwrap();
+        let of = |host: &str| conns.connected().into_iter().find(|on| on.host == host);
+        assert_eq!(of("git.home.lan").unwrap().account, "ada");
+        assert!(of("git.corp.internal").is_none(), "it has no key here");
+        conns.attach_oauth(Arc::new(Signed));
+        assert_eq!(of("codeberg.org").unwrap().account, "rockyshi");
+        // Every host told of is one a credential is found for.
+        for on in conns.connected() {
+            assert!(conns.credential_with_kind(on.kind, &on.host).await.is_some(), "{}", on.host);
+        }
+        assert!(!serde_json::to_string(&conns.connected()).unwrap().contains("secret\""));
         let _ = std::fs::remove_dir_all(&home);
     }
 

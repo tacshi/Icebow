@@ -9,9 +9,9 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeKind, ForgeRemote, GitHubComment, GitHubKind,
-    IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest, PullSummary,
-    ReviewDecision, ReviewThread, ReviewVerdict,
+    BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeKind, ForgeRemote, ForgeRepo, GitHubComment,
+    GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest,
+    PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -20,8 +20,8 @@ use super::{
     ForgeCtx, ForgeFuture, ForgeProvider,
     auth::ForgeConnectors,
     common::{
-        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, merged_branch, parse_iso_ms, split_git_remote,
-        split_unified_diff,
+        BranchTip, MAX_PAGES, encode_path_segment, ensure_head, first_matching, merged_branch, parse_iso_ms,
+        repo_named, split_git_remote, split_unified_diff,
     },
 };
 use crate::{
@@ -34,6 +34,10 @@ use crate::{
 
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 const MUTATE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most items a server gives a page unless it is set up otherwise.
+const LARGEST_PAGE: usize = 50;
+/// A server may give fewer a page than asked for, though hardly fewer than its default.
+const DEFAULT_PAGE: usize = 30;
 
 pub(crate) struct ForgejoProvider {
     connections: Arc<ForgeConnectors>,
@@ -105,6 +109,10 @@ impl ForgejoProvider {
 
     fn remote_of(&self, folder: &Path) -> Result<ForgeRemote> {
         self.detect_remote(folder).context("This repository does not have a Codeberg or Gitea origin remote.")
+    }
+
+    fn remote_at(&self, ctx: ForgeCtx<'_>) -> Result<ForgeRemote> {
+        self.target(ctx).context("This repository does not have a Codeberg or Gitea origin remote.")
     }
 
     fn target(&self, ctx: ForgeCtx<'_>) -> Option<ForgeRemote> {
@@ -191,12 +199,23 @@ impl ForgejoProvider {
             let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
             let items = told.as_array().map(Vec::as_slice).unwrap_or_default();
             all.extend_from_slice(items);
-            // A server may give fewer a page than asked for, though hardly fewer than its default.
-            if items.len() < 30 {
+            if items.len() < DEFAULT_PAGE {
                 break;
             }
         }
         Ok(all)
+    }
+
+    /// Page `page` of the list at `path`, which has a query already, and whether another may follow.
+    async fn page(&self, remote: &ForgeRemote, path: &str, per_page: usize, page: u32) -> Result<(Vec<Value>, bool)> {
+        let page_of = if page == 1 { String::new() } else { format!("&page={page}") };
+        let path = format!("{path}&limit={per_page}{page_of}");
+        let told = self.api_json(remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+        let Value::Array(items) = told else {
+            bail!("{} returned unexpected JSON.", remote.kind.display_name());
+        };
+        let more = items.len() >= per_page.min(DEFAULT_PAGE);
+        Ok((items, more))
     }
 
     async fn fetch_pr_raw(&self, remote: &ForgeRemote, number: u64) -> Result<Value> {
@@ -410,82 +429,107 @@ impl ForgeProvider for ForgejoProvider {
         })
     }
 
+    fn list_repos<'a>(
+        &'a self,
+        ctx: ForgeCtx<'a>,
+        query: &'a str,
+        limit: usize,
+    ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>> {
+        Box::pin(async move {
+            let kind = self.kind_for_host(ctx.host).context("That host is not Codeberg or a connected Gitea.")?;
+            let remote = &ForgeRemote { kind, host: ctx.host.to_owned(), repo: String::new() };
+            let per_page = if query.trim().is_empty() { limit.min(LARGEST_PAGE) } else { LARGEST_PAGE };
+            // A server too old to know `order_by` ignores it.
+            let mut repos = first_matching(
+                limit,
+                |repo| repo_named(repo, query),
+                |page| async move {
+                    let (items, more) = self.page(remote, "/user/repos?order_by=recentupdate", per_page, page).await?;
+                    Ok((items.iter().filter_map(|v| parse_repo(v, remote)).collect(), more))
+                },
+            )
+            .await?;
+            repos.sort_by_key(|repo| std::cmp::Reverse(repo.updated_ms));
+            Ok(repos)
+        })
+    }
+
     fn list_pulls<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let gitea_state = match state {
                 "all" => "all",
                 "closed" | "merged" => "closed",
                 _ => "open",
             };
-            let list = self
-                .api_json(
-                    &remote,
-                    reqwest::Method::GET,
-                    &format!("/repos/{owner}/{name}/pulls?state={gitea_state}&sort=recentupdate&limit=30"),
-                    None,
-                    API_TIMEOUT,
-                )
-                .await?;
             let needle = query.trim().to_ascii_lowercase();
-            let mut pulls: Vec<PullSummary> = list
-                .as_array()
-                .map(|arr| arr.iter().filter_map(|v| parse_pull_summary(v, &remote)).collect())
-                .unwrap_or_default();
-            if state == "merged" {
-                pulls.retain(|p| p.state == "merged");
-            }
-            if !needle.is_empty() {
-                pulls.retain(|p| {
-                    p.title.to_ascii_lowercase().contains(&needle)
-                        || p.head_branch.to_ascii_lowercase().contains(&needle)
-                        || p.number.to_string() == needle
-                });
-            }
-            Ok(pulls)
+            // Gitea neither searches pull requests nor tells merged ones apart, so more are read.
+            let filtered = state == "merged" || !needle.is_empty();
+            let wanted = |pull: &PullSummary| {
+                (state != "merged" || pull.state == "merged")
+                    && (needle.is_empty()
+                        || pull.title.to_ascii_lowercase().contains(&needle)
+                        || pull.head_branch.to_ascii_lowercase().contains(&needle)
+                        || pull.number.to_string() == needle)
+            };
+            let path = &format!("/repos/{owner}/{name}/pulls?state={gitea_state}&sort=recentupdate");
+            let per_page = if filtered { LARGEST_PAGE } else { limit.min(LARGEST_PAGE) };
+            let remote = &remote;
+            first_matching(limit, wanted, |page| async move {
+                let (items, more) = self.page(remote, path, per_page, page).await?;
+                Ok((items.iter().filter_map(|v| parse_pull_summary(v, remote)).collect(), more))
+            })
+            .await
         })
     }
 
     fn list_issues<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let gitea_state = match state {
                 "all" => "all",
                 "closed" => "closed",
                 _ => "open",
             };
-            let mut path = format!("/repos/{owner}/{name}/issues?type=issues&state={gitea_state}&limit=30");
+            let mut path = format!("/repos/{owner}/{name}/issues?type=issues&state={gitea_state}");
             if !query.trim().is_empty() {
                 path.push_str("&q=");
                 path.push_str(&encode_path_segment(query.trim()));
             }
-            let list = self.api_json(&remote, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
-            Ok(list
-                .as_array()
-                .map(|arr| arr.iter().filter_map(|v| parse_issue_summary(v, &remote)).collect())
-                .unwrap_or_default())
+            let (remote, path) = (&remote, &path);
+            first_matching(
+                limit,
+                |_| true,
+                |page| async move {
+                    let (items, more) = self.page(remote, path, limit.min(LARGEST_PAGE), page).await?;
+                    Ok((items.iter().filter_map(|v| parse_issue_summary(v, remote)).collect(), more))
+                },
+            )
+            .await
         })
     }
 
     fn pull<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         number: u64,
     ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let pr = self.fetch_pr_raw(&remote, number).await?;
             let mut summary =
                 parse_pull_summary(&pr, &remote).context("Forgejo/Gitea returned an invalid pull request.")?;
@@ -541,9 +585,9 @@ impl ForgeProvider for ForgejoProvider {
         })
     }
 
-    fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
+    fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let (owner, name) = split_owner_repo(&remote.repo)?;
             let issue = self
                 .api_json(
@@ -984,6 +1028,22 @@ fn parse_open_pull(pr: &Value) -> Option<OpenPull> {
     })
 }
 
+fn parse_repo(repo: &Value, remote: &ForgeRemote) -> Option<ForgeRepo> {
+    let text = |key: &str| repo[key].as_str().unwrap_or_default().to_owned();
+    Some(ForgeRepo {
+        kind: remote.kind,
+        host: remote.host.clone(),
+        full_name: repo["full_name"].as_str()?.to_owned(),
+        description: text("description"),
+        // `internal` ones are for the people signed in to the server.
+        private: repo["private"].as_bool().unwrap_or(false) || repo["internal"].as_bool().unwrap_or(false),
+        archived: repo["archived"].as_bool().unwrap_or(false),
+        default_branch: text("default_branch"),
+        html_url: text("html_url"),
+        updated_ms: parse_iso_ms(repo["updated_at"].as_str()),
+    })
+}
+
 fn parse_pull_summary(pr: &Value, remote: &ForgeRemote) -> Option<PullSummary> {
     let number = pr["number"].as_u64()?;
     let labels = pr["labels"]
@@ -1233,12 +1293,12 @@ mod tests {
         let base = spawn_mock_forgejo(routes, seen.clone()).await;
         let fj = ForgejoProvider::with_api_base(conns, base);
 
-        let pulls = fj.list_pulls(&repo_dir, "open", "").await.unwrap();
+        let pulls = fj.list_pulls(ForgeCtx::of(&repo_dir), "open", "", 30).await.unwrap();
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].forge, ForgeKind::Codeberg);
         assert_eq!(pulls[0].forge_host, "codeberg.org");
 
-        let (detail, _) = fj.pull(&repo_dir, 7).await.unwrap();
+        let (detail, _) = fj.pull(ForgeCtx::of(&repo_dir), 7).await.unwrap();
         assert_eq!(detail.summary.review_decision, ReviewDecision::Approved);
         assert_eq!(detail.summary.checks, CheckRollup::Passed);
         assert!(detail.capabilities.expected_head_sha_merge);
@@ -1272,6 +1332,58 @@ mod tests {
             fj.submit_review(&repo_dir, 7, ReviewVerdict::Approve, "Ship it", Some("cafe1234")).await.unwrap();
         assert_eq!(rev_sha, "cafe1234");
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn forgejo_reads_repositories_and_items_without_a_checkout_and_never_tells_the_token() {
+        let home = std::env::temp_dir().join(format!("icebow-fj-repos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::Codeberg, "codeberg.org", Some("cb-secret"), None).unwrap();
+        let repo = |n: usize| {
+            json!({ "full_name": format!("ada/r{n}"), "description": "d", "private": n == 1, "archived": n == 2,
+                    "default_branch": "main", "html_url": format!("https://codeberg.org/ada/r{n}"),
+                    "updated_at": "2026-04-12T10:20:30Z" })
+        };
+        let page = |of: std::ops::RangeInclusive<usize>| json!(of.map(repo).collect::<Vec<_>>()).to_string();
+        let issue = json!([{ "number": 4, "title": "Crash", "state": "open", "user": { "login": "bob" } }]);
+        let pull = |n: usize, title: &str| json!({ "number": n, "title": title, "state": "open" });
+        let get = |path: &str, status: u16, body: String| ("GET".to_owned(), format!("/api/v1{path}"), status, body);
+        let list = "/user/repos?order_by=recentupdate";
+        let routes = Arc::new(Mutex::new(vec![
+            get(&format!("{list}&limit=2"), 200, page(1..=2)),
+            get(&format!("{list}&limit=50"), 200, page(1..=50)),
+            get(&format!("{list}&limit=50&page=2"), 200, page(51..=60)),
+            get("/repos/ada/r1/issues?type=issues&state=open&q=cra%20sh&limit=30", 200, issue.to_string()),
+            get(
+                "/repos/ada/r1/pulls?state=open&sort=recentupdate&limit=50",
+                200,
+                json!([pull(1, "Fix it"), pull(2, "Other")]).to_string(),
+            ),
+            get("/repos/ada/gone/issues/1", 401, r#"{"message":"token is required"}"#.into()),
+        ]));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let fj = ForgejoProvider::with_api_base(conns, spawn_mock_forgejo(routes, seen.clone()).await);
+
+        let on = |repo: &str| ForgeRemote { kind: ForgeKind::Codeberg, host: "codeberg.org".into(), repo: repo.into() };
+        let host = on("");
+        let host = ForgeCtx::at(&home, &host);
+        let two = fj.list_repos(host, "", 2).await.unwrap();
+        assert_eq!(two.iter().map(|r| (r.private, r.archived)).collect::<Vec<_>>(), [(true, false), (false, true)]);
+        assert_eq!((two[0].full_name.as_str(), two[0].host.as_str()), ("ada/r1", "codeberg.org"));
+        // A filter looks past the first page.
+        let found = fj.list_repos(host, "ADA/R6", 50).await.unwrap();
+        assert_eq!(found.iter().map(|r| r.full_name.as_str()).collect::<Vec<_>>(), ["ada/r6", "ada/r60"]);
+
+        let r1 = on("ada/r1");
+        let issues = fj.list_issues(ForgeCtx::at(&home, &r1), "open", "cra sh", 30).await.unwrap();
+        assert_eq!((issues[0].number, issues[0].repo.as_str()), (4, "ada/r1"));
+        let pulls = fj.list_pulls(ForgeCtx::at(&home, &r1), "open", "fix", 30).await.unwrap();
+        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
+
+        let refused = fj.issue_detail(ForgeCtx::at(&home, &on("ada/gone")), 1).await.unwrap_err();
+        assert!(!format!("{refused:?}").contains("cb-secret"), "{refused:?}");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

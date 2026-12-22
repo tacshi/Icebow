@@ -2,6 +2,7 @@
 //! stdio JSON-RPC `serve_tools` loop.
 
 mod dispatch;
+mod forge;
 mod format;
 mod plugin_mcp;
 mod schema;
@@ -60,10 +61,12 @@ const READ_MAIN_DIFF: &str = "read_main_diff";
 const READ_MAIN_FILE: &str = "read_main_file";
 const BROWSE_MAIN_FILES: &str = "browse_main_files";
 const BOARD: &str = "board";
+const FORGE: &str = forge::FORGE;
 const PROPOSE_PLUGIN: &str = plugin_mcp::PROPOSE_PLUGIN;
 pub(crate) const READ_PLUGIN_SKILL: &str = plugin_mcp::READ_PLUGIN_SKILL;
 
 pub(crate) const GITHUB_TOOLS: &[&str] = &[LINK_GITHUB, WATCH_PR, CI_LOGS, GH_APPROVAL];
+pub(crate) const FORGE_TOOLS: &[&str] = &[FORGE];
 pub(crate) const REMOTE_JOB_TOOLS: &[&str] = &[RUN_ON_COMPUTER, REMOTE_JOB];
 pub(crate) const REX_TOOLS: &[&str] = &[LIST_REX, MESSAGE_REX, READ_REX, START_REX];
 pub(crate) const SIDECAR_ONLY_TOOLS: &[&str] = &[READ_MAIN, READ_MAIN_DIFF, READ_MAIN_FILE, BROWSE_MAIN_FILES];
@@ -153,7 +156,7 @@ fn read_bounded_tool_line<R: BufRead>(
     }
 }
 
-const BUSY: [(&str, &str); 41] = [
+const BUSY: [(&str, &str); 42] = [
     (LIST, "Looking at your computers\u{2026}"),
     (LIST_AGENTS, "Checking available models\u{2026}"),
     (START, "Working in another session\u{2026}"),
@@ -193,6 +196,7 @@ const BUSY: [(&str, &str); 41] = [
     (READ_MAIN_FILE, "Reading file from main session\u{2026}"),
     (BROWSE_MAIN_FILES, "Browsing main session files\u{2026}"),
     (BOARD, "Updating team board\u{2026}"),
+    (FORGE, forge::FORGE_BUSY),
     (PROPOSE_PLUGIN, plugin_mcp::PROPOSE_PLUGIN_BUSY),
     (READ_PLUGIN_SKILL, plugin_mcp::READ_PLUGIN_SKILL_BUSY),
 ];
@@ -215,6 +219,7 @@ fn read_only_busy(tool: &str) -> Option<&'static str> {
             | LIST_REX
             | READ_REX
             | CI_LOGS
+            | FORGE
             | LIST_SIDECARS
             | READ_SIDECAR
             | READ_MAIN

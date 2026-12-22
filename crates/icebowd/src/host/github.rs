@@ -34,6 +34,8 @@ use crate::{
 static APPROVALS: AtomicU64 = AtomicU64::new(1);
 const DEFAULT_APPROVAL_WAIT: u64 = 50;
 const MAX_APPROVAL_WAIT: u64 = 600;
+/// How many pull requests or issues of each project are listed.
+const LISTED: usize = 30;
 
 pub(super) struct GitHub {
     shared: Arc<Shared>,
@@ -175,7 +177,7 @@ impl GitHub {
         let remote = self.forge.detect_remote(&folder).unwrap_or_default();
         match kind {
             GitHubKind::Issue => {
-                let mut detail = forge.issue_detail(&folder, number).await?;
+                let mut detail = forge.issue_detail(ForgeCtx::of(&folder), number).await?;
                 let linked = self.shared.store().linked_sessions_map(&remote, GitHubKind::Issue)?;
                 if let Some(sessions) = linked.get(&number) {
                     detail.summary.linked_sessions = sessions.clone();
@@ -183,7 +185,7 @@ impl GitHub {
                 Ok(GitHubDetail::Issue(Box::new(detail)))
             }
             _ => {
-                let (mut detail, merged) = forge.pull(&folder, number).await?;
+                let (mut detail, merged) = forge.pull(ForgeCtx::of(&folder), number).await?;
                 if let Some(merged) = merged {
                     let folder = folder.clone();
                     let left = tokio::task::spawn_blocking(move || files::left_of(&folder, &merged));
@@ -221,7 +223,7 @@ impl GitHub {
                 }
                 match link.kind {
                     GitHubKind::Issue => {
-                        if let Ok(detail) = forge.issue_detail(&folder, link.number).await {
+                        if let Ok(detail) = forge.issue_detail(ForgeCtx::of(&folder), link.number).await {
                             if link.title.is_empty() {
                                 link.title = detail.summary.title;
                             }
@@ -234,7 +236,7 @@ impl GitHub {
                         }
                     }
                     _ => {
-                        if let Ok((detail, _)) = forge.pull(&folder, link.number).await {
+                        if let Ok((detail, _)) = forge.pull(ForgeCtx::of(&folder), link.number).await {
                             if link.title.is_empty() {
                                 link.title = detail.summary.title;
                             }
@@ -616,7 +618,7 @@ async fn list_in(
     let mut list = GitHubList::default();
     match kind {
         GitHubKind::Issue => {
-            list.issues = forge.list_issues(folder, state, query).await?;
+            list.issues = forge.list_issues(ForgeCtx::of(folder), state, query, LISTED).await?;
             let linked = shared.store().linked_sessions_map(&remote, GitHubKind::Issue)?;
             for issue in &mut list.issues {
                 issue.linked_sessions = linked.get(&issue.number).cloned().unwrap_or_default();
@@ -624,7 +626,7 @@ async fn list_in(
             }
         }
         _ => {
-            list.pulls = forge.list_pulls(folder, state, query).await?;
+            list.pulls = forge.list_pulls(ForgeCtx::of(folder), state, query, LISTED).await?;
             let linked = shared.store().linked_sessions_map(&remote, GitHubKind::PullRequest)?;
             let reviewed = reviewed_shas(shared, &remote)?;
             for pull in &mut list.pulls {

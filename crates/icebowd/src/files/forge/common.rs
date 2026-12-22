@@ -1,13 +1,39 @@
 //! What every REST forge adapter shares: remote and URL parsing, head-commit guards, what is left of
 //! a merged branch, unified diffs, and timestamps.
 
+use std::future::Future;
+
 use anyhow::{Result, bail};
-use icebow_proto::PullFile;
+use icebow_proto::{ForgeRepo, PullFile};
 
 use crate::files::github::{MergedBranch, file_patch, same_commit, short_sha};
 
 /// How many pages of a paginated list are read at most.
 pub(super) const MAX_PAGES: u32 = 10;
+
+/// The first `limit` items `wanted` of a paginated list. `read` reads a page, counted from 1: its
+/// items, and whether another may follow.
+pub(super) async fn first_matching<T, F: Future<Output = Result<(Vec<T>, bool)>>>(
+    limit: usize,
+    wanted: impl Fn(&T) -> bool,
+    read: impl Fn(u32) -> F,
+) -> Result<Vec<T>> {
+    let mut found = Vec::new();
+    for page in 1..=MAX_PAGES {
+        let (items, more) = read(page).await?;
+        found.extend(items.into_iter().filter(&wanted));
+        if found.len() >= limit || !more {
+            break;
+        }
+    }
+    found.truncate(limit);
+    Ok(found)
+}
+
+/// Whether `query` is in the name of `repo`, for a forge that does not search its own.
+pub(super) fn repo_named(repo: &ForgeRepo, query: &str) -> bool {
+    repo.full_name.to_lowercase().contains(&query.trim().to_lowercase())
+}
 
 /// Splits an HTTPS or SSH git remote URL into `(lowercase_host, clean_repo_path)`.
 pub(super) fn split_git_remote(url: &str) -> Option<(String, String)> {

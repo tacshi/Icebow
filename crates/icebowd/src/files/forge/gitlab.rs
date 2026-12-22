@@ -8,9 +8,9 @@ use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeKind, ForgeRemote, GitHubComment, GitHubKind,
-    IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest, PullSummary,
-    ReviewDecision, ReviewThread, ReviewVerdict,
+    BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeKind, ForgeRemote, ForgeRepo, GitHubComment,
+    GitHubKind, IssueDetail, IssueSummary, MergeMethod, Mergeability, OpenPull, PullDetail, PullFile, PullRequest,
+    PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -102,6 +102,10 @@ impl GitLabProvider {
 
     fn remote_of(&self, folder: &Path) -> Result<ForgeRemote> {
         self.detect_remote(folder).context("This repository does not have a GitLab origin remote.")
+    }
+
+    fn remote_at(&self, ctx: ForgeCtx<'_>) -> Result<ForgeRemote> {
+        self.target(ctx).context("This repository does not have a GitLab origin remote.")
     }
 
     fn target(&self, ctx: ForgeCtx<'_>) -> Option<ForgeRemote> {
@@ -394,14 +398,34 @@ impl ForgeProvider for GitLabProvider {
         })
     }
 
+    fn list_repos<'a>(
+        &'a self,
+        ctx: ForgeCtx<'a>,
+        query: &'a str,
+        limit: usize,
+    ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>> {
+        Box::pin(async move {
+            // Not `simple=true`, which leaves out whether a project is archived.
+            let mut path = format!("/projects?membership=true&order_by=last_activity_at&sort=desc&per_page={limit}");
+            if !query.trim().is_empty() {
+                path.push_str("&search_namespaces=true&search=");
+                path.push_str(&encode_path_segment(query.trim()));
+            }
+            let list = self.api_json(ctx.host, reqwest::Method::GET, &path, None, API_TIMEOUT).await?;
+            let projects = list.as_array().context("GitLab returned unexpected JSON.")?;
+            Ok(projects.iter().filter_map(|v| parse_repo(v, ctx.host)).collect())
+        })
+    }
+
     fn list_pulls<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let pid = encode_path_segment(&remote.repo);
             let gl_state = match state {
                 "all" => "all",
@@ -409,8 +433,9 @@ impl ForgeProvider for GitLabProvider {
                 "merged" => "merged",
                 _ => "opened",
             };
-            let mut path =
-                format!("/projects/{pid}/merge_requests?state={gl_state}&order_by=updated_at&sort=desc&per_page=30");
+            let mut path = format!(
+                "/projects/{pid}/merge_requests?state={gl_state}&order_by=updated_at&sort=desc&per_page={limit}"
+            );
             if !query.trim().is_empty() {
                 path.push_str("&search=");
                 path.push_str(&encode_path_segment(query.trim()));
@@ -425,19 +450,21 @@ impl ForgeProvider for GitLabProvider {
 
     fn list_issues<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let pid = encode_path_segment(&remote.repo);
             let gl_state = match state {
                 "all" => "all",
                 "closed" => "closed",
                 _ => "opened",
             };
-            let mut path = format!("/projects/{pid}/issues?state={gl_state}&order_by=updated_at&sort=desc&per_page=30");
+            let mut path =
+                format!("/projects/{pid}/issues?state={gl_state}&order_by=updated_at&sort=desc&per_page={limit}");
             if !query.trim().is_empty() {
                 path.push_str("&search=");
                 path.push_str(&encode_path_segment(query.trim()));
@@ -452,11 +479,11 @@ impl ForgeProvider for GitLabProvider {
 
     fn pull<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         number: u64,
     ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let mr = self.fetch_mr_raw(&remote, number).await?;
             let mut summary = parse_pull_summary(&mr, &remote).context("GitLab returned an invalid merge request.")?;
             let (checks, review_decision, discussions, merged) = tokio::join!(
@@ -494,9 +521,9 @@ impl ForgeProvider for GitLabProvider {
         })
     }
 
-    fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
+    fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
         Box::pin(async move {
-            let remote = self.remote_of(folder)?;
+            let remote = self.remote_at(ctx)?;
             let pid = encode_path_segment(&remote.repo);
             let issue = self
                 .api_json(
@@ -1007,6 +1034,22 @@ fn parse_open_pull(mr: &Value) -> Option<OpenPull> {
     })
 }
 
+fn parse_repo(project: &Value, host: &str) -> Option<ForgeRepo> {
+    let text = |key: &str| project[key].as_str().unwrap_or_default().to_owned();
+    Some(ForgeRepo {
+        kind: ForgeKind::GitLab,
+        host: host.to_owned(),
+        full_name: project["path_with_namespace"].as_str()?.to_owned(),
+        description: text("description"),
+        // `internal` ones are for the people signed in to the server.
+        private: project["visibility"].as_str().is_some_and(|seen| seen != "public"),
+        archived: project["archived"].as_bool().unwrap_or(false),
+        default_branch: text("default_branch"),
+        html_url: text("web_url"),
+        updated_ms: parse_iso_ms(project["last_activity_at"].as_str()),
+    })
+}
+
 fn parse_pull_summary(mr: &Value, remote: &ForgeRemote) -> Option<PullSummary> {
     let number = mr["iid"].as_u64()?;
     let checks = mr["head_pipeline"]["status"].as_str().map(parse_pipeline_status).unwrap_or(CheckRollup::None);
@@ -1381,7 +1424,7 @@ mod tests {
         let gl = GitLabProvider::with_api_base(conns, base);
 
         // 1. List MRs with nested group percent-encoding.
-        let pulls = gl.list_pulls(&repo_dir, "open", "").await.unwrap();
+        let pulls = gl.list_pulls(ForgeCtx::of(&repo_dir), "open", "", 30).await.unwrap();
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].forge, ForgeKind::GitLab);
         assert_eq!(pulls[0].forge_host, "gitlab.com");
@@ -1389,7 +1432,7 @@ mod tests {
         assert_eq!(pulls[0].number, 19);
 
         // 2. Detail includes approvals, diff thread, checks, and GitLab capabilities.
-        let (detail, merged) = gl.pull(&repo_dir, 19).await.unwrap();
+        let (detail, merged) = gl.pull(ForgeCtx::of(&repo_dir), 19).await.unwrap();
         assert!(merged.is_none());
         assert_eq!(detail.summary.review_decision, ReviewDecision::Approved);
         assert_eq!(detail.threads.len(), 1);
@@ -1477,6 +1520,47 @@ mod tests {
         assert!(gl.delete_merged_ref(&repo_dir, "feat/x").await);
         assert!(deleted());
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn gitlab_reads_projects_and_issues_without_a_checkout() {
+        let home = std::env::temp_dir().join(format!("icebow-gl-repos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let conns = ForgeConnectors::open(&home).unwrap();
+        conns.set(ForgeKind::GitLab, "git.corp.internal", Some("glpat-mock"), None).unwrap();
+        let projects = json!([{
+            "path_with_namespace": "org/sub/app", "description": null, "visibility": "internal", "archived": true,
+            "default_branch": "trunk", "web_url": "https://git.corp.internal/org/sub/app",
+            "last_activity_at": "2026-04-12T10:20:30.123Z"
+        }]);
+        let issues = json!([{ "iid": 3, "title": "Slow", "state": "opened", "author": { "username": "bob" } }]);
+        let routes = Arc::new(Mutex::new(vec![
+            (
+                "GET".into(),
+                "/api/v4/projects?membership=true&order_by=last_activity_at&sort=desc&per_page=50\
+                 &search_namespaces=true&search=org%2Fsub"
+                    .into(),
+                200,
+                projects.to_string(),
+            ),
+            (
+                "GET".into(),
+                "/api/v4/projects/org%2Fsub%2Fapp/issues?state=opened&order_by=updated_at&sort=desc&per_page=5".into(),
+                200,
+                issues.to_string(),
+            ),
+        ]));
+        let base = spawn_mock_gitlab(routes, Arc::new(Mutex::new(Vec::new()))).await;
+        let gl = GitLabProvider::with_api_base(conns, base);
+        let app = ForgeRemote { kind: ForgeKind::GitLab, host: "git.corp.internal".into(), repo: "org/sub/app".into() };
+        let ctx = ForgeCtx::at(&home, &app);
+        let repos = gl.list_repos(ctx, "org/sub", 50).await.unwrap();
+        assert_eq!(repos.len(), 1);
+        assert!(repos[0].private && repos[0].archived && repos[0].updated_ms > 0);
+        assert_eq!((repos[0].full_name.as_str(), repos[0].default_branch.as_str()), ("org/sub/app", "trunk"));
+        let issues = gl.list_issues(ctx, "open", "", 5).await.unwrap();
+        assert_eq!((issues[0].number, issues[0].forge_host.as_str()), (3, "git.corp.internal"));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

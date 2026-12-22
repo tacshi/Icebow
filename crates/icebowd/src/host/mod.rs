@@ -953,6 +953,11 @@ impl Host {
             Call::GitHubDetail { project, kind, number } => {
                 Ok(json!({ "detail": self.github.detail(&project, kind, number).await? }))
             }
+            Call::ForgeQuery { session, query } => {
+                let folders = self.shared.store().folders(&session)?;
+                let told = git::forge::answer(&self.forges, &self.forge, self.shared.home(), &folders, query).await?;
+                Ok(json!({ "forge": told }))
+            }
             Call::GitHubLink { session, link } => {
                 self.reject_if_read_only_role(&session, "link_github_item")?;
                 let linked = self.github.link(&session, link).await?;

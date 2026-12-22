@@ -32,10 +32,11 @@ pub use files::{
     HandedFile, ShownFile, change_pictures, shows_kept_pictures,
 };
 pub use git::{
-    Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeCapabilities, ForgeCliStatus,
-    ForgeConnectionSummary, ForgeKind, ForgeRemote, GitHubApproval, GitHubComment, GitHubDetail, GitHubKind,
-    GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod, Mergeability, OpenPull, PrOffer,
-    PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread, ReviewVerdict,
+    Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeAnswer, ForgeCapabilities, ForgeCliStatus,
+    ForgeConnectionSummary, ForgeKind, ForgeQuery, ForgeRemote, ForgeRepo, ForgeRepos, GitHubApproval, GitHubComment,
+    GitHubDetail, GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod,
+    Mergeability, OpenPull, PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread,
+    ReviewVerdict,
 };
 pub use id::{
     DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_generated_session_id,

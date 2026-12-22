@@ -245,7 +245,7 @@ pub(super) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-fn format_elapsed(now_ms: u64, since_ms: u64) -> Option<String> {
+pub(super) fn format_elapsed(now_ms: u64, since_ms: u64) -> Option<String> {
     if since_ms == 0 || now_ms < since_ms {
         return None;
     }

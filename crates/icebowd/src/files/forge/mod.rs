@@ -16,8 +16,8 @@ use std::{future::Future, path::Path, pin::Pin};
 
 use anyhow::Result;
 use icebow_proto::{
-    ForgeKind, ForgeRemote, GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail, PullFile,
-    PullSummary, ReviewVerdict,
+    ForgeKind, ForgeRemote, ForgeRepo, GitHubKind, IssueDetail, IssueSummary, MergeMethod, OpenPull, PullDetail,
+    PullFile, PullSummary, ReviewVerdict,
 };
 
 pub(crate) use self::{
@@ -48,6 +48,11 @@ impl<'a> ForgeCtx<'a> {
     #[cfg(test)]
     pub(crate) fn new(folder: &'a Path, repo: &'a str) -> Self {
         Self { folder, repo, host: "" }
+    }
+
+    /// Asks for the repository `folder` is a checkout of.
+    pub(crate) fn of(folder: &'a Path) -> Self {
+        Self { folder, repo: "", host: "" }
     }
 
     /// Asks for the repository at `remote`, run in `folder` whatever that has checked out.
@@ -113,21 +118,34 @@ pub(crate) trait ForgeProvider: Send + Sync {
     fn open_pulls<'a>(&'a self, folder: &'a Path) -> ForgeFuture<'a, Vec<OpenPull>>;
 
     // --- Browse, detail & watch ---
+    /// Up to `limit` of the repositories the connected account can reach at `ctx.host`, the most
+    /// recently updated first, whose name has `query` in it.
+    fn list_repos<'a>(
+        &'a self,
+        ctx: ForgeCtx<'a>,
+        query: &'a str,
+        limit: usize,
+    ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>>;
     fn list_pulls<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>>;
     fn list_issues<'a>(
         &'a self,
-        folder: &'a Path,
+        ctx: ForgeCtx<'a>,
         state: &'a str,
         query: &'a str,
+        limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>>;
-    fn pull<'a>(&'a self, folder: &'a Path, number: u64)
-    -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>>;
-    fn issue_detail<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<IssueDetail>>;
+    fn pull<'a>(
+        &'a self,
+        ctx: ForgeCtx<'a>,
+        number: u64,
+    ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>>;
+    fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>>;
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>>;
     fn pull_files<'a>(
         &'a self,
