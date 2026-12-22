@@ -1245,9 +1245,43 @@ fn managed_copy_section(host: Host, key: Stored<SharedString>, changes: bool) ->
                                 })
                         },
                     ));
-            view().child(rule()).child(setting("Icebow\u{2019}s copy", about, controls, true))
+            view().child(rule()).child(setting("Icebow\u{2019}s copy", about, controls, true)).child(pin(host, key))
         });
     managed_copy.into_element()
+}
+
+/// The Claude Agent SDK release whose Claude Code Icebow's copy runs, for an agent that lets the
+/// person choose one, once Icebow's copy is installed.
+fn pin(host: Host, key: Stored<SharedString>) -> AnyElement {
+    let offer = move || host.settings().unwrap_or_default().agents.into_iter().find(|agent| *agent.id == *key.get());
+    let pins = move || offer().is_some_and(|agent| agent.pinned.is_some() && !agent.version.is_empty());
+    let pin = when(pins, move || {
+        let asked =
+            move || SharedString::from(offer().and_then(|agent| agent.pinned).map(|pin| pin.asked).unwrap_or_default());
+        let says = move || SharedString::from(pin_says(&offer().unwrap_or_default()));
+        let field = kept_field("Claude Agent SDK release", asked, "latest or 0.3.354", true, move |release| {
+            host.set(&format!("agent-pin:{}", key.get()), &release);
+        });
+        view().pb_3().child(field).child(note(says))
+    });
+    pin.into_element()
+}
+
+/// What the Claude Agent SDK release chosen for Icebow's copy of `agent` comes to.
+fn pin_says(agent: &AgentOffer) -> String {
+    let Some(pin) = &agent.pinned else { return String::new() };
+    if pin.fetching {
+        format!("Getting Claude Code from Claude Agent SDK {}\u{2026}", pin.asked)
+    } else if !pin.trouble.is_empty() {
+        pin.trouble.clone()
+    } else if pin.asked.is_empty() {
+        "Runs the Claude Code its adapter was built with. Name a release, or latest, to run that one instead."
+            .to_owned()
+    } else if !pin.running.is_empty() {
+        format!("Runs Claude Code from Claude Agent SDK {}.", pin.running)
+    } else {
+        "Runs once Icebow\u{2019}s copy is the install source in use.".to_owned()
+    }
 }
 
 /// What an agent's row opens on: whether new sessions start with it, the ways it signs in, and

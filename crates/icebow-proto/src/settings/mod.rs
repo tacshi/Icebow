@@ -334,6 +334,27 @@ pub struct AgentOffer {
     /// source, but Icebow's ACP adapter (`codex-acp`, `claude-agent-acp`) must be installed first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_adapter: bool,
+    /// The Claude Code release Icebow's copy of the adapter runs in place of the one it was built
+    /// with, for an agent that lets the person choose one; `None` for one that does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<PinnedRelease>,
+}
+
+/// A release of the program an ACP adapter drives, chosen in place of the one it was built with,
+/// as Claude Code's comes in each Claude Agent SDK release.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PinnedRelease {
+    /// What the person asked for: a version, `latest`, or nothing for the adapter's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// The version Icebow's copy runs now, when it runs one that was asked for.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub running: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fetching: bool,
+    /// Why what was asked for could not be got, when it could not.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub trouble: String,
 }
 
 /// How much quota an agent has left, its reset timers, and any reset tickets its provider gave.

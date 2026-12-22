@@ -43,6 +43,13 @@ impl Setup {
         }
     }
 
+    /// Gets the release the person chose for Icebow's copy of agent `id` to run, and asks the agent
+    /// again what it offers once what its copy runs changed, as the models it offers do with it.
+    pub(in crate::host) fn pin_agent(self: &Arc<Self>, id: &str) {
+        let (host, told, pinned) = (self.clone(), self.clone(), id.to_owned());
+        self.agents.pin(id, move || told.tell(Change::Settings), move || host.refresh_agent(&pinned));
+    }
+
     /// Forces a fresh option/account/quota refresh for all known agents (e.g. after toggling host
     /// install priority).
     pub(in crate::host) fn refresh_all_agents(self: &Arc<Self>) {

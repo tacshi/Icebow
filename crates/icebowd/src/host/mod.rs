@@ -1318,6 +1318,8 @@ impl Host {
                     setup.refresh_all_agents();
                 } else if let Some(id) = key.strip_prefix("agent-source:").or_else(|| key.strip_prefix("agent-path:")) {
                     setup.refresh_agent(id);
+                } else if let Some(id) = key.strip_prefix(setup::AGENT_PIN) {
+                    setup.pin_agent(id);
                 }
                 Ok(json!({ "settings": self.settings_for(screen) }))
             }

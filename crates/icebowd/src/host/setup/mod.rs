@@ -34,7 +34,7 @@ use super::{
     shared::{Change, NAME, Screen, Settings, Shared},
 };
 use crate::{
-    agent::{self, Account, AgentPrefs, Agents, routing},
+    agent::{self, Account, AgentPrefs, Agents, pins_release, routing, sdk_release},
     files::forge::ForgeConnectors,
     machine::{sleep::WakeLock, terminals::Terminals},
     store::Store,
@@ -147,6 +147,8 @@ const OPTION: &str = "option:";
 const AGENT_DISABLED: &str = "agent-disabled:";
 const AGENT_SOURCE: &str = "agent-source:";
 const AGENT_PATH: &str = "agent-path:";
+/// The Claude Agent SDK release whose Claude Code an agent's Icebow copy runs: a version, or `latest`.
+pub(in crate::host) const AGENT_PIN: &str = "agent-pin:";
 
 #[derive(Debug, Clone)]
 enum Probe {
@@ -268,7 +270,12 @@ impl Setup {
                     (!trimmed.is_empty()).then(|| (id, trimmed.to_owned()))
                 })
                 .collect();
-            Ok(AgentPrefs { prefer_global, sources, custom_paths })
+            let pins = s
+                .under(AGENT_PIN)?
+                .into_iter()
+                .filter_map(|(key, val)| Some((key.strip_prefix(AGENT_PIN)?.to_owned(), sdk_release(&val)?)))
+                .collect();
+            Ok(AgentPrefs { prefer_global, sources, custom_paths, pins })
         })
         .unwrap_or_default()
     }
@@ -1729,6 +1736,23 @@ impl Setup {
             if let Some(name) = self.agents.name_of(id) {
                 self.probes().remove(&name);
             }
+            self.tell(Change::Settings);
+            return Ok(());
+        }
+        if let Some(id) = key.strip_prefix(AGENT_PIN) {
+            if !pins_release(id) {
+                bail!("Icebow\u{2019}s copy of {id} runs only the release it was built with.");
+            }
+            match value.trim() {
+                "" => self.unset_setting(key)?,
+                asked => {
+                    let Some(release) = sdk_release(asked) else {
+                        bail!("The Claude Agent SDK release must be latest or a version such as 0.3.354, not {asked}.");
+                    };
+                    self.set_setting(key, &release)?;
+                }
+            }
+            self.sync_agent_prefs();
             self.tell(Change::Settings);
             return Ok(());
         }

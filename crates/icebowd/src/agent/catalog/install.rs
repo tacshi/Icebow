@@ -169,6 +169,67 @@ async fn released(manifests: &str, packed: &str, args: &[String]) -> Result<Offe
     Ok(Offered { version, get: Some(Get::Program { download, packed: packed.to_owned(), args: args.to_vec() }) })
 }
 
+/// Where npm keeps the packages Icebow reads releases of.
+const NPM_REGISTRY: &str = "https://registry.npmjs.org";
+/// The Claude Agent SDK, whose package for each kind of computer holds Claude Code's program.
+const CLAUDE_AGENT_SDK: &str = "@anthropic-ai/claude-agent-sdk";
+/// What Icebow calls Claude Code's program in the folder it keeps a release of it in.
+pub(crate) const CLAUDE_CODE: &str = "claude";
+
+/// A release of Claude Code the person may ask for: `latest`, or a version as npm writes one.
+pub(crate) fn sdk_release(asked: &str) -> Option<String> {
+    let asked = asked.trim();
+    if asked.eq_ignore_ascii_case("latest") {
+        return Some("latest".to_owned());
+    }
+    let asked = asked.trim_start_matches('v');
+    let fits = asked.len() <= 64
+        && asked.starts_with(|c: char| c.is_ascii_digit())
+        && asked.chars().all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c));
+    fits.then(|| asked.to_owned())
+}
+
+/// Claude Code's program for this computer as the Claude Agent SDK `release` ships it, `latest`
+/// being its newest.
+pub(crate) async fn claude_code(release: &str) -> Result<Offered> {
+    let Some(release) = sdk_release(release) else { bail!("{release} is not a version of the Claude Agent SDK.") };
+    let Some(platform) = npm_platform() else { return Ok(Offered { version: release, get: None }) };
+    let address = format!("{NPM_REGISTRY}/{CLAUDE_AGENT_SDK}-{platform}/{release}");
+    let said = read_json(&address).await.with_context(|| format!("npm has no Claude Agent SDK {release}"))?;
+    npm_program(&said, &format!("package/{CLAUDE_CODE}{}", std::env::consts::EXE_SUFFIX))
+        .context("npm did not say where Claude Code's program is, or what it hashes to")
+}
+
+/// The program at `packed` in the npm package release `said` describes.
+fn npm_program(said: &Value, packed: &str) -> Option<Offered> {
+    use base64::Engine as _;
+    let version = said["version"].as_str()?.to_owned();
+    let address = said["dist"]["tarball"].as_str()?.to_owned();
+    let sha512 = said["dist"]["integrity"].as_str()?.strip_prefix("sha512-")?;
+    let sha512 = base64::engine::general_purpose::STANDARD.decode(sha512).ok()?;
+    let checksum = Checksum::Sha512(sha512.iter().map(|byte| format!("{byte:02x}")).collect());
+    let download = Download { address, checksum, local: false };
+    Some(Offered { version, get: Some(Get::Program { download, packed: packed.to_owned(), args: Vec::new() }) })
+}
+
+/// This computer as npm packages built for each kind name it: `darwin-arm64`, `win32-x64`, and
+/// `linux-x64-musl` on a Linux whose C library is musl.
+fn npm_platform() -> Option<String> {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        "linux" => "linux",
+        _ => return None,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        _ => return None,
+    };
+    let musl = os == "linux" && Path::new(&format!("/lib/libc.musl-{}.so.1", std::env::consts::ARCH)).exists();
+    Some(format!("{os}-{arch}{}", if musl { "-musl" } else { "" }))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Offered {
     pub version: String,
@@ -648,6 +709,35 @@ mod tests {
         );
         assert_eq!(registry.offered("unchecked").unwrap().get, None);
         assert_eq!(registry.offered("absent"), None);
+    }
+
+    #[test]
+    fn a_claude_agent_sdk_release_is_latest_or_a_version_npm_could_name() {
+        assert_eq!(sdk_release(" Latest ").as_deref(), Some("latest"));
+        assert_eq!(sdk_release("v0.3.354").as_deref(), Some("0.3.354"));
+        assert_eq!(sdk_release("0.4.0-beta.1").as_deref(), Some("0.4.0-beta.1"));
+        assert_eq!(sdk_release(""), None);
+        assert_eq!(sdk_release("next"), None);
+        assert_eq!(sdk_release("0.3.354/../../evil"), None);
+        assert_eq!(sdk_release("0.3.354?x=1"), None);
+    }
+
+    #[test]
+    fn an_npm_release_offers_its_tarball_checked_by_its_sha512() {
+        let said = json!({ "version": "0.3.354", "dist": {
+            "tarball": "https://registry.npmjs.org/sdk/-/sdk-0.3.354.tgz",
+            "integrity": "sha512-q83vEjRWeJA=" } });
+        let offered = npm_program(&said, "package/claude.exe").unwrap();
+        let download = Download {
+            address: said["dist"]["tarball"].as_str().unwrap().into(),
+            checksum: Checksum::Sha512("abcdef1234567890".into()),
+            local: false,
+        };
+        let get = Get::Program { download, packed: "package/claude.exe".into(), args: vec![] };
+        assert_eq!(offered, Offered { version: "0.3.354".into(), get: Some(get) });
+        let sha1_only =
+            json!({ "version": "1.0.0", "dist": { "tarball": "https://x/y.tgz", "integrity": "sha1-AAAA" } });
+        assert_eq!(npm_program(&sha1_only, "package/claude"), None);
     }
 
     #[test]
