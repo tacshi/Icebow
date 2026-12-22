@@ -93,7 +93,7 @@ fn import_body(host: Host) -> impl IntoElement {
     });
     effect(move || {
         let bringing = host.settings().and_then(|settings| settings.bringing);
-        let sessions_now = host.sessions().len();
+        let sessions_now = host.with_sessions(<[icebow_proto::SessionSummary]>::len);
         match (phase.get_untracked(), bringing.is_some()) {
             (_, true) => phase.set(ImportPhase::Bringing),
             (ImportPhase::Bringing, false) => {
@@ -187,7 +187,7 @@ fn import_body(host: Host) -> impl IntoElement {
             all.into_iter().partition(|folder| !passed.with_untracked(|passed| passed.contains(&folder.folder)));
         let total = chosen.iter().map(KeptFolder::sessions).sum::<u32>();
         let names = |folders: Vec<KeptFolder>| folders.into_iter().map(|folder| folder.folder).collect();
-        baseline_sessions.set(host.sessions().len());
+        baseline_sessions.set(host.with_sessions(<[icebow_proto::SessionSummary]>::len));
         imported.set(Some(total));
         phase.set(ImportPhase::Requested);
         host.command(Call::BringIn {

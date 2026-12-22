@@ -43,7 +43,9 @@ fn main() -> ! {
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn main() -> impl std::process::Termination {
-    env_logger::init();
+    let app_id = "dev.icebow.app";
+    icebow::install_desktop_logging(app_id);
+    icebow::enable_fatal_engine_unwind_guard();
     icebow::enable_hardware_input();
     platform::set_ui_sets(vec![
         nsh_base::registry(),
@@ -52,7 +54,6 @@ fn main() -> impl std::process::Termination {
         icebow::registry(),
     ]);
     let theme = nsh_base::Theme::from_json(include_str!("../theme.json")).expect("theme.json is a valid theme");
-    let app_id = "dev.icebow.app";
     let nsh_dir = std::env::current_exe().ok().and_then(|exe| {
         let exe = exe.canonicalize().unwrap_or(exe);
         #[cfg(target_os = "macos")]

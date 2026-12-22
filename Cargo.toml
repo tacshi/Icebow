@@ -57,7 +57,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-env_logger = "0.11"
+nsh-engine = { version = "0.10.1", default-features = false }
 portable-pty = "0.9"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))'.dependencies]
@@ -193,14 +193,58 @@ nsh-testing = { version = "0.10.1", default-features = false }
 rqrr = "0.11.0"
 
 # Keep workspace crates and local patches/* fast to rebuild incrementally
-# while keeping debug info out of dependencies and optimizing only CPU-hot
-# layout, rendering, codec, diff, syntax, and crypto crates.
+# while keeping debug info out of dependencies and optimizing CPU-hot
+# UI engine, ObjC bridge, layout, rendering, codec, diff, syntax, and crypto crates.
 [profile.dev]
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
 
+[profile.dev.package.nsh-core]
+opt-level = 2
+[profile.dev.package.nsh-engine]
+opt-level = 2
+[profile.dev.package.nsh-gpu]
+opt-level = 2
+[profile.dev.package.nsh-platform-macos]
+opt-level = 2
+[profile.dev.package.nsh-platform-linux]
+opt-level = 2
+[profile.dev.package.nsh-platform-windows]
+opt-level = 2
+[profile.dev.package.nsh-platform-android]
+opt-level = 2
+[profile.dev.package.objc2]
+opt-level = 2
+debug-assertions = false
+[profile.dev.package.objc2-encode]
+opt-level = 2
+debug-assertions = false
+[profile.dev.package.objc2-foundation]
+opt-level = 2
+[profile.dev.package.objc2-app-kit]
+opt-level = 2
+[profile.dev.package.objc2-quartz-core]
+opt-level = 2
+[profile.dev.package.objc2-core-foundation]
+opt-level = 2
+[profile.dev.package.objc2-core-graphics]
+opt-level = 2
+[profile.dev.package.objc2-core-text]
+opt-level = 2
+[profile.dev.package.objc2-io-surface]
+opt-level = 2
+[profile.dev.package.objc2-metal]
+opt-level = 2
+[profile.dev.package.objc2-ui-kit]
+opt-level = 2
+[profile.dev.package.hashbrown]
+opt-level = 2
+[profile.dev.package.serde_core]
+opt-level = 2
+[profile.dev.package.serde_json]
+opt-level = 2
 [profile.dev.package.taffy]
 opt-level = 2
 [profile.dev.package.resvg]

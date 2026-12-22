@@ -926,17 +926,39 @@ impl Host {
         let sessions = self.sessions.get_untracked();
         let projects = self.projects.get_untracked();
         let open_session = self.open.get_untracked();
+        let trimmed = cache::trim_sessions_default(sessions, open_session.as_ref());
         let steps: HashMap<SessionId, Vec<Step>> = self.steps.with(|all| {
-            all.iter().filter_map(|(id, sig)| sig.with_untracked(|s| s.clone()).map(|s| (id.clone(), s))).collect()
+            trimmed
+                .iter()
+                .filter_map(|s| {
+                    let sig = all.get(&s.id)?;
+                    let list = sig.with_untracked(|steps| steps.clone())?;
+                    Some((s.id.clone(), list))
+                })
+                .collect()
         });
         let guard = self.cache_gen.with(|g| Arc::clone(g));
         self.task(async move {
             let _ = off_thread(move || {
+                if guard.load(Ordering::Acquire) != write_gen {
+                    return;
+                }
                 let host_id = icebow_link::host_of(&home);
                 if host_id.is_none() {
                     return;
                 }
-                let snap = cache::build_snapshot(host_id, host_name, sessions, projects, open_session.as_ref(), &steps);
+                let Some(snap) = cache::build_snapshot_if_current(
+                    host_id,
+                    host_name,
+                    trimmed,
+                    projects,
+                    open_session.as_ref(),
+                    steps,
+                    &guard,
+                    write_gen,
+                ) else {
+                    return;
+                };
                 cache::save_if_current(&home, &snap, &guard, write_gen);
             })
             .await;

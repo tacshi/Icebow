@@ -171,12 +171,18 @@ fn session_pref_key(host: &Host, session: &SessionId) -> String {
 fn make_sidecar_activity_memo(hosts: Signal<Vec<Host>>) -> Memo<HashMap<order::SessionKey, order::SidecarActivity>> {
     computed(move || {
         let all_hosts = hosts.get();
-        let listed: Vec<Listed> = all_hosts
-            .iter()
-            .flat_map(|&host| host.sessions().into_iter().map(move |session| Listed { host, session }))
-            .collect();
+        let mut active_sidecars: Vec<Listed> = Vec::new();
+        for &host in &all_hosts {
+            host.with_sessions(|sessions| {
+                for session in sessions {
+                    if !session.archived && session.role.is_some() {
+                        active_sidecars.push(Listed { host, session: session.clone() });
+                    }
+                }
+            });
+        }
         let pairs: Vec<(order::SessionKey, &SessionSummary)> =
-            listed.iter().map(|item| (item.key(), &item.session)).collect();
+            active_sidecars.iter().map(|item| (item.key(), &item.session)).collect();
         order::collect_sidecar_activity(&pairs, |child_key, role| {
             order::resolve_sidecar_parent(child_key, role, &all_hosts)
         })
@@ -557,8 +563,7 @@ impl Desk {
             let current = self.current();
             let _ = current.line_of();
             for host in &hosts {
-                let _ = host.has_sessions();
-                let _ = host.sessions();
+                host.with_sessions(|_| ());
             }
             let _ = self.sidecar_panes.get();
             let _ = self.stage.closed_sidecar();
@@ -609,22 +614,24 @@ impl Desk {
             let mut synced_hosts = Vec::new();
             let mut snapshots = Vec::new();
             for host in &hosts {
-                if host.has_sessions() {
-                    synced_hosts.push(host.place().home().clone());
-                }
                 let host_home = host.place().home().clone();
-                for session in host.sessions() {
-                    if session.role.is_some() {
-                        snapshots.push(sidecars::SidecarSnapshot {
-                            key: (host_home.clone(), session.id),
-                            state: session.state,
-                            turns: session.turns,
-                            updated_ms: session.updated_ms,
-                            settled: session.settled,
-                            archived: session.archived,
-                        });
+                host.with_sessions(|sessions| {
+                    if !sessions.is_empty() {
+                        synced_hosts.push(host_home.clone());
                     }
-                }
+                    for session in sessions {
+                        if session.role.is_some() {
+                            snapshots.push(sidecars::SidecarSnapshot {
+                                key: (host_home.clone(), session.id.clone()),
+                                state: session.state,
+                                turns: session.turns,
+                                updated_ms: session.updated_ms,
+                                settled: session.settled,
+                                archived: session.archived,
+                            });
+                        }
+                    }
+                });
             }
             let viewed_sidecar = if !glancing && stage_session_visible {
                 stage_beside.as_ref().and_then(|(h, id)| {
@@ -935,24 +942,26 @@ impl Desk {
     pub(crate) fn sidecars_for(&self, parent_host: Host, parent_id: &SessionId) -> Vec<BoundSidecar> {
         let mut list = Vec::new();
         for sib_host in self.hosts() {
-            for session in sib_host.sessions() {
-                if session.archived {
-                    continue;
+            sib_host.with_sessions(|sessions| {
+                for session in sessions {
+                    if session.archived {
+                        continue;
+                    }
+                    let Some(sidecar) = session.role.as_ref() else {
+                        continue;
+                    };
+                    if sidecar.parent != *parent_id {
+                        continue;
+                    }
+                    let Some(resolved_parent) = self.resolve_sidecar_parent_host(sib_host, sidecar) else {
+                        continue;
+                    };
+                    if resolved_parent != parent_host {
+                        continue;
+                    }
+                    list.push(BoundSidecar { host: sib_host, session: session.clone(), sidecar: sidecar.clone() });
                 }
-                let Some(sidecar) = session.role.clone() else {
-                    continue;
-                };
-                if sidecar.parent != *parent_id {
-                    continue;
-                }
-                let Some(resolved_parent) = self.resolve_sidecar_parent_host(sib_host, &sidecar) else {
-                    continue;
-                };
-                if resolved_parent != parent_host {
-                    continue;
-                }
-                list.push(BoundSidecar { host: sib_host, session, sidecar });
-            }
+            });
         }
         list.sort_by(|a, b| a.sidecar.handle.cmp(&b.sidecar.handle).then_with(|| a.session.id.0.cmp(&b.session.id.0)));
         list
@@ -1886,6 +1895,22 @@ impl Desk {
     pub(crate) fn sessions(&self) -> Vec<Listed> {
         let of = |host: Host| host.sessions().into_iter().map(move |session| Listed { host, session });
         let mut all: Vec<Listed> = self.hosts.get().into_iter().flat_map(of).collect();
+        all.sort_by_key(|listed| std::cmp::Reverse(listed.session.updated_ms));
+        all
+    }
+
+    /// Non-sidecar sessions across all hosts, skipping sidecar clones before sorting.
+    pub(crate) fn inbox_sessions(&self) -> Vec<Listed> {
+        let mut all: Vec<Listed> = Vec::new();
+        for host in self.hosts.get() {
+            host.with_sessions(|sessions| {
+                for session in sessions {
+                    if session.role.is_none() {
+                        all.push(Listed { host, session: session.clone() });
+                    }
+                }
+            });
+        }
         all.sort_by_key(|listed| std::cmp::Reverse(listed.session.updated_ms));
         all
     }
