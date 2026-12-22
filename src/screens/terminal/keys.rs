@@ -864,10 +864,14 @@ fn attach_menu_button(actions: TerminalKeyActions) -> View {
     let items = move || {
         let mut list = Vec::new();
         if (can_upload)() {
-            list.push(MenuButtonItem::new("photo", "Photo Library").icon("photo.on.rectangle"));
-            list.push(MenuButtonItem::new("files", "Choose Files").icon("doc"));
+            list.push(
+                MenuButtonItem::new("photo", "Photo Library").icon("photo.on.rectangle").svg(Icon::Photo.bar_symbol()),
+            );
+            list.push(MenuButtonItem::new("files", "Choose Files").icon("doc").svg(Icon::File.bar_symbol()));
         }
-        list.push(MenuButtonItem::new("paste", "Paste").icon("doc.on.clipboard"));
+        list.push(
+            MenuButtonItem::new("paste", "Paste").icon("doc.on.clipboard").svg(Icon::ClipboardPaste.bar_symbol()),
+        );
         list
     };
     let on_select = move |id: &str| match id {

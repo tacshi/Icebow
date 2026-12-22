@@ -5,12 +5,12 @@ use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use crate::{
-    keybindings::{ActionId, current_keybindings},
+    keybindings::{current_keybindings, ActionId},
     ui::{
-        button::{NavFocusable, action_badge, bindable, focus_ring, small_icon_button},
-        icons::{Icon, icon},
+        button::{action_badge, bindable, focus_ring, small_icon_button, NavFocusable},
+        icons::{icon, Icon},
         motion,
-        text::{STRONG, Type, label, mono},
+        text::{label, mono, Type, STRONG},
         tokens::{self, Corner},
     },
 };
@@ -179,7 +179,7 @@ fn option_row(
         .gap_2p5()
         .px_3()
         .py_2()
-        .min_h(px(if tokens::fingers() { 44.0 } else { 0.0 }))
+        .min_h(px(if tokens::fingers() { tokens::touch_target() } else { 0.0 }))
         .rounded(|| tokens::corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().border)
@@ -452,7 +452,11 @@ pub fn questions_form(
         .enumerate()
         .map(|(n, question)| {
             let block = question_block(question.clone(), n, nav, alone && question.text == title, active);
-            if alone { block } else { block.style_when(move || at.get() != n, |s| s.hidden()) }
+            if alone {
+                block
+            } else {
+                block.style_when(move || at.get() != n, |s| s.hidden())
+            }
         })
         .collect();
     let pager = (!alone).then(|| pager(questions, nav, active));

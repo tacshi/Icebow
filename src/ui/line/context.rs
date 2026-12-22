@@ -4,18 +4,18 @@
 use std::rc::Rc;
 
 use icebow_proto::{CompactMode, ContextUsage};
-use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, dialog, input, popover, theme};
-use nsh_core::{ModalPresentation, SheetDetent, color::Rgba, element::ImageSrc, prelude::*};
+use nsh_base::{dialog, input, popover, theme, ButtonElement, MenuButtonItem, PopoverEvent};
+use nsh_core::{color::Rgba, element::ImageSrc, prelude::*, ModalPresentation, SheetDetent};
 
 use super::menu::card;
 use crate::{
-    keybindings::{NavZone, focus_scope},
+    keybindings::{focus_scope, NavZone},
     ui::{
-        button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button},
-        icons::{Icon, data_url},
-        layout::{BarButton, PageBar, stack, stacked},
+        button::{button, focus_ring, hint_on, small_icon_button, NavFocusable, Size as ButtonSize, Variant},
+        icons::{data_url, Icon},
+        layout::{stack, stacked, BarButton, PageBar},
         motion,
-        text::{STRONG, Type, label},
+        text::{label, Type, STRONG},
         tokens::{self, Corner, Ink},
     },
 };
@@ -104,7 +104,10 @@ pub(super) fn context_menu_item(snap: &ContextSnapshot) -> MenuButtonItem {
         Some(pct) => format!("{pct}% \u{00b7} {}", token_summary(snap)).into(),
         None => token_summary(snap),
     };
-    MenuButtonItem::new(CONTEXT_MENU_ID, "Context window\u{2026}").icon("gauge.medium").subtitle(subtitle)
+    MenuButtonItem::new(CONTEXT_MENU_ID, "Context window\u{2026}")
+        .icon("gauge.medium")
+        .svg(Icon::Gauge.bar_symbol())
+        .subtitle(subtitle)
 }
 
 pub(super) fn context_sheet(

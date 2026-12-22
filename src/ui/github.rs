@@ -268,7 +268,7 @@ pub fn gh_item_row(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let num = SharedString::from(format!("#{number}"));
-    let min_h = if tokens::fingers() { 44.0 } else { 40.0 };
+    let min_h = if tokens::fingers() { tokens::touch_target() } else { 40.0 };
     let when_label = (!age.is_empty()).then(|| {
         label(move || age.clone(), Type::Micro).tabular_nums().text_color(|| theme().muted_foreground).flex_shrink_0()
     });
@@ -485,7 +485,7 @@ fn gh_detail_tabs_with_remote(
     on_choose: impl Fn(&'static str) + Copy + 'static,
     remote_row: Option<(crate::keybindings::NavZone, u8)>,
 ) -> View {
-    let min_h = if tokens::fingers() { 44.0 } else { 36.0 };
+    let min_h = if tokens::fingers() { tokens::touch_target() } else { 36.0 };
     let make = move |(idx, item): (usize, GhDetailTab)| {
         let key = item.key;
         let on = move || chosen() == key;
@@ -720,7 +720,7 @@ pub fn gh_check_log_row(
                 true
             })
     });
-    let min_h = if tokens::fingers() { 44.0 } else { 32.0 };
+    let min_h = if tokens::fingers() { tokens::touch_target() } else { 32.0 };
     let trigger = nsh_base::button()
         .flex_1()
         .min_w(px(0.0))
@@ -880,7 +880,7 @@ pub fn gh_file_diff_card(
         let noun = if thread_count == 1 { "comment" } else { "comments" };
         gh_meta_pill(format!("{thread_count} {noun}"))
     });
-    let min_h = if tokens::fingers() { 44.0 } else { 36.0 };
+    let min_h = if tokens::fingers() { tokens::touch_target() } else { 36.0 };
     let head = nsh_base::button()
         .w_full()
         .min_h(px(min_h))
@@ -1039,7 +1039,7 @@ pub fn gh_section_toggle(
     label_closed: SharedString,
     on_toggle: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let min_h = if tokens::fingers() { 44.0 } else { 32.0 };
+    let min_h = if tokens::fingers() { tokens::touch_target() } else { 32.0 };
     let text = {
         let label_open = label_open.clone();
         let label_closed = label_closed.clone();

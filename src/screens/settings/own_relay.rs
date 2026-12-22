@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::ui::{
     Corner, Ink, NavFocusable, STRONG, SegmentedStyle, Size, Type, Variant, button, corner, fingers, grouped, ink,
-    label, mono, note, row_button, rule, segmented,
+    label, mono, note, row_button, rule, segmented, touch_target,
 };
 
 const INSTALL_SCRIPT_URL: &str = "https://raw.githubusercontent.com/tacshi/Icebow/main/scripts/install-relay.sh";
@@ -70,7 +70,7 @@ fn styled_text_input(
         .label(field_label)
         .flex_1()
         .min_w_0()
-        .h(|| px(if fingers() { 44.0 } else { 36.0 }))
+        .h(|| px(if fingers() { touch_target() } else { 36.0 }))
         .px_3()
         .text_size(|| px(if fingers() { 16.0 } else { 14.0 }))
         .rounded(|| corner(Corner::Medium))

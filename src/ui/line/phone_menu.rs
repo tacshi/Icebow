@@ -13,7 +13,10 @@ use super::{
         CONTEXT_MENU_ID, ContextSnapshot, context_alert_color, context_is_high, context_menu_item, context_sheet,
     },
 };
-use crate::ui::button::{capsule_plus_button, system_menu};
+use crate::ui::{
+    button::{capsule_plus_button, system_menu},
+    icons::Icon,
+};
 
 const FOLDERS_MENU_ID: &str = "icebow:session_folders";
 
@@ -35,7 +38,9 @@ pub(super) fn phone_menu_items(
     items.extend(agent_items(takers, title, options));
     let mut session_actions = Vec::new();
     if let Some(subtitle) = folders {
-        let mut item = MenuButtonItem::new(FOLDERS_MENU_ID, "Session folders\u{2026}").icon("folder");
+        let mut item = MenuButtonItem::new(FOLDERS_MENU_ID, "Session folders\u{2026}")
+            .icon("folder")
+            .svg(Icon::Folder.bar_symbol());
         if !subtitle.is_empty() {
             item = item.subtitle(subtitle.to_owned());
         }
@@ -227,8 +232,10 @@ mod tests {
         assert_eq!(items[3].items.len(), 2);
         assert_eq!(items[3].items[0].id, FOLDERS_MENU_ID);
         assert_eq!(items[3].items[0].subtitle.as_deref(), Some("115"));
+        assert!(items[3].items[0].svg.as_deref().is_some_and(|s| s.starts_with("<svg ")));
         assert_eq!(items[3].items[1].id, CONTEXT_MENU_ID);
         assert!(items[3].items[1].subtitle.as_deref().is_some_and(|s| s.starts_with("24%")));
+        assert!(items[3].items[1].svg.as_deref().is_some_and(|s| s.starts_with("<svg ")));
     }
 
     #[test]
@@ -243,6 +250,10 @@ mod tests {
         assert_eq!(attach[1].label, "On this iPhone");
         assert_eq!(attach[2].label, "From RockyMac\u{2026}");
         assert_eq!(attach[2].icon.as_deref(), Some("desktopcomputer"));
+        assert!(
+            attach.iter().all(|item| item.svg.as_deref().is_some_and(|s| s.starts_with("<svg "))),
+            "every attach menu item should carry an inline SVG icon for Android"
+        );
         assert_eq!(added(&ways, &attach[1].id), Some(Adding::DeviceFiles("On this iPhone")));
         assert_eq!(added(&ways, &attach[2].id), Some(Adding::Computer("RockyMac".into())));
     }

@@ -2,21 +2,21 @@
 
 use std::rc::Rc;
 
-use icebow_proto::{DEFAULT_REX_PORT, EmbeddedTailscaleState, RexHostState, RexHostStatus, TailscalePeer};
-use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
+use icebow_proto::{EmbeddedTailscaleState, RexHostState, RexHostStatus, TailscalePeer, DEFAULT_REX_PORT};
+use nsh_base::{input, popover, theme, MenuButtonItem, PopoverEvent};
 use nsh_core::prelude::*;
 
 use super::rex_section_visible;
 use crate::{
     desk::Desk,
     host::Host,
-    keybindings::{NavZone, focus_scope},
+    keybindings::{focus_scope, NavZone},
     screens::rex_host_presentation,
     ui::{
-        Corner, Icon, Ink, NavFocusable, Pick, RexSettingsTone, STRONG, Size, Type, Variant, animate_popover, button,
-        corner, glides, group_footnote, group_of_with_footnote, hint_on, icon, ink, label, pressable,
-        rex_settings_header, rex_settings_icon_button, rex_settings_server_row, row_button, rule, rule_inset,
-        scope_pick, small_icon_button, system_menu,
+        animate_popover, button, corner, glides, group_footnote, group_of_with_footnote, hint_on, icon, ink, label,
+        pressable, rex_settings_header, rex_settings_icon_button, rex_settings_server_row, row_button, rule,
+        rule_inset, scope_pick, small_icon_button, system_menu, Corner, Icon, Ink, NavFocusable, Pick, RexSettingsTone,
+        Size, Type, Variant, STRONG,
     },
 };
 
@@ -508,7 +508,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         move || show_add.get(),
         move || {
             let make_input = move |val: Signal<String>, placeholder: String, field_label: &'static str| {
-                let height = if crate::ui::fingers() { 44.0 } else { 36.0 };
+                let height = if crate::ui::fingers() { crate::ui::touch_target() } else { 36.0 };
                 let text_px = if crate::ui::fingers() { 16.0 } else { 14.0 };
                 input()
                     .value(move || val.get())
@@ -605,13 +605,21 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                         true
                                     })
                                     .child(view().size(px(6.0)).rounded_full().bg(move || {
-                                        if online { ink(Ink::Live) } else { theme().muted_foreground.opacity(0.45) }
+                                        if online {
+                                            ink(Ink::Live)
+                                        } else {
+                                            theme().muted_foreground.opacity(0.45)
+                                        }
                                     }))
                                     .child(
                                         label(move || chip_text.clone(), Type::Micro)
                                             .font_weight(if online { STRONG } else { FontWeight::NORMAL })
                                             .text_color(move || {
-                                                if online { theme().foreground } else { theme().muted_foreground }
+                                                if online {
+                                                    theme().foreground
+                                                } else {
+                                                    theme().muted_foreground
+                                                }
                                             }),
                                     ),
                             );
@@ -882,7 +890,11 @@ pub(super) fn mobile_rex_section(desk: Desk) -> impl IntoElement {
             let effective = move || {
                 let hosts = ts_hosts();
                 let cur = shown.get();
-                if hosts.contains(&cur) { cur } else { hosts.into_iter().next().unwrap_or(cur) }
+                if hosts.contains(&cur) {
+                    cur
+                } else {
+                    hosts.into_iter().next().unwrap_or(cur)
+                }
             };
             let all = move || {
                 ts_hosts()
