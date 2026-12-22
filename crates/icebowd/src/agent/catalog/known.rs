@@ -6,12 +6,14 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use icebow_proto::{AgentOffer, AgentQuota, AgentSource, Fetched};
+use icebow_proto::{AgentOffer, AgentQuota, AgentSource, Fetched, PinnedRelease};
 
 use super::{
     account::{self, Account},
     codex,
-    install::{ACP_REGISTRY, Installed, Listing, Lists, Offered, is_executable, newer, on_path},
+    install::{
+        ACP_REGISTRY, CLAUDE_CODE, Installed, Listing, Lists, Offered, claude_code, is_executable, newer, on_path,
+    },
     quota,
 };
 
@@ -105,11 +107,14 @@ pub(crate) struct AgentPrefs {
     pub prefer_global: bool,
     pub sources: HashMap<String, AgentSource>,
     pub custom_paths: HashMap<String, String>,
+    /// The Claude Agent SDK release whose Claude Code each agent that lets the person choose one
+    /// runs in Icebow's copy: a version, or `latest`.
+    pub pins: HashMap<String, String>,
 }
 
 impl Default for AgentPrefs {
     fn default() -> Self {
-        Self { prefer_global: true, sources: HashMap::new(), custom_paths: HashMap::new() }
+        Self { prefer_global: true, sources: HashMap::new(), custom_paths: HashMap::new(), pins: HashMap::new() }
     }
 }
 
@@ -342,16 +347,44 @@ fn resolve_agent_with(
     AgentResolution { global_found, global_path, needs_adapter, resolved }
 }
 
-fn resolve_agent_live(agent: &KnownAgent, installed: Option<&Installed>, prefs: &AgentPrefs) -> AgentResolution {
+/// Whether Icebow's copy of agent `id` may run a release of the program it drives that the person
+/// chose, in place of the one it was built with: Claude Code's ACP adapter runs any Claude Code.
+pub(crate) fn pins_release(id: &str) -> bool {
+    id == account::CLAUDE
+}
+
+/// What deciding how an agent starts reads of what stands, taken out so that the lock is not held
+/// while Icebow looks for programs.
+struct Starting {
+    installed: Option<Installed>,
+    prefs: AgentPrefs,
+    /// The program of the release the person chose for Icebow's copy to run, once it is here.
+    pinned: Option<String>,
+}
+
+fn resolve_agent_live(agent: &KnownAgent, starting: &Starting) -> AgentResolution {
     let global_cli = resolve_global_cli(&agent.id);
-    resolve_agent_with(
+    let resolution = resolve_agent_with(
         agent,
-        installed,
-        prefs,
+        starting.installed.as_ref(),
+        &starting.prefs,
         global_cli.as_deref(),
         |program| is_underlying_cli_path(&agent.id, program),
         codex::newer_global_codex_with,
-    )
+    );
+    run_pinned(resolution, starting.pinned.as_deref())
+}
+
+/// Has Icebow's copy run the `pinned` program when it starts as it is: a program of the person's
+/// own it was bridged to stays.
+fn run_pinned(mut resolution: AgentResolution, pinned: Option<&str>) -> AgentResolution {
+    if let Some(resolved) = &mut resolution.resolved
+        && resolved.active_source == AgentSource::Managed
+        && resolved.cli_override.is_none()
+    {
+        resolved.cli_override = pinned.map(str::to_owned);
+    }
+    resolution
 }
 
 fn apply_cli_override_env(
@@ -401,6 +434,12 @@ fn effective_prefer_global_cli(id: &str, resolved: &ResolvedStart) -> bool {
             && codex::newer_global_codex(&resolved.command).is_some())
 }
 
+/// Where Icebow keeps the release of the program agent `id` drives that the person chose: apart from
+/// Icebow's copies of the agent, which forget any folder not theirs.
+fn pin_folder(agents: &Path, id: &str) -> PathBuf {
+    agents.join(format!("{id}-pinned"))
+}
+
 pub(crate) struct Agents {
     known: Vec<KnownAgent>,
     folder: PathBuf,
@@ -424,6 +463,27 @@ struct Standing {
     checked: Option<Instant>,
     checked_ms: u64,
     prefs: AgentPrefs,
+    /// The release of the program each agent drives that Icebow keeps for its copy to run, as the
+    /// person chose.
+    pins: HashMap<String, Installed>,
+    /// The agents whose chosen release Icebow is getting.
+    pinning: HashSet<String>,
+    /// Why the release chosen for each agent could not be got.
+    pin_trouble: HashMap<String, String>,
+}
+
+impl Standing {
+    fn starting(&self, id: &str) -> Starting {
+        let pinned = self.pinned(id).and_then(|kept| kept.command.first().cloned());
+        Starting { installed: self.installed.get(id).cloned(), prefs: self.prefs.clone(), pinned }
+    }
+
+    /// The release Icebow keeps of what the person chose for its copy of `id` to run: the one
+    /// they named, or the latest Icebow has got when they chose the latest.
+    fn pinned(&self, id: &str) -> Option<&Installed> {
+        let asked = self.prefs.pins.get(id)?;
+        self.pins.get(id).filter(|kept| asked == "latest" || kept.version == *asked)
+    }
 }
 
 impl Agents {
@@ -434,7 +494,12 @@ impl Agents {
             .filter(|agent| agent.listed.is_some())
             .filter_map(|agent| Some((agent.id.clone(), Installed::kept(&folder.join(&agent.id))?)))
             .collect();
-        let now = Mutex::new(Standing { installed, ..Standing::default() });
+        let pins = known
+            .iter()
+            .filter(|agent| pins_release(&agent.id))
+            .filter_map(|agent| Some((agent.id.clone(), Installed::kept(&pin_folder(&folder, &agent.id))?)))
+            .collect();
+        let now = Mutex::new(Standing { installed, pins, ..Standing::default() });
         Arc::new(Agents { known, folder, now })
     }
 
@@ -470,11 +535,8 @@ impl Agents {
     }
 
     fn resolve(&self, agent: &KnownAgent) -> Option<ResolvedStart> {
-        let (installed, prefs) = {
-            let now = self.now();
-            (now.installed.get(&agent.id).cloned(), now.prefs.clone())
-        };
-        resolve_agent_live(agent, installed.as_ref(), &prefs).resolved
+        let starting = self.now().starting(&agent.id);
+        resolve_agent_live(agent, &starting).resolved
     }
 
     fn started(&self, agent: &KnownAgent) -> Option<(String, Vec<String>)> {
@@ -560,8 +622,10 @@ impl Agents {
         if dir.exists() {
             tokio::fs::remove_dir_all(&dir).await?;
         }
+        let _ = tokio::fs::remove_dir_all(pin_folder(&self.folder, id)).await;
         let mut now = self.now();
         now.installed.remove(id);
+        now.pins.remove(id);
         now.trouble.remove(id);
         now.fetched.remove(id);
         now.accounts.remove(id);
@@ -580,12 +644,12 @@ impl Agents {
     }
 
     pub(crate) fn offers(&self) -> Vec<AgentOffer> {
-        let (installed_map, prefs) = {
+        let starting: Vec<Starting> = {
             let now = self.now();
-            (now.installed.clone(), now.prefs.clone())
+            self.known.iter().map(|agent| now.starting(&agent.id)).collect()
         };
         let resolutions: Vec<AgentResolution> =
-            self.known.iter().map(|agent| resolve_agent_live(agent, installed_map.get(&agent.id), &prefs)).collect();
+            self.known.iter().zip(&starting).map(|(agent, starting)| resolve_agent_live(agent, starting)).collect();
         let now = self.now();
         let offer = |(agent, resolution): (&KnownAgent, AgentResolution)| {
             let installed = now.installed.get(&agent.id);
@@ -594,6 +658,17 @@ impl Agents {
             let latest = offered.filter(|offered| installed.is_none() || newer(&offered.version, &version));
             let source = now.prefs.sources.get(&agent.id).copied().unwrap_or(AgentSource::Auto);
             let custom_path = now.prefs.custom_paths.get(&agent.id).cloned().unwrap_or_default();
+            let pinned = now.pinned(&agent.id);
+            let running_pinned = resolution.resolved.as_ref().is_some_and(|resolved| {
+                resolved.active_source == AgentSource::Managed
+                    && resolved.cli_override.as_ref() == pinned.and_then(|kept| kept.command.first())
+            });
+            let pinned = pins_release(&agent.id).then(|| PinnedRelease {
+                asked: now.prefs.pins.get(&agent.id).cloned().unwrap_or_default(),
+                running: pinned.filter(|_| running_pinned).map(|kept| kept.version.clone()).unwrap_or_default(),
+                fetching: now.pinning.contains(&agent.id),
+                trouble: now.pin_trouble.get(&agent.id).cloned().unwrap_or_default(),
+            });
             let (found, active_source, active_path) = match resolution.resolved {
                 Some(resolved) => (true, resolved.active_source, resolved.active_path),
                 None => (false, AgentSource::Auto, String::new()),
@@ -619,6 +694,7 @@ impl Agents {
                 custom_path,
                 active_path,
                 needs_adapter: resolution.needs_adapter,
+                pinned,
                 ..AgentOffer::default()
             }
         };
@@ -653,7 +729,7 @@ impl Agents {
         }
         let agents = self.clone();
         tokio::spawn(async move {
-            let candidates: Vec<(KnownAgent, Option<Installed>, bool)> = {
+            let candidates: Vec<(KnownAgent, Starting, bool)> = {
                 let now = agents.now();
                 agents
                     .known
@@ -661,15 +737,14 @@ impl Agents {
                     .map(|agent| {
                         let stale_quota =
                             again || now.quota_checked.get(&agent.id).is_none_or(|at| at.elapsed() >= QUOTA_FRESH);
-                        (agent.clone(), now.installed.get(&agent.id).cloned(), stale_quota)
+                        (agent.clone(), now.starting(&agent.id), stale_quota)
                     })
                     .collect()
             };
-            let prefs = agents.now().prefs.clone();
             let here: Vec<(String, ResolvedStart, bool)> = candidates
                 .into_iter()
-                .filter_map(|(agent, installed, stale_quota)| {
-                    let resolved = resolve_agent_live(&agent, installed.as_ref(), &prefs).resolved?;
+                .filter_map(|(agent, starting, stale_quota)| {
+                    let resolved = resolve_agent_live(&agent, &starting).resolved?;
                     Some((agent.id, resolved, stale_quota))
                 })
                 .collect();
@@ -749,17 +824,17 @@ impl Agents {
     /// Refreshes one agent's quota in the background (debounced to at most once per minute),
     /// calling `news` when a new snapshot arrives.
     pub(crate) fn refresh_quota(self: &Arc<Self>, id: &str, news: impl FnOnce() + Send + 'static) {
-        let Some((agent, installed, prefs)) = ({
+        let Some((agent, starting)) = ({
             let now = self.now();
             let Some(agent) = self.known.iter().find(|agent| agent.id == id) else { return };
             if now.quota_checked.get(&agent.id).is_some_and(|at| at.elapsed() < QUOTA_TURN_DEBOUNCE) {
                 return;
             }
-            Some((agent.clone(), now.installed.get(&agent.id).cloned(), now.prefs.clone()))
+            Some((agent.clone(), now.starting(&agent.id)))
         }) else {
             return;
         };
-        let Some(resolved) = resolve_agent_live(&agent, installed.as_ref(), &prefs).resolved else {
+        let Some(resolved) = resolve_agent_live(&agent, &starting).resolved else {
             return;
         };
         self.now().quota_checked.insert(agent.id.clone(), Instant::now());
@@ -826,12 +901,12 @@ impl Agents {
         if !quota::supports(id) {
             return None;
         }
-        let (agent, installed, prefs) = {
+        let (agent, starting) = {
             let now = self.now();
             let agent = self.known.iter().find(|agent| agent.id == id)?.clone();
-            (agent, now.installed.get(id).cloned(), now.prefs.clone())
+            (agent, now.starting(id))
         };
-        let resolved = resolve_agent_live(&agent, installed.as_ref(), &prefs).resolved?;
+        let resolved = resolve_agent_live(&agent, &starting).resolved?;
         let prefer_global = effective_prefer_global_cli(id, &resolved);
         let outcome = quota::ask(id, &resolved.command, prefer_global, resolved.cli_override.as_deref()).await;
         let checked_at = Instant::now();
@@ -935,6 +1010,7 @@ impl Agents {
                     told();
                     agents.put_in(&agent.id, &agent.name, offered, &told).await;
                 }
+                agents.fit_pin(&agent.id, &told).await;
             }
             agents.now().updating = false;
             told();
@@ -955,6 +1031,72 @@ impl Agents {
                 tokio::time::sleep(EVERY).await;
             }
         });
+    }
+
+    /// Gets the release the person chose for Icebow's copy of `id` to run, or forgets the one kept
+    /// once they chose none, telling `told` as it goes; `changed` follows once what the copy runs
+    /// did.
+    pub(crate) fn pin(
+        self: &Arc<Self>,
+        id: &str,
+        told: impl Fn() + Send + Sync + 'static,
+        changed: impl FnOnce() + Send + 'static,
+    ) {
+        let (agents, id) = (self.clone(), id.to_owned());
+        tokio::spawn(async move {
+            if agents.fit_pin(&id, &told).await {
+                changed();
+            }
+            told();
+        });
+    }
+
+    /// Makes the release kept for Icebow's copy of `id` the one the person chose, again while they
+    /// chose another as it came, and says whether what the copy runs changed.
+    async fn fit_pin(&self, id: &str, told: &(dyn Fn() + Sync)) -> bool {
+        if !pins_release(id) || !self.now().pinning.insert(id.to_owned()) {
+            return false;
+        }
+        let folder = pin_folder(&self.folder, id);
+        let mut changed = false;
+        loop {
+            let (asked, kept) = {
+                let mut now = self.now();
+                now.pin_trouble.remove(id);
+                (now.prefs.pins.get(id).cloned(), now.pins.get(id).cloned())
+            };
+            let Some(asked) = asked else {
+                if self.now().pins.remove(id).is_some() {
+                    let _ = tokio::fs::remove_dir_all(&folder).await;
+                    changed = true;
+                }
+                break;
+            };
+            if kept.as_ref().is_some_and(|kept| kept.version == asked) {
+                break;
+            }
+            told();
+            let got = match claude_code(&asked).await {
+                Ok(offered) => match kept.filter(|kept| kept.version == offered.version) {
+                    Some(kept) => Ok(kept),
+                    None => offered.install(&folder, CLAUDE_CODE, "Claude Code", &|_| {}).await,
+                },
+                Err(why) => Err(why),
+            };
+            let mut now = self.now();
+            match got {
+                Ok(got) => changed |= now.pins.insert(id.to_owned(), got.clone()) != Some(got),
+                Err(why) => {
+                    let why = format!("{why:#}");
+                    now.pin_trouble.insert(id.to_owned(), if why.ends_with('.') { why } else { format!("{why}.") });
+                }
+            }
+            if now.prefs.pins.get(id) == Some(&asked) {
+                break;
+            }
+        }
+        self.now().pinning.remove(id);
+        changed
     }
 
     async fn read_offers(&self) {
@@ -1108,6 +1250,44 @@ mod tests {
         assert!(resolve(Some(&managed), &per_custom).resolved.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pinned_claude_code_runs_in_icebows_copy_and_never_in_place_of_the_persons_own() {
+        let claude = KnownAgent {
+            id: "claude-agent-acp".into(),
+            name: "Claude Code".into(),
+            command: vec!["/nowhere/claude-agent-acp".into()],
+            found: false,
+            listed: Some(Listing::Registry { registry: ACP_REGISTRY.into(), id: "claude-acp".into() }),
+        };
+        let managed = Installed {
+            version: "0.119.0".into(),
+            command: vec!["/home/user/.icebow/agents/claude-agent-acp/0.119.0/claude-agent-acp".into()],
+            env: BTreeMap::new(),
+        };
+        let pinned = "/home/user/.icebow/agents/claude-agent-acp-pinned/0.3.354/claude";
+        let resolve = |prefs: &AgentPrefs, global_cli: Option<&str>| {
+            let res = resolve_agent_with(&claude, Some(&managed), prefs, global_cli, |_| false, |_, _| None);
+            run_pinned(res, Some(pinned)).resolved.unwrap()
+        };
+
+        let copy = resolve(&AgentPrefs::default(), None);
+        assert_eq!(copy.active_source, AgentSource::Managed);
+        assert_eq!(copy.cli_override.as_deref(), Some(pinned));
+        let mut env = copy.env.clone();
+        apply_cli_override_env("claude-agent-acp", &copy, &mut env, None);
+        assert_eq!(env.get(CLAUDE_CODE_EXECUTABLE_ENV).map(String::as_str), Some(pinned));
+
+        let mut own = AgentPrefs::default();
+        own.sources.insert("claude-agent-acp".into(), AgentSource::Global);
+        let bridged = resolve(&own, Some("/usr/local/bin/claude"));
+        assert_eq!(bridged.active_source, AgentSource::Global);
+        assert_eq!(bridged.cli_override.as_deref(), Some("/usr/local/bin/claude"));
+
+        let unpinned =
+            resolve_agent_with(&claude, Some(&managed), &AgentPrefs::default(), None, |_| false, |_, _| None);
+        assert_eq!(run_pinned(unpinned, None).resolved.unwrap().cli_override, None);
     }
 
     #[test]
