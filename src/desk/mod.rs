@@ -1126,6 +1126,16 @@ impl Desk {
         }
     }
 
+    /// Synchronizes `drafts` to the currently active host/session immediately so synchronous
+    /// follow-up mutations (such as `choose_agent` or `prefer`) target the newly selected host
+    /// rather than waiting for the reactive `effect` flush.
+    pub(crate) fn sync_draft_target(&self) {
+        let to = untracked(|| self.current().line_of());
+        if let Some((prev_home, prev_session)) = untracked(|| self.drafts.speak_to(to)) {
+            self.flush_draft_for(&prev_home, &prev_session);
+        }
+    }
+
     /// Switches the active computer to `host` for composing a new session, preserving matching
     /// projects on `host`, else keeping `host`'s last active or most recent project selection
     /// rather than jumping to `No project` (unless `before` was explicitly in `No project`).
@@ -1155,6 +1165,7 @@ impl Desk {
                 }
                 self.show(host);
             });
+            self.sync_draft_target();
         }
     }
 
@@ -1171,6 +1182,7 @@ impl Desk {
             host.work_in_no_folder();
             self.show(host);
         });
+        self.sync_draft_target();
     }
 
     /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
@@ -1181,6 +1193,7 @@ impl Desk {
             host.work_in(project);
             self.show(host);
         });
+        self.sync_draft_target();
     }
 
     /// Host home directory of the first host-local attachment in the composer, if any.

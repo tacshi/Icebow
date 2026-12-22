@@ -1650,7 +1650,9 @@ impl Host {
     }
 
     pub(crate) fn set(&self, key: &str, value: &str) {
-        if let Some(option_id) = self.draft_option_for_setting_key(key) {
+        if key == "agent" && self.agent.get_untracked().is_none() {
+            self.drafts.clear_preferred_for(self.place().home());
+        } else if let Some(option_id) = self.draft_option_for_setting_key(key) {
             self.drafts.clear_preferred_option(self.place().home(), option_id);
         }
         if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
