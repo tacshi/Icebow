@@ -291,6 +291,9 @@ public final class FcmRegistrar {
                     String reg = inner != null ? inner.getString("registration_id") : data.getString("registration_id");
                     if (reg != null && !reg.isEmpty()) {
                         tokenRef.set(cleanTokenValue(reg));
+                    } else {
+                        String err = inner != null ? inner.getString("error") : data.getString("error");
+                        Log.w(TAG, "GMS MessengerIpcClient reply had no registration_id (error=" + err + ")");
                     }
                 }
                 latch.countDown();
@@ -330,6 +333,7 @@ public final class FcmRegistrar {
             bindIntent.setPackage(GMS_PACKAGE);
             bound = context.bindService(bindIntent, conn, Context.BIND_AUTO_CREATE);
             if (!bound) {
+                Log.w(TAG, "GMS bindService returned false for " + ACTION_REGISTER);
                 return null;
             }
             latch.await(15, TimeUnit.SECONDS);
@@ -384,9 +388,13 @@ public final class FcmRegistrar {
             @Override
             public void handleMessage(Message msg) {
                 if (msg.obj instanceof Intent) {
-                    String reg = extractRegistrationId((Intent) msg.obj);
+                    Intent reply = (Intent) msg.obj;
+                    String reg = extractRegistrationId(reply);
                     if (reg != null && !reg.isEmpty()) {
                         tokenRef.set(reg);
+                    } else {
+                        String err = reply.getStringExtra("error");
+                        Log.w(TAG, "GMS broadcast reply had no registration_id (error=" + err + ")");
                     }
                 }
                 latch.countDown();

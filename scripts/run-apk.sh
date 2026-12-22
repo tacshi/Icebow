@@ -417,6 +417,10 @@ for perm in perms:
 
 lines.extend([
     '    <queries>',
+    '        <package android:name="com.google.android.gms" />',
+    '        <intent>',
+    '            <action android:name="com.google.android.c2dm.intent.REGISTER" />',
+    '        </intent>',
     '        <intent>',
     '            <action android:name="android.intent.action.PROCESS_TEXT" />',
     '            <data android:mimeType="text/plain" />',
