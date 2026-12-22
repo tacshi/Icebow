@@ -238,7 +238,7 @@ fn builtin_provider_endpoints(provider: &str) -> Option<ProviderEndpoints> {
         "linear" => Some(ProviderEndpoints {
             authorize_url: "https://linear.app/oauth/authorize".to_owned(),
             token_url: "https://api.linear.app/oauth/token".to_owned(),
-            userinfo_url: None,
+            userinfo_url: Some("https://api.linear.app/graphql".to_owned()),
             extra_authorize_params: &[("prompt", "consent")],
             identity_scopes: &["read"],
         }),
@@ -1722,9 +1722,15 @@ async fn fetch_userinfo_label(
     url: &str,
     access_token: &str,
 ) -> Option<String> {
-    let mut req = if provider == "slack" { client.post(url) } else { client.get(url) }
-        .header("User-Agent", "Icebow")
-        .bearer_auth(access_token);
+    let mut req = match provider {
+        "linear" => client
+            .post(url)
+            .json(&serde_json::json!({ "query": "{ viewer { email name } organization { name urlKey } }" })),
+        "slack" => client.post(url),
+        _ => client.get(url),
+    }
+    .header("User-Agent", "Icebow")
+    .bearer_auth(access_token);
     if provider == "notion" {
         req = req.header("Notion-Version", "2022-06-28");
     }
@@ -1735,6 +1741,12 @@ async fn fetch_userinfo_label(
     let val: serde_json::Value = resp.json().await.ok()?;
     if provider == "slack" && val["ok"].as_bool() != Some(true) {
         return None;
+    }
+    if provider == "linear" {
+        if val["errors"].is_array() {
+            return None;
+        }
+        return keys::format_linear_account_label(&val);
     }
     val["email"]
         .as_str()

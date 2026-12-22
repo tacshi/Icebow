@@ -511,6 +511,15 @@ pub(crate) fn bridge_script_full(
     copyText(text) {{
       return writeClipboardText(text);
     }},
+    openLink(url) {{
+      const trimmed = typeof url === 'string' ? url.trim() : '';
+      if (!/^https?:\/\//i.test(trimmed)) return false;
+      if (post) {{
+        post(JSON.stringify({{ type: 'open_link', url: trimmed }}));
+        return true;
+      }}
+      return false;
+    }},
     setProjectConfig(project, values) {{
       return new Promise((resolve, reject) => {{
         if (!post) {{

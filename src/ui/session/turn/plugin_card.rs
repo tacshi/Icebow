@@ -11,7 +11,7 @@ use crate::{
     timeline::{Going, PluginCardData},
     ui::{
         button::{NavFocusable, Size as ButtonSize, Variant, action_button, bindable},
-        icons::{Icon, icon},
+        icons::{Icon, ProviderLogo, icon, provider_badge},
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
     },
@@ -27,6 +27,15 @@ fn tone_dot_color(tone: PluginCardTone) -> AdaptiveColor {
     }
 }
 
+fn plugin_display_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut chars = trimmed.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
 pub(super) fn plugin_card(
     shown: impl Fn() -> PluginCardData + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
@@ -34,10 +43,13 @@ pub(super) fn plugin_card(
     let title = move || shown().title;
     let subtitle = move || {
         let card = shown();
+        let name = plugin_display_label(card.plugin.as_ref());
         if card.subtitle.is_empty() {
-            card.plugin
+            name.into()
+        } else if name.is_empty() {
+            card.subtitle
         } else {
-            format!("{} \u{00b7} {}", card.plugin, card.subtitle).into()
+            format!("{name} \u{00b7} {}", card.subtitle).into()
         }
     };
     let body = move || shown().body;
@@ -45,12 +57,27 @@ pub(super) fn plugin_card(
     let actions = move || shown().actions;
     let has_actions = move || !shown().actions.is_empty();
 
+    let lead_icon = dynamic(move || {
+        let plugin = shown().plugin;
+        if let Some(logo) = ProviderLogo::for_plugin(plugin.as_ref()) {
+            view()
+                .size(px(18.0))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .rounded(|| tokens::corner(Corner::Small))
+                .child(provider_badge(logo, 18.0))
+                .into_element()
+        } else {
+            view().text_color(|| theme().muted_foreground).child(icon(Icon::Plugin, 15.0)).into_element()
+        }
+    });
+
     let header = view()
         .flex_row()
         .items_center()
         .gap_2p5()
         .child(view().size(px(8.0)).rounded_full().flex_shrink_0().bg(move || tone_dot_color(shown().tone)))
-        .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Plugin, 15.0)))
+        .child(lead_icon)
         .child(
             view()
                 .flex_1()

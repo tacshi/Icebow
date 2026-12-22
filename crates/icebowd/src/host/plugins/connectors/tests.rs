@@ -447,3 +447,39 @@ async fn a_loopback_sign_in_turned_away_is_told_and_kept_with_why() {
     assert!(conns.list_accounts().is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[tokio::test]
+async fn linear_oauth_userinfo_resolves_workspace_and_viewer_email_over_graphql() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/graphql", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let answers = [
+            r#"{"data":{"viewer":{"email":"ada@linear.dev","name":"Ada Lovelace"},"organization":{"name":"Acme","urlKey":"acme"}}}"#,
+            r#"{"data":{"viewer":{"email":"ada@linear.dev","name":"Ada Lovelace"},"organization":{"name":"Personal","urlKey":"personal"}}}"#,
+        ];
+        for body in answers {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with("POST /graphql "), "expected POST GraphQL viewer query: {req}");
+            assert!(req.contains("organization { name urlKey }"), "expected org query: {req}");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    let client = http::client(OAUTH_HTTP_TIMEOUT).unwrap();
+    let first = fetch_userinfo_label(&client, "linear", &url, "lin_tok_1").await.unwrap();
+    let second = fetch_userinfo_label(&client, "linear", &url, "lin_tok_2").await.unwrap();
+    assert_eq!(first, "acme · ada@linear.dev");
+    assert_eq!(second, "personal · ada@linear.dev");
+    assert_ne!(
+        account_id_of("linear", &first),
+        account_id_of("linear", &second),
+        "same email across two Linear workspaces must produce distinct account IDs"
+    );
+}

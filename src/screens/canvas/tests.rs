@@ -317,6 +317,8 @@ fn bridge_script_wires_clipboard_write_permission_and_project_config() {
     assert!(script.contains("Object.defineProperty(navigator, 'clipboard'"));
     assert!(script.contains("desc.name === 'clipboard-write'"));
     assert!(script.contains("copyText(text)"));
+    assert!(script.contains("openLink(url)"));
+    assert!(script.contains("type: 'open_link'"));
     assert!(script.contains("setProjectConfig(project, values)"));
     assert!(script.contains("type: 'set_project_config'"));
 }

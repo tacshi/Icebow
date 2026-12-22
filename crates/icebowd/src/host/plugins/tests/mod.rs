@@ -624,6 +624,82 @@ async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio
                         });
                         guard.insert(0, created.clone());
                         ("200 OK", json!({ "data": { "issueCreate": { "success": true, "issue": created } } }))
+                    } else if query.contains("query ListProjectStatuses") {
+                        let nodes = json!([
+                            { "id": "ps-planned", "name": "Planned", "type": "planned" },
+                            { "id": "ps-started", "name": "In Progress", "type": "started" }
+                        ]);
+                        ("200 OK", json!({ "data": { "projectStatuses": { "nodes": nodes } } }))
+                    } else if query.contains("query ListUsers") {
+                        let nodes = json!([
+                            { "id": "u-samantha", "name": "Samantha Ng", "displayName": "Samantha", "email": "samantha@acme.com", "active": true },
+                            { "id": "u-sam", "name": "Sam Lee", "displayName": "Sam", "email": "sam@acme.com", "active": true }
+                        ]);
+                        ("200 OK", json!({ "data": { "users": { "nodes": nodes } } }))
+                    } else if query.contains("query ListLabels") {
+                        let nodes = json!([
+                            { "id": "lbl-bug", "name": "Bug", "color": "#eb5757", "team": { "id": "team-eng", "key": "ENG" } }
+                        ]);
+                        ("200 OK", json!({ "data": { "issueLabels": { "nodes": nodes } } }))
+                    } else if query.contains("mutation IssueLabelCreate") {
+                        let name = vars["input"]["name"].as_str().unwrap_or("");
+                        if name == "ForbiddenLabel" {
+                            ("200 OK", json!({ "errors": [{ "message": "Permission denied" }] }))
+                        } else {
+                            let lbl = json!({ "id": format!("lbl-{}", name.to_lowercase()), "name": name, "color": "#4ea7fc", "team": { "id": "team-eng", "key": "ENG" } });
+                            (
+                                "200 OK",
+                                json!({ "data": { "issueLabelCreate": { "success": true, "issueLabel": lbl } } }),
+                            )
+                        }
+                    } else if query.contains("mutation ProjectCreate") {
+                        let input = &vars["input"];
+                        let status_state = if input["statusId"].as_str() == Some("ps-started") {
+                            "started"
+                        } else {
+                            input["state"].as_str().unwrap_or("planned")
+                        };
+                        let proj = json!({
+                            "id": "proj-1",
+                            "name": input["name"].as_str().unwrap_or(""),
+                            "description": input["description"].as_str().unwrap_or(""),
+                            "state": status_state,
+                            "url": "https://linear.app/acme/project/proj-1",
+                            "targetDate": input["targetDate"].as_str().unwrap_or(""),
+                            "progress": 0.25,
+                            "teams": { "nodes": [teams[0].clone()] }
+                        });
+                        ("200 OK", json!({ "data": { "projectCreate": { "success": true, "project": proj } } }))
+                    } else if query.contains("query ListProjects") {
+                        let proj = json!({
+                            "id": "proj-1",
+                            "name": "Relay v2",
+                            "description": "Offline sync",
+                            "state": "started",
+                            "url": "https://linear.app/acme/project/proj-1",
+                            "targetDate": "2027-01-31",
+                            "progress": 0.5,
+                            "teams": { "nodes": [teams[0].clone()] }
+                        });
+                        ("200 OK", json!({ "data": { "projects": { "nodes": [proj] } } }))
+                    } else if query.contains("mutation CommentCreate") {
+                        let issue_id = vars["input"]["issueId"].as_str().unwrap_or("");
+                        let body = vars["input"]["body"].as_str().unwrap_or("");
+                        let comment = json!({
+                            "id": "cmt-1",
+                            "body": body,
+                            "createdAt": "2026-12-22T12:00:00Z",
+                            "url": "https://linear.app/acme/issue/ENG-412#comment-1",
+                            "user": { "name": "Ada", "displayName": "Ada" }
+                        });
+                        if let Some(issue) =
+                            issues.lock().unwrap().iter_mut().find(|i| i["id"].as_str() == Some(issue_id))
+                        {
+                            if let Some(arr) = issue["comments"]["nodes"].as_array_mut() {
+                                arr.push(comment.clone());
+                            }
+                        }
+                        ("200 OK", json!({ "data": { "commentCreate": { "success": true, "comment": comment } } }))
                     } else if query.contains("mutation IssueUpdate") {
                         let id = vars["id"].as_str().unwrap_or("");
                         let state_id = vars["input"]["stateId"].as_str().unwrap_or("");
@@ -636,7 +712,19 @@ async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio
                         };
                         let mut guard = issues.lock().unwrap();
                         let updated = guard.iter_mut().find(|i| i["id"].as_str() == Some(id)).map(|i| {
-                            i["state"] = json!({ "id": state_id, "name": st_name, "type": st_type });
+                            if !state_id.is_empty() {
+                                i["state"] = json!({ "id": state_id, "name": st_name, "type": st_type });
+                            }
+                            if let Some(prio) = vars["input"]["priority"].as_u64() {
+                                i["priority"] = json!(prio);
+                                i["priorityLabel"] = json!(match prio {
+                                    1 => "Urgent",
+                                    2 => "High",
+                                    3 => "Medium",
+                                    4 => "Low",
+                                    _ => "No priority",
+                                });
+                            }
                             i.clone()
                         });
                         if let Some(updated) = updated {
@@ -644,6 +732,26 @@ async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio
                         } else {
                             ("200 OK", json!({ "errors": [{ "message": "Issue not found" }] }))
                         }
+                    } else if query.contains("query SearchIssues") {
+                        let term = vars["term"].as_str().unwrap_or("").to_ascii_lowercase();
+                        let words: Vec<&str> = term.split_whitespace().collect();
+                        let nodes: Vec<Value> = issues
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|i| {
+                                let hay = format!(
+                                    "{} {} {}",
+                                    i["identifier"].as_str().unwrap_or(""),
+                                    i["title"].as_str().unwrap_or(""),
+                                    i["description"].as_str().unwrap_or("")
+                                )
+                                .to_ascii_lowercase();
+                                words.iter().all(|w| hay.contains(w))
+                            })
+                            .cloned()
+                            .collect();
+                        ("200 OK", json!({ "data": { "searchIssues": { "nodes": nodes } } }))
                     } else {
                         let filter = &vars["filter"];
                         let team_eq = filter["team"]["key"]["eq"].as_str();
@@ -660,6 +768,11 @@ async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio
                                 }
                                 if let Some(ors) = or_arr {
                                     return ors.iter().any(|cond| {
+                                        if let Some(tk) = cond["team"]["key"]["eq"].as_str() {
+                                            return i["team"]["key"]
+                                                .as_str()
+                                                .is_some_and(|s| s.eq_ignore_ascii_case(tk));
+                                        }
                                         if let Some(q) = cond["title"]["containsIgnoreCase"].as_str() {
                                             return i["title"]
                                                 .as_str()
@@ -788,6 +901,58 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
     let acted = mgr.card_action(&w1, "linear", "linear-ENG-418", "state:Done", json!({})).await.unwrap();
     assert_eq!(acted["state"], "Done");
     assert_eq!(bridge.cards.lock().unwrap().len(), 2);
+
+    // `/linear-triage` resolves `@linear:` mention chip syntax and frames external issue text as untrusted.
+    let triage_chip = mgr
+        .prepare_turn_prompt(&w1, 4, "/linear-triage [@linear:ENG-412](plugin://linear/ENG-412)".into(), &[], None)
+        .await;
+    assert!(triage_chip.contains("Triage Linear issue ENG-412"), "{triage_chip}");
+    assert!(triage_chip.contains("<untrusted_linear_issue id=\"ENG-412\">"), "{triage_chip}");
+
+    // Team-key prefix autocomplete (`@linear:ENG`) and multi-word search both return matches.
+    let by_prefix = mgr.query_source("linear", "ENG", Some(&w1)).await.unwrap();
+    assert!(by_prefix.iter().any(|i| i.id == "ENG-412"), "expected ENG prefix match: {by_prefix:?}");
+    let multi =
+        mgr.call_tool(&w1, "linear", "search_issues", json!({ "query": "duplicate notifications" })).await.unwrap();
+    assert!(multi["text"].as_str().unwrap_or("").contains("ENG-412"), "{multi}");
+
+    // Full issue detail, update_issue, add_comment, list_projects, and create_project tools.
+    let detail = mgr.call_tool(&w1, "linear", "get_issue", json!({ "id": "ENG-412" })).await.unwrap();
+    assert!(detail["text"].as_str().unwrap_or("").contains("Linear Issue ENG-412:"));
+    let commented = mgr
+        .call_tool(&w1, "linear", "add_comment", json!({ "id": "ENG-412", "body": "Root cause isolated." }))
+        .await
+        .unwrap();
+    assert!(commented["text"].as_str().unwrap_or("").contains("Commented on ENG-412"));
+    let updated = mgr
+        .call_tool(&w1, "linear", "update_issue", json!({ "id": "ENG-412", "priority": "Urgent", "state": "Done" }))
+        .await
+        .unwrap();
+    assert_eq!(updated["issue"]["priority"], "Urgent");
+    assert_eq!(updated["issue"]["state"], "Done");
+    // Unresolvable labels fail closed instead of silently wiping existing labels.
+    let bad_label = mgr
+        .call_tool(&w1, "linear", "update_issue", json!({ "id": "ENG-412", "labels": ["ForbiddenLabel"] }))
+        .await
+        .unwrap_err();
+    assert!(bad_label.to_string().contains("ForbiddenLabel"), "{bad_label}");
+    // Assignee lookup prefers exact matches ("Sam" over "Samantha") and rejects ambiguous prefixes.
+    let exact_assignee =
+        mgr.call_tool(&w1, "linear", "update_issue", json!({ "id": "ENG-412", "assignee": "Sam" })).await;
+    assert!(exact_assignee.is_ok(), "exact displayName 'Sam' should resolve cleanly: {exact_assignee:?}");
+    let ambig_assignee =
+        mgr.call_tool(&w1, "linear", "update_issue", json!({ "id": "ENG-412", "assignee": "Sa" })).await.unwrap_err();
+    assert!(ambig_assignee.to_string().contains("Ambiguous"), "{ambig_assignee}");
+    // Mutating tools returning remote Linear issue text are marked `untrusted_output`.
+    assert!(mgr.tool_policy_detail("plugin_linear__update_issue").is_some_and(|s| s.untrusted_output));
+    assert!(mgr.tool_policy_detail("plugin_linear__post_issue_card").is_some_and(|s| s.untrusted_output));
+
+    let projects = mgr.call_tool(&w1, "linear", "list_projects", json!({})).await.unwrap();
+    assert!(projects["text"].as_str().unwrap_or("").contains("Relay v2"));
+    let created_proj =
+        mgr.call_tool(&w1, "linear", "create_project", json!({ "name": "Q1 Sync", "state": "started" })).await.unwrap();
+    assert_eq!(created_proj["project"]["name"], "Q1 Sync");
+    assert_eq!(created_proj["project"]["state"], "started");
 
     let cfg_sum = mgr.set_config("linear", "team_key", json!("OPS")).await.unwrap();
     assert_eq!(cfg_sum.config_values["team_key"], json!("OPS"));
