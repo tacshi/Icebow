@@ -50,7 +50,8 @@ impl Worktree {
     }
 
     /// Checks out a pull request into this worktree, falling back to a detached worktree if its
-    /// branch is already checked out elsewhere. Fork PRs fetch `pull/<number>/head` onto a local
+    /// branch is already checked out elsewhere, or, for a fork, holds commits the pull request has
+    /// moved apart from. Fork PRs fetch `pull/<number>/head` onto a local
     /// non-tracking `pr/<number>` branch; same-repo PRs check out the PR branch directly.
     pub(crate) fn make_for_pr(&self, number: u64, fork: bool) -> Result<()> {
         validate_branch(&self.branch)?;
@@ -66,17 +67,23 @@ impl Worktree {
             let remote_ref = format!("refs/remotes/origin/pr/{number}");
             let refspec = format!("+refs/pull/{number}/head:{remote_ref}");
             out(git(&self.origin).args(["fetch", "--quiet", "origin", &refspec])).with_context(could_not)?;
-            let added = out(git(&self.origin).args([
-                "worktree",
-                "add",
-                "--quiet",
-                "--no-track",
-                "-B",
-                &self.branch,
-                &at,
-                &remote_ref,
-            ]));
-            if added.is_err() {
+            // A branch here from an earlier session may hold commits found nowhere else: it moves only
+            // forward. One with commits of its own is checked out as it is when it has all of the pull
+            // request, and otherwise left alone, the pull request being checked out detached.
+            let kept = format!("refs/heads/{}", self.branch);
+            let within =
+                |one: &str, other: &str| succeeds(git(&self.origin).args(["merge-base", "--is-ancestor", one, other]));
+            let has_branch = succeeds(git(&self.origin).args(["rev-parse", "--verify", "--quiet", &kept]));
+            let mut add = git(&self.origin);
+            add.args(["worktree", "add", "--quiet"]);
+            if !has_branch || within(&kept, &remote_ref) {
+                add.args(["--no-track", "-B", &self.branch, &at, &remote_ref]);
+            } else if within(&remote_ref, &kept) {
+                add.args([at.as_ref(), self.branch.as_str()]);
+            } else {
+                add.args(["--detach", &at, &remote_ref]);
+            }
+            if out(&mut add).is_err() {
                 out(git(&self.origin).args(["worktree", "add", "--quiet", "--detach", &at, &remote_ref]))
                     .with_context(could_not)?;
             }
@@ -112,10 +119,7 @@ impl Worktree {
                 }
             }
         }
-        if !fork {
-            self.initialize()?;
-        }
-        Ok(())
+        self.initialize()
     }
 
     /// Makes the worktree again on its branch, as a session going on finds it: one whose branch
@@ -184,7 +188,21 @@ impl Worktree {
         Ok(named)
     }
 
+    /// Whether this worktree holds a fork's pull request, on the `pr/<number>` branch
+    /// [`Self::for_pr`] names. Its code is a stranger's, so the person's ignored files are never
+    /// copied in and the project's hooks never run in it, however often it is made again.
+    fn holds_a_fork(&self) -> bool {
+        !self.made
+            && self
+                .branch
+                .strip_prefix("pr/")
+                .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+    }
+
     fn initialize(&self) -> Result<()> {
+        if self.holds_a_fork() {
+            return Ok(());
+        }
         let initialized = hooks::copy_included(&self.origin, &self.at)
             .and_then(|()| hooks::run_setup(&self.origin, &self.at, &self.branch));
         if initialized.is_err() {
@@ -219,7 +237,9 @@ impl Worktree {
             }
             return true;
         }
-        if let Err(why) = hooks::run_teardown(&self.origin, &self.at, &self.branch) {
+        if !self.holds_a_fork()
+            && let Err(why) = hooks::run_teardown(&self.origin, &self.at, &self.branch)
+        {
             crate::host_log!("worktree teardown hook failed for {}: {why:#}", self.at.display());
             return false;
         }
@@ -539,6 +559,78 @@ mod tests {
         assert!(wt.remove());
         let landed = Branch { name: "pr/13".into(), head: fork_sha };
         assert!(!wt.forget_branch(Some(&landed)), "fork PR branch stays until the person deletes it");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_fork_pull_request_keeps_earlier_commits_and_never_runs_the_projects_hooks() {
+        let home = std::env::temp_dir().join(format!("mf-worktree-fork-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let (remote, repo) = (home.join("remote.git"), home.join("repo"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let run = |at: &Path, args: &[&str]| {
+            let done = git(at)
+                .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_owned()
+        };
+        let commit = |at: &Path, says: &str| {
+            run(at, &["commit", "--quiet", "--allow-empty", "-m", says]);
+            run(at, &["rev-parse", "HEAD"])
+        };
+        run(&home, &["init", "--quiet", "--bare", remote.to_str().unwrap()]);
+        run(&repo, &["init", "--quiet"]);
+        std::fs::write(repo.join(".gitignore"), ".env\n").unwrap();
+        std::fs::write(repo.join(".worktreeinclude"), ".env\n").unwrap();
+        let hooks = r#"{"worktree":{"setup":["echo ran > setup-ran"],"teardown":["exit 1"]}}"#;
+        std::fs::write(repo.join("icebow.json"), hooks).unwrap();
+        run(&repo, &["add", "."]);
+        commit(&repo, "base");
+        std::fs::write(repo.join(".env"), "TOKEN=secret\n").unwrap();
+        run(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        run(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+        run(&repo, &["checkout", "--quiet", "--detach"]);
+        let push = |sha: &str| run(&repo, &["push", "--quiet", "origin", &format!("{sha}:refs/pull/13/head")]);
+        push(&commit(&repo, "fork commit"));
+
+        let open = |session: &str| {
+            let wt = Worktree::for_pr(&home, session, "repo", repo.clone(), 13, "main".into(), true);
+            wt.make_for_pr(13, true).unwrap();
+            wt
+        };
+        let head = |wt: &Worktree| run(&wt.at, &["rev-parse", "HEAD"]);
+        let untouched = |wt: &Worktree| {
+            assert!(!wt.at.join(".env").exists(), "a fork is never given the person's ignored files");
+            assert!(!wt.at.join("setup-ran").exists(), "setup never runs in a fork's code");
+        };
+
+        let first = open("w1");
+        untouched(&first);
+        assert!(first.remove(), "teardown, which would fail, never runs in a fork's code");
+        first.make().unwrap();
+        untouched(&first);
+        assert!(first.remove());
+
+        let newer = commit(&repo, "fork goes on");
+        push(&newer);
+        let second = open("w2");
+        assert_eq!(head(&second), newer, "a branch with nothing of its own follows the pull request");
+        let own = commit(&second.at, "a fix not pushed");
+        assert!(second.remove());
+
+        let third = open("w3");
+        assert_eq!(head(&third), own, "a branch ahead of the pull request is gone on with");
+        assert!(third.remove());
+
+        let apart = commit(&repo, "fork moves apart");
+        push(&apart);
+        let fourth = open("w4");
+        assert_eq!(head(&fourth), apart, "the pull request is shown as it is now");
+        assert_eq!(run(&fourth.at, &["branch", "--show-current"]), "", "detached from the branch");
+        assert_eq!(run(&repo, &["rev-parse", "pr/13"]), own, "which keeps the commits not pushed");
         let _ = std::fs::remove_dir_all(home);
     }
 
