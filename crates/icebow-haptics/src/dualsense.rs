@@ -40,7 +40,12 @@ impl DrivingTriggerProfile {
     pub fn new(start_position: f32, end_position: f32, start_strength: f32, end_strength: f32) -> Self {
         let sp = clamp01(start_position);
         let ep = clamp01(end_position).max(sp);
-        Self { start_position: sp, end_position: ep, start_strength: clamp01(start_strength), end_strength: clamp01(end_strength) }
+        Self {
+            start_position: sp,
+            end_position: ep,
+            start_strength: clamp01(start_strength),
+            end_strength: clamp01(end_strength),
+        }
     }
 
     pub fn strength_at(self, position: f32) -> f32 {
@@ -180,7 +185,8 @@ pub fn encode_trigger_request(req: &HapticTriggerRequest) -> (Option<TriggerEffe
                 trigger_feedback_bytes(start, strength)
             }
             HapticTriggerMode::Slope => {
-                let default_profile = if is_left { DrivingTriggerProfile::BRAKE } else { DrivingTriggerProfile::THROTTLE };
+                let default_profile =
+                    if is_left { DrivingTriggerProfile::BRAKE } else { DrivingTriggerProfile::THROTTLE };
                 let profile = DrivingTriggerProfile::new(
                     req.start_position.unwrap_or(default_profile.start_position),
                     req.end_position.unwrap_or(default_profile.end_position),
@@ -342,7 +348,8 @@ mod tests {
         // Brake (left) is stiffer than throttle (right).
         assert_ne!(left, right);
 
-        let usb = build_output_report(OutputReportSpec { rumble: None, left_trigger: left, right_trigger: right }, false, 0);
+        let usb =
+            build_output_report(OutputReportSpec { rumble: None, left_trigger: left, right_trigger: right }, false, 0);
         assert_eq!(usb.len(), OUTPUT_REPORT_SIZE_USB);
         assert_eq!(usb[0], OUTPUT_REPORT_ID_USB);
         assert_eq!(usb[1], 0x0c); // left + right trigger flags

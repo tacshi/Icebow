@@ -323,8 +323,11 @@ impl HidRegistry {
         for d in list.iter() {
             let seq = self.sequence.fetch_add(1, Ordering::Relaxed) & 0x0f;
             let report = build_output_report(spec, d.is_bluetooth, seq);
-            let report_id =
-                if d.is_bluetooth { isize::from(OUTPUT_REPORT_ID_BLUETOOTH) } else { isize::from(OUTPUT_REPORT_ID_USB) };
+            let report_id = if d.is_bluetooth {
+                isize::from(OUTPUT_REPORT_ID_BLUETOOTH)
+            } else {
+                isize::from(OUTPUT_REPORT_ID_USB)
+            };
             let rc = unsafe {
                 IOHIDDeviceSetReport(
                     d.device,
@@ -342,24 +345,14 @@ impl HidRegistry {
     }
 }
 
-unsafe extern "C" fn hid_device_matched_cb(
-    ctx: *mut c_void,
-    _result: i32,
-    _sender: *mut c_void,
-    device: *mut c_void,
-) {
+unsafe extern "C" fn hid_device_matched_cb(ctx: *mut c_void, _result: i32, _sender: *mut c_void, device: *mut c_void) {
     if !ctx.is_null() {
         let reg = unsafe { &*(ctx as *const HidRegistry) };
         unsafe { reg.register_device(device) };
     }
 }
 
-unsafe extern "C" fn hid_device_removed_cb(
-    ctx: *mut c_void,
-    _result: i32,
-    _sender: *mut c_void,
-    device: *mut c_void,
-) {
+unsafe extern "C" fn hid_device_removed_cb(ctx: *mut c_void, _result: i32, _sender: *mut c_void, device: *mut c_void) {
     if !ctx.is_null() {
         let reg = unsafe { &*(ctx as *const HidRegistry) };
         reg.remove_device(device);
@@ -506,11 +499,7 @@ pub(crate) fn play_controller(req: &HapticPlayRequest) -> bool {
 pub(crate) fn set_trigger(req: &HapticTriggerRequest) -> bool {
     let (left, right) = encode_trigger_request(req);
     if hid_registry().has_devices() {
-        return hid_registry().send_output(OutputReportSpec {
-            rumble: None,
-            left_trigger: left,
-            right_trigger: right,
-        });
+        return hid_registry().send_output(OutputReportSpec { rumble: None, left_trigger: left, right_trigger: right });
     }
     set_trigger_via_game_controller(req)
 }
@@ -813,7 +802,8 @@ unsafe fn apply_gc_trigger(trigger: *mut AnyObject, req: &HapticTriggerRequest, 
                 let end_pos = req.end_position.unwrap_or(def.end_position).max(start_pos);
                 let start_str = req.start_strength.unwrap_or(def.start_strength);
                 let end_str = req.end_strength.or(req.strength).unwrap_or(def.end_strength);
-                let slope_sel = Sel::register(c"setModeSlopeFeedbackWithStartPosition:endPosition:startStrength:endStrength:");
+                let slope_sel =
+                    Sel::register(c"setModeSlopeFeedbackWithStartPosition:endPosition:startStrength:endStrength:");
                 let responds: Bool = msg_send![trigger, respondsToSelector: slope_sel];
                 if responds.as_bool() {
                     let _: () = msg_send![
@@ -907,10 +897,6 @@ unsafe fn hid_prop_i32(device: *mut c_void, key: &CStr) -> Option<i32> {
             return None;
         }
         let mut out: i32 = 0;
-        if CFNumberGetValue(val, K_CF_NUMBER_SINT32_TYPE, (&mut out as *mut i32).cast()) {
-            Some(out)
-        } else {
-            None
-        }
+        if CFNumberGetValue(val, K_CF_NUMBER_SINT32_TYPE, (&mut out as *mut i32).cast()) { Some(out) } else { None }
     }
 }

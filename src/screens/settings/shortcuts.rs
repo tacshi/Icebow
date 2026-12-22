@@ -33,7 +33,8 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             move || !kb.plugin_presets().is_empty(),
             move || {
                 let preset_control = dynamic(move || {
-                    let mut presets: Vec<(&'static str, Option<Icon>, &'static str)> = vec![("default", None, "Default")];
+                    let mut presets: Vec<(&'static str, Option<Icon>, &'static str)> =
+                        vec![("default", None, "Default")];
                     for p in kb.plugin_presets() {
                         presets.push((p.key, None, p.name));
                     }
@@ -108,8 +109,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             }
         },
     );
-    let badge_about =
-        "Auto shows inline keycaps on card buttons once a shortcut or preset is used.";
+    let badge_about = "Auto shows inline keycaps on card buttons once a shortcut or preset is used.";
 
     let behavior_group = group_of(
         "Behavior",

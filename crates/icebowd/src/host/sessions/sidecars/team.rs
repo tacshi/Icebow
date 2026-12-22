@@ -157,12 +157,7 @@ impl Sessions {
         } else if let Some(members) = val["team"]["members"].as_array() {
             members
                 .iter()
-                .filter(|m| {
-                    matches!(
-                        m["state"].as_str(),
-                        Some("starting" | "working" | "needs_you" | "waiting")
-                    )
-                })
+                .filter(|m| matches!(m["state"].as_str(), Some("starting" | "working" | "needs_you" | "waiting")))
                 .count()
         } else {
             0
@@ -304,12 +299,9 @@ impl Sessions {
             return;
         }
         let root_computer = asker.team_computer.as_deref().unwrap_or(&asker.on);
-        if let Ok(TeamMut::BoundMeta(ev)) = self.store().team_mutate(TeamOp::BindRemoteChildMeta {
-            member: session,
-            root,
-            root_host,
-            root_computer,
-        }) {
+        if let Ok(TeamMut::BoundMeta(ev)) =
+            self.store().team_mutate(TeamOp::BindRemoteChildMeta { member: session, root, root_host, root_computer })
+        {
             self.tell(Change::Shell(ev));
         }
     }
@@ -422,8 +414,9 @@ impl Sessions {
                 .await
             }
             Call::TeamDeliverRemote { session, prompt, from } => {
-                let peer = caller_peer
-                    .ok_or_else(|| anyhow::anyhow!("Remote team delivery requires an authenticated paired computer."))?;
+                let peer = caller_peer.ok_or_else(|| {
+                    anyhow::anyhow!("Remote team delivery requires an authenticated paired computer.")
+                })?;
                 self.team_deliver_remote(&peer, &session, &prompt, from, screen)
             }
             Call::TeamRemoteSync {
@@ -488,9 +481,8 @@ impl Sessions {
                     anyhow::anyhow!("Remote team registration requires an authenticated paired computer.")
                 })?;
                 let members = self.query_team_members(&root)?;
-                let parent_valid = members
-                    .iter()
-                    .any(|m| m.session == parent_session && m.remote_host.as_ref() == Some(&peer));
+                let parent_valid =
+                    members.iter().any(|m| m.session == parent_session && m.remote_host.as_ref() == Some(&peer));
                 if !parent_valid {
                     bail!(
                         "Paired computer is not authorized to register children under `{}` in team `{}`.",
@@ -659,9 +651,8 @@ impl Sessions {
             let Some(peer_id) = caller_peer else {
                 bail!("`author_session` is reserved for authenticated paired computers hosting a team member.");
             };
-            let Some(found) = members
-                .iter()
-                .find(|m| m.session == *remote_sid && m.remote_host.as_ref() == Some(peer_id))
+            let Some(found) =
+                members.iter().find(|m| m.session == *remote_sid && m.remote_host.as_ref() == Some(peer_id))
             else {
                 bail!("Paired computer is not authorized to post on the board as `{}`.", remote_sid.0);
             };
@@ -855,19 +846,14 @@ impl Sessions {
         }
         self.shared.tell(Change::Team(Box::new(snap)));
 
-        if report
-            && let Some(summary_text) = completed_summary.map(str::trim).filter(|s| !s.is_empty())
-        {
+        if report && let Some(summary_text) = completed_summary.map(str::trim).filter(|s| !s.is_empty()) {
             let already_posted = turn_since_ms
                 .and_then(|since| self.query_team_has_post_since(root, &member_session.0, since).ok())
                 .unwrap_or(false);
             if !already_posted {
                 let target_parent = parent_session.unwrap_or(root);
-                let auto_body = format!(
-                    "@{} Completed turn:\n{}",
-                    target_parent.0,
-                    Self::truncate_summary(summary_text, 900)
-                );
+                let auto_body =
+                    format!("@{} Completed turn:\n{}", target_parent.0, Self::truncate_summary(summary_text, 900));
                 let _ = self
                     .board_post_async(
                         root,
@@ -909,7 +895,7 @@ impl Sessions {
     fn route_team_member_change(
         self: &Arc<Self>,
         summary: SessionSummary,
-        weak: & std::sync::Weak<Self>,
+        weak: &std::sync::Weak<Self>,
         remote_queues: &mut HashMap<SessionId, tokio::sync::mpsc::UnboundedSender<SessionSummary>>,
     ) {
         let own_host = icebow_link::own_host(self.shared.home());
@@ -1061,19 +1047,14 @@ impl Sessions {
             && member.report
             && let Some(answer) = self.latest_answer_for_turn(&member_id, summary.turns)
         {
-            let posted_this_turn = self
-                .query_team_has_post_since(&member.root, &member_id.0, summary.since_ms)
-                .unwrap_or(true);
+            let posted_this_turn =
+                self.query_team_has_post_since(&member.root, &member_id.0, summary.since_ms).unwrap_or(true);
             if !posted_this_turn
                 && let Some(this) = self.me.upgrade()
                 && let Ok(handle) = tokio::runtime::Handle::try_current()
             {
                 let target_parent = member.parent.unwrap_or(member.root);
-                let body = format!(
-                    "@{} Completed turn:\n{}",
-                    target_parent.0,
-                    Self::truncate_summary(&answer, 900)
-                );
+                let body = format!("@{} Completed turn:\n{}", target_parent.0, Self::truncate_summary(&answer, 900));
                 handle.spawn(async move {
                     let _ = this.board_post_async(&member_id, &body, false, None, None, false, Screen::Own).await;
                 });
@@ -1102,18 +1083,11 @@ impl Sessions {
     ) -> Result<()> {
         if let Some(turn) = self.steering(target) {
             let steered = self.live().get(target).is_some_and(|live| {
-                live.asks
-                    .send(crate::agent::Ask::Steer { turn, text: prompt.to_owned(), files: Vec::new() })
-                    .is_ok()
+                live.asks.send(crate::agent::Ask::Steer { turn, text: prompt.to_owned(), files: Vec::new() }).is_ok()
             });
             if steered {
-                let item = Item::Said {
-                    delivery: None,
-                    text: prompt.to_owned(),
-                    about: Vec::new(),
-                    from,
-                    files: Vec::new(),
-                };
+                let item =
+                    Item::Said { delivery: None, text: prompt.to_owned(), about: Vec::new(), from, files: Vec::new() };
                 if let Some((timed, ev)) = self.store().append_any(target, &item)? {
                     self.tell(Change::Item { session: target.clone(), timed });
                     self.tell(Change::Shell(ev));
@@ -1122,13 +1096,7 @@ impl Sessions {
             }
         }
 
-        let said = Item::Said {
-            delivery: None,
-            text: prompt.to_owned(),
-            about: Vec::new(),
-            from,
-            files: Vec::new(),
-        };
+        let said = Item::Said { delivery: None, text: prompt.to_owned(), about: Vec::new(), from, files: Vec::new() };
         let of = self.again(target, said, 0, None)?;
         let (turn, ask) = self.turn_ask(target, prompt, Vec::new(), Some(of), None)?;
         self.hand(target, turn, ask, None)?;

@@ -76,11 +76,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         }
     };
     let prompt_icon = move || {
-        if let Some((ic, _)) = kb.active_recorder_hint() {
-            Icon::of_input_plugin(ic)
-        } else {
-            Icon::Keyboard
-        }
+        if let Some((ic, _)) = kb.active_recorder_hint() { Icon::of_input_plugin(ic) } else { Icon::Keyboard }
     };
 
     let capture_box = view()

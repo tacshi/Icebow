@@ -11,11 +11,8 @@ async fn haptics_capability_gates_timelines_triggers_rate_limit_and_unwinds_on_d
     std::fs::create_dir_all(&no_cap_src).unwrap();
     std::fs::create_dir_all(&cap_src).unwrap();
 
-    std::fs::write(
-        no_cap_src.join(MANIFEST_FILE),
-        r#"{ "id": "quiet-plug", "name": "Quiet", "tier": "declarative" }"#,
-    )
-    .unwrap();
+    std::fs::write(no_cap_src.join(MANIFEST_FILE), r#"{ "id": "quiet-plug", "name": "Quiet", "tier": "declarative" }"#)
+        .unwrap();
     std::fs::write(
         cap_src.join(MANIFEST_FILE),
         r#"{ "id": "feel-plug", "name": "Feel", "tier": "declarative", "inject": ["haptics"] }"#,

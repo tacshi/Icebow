@@ -55,13 +55,39 @@ fn github_setting_defaults_on_and_toggles_from_any_screen() {
     assert!(setup.github());
     assert!(!setup.settings().github_disabled);
 
+    setup.forges.set(icebow_proto::ForgeKind::Codeberg, "codeberg.org", Some("test-key"), Some("rockyshi")).unwrap();
+    let mut gh = icebow_proto::ForgeCliStatus {
+        kind: icebow_proto::ForgeKind::GitHub,
+        host: "github.com".into(),
+        cli: "gh".into(),
+        installed: true,
+        authenticated: true,
+        signed_out: false,
+        account: "tacshi".into(),
+    };
+    setup.note_github(&gh);
+    let both = "github.com (tacshi), codeberg.org (rockyshi)";
+    let has = Has { tools: true, git: false, handed: Path::new("handed"), received: Path::new("received") };
+    assert!(setup.settings().instructions.iter().any(|p| p.id == "forges" && p.icebows.contains(both)));
+    assert!(setup.told(&has).contains(both));
+
     setup.set(GITHUB, "false", Screen::Elsewhere).unwrap();
+    assert!(setup.forges_line().is_empty());
     assert!(!setup.github());
     assert!(setup.settings().github_disabled);
 
     setup.set(GITHUB, "true", Screen::Own).unwrap();
     assert!(setup.github());
     assert!(!setup.settings().github_disabled);
+
+    gh.authenticated = false;
+    gh.account.clear();
+    setup.note_github(&gh);
+    assert!(setup.forges_line().contains(both));
+    gh.signed_out = true;
+    setup.note_github(&gh);
+    assert!(!setup.forges_line().contains("github.com"));
+    assert!(setup.forges_line().contains("codeberg.org (rockyshi)"));
 
     assert!(setup.set(GITHUB, "maybe", Screen::Own).is_err());
     let _ = std::fs::remove_dir_all(&home);

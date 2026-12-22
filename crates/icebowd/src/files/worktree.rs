@@ -140,11 +140,7 @@ impl Worktree {
     /// (for a cross-computer `start_session` child), starts from `preferred_branch` if this
     /// repository has it locally or on `origin`, falling back to trunk otherwise so it never
     /// inherits whatever unrelated branch this computer's checkout happens to have checked out.
-    pub(crate) fn make_from_preferred_or(
-        &self,
-        from: Base,
-        preferred_branch: Option<&str>,
-    ) -> Result<Option<String>> {
+    pub(crate) fn make_from_preferred_or(&self, from: Base, preferred_branch: Option<&str>) -> Result<Option<String>> {
         validate_branch(&self.branch)?;
         if self.at.is_dir() {
             return Ok(None);

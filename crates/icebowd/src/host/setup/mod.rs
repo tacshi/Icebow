@@ -162,6 +162,7 @@ enum Probe {
 pub(super) struct Setup {
     shared: Arc<Shared>,
     forges: Arc<ForgeConnectors>,
+    github_account: Mutex<Option<String>>,
     connectors: Arc<HostConnectors>,
     pairing: Arc<Pairing>,
     given: Option<Vec<String>>,
@@ -197,6 +198,7 @@ impl Setup {
         let setup = Arc::new(Self {
             shared,
             forges,
+            github_account: Mutex::new(None),
             connectors,
             pairing,
             given,
@@ -1196,8 +1198,41 @@ impl Setup {
         format!("{}. Browse their repositories, PRs and issues with `forge`; no checkout needed.", hosts.join(", "))
     }
 
+    // Settings and session prompts are synchronous. Keep the last confirmed CLI account
+    // across transient network failures, but drop it on sign-out or CLI removal.
+    pub(super) fn note_github(&self, status: &icebow_proto::ForgeCliStatus) {
+        if status.kind != icebow_proto::ForgeKind::GitHub
+            || (status.installed && !status.authenticated && !status.signed_out)
+        {
+            return;
+        }
+        let next = status.authenticated.then(|| status.account.clone());
+        let mut account = self.github_account.lock().unwrap_or_else(|p| p.into_inner());
+        if *account != next {
+            *account = next;
+            drop(account);
+            self.tell(Change::Settings);
+        }
+    }
+
     fn forges_line(&self) -> String {
-        if self.github() { Self::forges_line_of(&self.forges.connected()) } else { String::new() }
+        if !self.github() {
+            return String::new();
+        }
+        let mut hosts = self.forges.connected();
+        if let Some(account) = self.github_account.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+            hosts.insert(
+                0,
+                icebow_proto::ForgeConnectionSummary {
+                    kind: icebow_proto::ForgeKind::GitHub,
+                    host: "github.com".into(),
+                    account,
+                    configured: true,
+                    secret_version: 0,
+                },
+            );
+        }
+        Self::forges_line_of(&hosts)
     }
 
     /// Whether there is a code host to read from here. GitHub counts when its CLI is installed.

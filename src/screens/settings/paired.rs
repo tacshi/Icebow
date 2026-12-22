@@ -305,14 +305,10 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             when(
                 move || host.supports_board() && host.settings().is_some(),
                 move || {
-                    let max_live = move || {
-                        host.settings()
-                            .map_or(icebow_proto::DEFAULT_TEAM_MAX_LIVE, |s| s.team_max_live)
-                    };
-                    let max_wakes = move || {
-                        host.settings()
-                            .map_or(icebow_proto::DEFAULT_TEAM_MAX_WAKES, |s| s.team_max_wakes)
-                    };
+                    let max_live =
+                        move || host.settings().map_or(icebow_proto::DEFAULT_TEAM_MAX_LIVE, |s| s.team_max_live);
+                    let max_wakes =
+                        move || host.settings().map_or(icebow_proto::DEFAULT_TEAM_MAX_WAKES, |s| s.team_max_wakes);
                     let live_control = segmented(
                         "Max live sessions per team",
                         SegmentedStyle::Standard,

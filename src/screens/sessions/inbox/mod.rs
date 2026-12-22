@@ -123,11 +123,7 @@ impl SessionThread {
     }
 
     fn has_active_or_unsettled_child(&self) -> bool {
-        self.root
-            .session
-            .team
-            .as_ref()
-            .is_some_and(|t| t.is_root && (t.working > 0 || t.needs_you > 0))
+        self.root.session.team.as_ref().is_some_and(|t| t.is_root && (t.working > 0 || t.needs_you > 0))
             || self.children.iter().any(|c| !in_settled(&c.listed.session))
     }
 

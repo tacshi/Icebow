@@ -1184,7 +1184,9 @@ impl HapticPlayRequest {
                     low_frequency: req.low_frequency,
                     high_frequency: req.high_frequency,
                 }];
-                for (at_ms, base_int, sharp) in [(180, 0.50, 0.20), (420, 0.48, 0.20), (700, 0.54, 0.24), (1000, 0.50, 0.20)] {
+                for (at_ms, base_int, sharp) in
+                    [(180, 0.50, 0.20), (420, 0.48, 0.20), (700, 0.54, 0.24), (1000, 0.50, 0.20)]
+                {
                     if at_ms < dur {
                         out.push(HapticEvent {
                             kind: HapticEventKind::Transient,

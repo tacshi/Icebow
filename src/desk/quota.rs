@@ -125,10 +125,7 @@ pub(crate) fn merge_fleet_quota_agents(hosts: &[QuotaHost]) -> Vec<FleetQuotaAge
         }
     }
 
-    let mut winners: HashMap<
-        (String, String),
-        ((bool, u64, bool, bool, bool, bool, bool, usize), usize, usize, &AgentOffer),
-    > = HashMap::new();
+    let mut winners = HashMap::new();
 
     for &(host_idx, host) in &active_hosts {
         for (agent_idx, agent) in host.agents.iter().enumerate() {

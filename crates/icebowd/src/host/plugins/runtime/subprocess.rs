@@ -1115,10 +1115,8 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
             }))
         }
         "haptics.stop" => {
-            let target: HapticTarget = params
-                .get("target")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or(HapticTarget::All);
+            let target: HapticTarget =
+                params.get("target").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or(HapticTarget::All);
             ctx.scope.lock().unwrap_or_else(|p| p.into_inner()).clear_haptics_active(target);
             let controller_handled = ctx.bridge.haptics_stop(&ctx.plugin_id, target)?;
             Ok(json!({

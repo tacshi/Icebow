@@ -83,8 +83,7 @@ const PIECES: [Piece; 9] = [
     Piece {
         id: "icebow",
         name: "Working inside Icebow",
-        words: "You are in Icebow; the person may follow from a phone. Icebow shows your reply\u{2019}s first sentence as \
-                the session summary.",
+        words: "You are in Icebow. Icebow shows your reply\u{2019}s first sentence as the session summary.",
         goes: Goes::Every,
         then: None,
         changeable: false,

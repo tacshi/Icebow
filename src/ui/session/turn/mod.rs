@@ -500,11 +500,18 @@ pub fn history(
         });
     });
 
-    let hidden_count = computed(move || total_blocks.get().saturating_sub(target_limit.get()));
+    // A background pane can pause hydration before the target is reached.
+    let hidden_count = computed(move || total_blocks.get().saturating_sub(rendered_limit.get()));
+    let show_earlier = move || {
+        let next = rendered_limit.get_untracked().saturating_add(DEFAULT_WINDOW);
+        batch(|| {
+            target_limit.set(next);
+            rendered_limit.set(next);
+        });
+    };
     let keyed = move || {
         let all = blocks();
-        let limit = rendered_limit.get().min(target_limit.get());
-        let skip = all.len().saturating_sub(limit);
+        let skip = hidden_count.get().min(all.len());
         all[skip..]
             .iter()
             .enumerate()
@@ -716,26 +723,18 @@ pub fn history(
                 view().items_center().py_1().child(
                     button(Variant::Default, ButtonSize::Sm, move || {
                         let hidden = hidden_count.get();
-                        let chunk = hidden.min(120);
-                        if hidden <= 120 {
+                        let chunk = hidden.min(DEFAULT_WINDOW);
+                        if hidden == 1 {
+                            SharedString::from("Show 1 earlier item")
+                        } else if hidden <= DEFAULT_WINDOW {
                             SharedString::from(format!("Show {hidden} earlier items"))
                         } else {
                             SharedString::from(format!("Show {chunk} earlier items ({hidden} older)"))
                         }
                     })
-                    .on_press(move || {
-                        let next = target_limit.get_untracked().saturating_add(DEFAULT_WINDOW);
-                        batch(|| {
-                            target_limit.set(next);
-                            rendered_limit.set(next);
-                        });
-                    })
+                    .on_press(show_earlier)
                     .nav_focus_in_scope(10, 5, false, move || {
-                        let next = target_limit.get_untracked().saturating_add(DEFAULT_WINDOW);
-                        batch(|| {
-                            target_limit.set(next);
-                            rendered_limit.set(next);
-                        });
+                        show_earlier();
                         true
                     }),
                 )
@@ -826,6 +825,32 @@ mod tests {
         assert_eq!(shape(&Block::Answer(Answer { text: "All tests passed.".into(), reply: None })), Shape::Answer);
         assert_eq!(Line::Entry(Entry::Note(raw.into())).look(), Look::Error);
         assert_eq!(Line::Entry(Entry::Note("Compiling now.".into())).look(), Look::Words);
+    }
+
+    #[test]
+    fn paused_history_can_reveal_every_omitted_message() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn HistoryBench() -> impl IntoElement {
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                crate::keybindings::PaneActive::provide(computed(|| false));
+                let blocks = stored(Rc::new(
+                    (0..25)
+                        .map(|i| Block::Said(Said { text: format!("Prompt {i}").into(), ..Said::default() }))
+                        .collect::<Vec<_>>(),
+                ));
+                history(move || blocks.get(), None, |_| {}, |_, _| {}, |_| {}, |_| {}, |_| {})
+            })
+        }
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<HistoryBench>())).map_err(|e| e.to_string())?;
+        app.wait_for("text:Show 1 earlier item")?;
+        app.press("text:Show 1 earlier item")?;
+        app.wait_for("text:Prompt 0")?;
+        assert_eq!(app.screen().count("text:/earlier item/")?, 0);
+        Ok(())
     }
 
     #[test]

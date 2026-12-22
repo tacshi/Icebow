@@ -1,7 +1,7 @@
 {
   "id": "linear",
   "name": "Linear Issues & Triage",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "description": "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards, and create or update issues using your Linear connector.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
