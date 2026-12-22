@@ -163,9 +163,25 @@ fn session_pref_key(host: &Host, session: &SessionId) -> String {
     format!("{}\t{}", host.place().home().display(), session.0)
 }
 
+fn make_sidecar_activity_memo(hosts: Signal<Vec<Host>>) -> Memo<HashMap<order::SessionKey, order::SidecarActivity>> {
+    computed(move || {
+        let all_hosts = hosts.get();
+        let listed: Vec<Listed> = all_hosts
+            .iter()
+            .flat_map(|&host| host.sessions().into_iter().map(move |session| Listed { host, session }))
+            .collect();
+        let pairs: Vec<(order::SessionKey, &SessionSummary)> =
+            listed.iter().map(|item| (item.key(), &item.session)).collect();
+        order::collect_sidecar_activity(&pairs, |child_key, role| {
+            order::resolve_sidecar_parent(child_key, role, &all_hosts)
+        })
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Desk {
     hosts: Signal<Vec<Host>>,
+    sidecar_activity: Memo<HashMap<order::SessionKey, order::SidecarActivity>>,
     shown: Signal<PathBuf>,
     pinned_offline: Stored<Option<PathBuf>>,
     /// Explicit computer pin in `No project` mode; `None` means auto-route across paired hosts.
@@ -229,8 +245,11 @@ impl Desk {
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
         let client_tsnet = tsnet::ClientTsnet::start(homes[0].clone(), true);
+        let hosts = signal(hosts);
+        let sidecar_activity = make_sidecar_activity_memo(hosts);
         let desk = Self {
-            hosts: signal(hosts),
+            hosts,
+            sidecar_activity,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -284,8 +303,11 @@ impl Desk {
         let glancing = signal(false);
         let stage = Stage::new(prefs, glancing);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), false);
+        let hosts = signal(hosts);
+        let sidecar_activity = make_sidecar_activity_memo(hosts);
         Self {
-            hosts: signal(hosts),
+            hosts,
+            sidecar_activity,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -338,8 +360,11 @@ impl Desk {
         let stage = Stage::new(prefs, glancing);
         let initial_shared_config = load_shared_config(&home);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), own_now);
+        let hosts = signal(hosts);
+        let sidecar_activity = make_sidecar_activity_memo(hosts);
         let desk = Self {
-            hosts: signal(hosts),
+            hosts,
+            sidecar_activity,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -514,6 +539,20 @@ impl Desk {
         if let Some((home, session)) = self.drafts.shown_session() {
             self.flush_draft_for(&home, &session);
         }
+    }
+
+    pub(crate) fn sidecar_activity_map(&self) -> HashMap<order::SessionKey, order::SidecarActivity> {
+        self.sidecar_activity.get()
+    }
+
+    pub(crate) fn sidecar_activity_for(&self, host: Host, session: &SessionId) -> order::SidecarActivity {
+        let key = (host.place().home().clone(), session.clone());
+        self.sidecar_activity.with(|map| map.get(&key).cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn has_active_sidecars(&self, host: Host, session: &SessionId) -> bool {
+        let key = (host.place().home().clone(), session.clone());
+        self.sidecar_activity.with(|map| map.contains_key(&key))
     }
 
     /// Resolves the host owning `sidecar.parent` (which differs from `child_host` when a parent
@@ -1577,19 +1616,24 @@ impl Desk {
     }
 
     /// Jumps to the next session across all hosts that needs the user's attention (cycling after
-    /// the currently open session if it is already waiting).
+    /// the currently open session if it is already waiting), including parent sessions whose bound
+    /// sidecar is waiting on the user.
     pub(crate) fn open_next_waiting(&self) -> bool {
         let current = untracked(|| {
             let host = self.current();
             host.open_session().map(|s| (host.place().home().clone(), s.id))
         });
+        let sidecars = untracked(|| self.sidecar_activity_map());
         let waiting: Vec<Listed> = untracked(|| self.sessions())
             .into_iter()
             .filter(|listed| {
-                listed.session.role.is_none()
-                    && !listed.session.archived
-                    && !listed.session.settled
-                    && (listed.session.state == icebow_proto::SessionState::Waiting || listed.session.request.is_some())
+                if listed.session.role.is_some() || listed.session.archived {
+                    return false;
+                }
+                let self_waiting =
+                    !listed.session.settled && (order::needs_you(&listed.session) || listed.session.request.is_some());
+                let sidecar_waiting = sidecars.get(&listed.key()).is_some_and(order::SidecarActivity::has_waiting);
+                self_waiting || sidecar_waiting
             })
             .collect();
         if waiting.is_empty() {
@@ -1600,6 +1644,14 @@ impl Desk {
             None => &waiting[0],
         };
         self.open_on(&target.host, &target.session.id);
+        if !order::needs_you(&target.session)
+            && target.session.request.is_none()
+            && let Some(waiting_sidecar) = untracked(|| self.sidecars_for(target.host, &target.session.id))
+                .into_iter()
+                .find(|entry| order::needs_you(&entry.session))
+        {
+            self.stage.open_beside(target.host, &waiting_sidecar.host, &waiting_sidecar.session.id);
+        }
         true
     }
 
@@ -1622,6 +1674,7 @@ impl Desk {
         }
         let list = untracked(|| self.sessions());
         let hosts = untracked(|| self.hosts());
+        let sidecars = untracked(|| self.sidecar_activity_map());
         let include_settled = self.settled_open.get_untracked();
         let folds = self.thread_folds.get_untracked();
         let beside = untracked(|| self.stage.beside().map(|(h, id)| (h.place().home().clone(), id)));
@@ -1633,6 +1686,7 @@ impl Desk {
             Listed::key,
             |l| &l.session,
             |child_key, asker| order::resolve_asker_parent(child_key, asker, &hosts),
+            |child_key, role| order::resolve_sidecar_parent(child_key, role, &hosts),
             |root_key, children| {
                 if children.is_empty() {
                     return false;
@@ -1642,6 +1696,7 @@ impl Desk {
                         let ck = c.key();
                         order::needs_you(&c.session)
                             || order::at_work(&c.session)
+                            || sidecars.get(&ck).is_some_and(order::SidecarActivity::is_active)
                             || current.as_ref() == Some(&ck)
                             || beside.as_ref() == Some(&ck)
                     })

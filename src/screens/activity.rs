@@ -5,7 +5,7 @@ use nsh_base::{PopoverEvent, popover, theme};
 use nsh_core::prelude::*;
 
 use crate::{
-    desk::{Desk, Listed},
+    desk::{Desk, Listed, order::SidecarActivity},
     host::Host,
     keybindings::{NavMode, NavZone, focus_scope},
     screens::panels::rex,
@@ -95,11 +95,20 @@ fn activity_summary(needs: usize, working: usize, done: usize) -> String {
 }
 
 fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
+    let sidecars = desk.sidecar_activity_map();
     let mut items: Vec<ActivityItem> = desk
         .sessions()
         .into_iter()
         .filter_map(|Listed { host, session }| {
-            let kind = classify(crate::timeline::shown_state(&session), session.settled, session.archived)?;
+            if session.role.is_some() {
+                return None;
+            }
+            let key = (host.place().home().clone(), session.id.clone());
+            let sc = sidecars.get(&key);
+            let own_state = crate::timeline::shown_state(&session);
+            let effective_state = sc.map_or(own_state, |s| s.effective_state(own_state));
+            let settled = session.settled && !sc.is_some_and(SidecarActivity::is_active);
+            let kind = classify(effective_state, settled, session.archived)?;
             let folder = session.projects.first().cloned().unwrap_or_else(|| "Chat".to_owned());
             let title = if session.title.is_empty() { session.id.0.clone() } else { session.title };
             let id_label = session.id.0.clone();

@@ -1249,21 +1249,28 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             let rows: Vec<SessionRow> = if current_mode == Mode::Repos {
                 Vec::new()
             } else {
+                let sidecars = actions.desk.sidecar_activity_map();
                 actions
                     .desk
                     .sessions()
                     .into_iter()
-                    .map(|item| SessionRow {
-                        host_idx: host_index(item.host),
-                        muted: actions.desk.is_muted(&item.host, &item.session.id),
-                        computer: item.host.computer_name().to_string(),
-                        folder: item.session.projects.into_iter().next(),
-                        id: item.session.id,
-                        title: item.session.title,
-                        state: item.session.state,
-                        archived: item.session.archived,
-                        pinned: item.session.pinned,
-                        updated_ms: item.session.updated_ms,
+                    .filter(|item| item.session.role.is_none())
+                    .map(|item| {
+                        let key = item.key();
+                        let own_state = crate::timeline::shown_state(&item.session);
+                        let state = sidecars.get(&key).map_or(own_state, |sc| sc.effective_state(own_state));
+                        SessionRow {
+                            host_idx: host_index(item.host),
+                            muted: actions.desk.is_muted(&item.host, &item.session.id),
+                            computer: item.host.computer_name().to_string(),
+                            folder: item.session.projects.into_iter().next(),
+                            id: item.session.id,
+                            title: item.session.title,
+                            state,
+                            archived: item.session.archived,
+                            pinned: item.session.pinned,
+                            updated_ms: item.session.updated_ms,
+                        }
                     })
                     .collect()
             };
