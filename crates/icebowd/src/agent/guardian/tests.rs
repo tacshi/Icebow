@@ -684,3 +684,56 @@ fn codex_apps_tools_are_never_false_hard_gated_and_honor_read_only_hints() {
     });
     assert_eq!(classify(&destructive_read, &[]), Classification::Ambiguous);
 }
+
+#[test]
+fn read_only_allows_web_search_and_fetch_but_blocks_mutating_mcp_or_browser() {
+    let claude_web_search = json!({
+        "toolCall": {
+            "kind": "fetch",
+            "title": "Search \"Zed remote projects\"",
+            "_meta": { "claudeCode": { "toolName": "WebSearch" } },
+            "rawInput": { "query": "Zed remote projects" }
+        }
+    });
+    assert!(matches!(review_read_only(&claude_web_search, &[]), Verdict::Allow(_)));
+
+    let web_fetch = json!({
+        "toolCall": {
+            "kind": "fetch",
+            "name": "WebFetch",
+            "title": "Fetch https://example.com",
+            "rawInput": { "url": "https://example.com" }
+        }
+    });
+    assert!(matches!(review_read_only(&web_fetch, &[]), Verdict::Allow(_)));
+
+    let anonymous_fetch = json!({
+        "toolCall": {
+            "kind": "fetch",
+            "title": "Search docs",
+            "rawInput": { "query": "docs" }
+        }
+    });
+    assert!(matches!(review_read_only(&anonymous_fetch, &[]), Verdict::Allow(_)));
+
+    let mcp_fetch_mutating = json!({
+        "toolCall": {
+            "kind": "fetch",
+            "name": "mcp__github__create_issue",
+            "title": "Create issue"
+        }
+    });
+    match review_read_only(&mcp_fetch_mutating, &[]) {
+        Verdict::Deny(reason) => assert!(reason.contains("create_issue"), "unexpected deny reason: {reason}"),
+        other => panic!("expected mutating MCP call with kind=fetch to be denied, got {other:?}"),
+    }
+
+    let browser_subagent = json!({
+        "toolCall": {
+            "kind": "fetch",
+            "name": "browser_subagent",
+            "title": "Click submit"
+        }
+    });
+    assert!(matches!(review_read_only(&browser_subagent, &[]), Verdict::Deny(_)));
+}

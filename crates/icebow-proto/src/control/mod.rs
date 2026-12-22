@@ -178,6 +178,15 @@ pub enum Call {
     /// Unbinds and archives the active sidecar for `(session, agent)` so the next invocation starts fresh.
     #[serde(rename = "sessions.resetSidecar")]
     ResetSidecar { session: SessionId, agent: String },
+    /// Updates an active sidecar session's permission level in place without resetting its
+    /// conversation history, optionally steering or continuing it so it retries blocked actions.
+    #[serde(rename = "sessions.setSidecarAccess")]
+    SetSidecarAccess {
+        session: SessionId,
+        access: crate::SidecarAccess,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry: bool,
+    },
     /// Lists bound provider sidecars and their current status for `session`.
     #[serde(rename = "sessions.listSidecars")]
     ListSidecars { session: SessionId },

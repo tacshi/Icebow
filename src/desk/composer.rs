@@ -826,7 +826,7 @@ impl Desk {
                     body,
                     draft.model,
                     draft.effort,
-                    SidecarAccess::ReadOnly,
+                    draft.access,
                     draft.context_mode,
                     Some(target_host_id),
                     offer.remote_computer.clone().map(SharedString::from),

@@ -1503,7 +1503,7 @@ impl Host {
                 handle: SharedString::from(handle.to_owned()),
                 agent: SharedString::from(agent_name.to_owned()),
                 asked: SharedString::from(text.clone()),
-                read_only: access == SidecarAccess::ReadOnly || target_host.is_some(),
+                read_only: access == SidecarAccess::ReadOnly,
                 host: target_host.clone(),
                 computer: target_computer.clone(),
                 role_steps_before,

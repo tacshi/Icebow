@@ -25,7 +25,7 @@ pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source
 pub use phone_menu::PhoneComposerMenu;
 pub use picker::{AUTO_MACHINE_KEY, Computer, MachinePicker, Place, WherePicker, just_chat_row};
 pub use session_picker::{SessionContextPicker, SessionPlace};
-pub use sidecar::{SidecarOptionChoice, SidecarRouteBar};
+pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};
 
 use std::{path::PathBuf, rc::Rc};
 

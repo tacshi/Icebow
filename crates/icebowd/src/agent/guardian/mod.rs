@@ -174,6 +174,19 @@ fn review_read_only_inner(
     if let Some(summary) = mcp_read_only_summary(call) {
         return Verdict::Allow(summary);
     }
+    if is_mcp_tool_call(call) {
+        let label = super::shape::mcp_tool_identity(call)
+            .map(|(_, _, label)| label)
+            .or_else(|| call["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned));
+        let reason = match label {
+            Some(name) => format!("This role runs read-only; {} is blocked.", compact_summary(&name)),
+            None => "This role runs read-only; mutating MCP actions are blocked.".to_owned(),
+        };
+        return Verdict::Deny(reason);
+    }
+    if let Some(summary) = read_only_web_summary(call, kind) {
+        return Verdict::Allow(summary);
+    }
     let effective_kind = if kind.is_empty() && always::command_line(params).is_some() { "execute" } else { kind };
     match effective_kind {
         "read" | "search" => match classify_file_tool(call, kind, allowed_roots) {
@@ -228,8 +241,61 @@ fn review_read_only_inner(
                 )
             }
         }
-        _ => Verdict::Deny("This role runs read-only; mutating actions are blocked.".into()),
+        _ => {
+            let detail = super::shape::call_title(call, None)
+                .or_else(|| {
+                    call["name"]
+                        .as_str()
+                        .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                })
+                .filter(|s| !s.trim().is_empty());
+            let reason = match detail {
+                Some(label) => format!("This role runs read-only; {} is blocked.", compact_summary(&label)),
+                None => "This role runs read-only; mutating actions are blocked.".to_owned(),
+            };
+            Verdict::Deny(reason)
+        }
     }
+}
+
+fn is_read_only_web_tool_name(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        "search_web"
+            | "web_search"
+            | "WebSearch"
+            | "websearch"
+            | "codesearch"
+            | "web_fetch"
+            | "WebFetch"
+            | "webfetch"
+            | "read_url_content"
+            | "fetch_url"
+    )
+}
+
+fn read_only_web_summary(call: &Value, kind: &str) -> Option<String> {
+    let tool_name = call["name"]
+        .as_str()
+        .or_else(|| call["_meta"]["claudeCode"]["toolName"].as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    let allowed = if tool_name.is_empty() { kind == "fetch" } else { is_read_only_web_tool_name(tool_name) };
+    if !allowed {
+        return None;
+    }
+    let summary = super::shape::call_title(call, None)
+        .or_else(|| {
+            call["rawInput"]["query"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|q| format!("Search {q}"))
+        })
+        .or_else(|| {
+            call["rawInput"]["url"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|u| format!("Fetch {u}"))
+        })
+        .unwrap_or_else(|| if tool_name.is_empty() { "Web fetch".to_owned() } else { tool_name.to_owned() });
+    Some(compact_summary(&summary))
 }
 
 fn is_trusted_program_token(

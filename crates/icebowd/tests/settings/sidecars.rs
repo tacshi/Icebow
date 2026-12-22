@@ -867,3 +867,54 @@ fn swapping_sidecar_binding_archives_displaced_local_child() {
     sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.archived));
     sessions_when(&updates, |list| list.iter().any(|s| s.id == child2 && !s.archived && s.state == SessionState::Done));
 }
+
+#[test]
+fn set_sidecar_access_updates_in_place_without_reset_and_can_retry() {
+    let home = home("sidecars-set-access");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    assert!(client.does(Call::Send(Saying { text: "Main task".into(), ..Saying::default() })));
+    let parent = until(&updates, |u| match u {
+        Update::Sessions(list) => list.iter().find(|s| s.role.is_none()).map(|s| s.id.clone()),
+        _ => None,
+    });
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+    assert!(client.does(Call::Consult(ConsultSidecar {
+        session: Some(parent.clone()),
+        agent: "second".into(),
+        access: SidecarAccess::ReadOnly,
+        text: "Inspect first".into(),
+        ..ConsultSidecar::default()
+    })));
+    let child = until(&updates, |u| match u {
+        Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
+        _ => None,
+    });
+    let before = sessions_when(&updates, |list| {
+        list.iter().any(|s| s.id == child && s.state == SessionState::Done && s.turns >= 1)
+    });
+    let child_before = before.iter().find(|s| s.id == child).unwrap();
+    assert_eq!(child_before.role.as_ref().map(|r| r.access), Some(SidecarAccess::ReadOnly));
+    let turns_before = child_before.turns;
+
+    // Upgrade permission in-place with retry: keeps the same child session and runs a retry turn.
+    assert!(client.does(Call::SetSidecarAccess {
+        session: child.clone(),
+        access: SidecarAccess::Workspace,
+        retry: true,
+    }));
+    let after = sessions_when(&updates, |list| {
+        list.iter().any(|s| {
+            s.id == child
+                && !s.archived
+                && s.state == SessionState::Done
+                && s.turns > turns_before
+                && s.role.as_ref().map(|r| r.access) == Some(SidecarAccess::Workspace)
+        })
+    });
+    let child_after = after.iter().find(|s| s.id == child).unwrap();
+    assert_eq!(child_after.role.as_ref().map(|r| r.access), Some(SidecarAccess::Workspace));
+}

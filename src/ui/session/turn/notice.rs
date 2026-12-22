@@ -98,10 +98,12 @@ pub struct RoleCardStatus {
     pub says: SharedString,
     pub viewing: bool,
     pub read_only: bool,
+    pub blocked: bool,
 }
 
 type RoleStatusFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>) -> Option<RoleCardStatus>>;
 type RoleOpenFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>)>;
+type RoleSetAccessFn = Rc<dyn Fn(&SessionId, Option<&icebow_proto::HostId>, icebow_proto::SidecarAccess, bool)>;
 type RoleReachableFn = Rc<dyn Fn(&icebow_proto::HostId) -> bool>;
 type HasMainFn = Rc<dyn Fn() -> bool>;
 type SendToMainFn = Rc<dyn Fn(&str)>;
@@ -111,6 +113,8 @@ type SendToMainFn = Rc<dyn Fn(&str)>;
 pub struct RoleCards {
     pub status: RoleStatusFn,
     pub open: RoleOpenFn,
+    /// Updates a sidecar's permission level in place, optionally retrying blocked actions.
+    pub set_access: RoleSetAccessFn,
     /// Whether the paired computer hosting a cross-host sidecar is connected right now.
     pub reachable: RoleReachableFn,
     /// Whether the timeline currently belongs to a `@provider` sidecar whose replies can be
@@ -576,14 +580,26 @@ fn header_source(icon: Icon, source: SharedString) -> SharedString {
     source
 }
 
-/// Option A + D: Left-aligned System Event Card for automated Icebow wakes, with a semantic accent
-/// stripe, structured header + summary, and a collapsible prompt toggle.
 pub(super) fn automated_card(
     notice: impl Fn() -> AutomatedNotice + Copy + 'static,
     on_ask: impl Fn(Quote) + Copy + 'static,
     acts: View,
     shown: Signal<bool>,
     open_it: Option<Rc<dyn Fn()>>,
+) -> impl IntoElement {
+    automated_card_with(notice, on_ask, acts, shown, open_it, None)
+}
+
+/// Option A + D: Left-aligned System Event Card for automated Icebow wakes, with a semantic accent
+/// stripe, structured header + summary, optional interactive header control, and a collapsible
+/// prompt toggle.
+pub(super) fn automated_card_with(
+    notice: impl Fn() -> AutomatedNotice + Copy + 'static,
+    on_ask: impl Fn(Quote) + Copy + 'static,
+    acts: View,
+    shown: Signal<bool>,
+    open_it: Option<Rc<dyn Fn()>>,
+    header_control: Option<AnyElement>,
 ) -> impl IntoElement {
     let open = signal(false);
     let active_sig = signal(false);
@@ -695,6 +711,7 @@ pub(super) fn automated_card(
                 .gap_2()
                 .max_w(relative(1.0))
                 .flex_shrink_0()
+                .child(header_control)
                 .child(when(
                     move || !tag().is_empty(),
                     move || {
@@ -922,6 +939,7 @@ mod tests {
             says: SharedString::from(says.to_owned()),
             viewing,
             read_only: true,
+            blocked: false,
         };
         let working = role_notice(&card, Some(&status(SessionState::Running, "Reading store.rs", false)), true, false);
         assert_eq!(working.source.as_ref(), "@codex");
@@ -1022,6 +1040,7 @@ mod tests {
             says: SharedString::from("Reading errand/mod.rs"),
             viewing: false,
             read_only: false,
+            blocked: false,
         };
         let working = spawned_notice(&card, Some(&status));
         assert_eq!(working.source.as_ref(), "w145");
@@ -1138,6 +1157,7 @@ mod tests {
                     says: SharedString::from("Starting"),
                     viewing: false,
                     read_only: true,
+                    blocked: false,
                 });
                 role_notice(&card, live.as_ref(), true, false)
             };

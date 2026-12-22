@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use super::super::{Sessions, recap};
 use crate::{
+    agent::Ask,
     attached, files,
     host::shared::{Change, Screen, Settings, Shared},
     store::{Kept, Taken},
@@ -749,20 +750,18 @@ impl Sessions {
         let (parent, effective_access, child, of, asked_for_sidecar, pending_sync) = if let Some(remote_parent) =
             req.remote_parent.clone()
         {
-            let access = SidecarAccess::ReadOnly;
             let existing = req.remote_child.as_ref().and_then(|id| {
                 let summary = self.store().summary(id).ok().flatten()?;
-                (!summary.archived
-                    && !summary.settled
-                    && summary.agent == agent_name
-                    && summary.role.as_ref().is_some_and(|r| r.access == access))
-                .then(|| id.clone())
+                (!summary.archived && !summary.settled && summary.agent == agent_name).then(|| {
+                    let current_access = summary.role.as_ref().map_or(req.access, |r| r.access);
+                    (id.clone(), current_access)
+                })
             });
             if req.remote_child.is_some() && existing.is_none() {
                 return Ok(json!({ "stale_remote_child": true }));
             }
             let remote_ctx = req.remote_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            if let Some(child_id) = existing {
+            if let Some((child_id, existing_access)) = existing {
                 let (places, mirror_notes) =
                     self.apply_remote_mirrors(&remote_parent, Some(&child_id), &req.remote_mirrors);
                 if let Some(event) = self.store().add_session_places(&child_id, &places)? {
@@ -788,8 +787,9 @@ impl Sessions {
                 } else {
                     format!("{}\n\nUser request:\n{prompt}", prefix_parts.join("\n\n"))
                 };
-                (remote_parent, access, child_id, Some(of), full, None)
+                (remote_parent, existing_access, child_id, Some(of), full, None)
             } else {
+                let access = req.access;
                 let (mut places, mirror_notes) = self.apply_remote_mirrors(&remote_parent, None, &req.remote_mirrors);
                 if places.is_empty() {
                     places = self.matching_local_projects_for_repos(&req.remote_repos);
@@ -1065,6 +1065,44 @@ impl Sessions {
         if let Some(child) = Self::unbind_local_sidecar_child(&self.shared, parent, agent_id)? {
             let _ = self.stop(&child);
             let _ = self.archive_with(&child, true, || self.settle_sidecar_children(&child));
+        }
+        Ok(())
+    }
+
+    /// Updates an existing sidecar session's [`SidecarAccess`] level in place without resetting
+    /// its conversation history, and optionally steers or continues it to retry blocked actions.
+    pub(in crate::host) fn set_sidecar_access(
+        self: &Arc<Self>,
+        session: &SessionId,
+        access: SidecarAccess,
+        retry: bool,
+        screen: Screen,
+    ) -> Result<()> {
+        let Some(summary) = self.store().summary(session)? else {
+            bail!("That session is no longer on this host.");
+        };
+        let Some(mut role) = summary.role else {
+            bail!("Only sidecar sessions support changing access permissions.");
+        };
+        if role.access != access {
+            role.access = access;
+            let event = self.store().set_sidecar_meta(session, &role)?;
+            self.tell(Change::Shell(event));
+            if let Some(live) = self.live().get(session) {
+                let _ = live.asks.send(Ask::SetReadOnly(access == SidecarAccess::ReadOnly));
+            }
+        }
+        if retry {
+            let prompt = match access {
+                SidecarAccess::Workspace => {
+                    "Retry the previously blocked action(s) with Workspace permissions and continue."
+                }
+                SidecarAccess::ReadOnly => "Continue in Read-only mode without mutating actions.",
+            };
+            let _ = self.send(
+                &icebow_proto::Saying { session: Some(session.clone()), text: prompt.to_owned(), ..Default::default() },
+                screen,
+            )?;
         }
         Ok(())
     }
