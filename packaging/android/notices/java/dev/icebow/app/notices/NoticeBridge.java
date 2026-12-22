@@ -1,0 +1,115 @@
+package dev.icebow.app.notices;
+
+import android.content.Context;
+import android.util.Log;
+
+/**
+ * JNI bridge between Icebow's Android notification classes and Rust ({@code src/screens/notices/android.rs}).
+ */
+public final class NoticeBridge {
+    private static final String TAG = "IcebowNotices";
+
+    private static volatile boolean appInForeground = false;
+    private static volatile boolean nativeReady = false;
+    private static volatile String lastToken = null;
+
+    private NoticeBridge() {}
+
+    public static boolean isAppInForeground() {
+        return appInForeground;
+    }
+
+    public static void setForeground(boolean active) {
+        appInForeground = active;
+    }
+
+    public static void markNativeReady() {
+        nativeReady = true;
+        String token = lastToken;
+        if (token != null && !token.isEmpty()) {
+            try {
+                nativeOnPushToken(token);
+            } catch (UnsatisfiedLinkError err) {
+                Log.w(TAG, "nativeOnPushToken not linked", err);
+            }
+        }
+    }
+
+    static void deliverToken(String token) {
+        if (token == null || token.isEmpty()) {
+            return;
+        }
+        lastToken = token;
+        if (nativeReady) {
+            try {
+                nativeOnPushToken(token);
+            } catch (UnsatisfiedLinkError err) {
+                Log.w(TAG, "nativeOnPushToken not linked", err);
+            }
+        }
+    }
+
+    static void deliverTokenError(String error) {
+        if (nativeReady) {
+            try {
+                nativeOnPushTokenError(error != null ? error : "unknown error");
+            } catch (UnsatisfiedLinkError err) {
+                Log.w(TAG, "nativeOnPushTokenError not linked", err);
+            }
+        }
+    }
+
+    public static void requestPushToken(Context context) {
+        if (context == null) {
+            return;
+        }
+        FcmRegistrar.requestToken(context.getApplicationContext());
+    }
+
+    public static String getCachedToken(Context context) {
+        if (context == null) {
+            return null;
+        }
+        return FcmRegistrar.getCachedToken(context.getApplicationContext());
+    }
+
+    public static boolean postLocalAsk(
+            Context context,
+            String id,
+            String title,
+            String body,
+            String home,
+            String session,
+            String request,
+            String allow,
+            String deny,
+            String localToken) {
+        if (context == null) {
+            return false;
+        }
+        return NoticePoster.postLocalAsk(
+                context.getApplicationContext(), id, title, body, home, session, request, allow, deny, localToken);
+    }
+
+    public static void postSimpleNotice(Context context, String tag, String title, String body) {
+        if (context == null) {
+            return;
+        }
+        NoticePoster.postSimple(context.getApplicationContext(), tag, title, body);
+    }
+
+    static native void nativeOnPushToken(String token);
+
+    static native void nativeOnPushTokenError(String error);
+
+    static native boolean nativeHandleAction(
+            String filesDir,
+            String kind,
+            String hostOrHome,
+            String session,
+            String request,
+            String allow,
+            String deny,
+            String choice,
+            String verified);
+}

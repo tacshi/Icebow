@@ -206,6 +206,7 @@ CREATE TABLE IF NOT EXISTS push_tokens (
     token TEXT NOT NULL,
     sandbox INTEGER NOT NULL,
     key TEXT,
+    kind TEXT NOT NULL DEFAULT 'apns',
     given_ms INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS plugin_outbox (

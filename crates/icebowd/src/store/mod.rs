@@ -370,6 +370,17 @@ fn migrate_sessions_team(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+fn migrate_push_tokens_kind(tx: &Transaction<'_>) -> Result<()> {
+    let exists: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('push_tokens') WHERE name = 'kind')", [], |r| {
+            r.get(0)
+        })?;
+    if !exists {
+        tx.execute("ALTER TABLE push_tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'apns'", [])?;
+    }
+    Ok(())
+}
+
 pub(super) fn state_name(state: SessionState) -> &'static str {
     match state {
         SessionState::Running => "running",
@@ -709,6 +720,7 @@ impl Store {
             migrate_canvases_inline_and_mcp_app(&tx)?;
             migrate_session_roles_remote(&tx)?;
             migrate_sessions_team(&tx)?;
+            migrate_push_tokens_kind(&tx)?;
             migrate(&tx)?;
             tx.commit()?;
         }

@@ -13,7 +13,7 @@ mod stage;
 mod terminal;
 mod tray;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) use notices::hear as hear_notices;
 pub(crate) use sessions::sessions;
 #[cfg(test)]

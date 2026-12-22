@@ -25,8 +25,10 @@ use icebow_proto::{
 use nsh_core::prelude::*;
 
 pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) use self::hosts::home_of;
+#[cfg(target_os = "android")]
+pub(crate) use self::hosts::home_of_in;
 #[cfg(test)]
 use self::projects::matching_projects;
 pub(crate) use self::projects::{MergedProject, matching_project_note, merged_subtitle, other_computers_label};

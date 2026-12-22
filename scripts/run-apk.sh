@@ -348,8 +348,8 @@ zipalign_and_sign() {
 
 write_android_manifest() {
   local out_xml="$1" has_icon="$2"
-  python3 - "$ROOT/nsh.json" "$out_xml" "$has_icon" <<'PY'
-import json, sys
+  python3 - "$ROOT/nsh.json" "$out_xml" "$has_icon" "$ROOT" <<'PY'
+import json, os, sys
 from xml.sax.saxutils import escape
 
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
@@ -363,6 +363,35 @@ schemes = [str(s) for s in nsh.get("schemes", []) if s]
 android_cfg = nsh.get("android") or {}
 extra_perms = [str(p) for p in android_cfg.get("permissions", []) if p]
 has_icon = sys.argv[3] == "1"
+root_dir = sys.argv[4]
+
+fcm_project = os.environ.get("ICEBOW_FCM_PROJECT_ID", "").strip()
+fcm_sender = os.environ.get("ICEBOW_FCM_SENDER_ID", "").strip()
+fcm_app_id = os.environ.get("ICEBOW_FCM_APP_ID", "").strip()
+fcm_api_key = os.environ.get("ICEBOW_FCM_API_KEY", "").strip()
+gs_path = os.environ.get("ICEBOW_ANDROID_GOOGLE_SERVICES", "").strip() or os.path.join(
+    root_dir, "packaging", "android", "notices", "google-services.json"
+)
+if os.path.isfile(gs_path):
+    with open(gs_path, "r", encoding="utf-8") as fh:
+        gs = json.load(fh)
+    info = gs.get("project_info") or {}
+    fcm_project = fcm_project or str(info.get("project_id") or "").strip()
+    fcm_sender = fcm_sender or str(info.get("project_number") or "").strip()
+    clients = gs.get("client") or []
+    chosen = None
+    for client in clients:
+        pkg = ((client.get("client_info") or {}).get("android_client_info") or {}).get("package_name")
+        if pkg == app_id:
+            chosen = client
+            break
+    if chosen is None and clients:
+        chosen = clients[0]
+    if chosen:
+        fcm_app_id = fcm_app_id or str((chosen.get("client_info") or {}).get("mobilesdk_app_id") or "").strip()
+        keys = chosen.get("api_key") or []
+        if keys and isinstance(keys[0], dict):
+            fcm_api_key = fcm_api_key or str(keys[0].get("current_key") or "").strip()
 
 perms = [
     f"{app_id}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
@@ -431,6 +460,26 @@ for scheme in schemes:
     ])
 lines.extend([
     '        </activity>',
+    '        <receiver android:name="dev.icebow.app.notices.PushReceiver"',
+    '            android:exported="true"',
+    '            android:permission="com.google.android.c2dm.permission.SEND">',
+    '            <intent-filter>',
+    '                <action android:name="com.google.android.c2dm.intent.RECEIVE" />',
+    '                <action android:name="com.google.android.c2dm.intent.REGISTRATION" />',
+    f'                <category android:name="{escape(app_id)}" />',
+    '            </intent-filter>',
+    '        </receiver>',
+    '        <receiver android:name="dev.icebow.app.notices.NoticeActionReceiver"',
+    '            android:exported="false" />',
+])
+if fcm_project and fcm_sender and fcm_app_id and fcm_api_key:
+    lines.extend([
+        f'        <meta-data android:name="dev.icebow.app.fcm.project_id" android:value="{escape(fcm_project)}" />',
+        f'        <meta-data android:name="dev.icebow.app.fcm.sender_id" android:value="{escape(fcm_sender)}" />',
+        f'        <meta-data android:name="dev.icebow.app.fcm.app_id" android:value="{escape(fcm_app_id)}" />',
+        f'        <meta-data android:name="dev.icebow.app.fcm.api_key" android:value="{escape(fcm_api_key)}" />',
+    ])
+lines.extend([
     '    </application>',
     '</manifest>',
 ])
@@ -452,6 +501,9 @@ prepare_debug_base_apk() {
   fi
   local sys_controls_jar="$ROOT/patches/nsh-system-controls/android/nsh-system-controls.jar"
   local sys_controls_dex="$OUT/android-debug-cache/sys-controls/classes.dex"
+  local notices_jar="$ROOT/packaging/android/notices/icebow-notices.jar"
+  local notices_dex="$OUT/android-debug-cache/notices/classes.dex"
+  local gs_json="${ICEBOW_ANDROID_GOOGLE_SERVICES:-$ROOT/packaging/android/notices/google-services.json}"
 
   if [[ -f "$sys_controls_jar" ]]; then
     if [[ ! -f "$sys_controls_dex" || "$sys_controls_jar" -nt "$sys_controls_dex" ]]; then
@@ -465,6 +517,18 @@ prepare_debug_base_apk() {
     fi
   fi
 
+  if [[ -f "$notices_jar" ]]; then
+    if [[ ! -f "$notices_dex" || "$notices_jar" -nt "$notices_dex" ]]; then
+      [[ -x "$d8" ]] || die "d8 not found in $bt (needed to dex icebow-notices.jar)"
+      mkdir -p "$(dirname "$notices_dex")"
+      local dex_tmp
+      dex_tmp="$(mktemp -d)"
+      quiet "$d8" --min-api 26 --lib "$android_jar" --output "$dex_tmp" "$notices_jar"
+      mv "$dex_tmp/classes.dex" "$notices_dex"
+      rm -rf "$dex_tmp"
+    fi
+  fi
+
   local fresh=1
   if [[ ! -f "$base_apk" ]]; then
     fresh=0
@@ -473,6 +537,10 @@ prepare_debug_base_apk() {
   elif [[ -n "$icon_png" && "$icon_png" -nt "$base_apk" ]]; then
     fresh=0
   elif [[ -f "$sys_controls_dex" && "$sys_controls_dex" -nt "$base_apk" ]]; then
+    fresh=0
+  elif [[ -f "$notices_dex" && "$notices_dex" -nt "$base_apk" ]]; then
+    fresh=0
+  elif [[ -f "$gs_json" && "$gs_json" -nt "$base_apk" ]]; then
     fresh=0
   elif [[ -d "$ROOT/assets" ]]; then
     local newer_asset
@@ -519,9 +587,15 @@ prepare_debug_base_apk() {
   mkdir -p "$tmp/dex"
   cp "$nsh_dex" "$tmp/dex/classes.dex"
   local dex_files=(classes.dex)
+  local dex_index=2
   if [[ -f "$sys_controls_dex" ]]; then
-    cp "$sys_controls_dex" "$tmp/dex/classes2.dex"
-    dex_files+=(classes2.dex)
+    cp "$sys_controls_dex" "$tmp/dex/classes${dex_index}.dex"
+    dex_files+=("classes${dex_index}.dex")
+    dex_index=$((dex_index + 1))
+  fi
+  if [[ -f "$notices_dex" ]]; then
+    cp "$notices_dex" "$tmp/dex/classes${dex_index}.dex"
+    dex_files+=("classes${dex_index}.dex")
   fi
   (cd "$tmp/dex" && zip -q "$tmp/base.apk" "${dex_files[@]}")
 

@@ -25,12 +25,18 @@ pub(super) fn keeps(phone: bool) -> PathBuf {
 /// a notice's answer does, cannot ask NSH for its data folder.
 pub(super) static KEPT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// The folder under `base` this device keeps the host `id` in.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) fn home_of_in(base: &Path, id: &HostId) -> Option<PathBuf> {
+    let kept = std::iter::once(base.to_path_buf()).chain(icebow_link::others(base));
+    kept.into_iter().find(|folder| icebow_link::host_of(folder).as_ref() == Some(id))
+}
+
 /// The folder this device keeps the host `id` in, once a desk has started.
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) fn home_of(id: &HostId) -> Option<PathBuf> {
     let home = KEPT.get()?;
-    let kept = std::iter::once(home.clone()).chain(icebow_link::others(home));
-    kept.into_iter().find(|folder| icebow_link::host_of(folder).as_ref() == Some(id))
+    home_of_in(home, id)
 }
 
 pub(super) fn dev_daemon_candidates(

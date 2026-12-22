@@ -1,5 +1,6 @@
-// Icebow's push service, on Cloudflare Workers. Its APNs key is a secret, set once:
+// Icebow's push service, on Cloudflare Workers. Its signing secrets are set once:
 //   npx cf workers secrets update APNS_KEY --worker icebow-push --type secret_text < AuthKey_<key id>.p8
+//   npx cf workers secrets update FCM_SERVICE_ACCOUNT --worker icebow-push --type secret_text < firebase-service-account.json
 import { bindings, defineConfig } from "cf/config";
 
 export default defineConfig({

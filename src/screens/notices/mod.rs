@@ -20,22 +20,27 @@ use crate::{
     host::Host,
 };
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 mod answer;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 mod push_token;
 #[cfg(target_os = "windows")]
 mod toast;
 
 /// Hears what is done with notices, and on a phone the token pushes reach it by, from before the
 /// app launches: what the system tells then reaches only what listened already.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) fn hear() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     apple::hear();
     #[cfg(target_os = "ios")]
     push_token::hear();
+    #[cfg(target_os = "android")]
+    android::hear();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +57,7 @@ struct Answers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Of {
     Home(PathBuf),
-    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios", target_os = "android")), allow(dead_code))]
     Host(HostId),
 }
 
@@ -82,13 +87,15 @@ enum Heard {
     Look {
         of: Of,
     },
-    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios", target_os = "android")), allow(dead_code))]
     Rex {
         of: Of,
     },
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 const ALLOW: &str = "Allow once";
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 const DENY: &str = "Deny";
 const BETWEEN: char = '\u{1f}';
 
@@ -194,9 +201,11 @@ fn answer_naming(id: &str) -> Option<Heard> {
 fn ask(notice: &Notification, answers: &Answers) -> bool {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     return apple::ask(notice, answers);
+    #[cfg(target_os = "android")]
+    return android::ask(notice, answers);
     #[cfg(target_os = "windows")]
     return toast::ask(notice, answers);
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows")))]
     {
         let _ = (notice, answers);
         false
@@ -207,7 +216,9 @@ fn ask(notice: &Notification, answers: &Answers) -> bool {
 fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     return apple::heard();
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(target_os = "android")]
+    return android::heard();
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
     tokio::sync::mpsc::unbounded_channel()
 }
 
@@ -284,11 +295,12 @@ fn show(notice: Notification, answers: Option<Answers>) {
     });
 }
 
-/// Gives each host elsewhere the token Apple's push service reaches this device by, so that it
-/// pushes its news here while Icebow sleeps. The token is asked for once a host is paired, while
-/// Icebow is in front, after leave to show notices. While the person has turned notifications off,
-/// each host forgets the token instead, and is given it again once they turn them back on.
-#[cfg(target_os = "ios")]
+/// Gives each host elsewhere the push token (APNs on iOS, FCM on Android) that reaches this
+/// device, so that it pushes its news here while Icebow sleeps. The token is asked for once a host
+/// is paired, while Icebow is in front, after leave to show notices. While the person has turned
+/// notifications off, each host forgets the token instead, and is given it again once they turn
+/// them back on.
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn push_here(desk: Desk) {
     let token = signal(None::<push_token::Token>);
     spawn(async move {
@@ -353,11 +365,11 @@ fn push_here(desk: Desk) {
                 continue;
             }
             let Some(host_id) = host.host_id() else { continue };
-            let key = (host.place().home().clone(), host_id.0.clone(), token.hex.clone());
+            let key = (host.place().home().clone(), host_id.0.clone(), token.value.clone());
             if given.with(|given| !given.contains(&key)) {
                 let derived = token.key.as_deref().and_then(|master| icebow_link::push_host_key(master, &host_id));
-                let (hex, sandbox) = (token.hex.clone(), token.sandbox);
-                if host.ask(icebow_proto::Call::Push { token: hex, sandbox, key: derived }) {
+                let (value, sandbox, kind) = (token.value.clone(), token.sandbox, token.kind);
+                if host.ask(icebow_proto::Call::Push { token: value, sandbox, key: derived, kind }) {
                     given.with(|given| {
                         given.insert(key);
                     });
@@ -414,8 +426,12 @@ fn sessions_with_running_children(
 }
 
 pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     push_here(desk);
+    #[cfg(target_os = "android")]
+    effect(move || {
+        android::set_foreground(lifecycle() == Lifecycle::Active);
+    });
     let seen = stored(Seen::<(PathBuf, SessionId)>::default());
     let missed = stored(0_u32);
     let held_done = stored(HashMap::<(PathBuf, SessionId), u64>::new());
