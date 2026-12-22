@@ -234,6 +234,11 @@ fn a_picture_codex_views_by_its_path_is_kept_and_shown_in_the_session() {
     let picture = steps.iter().find(|step| step.by == By::Picture).unwrap();
     assert_eq!(picture.text, "viewed.png");
     assert_eq!(picture.files.first().map(|file| file.bytes), Some(68), "kept whole, as the agent saw it");
+    let looked_by = picture.detail.as_ref().map(|detail| detail.id.clone()).expect("the step that looked at it");
+    assert!(
+        steps.iter().any(|step| step.by == By::Agent && step.detail.as_ref().is_some_and(|d| d.id == looked_by)),
+        "{steps:?}"
+    );
     ended(&updates, &session, SessionState::Done);
     let expected = std::fs::read(std::path::Path::new(&storefront.path).join("viewed.png")).unwrap();
     let mut source = session;

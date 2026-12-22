@@ -14,6 +14,7 @@ use nsh_core::prelude::*;
 use crate::{
     host::Host,
     prefs::Prefs,
+    timeline::Viewed,
     ui::{Icon, LineField},
 };
 
@@ -1324,6 +1325,19 @@ impl Stage {
                 prev.close_file();
             }
             host.read_file(session, path);
+            self.sync_file_in_stage(host);
+        });
+    }
+
+    /// Opens picture `at` of `all`, as its step saw it, where files open.
+    pub(crate) fn open_picture_in_stage(&self, host: Host, session: &SessionId, all: Vec<Viewed>, at: usize) {
+        batch(|| {
+            if let Some(prev) = self.file_host.get_untracked()
+                && prev != host
+            {
+                prev.close_file();
+            }
+            host.show_seen(session, all, at);
             self.sync_file_in_stage(host);
         });
     }

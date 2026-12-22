@@ -463,6 +463,41 @@ fn live_work_falls_back_to_in_progress_todos_when_busy_and_last_step_are_absent(
 }
 
 #[test]
+fn a_picture_belongs_to_the_step_it_names_or_to_the_one_just_before_named_after_it() {
+    let looked = |id: &str, path: &str| {
+        let file = icebow_proto::StepFile { path: path.into(), lines: None };
+        let detail = StepDetail { id: id.into(), file: Some(file), ..StepDetail::default() };
+        Step { detail: Some(detail), ..step(By::Agent, "View a picture", 1_000) }
+    };
+    let kept = |name: &str, at: &str, of: Option<&str>| {
+        let file = HandedFile { name: name.into(), bytes: 1, at: at.into(), place: String::new() };
+        let detail = of.map(|id| StepDetail { id: id.into(), ..StepDetail::default() });
+        Step { files: vec![file], detail, ..step(By::Picture, name, 2_000) }
+    };
+    let steps = [
+        looked("a", "/tmp/gptview.png"),
+        kept("gptview.png", "shown", Some("a")),
+        looked("b", "/tmp/gptview.png"),
+        kept("gptview 2.png", "shown", None),
+        looked("c", "/tmp/other.png"),
+        kept("chart.png", "shown", None),
+        kept("Pasted image.png", "0123456789abcdef", Some("c")),
+    ];
+    let attached = Attached { from: "http://h/".into(), files: Vec::new() };
+    let blocks = build(&steps, Now { attached: Some(attached), ..Now::default() }, first());
+    let Block::Work(work) = &blocks[1] else { panic!("work") };
+    let paired: Vec<(Option<&str>, bool)> = work
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Picture(picture) => Some((picture.of.as_deref(), picture.own)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paired, [(Some("a"), false), (Some("b"), false), (None, false), (Some("c"), true)]);
+}
+
+#[test]
 fn a_picture_the_agent_looked_at_stays_in_sight_once_its_address_is_known() {
     let shot = HandedFile { name: "gallery.png".into(), bytes: 1, at: "shown".into(), place: String::new() };
     let looked = Step { files: vec![shot], ..step(By::Picture, "gallery.png", 2_000) };
@@ -473,7 +508,8 @@ fn a_picture_the_agent_looked_at_stays_in_sight_once_its_address_is_known() {
     let attached = Attached { from: "http://h/".into(), files: Vec::new() };
     let known = build(&steps, Now { attached: Some(attached), ..Now::default() }, first());
     let Block::Work(work) = &known[1] else { panic!("work") };
-    let picture = Picture { name: "gallery.png".into(), address: "http://h/shown%2Fgallery.png".into() };
+    let picture =
+        Picture { name: "gallery.png".into(), address: "http://h/shown%2Fgallery.png".into(), of: None, own: false };
     assert_eq!(work.shown(false), [(1, Entry::Picture(picture))]);
     assert_eq!(work.steps(), 1);
 }

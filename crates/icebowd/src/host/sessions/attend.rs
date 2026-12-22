@@ -305,32 +305,7 @@ impl Sessions {
                 let says = Some(agent::opening(&text)).filter(|says| !says.is_empty());
                 self.record(session, Item::Note { text }, says.as_deref())
             }
-            Did::Picture(picture) => {
-                let allowed_read = match picture.read.as_deref() {
-                    Some(raw) => match std::fs::canonicalize(raw) {
-                        Ok(canon) => {
-                            let roots: Vec<PathBuf> = self
-                                .session_picture_roots(session)
-                                .into_iter()
-                                .filter_map(|r| std::fs::canonicalize(r).ok())
-                                .collect();
-                            roots.iter().any(|root| canon.starts_with(root)).then_some(Some(raw))
-                        }
-                        Err(_) => Some(Some(raw)),
-                    },
-                    None => Some(None),
-                };
-                match allowed_read {
-                    Some(read) => {
-                        let kept =
-                            attached::keep_shown(self.shared.home(), session, &picture.kind, &picture.bytes, read);
-                        kept.and_then(|file| {
-                            file.map_or(Ok(()), |file| self.record(session, Item::Picture { file }, None))
-                        })
-                    }
-                    None => Ok(()),
-                }
-            }
+            Did::Picture(picture) => self.put_picture(session, picture),
             Did::Todos(items) => self.record(session, Item::Todos { items }, None),
             Did::Proposal(text) => self.record(session, Item::Proposal { text }, None),
             Did::Planned { request, option } => self.put_plan(session, request, option),
@@ -459,6 +434,31 @@ impl Sessions {
             crate::host_log!("an agent update for {} was not kept: {why:#}", session.0);
         }
         None
+    }
+
+    /// Keeps the picture a tool call gave beside the session, as it was then, and records it for
+    /// the step that looked at it.
+    fn put_picture(&self, session: &SessionId, picture: agent::Picture) -> anyhow::Result<()> {
+        let read = picture.read.as_deref();
+        if picture.confined
+            && let Some(Ok(canon)) = read.map(std::fs::canonicalize)
+            && !self
+                .session_picture_roots(session)
+                .into_iter()
+                .filter_map(|root| std::fs::canonicalize(root).ok())
+                .any(|root| canon.starts_with(root))
+        {
+            return Ok(());
+        }
+        let home = self.shared.home();
+        let file = match attached::keep_shown(home, session, &picture.kind, &picture.bytes, read)? {
+            Some(file) => Some(file),
+            // What the person attached is not copied again: its step points at it where it is.
+            None => read
+                .filter(|_| picture.of.is_some())
+                .and_then(|read| attached::listed_file(home, std::path::Path::new(read))),
+        };
+        file.map_or(Ok(()), |file| self.record(session, Item::Picture { file, step: picture.of }, None))
     }
 
     fn session_picture_roots(&self, session: &SessionId) -> Vec<PathBuf> {

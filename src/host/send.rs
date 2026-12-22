@@ -890,7 +890,7 @@ impl Host {
             }
             Going::Rewind(to) => Call::Rewind { session, to, then: None },
             Going::Edit(to, words) => return self.drafts.edit(to, &words),
-            Going::Canvas { .. } | Going::File(_) => return,
+            Going::Canvas { .. } | Going::File(_) | Going::Picture { .. } => return,
             Going::PluginCardAction { plugin, card_id, action_id, payload, .. } => Call::PluginCardAction {
                 session,
                 plugin: plugin.to_string(),

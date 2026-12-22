@@ -1394,8 +1394,12 @@ impl Keeper {
                                 timeline.steps.push(Step { todos: items, ..step(String::new(), By::Todos) });
                             }
                             Item::Proposal { text } => timeline.steps.push(step(text, By::Proposal)),
-                            Item::Picture { file } => {
-                                timeline.steps.push(Step { files: vec![file.clone()], ..step(file.name, By::Picture) });
+                            Item::Picture { file, step: of } => {
+                                timeline.steps.push(Step {
+                                    files: vec![file.clone()],
+                                    detail: of.map(|id| icebow_proto::StepDetail { id, ..Default::default() }),
+                                    ..step(file.name, By::Picture)
+                                });
                             }
                             Item::Message { text, turn } => {
                                 timeline.steps.push(step(text.clone(), By::Answer));

@@ -1169,7 +1169,9 @@ impl Host {
         if superseded {
             return;
         }
-        let matches = self.opened_file.with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session));
+        let matches = self
+            .opened_file
+            .with_untracked(|open| open.as_ref().is_some_and(|open| open.session == session && open.seen.is_none()));
         if matches {
             if from.is_none()
                 && icebow_proto::shows_kept_pictures(&file.text)
@@ -1179,7 +1181,7 @@ impl Host {
             }
             let name = SharedString::from(file.name.clone());
             let path = file.path.clone();
-            self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(file), from }));
+            self.opened_file.set(Some(OpenedFile { session, path, name, loaded: Some(file), from, seen: None }));
         }
     }
 
