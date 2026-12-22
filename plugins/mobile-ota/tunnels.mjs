@@ -105,34 +105,33 @@ export function getCachedProviders() {
   return cachedProviders;
 }
 
-function probeBusyTailscalePorts() {
-  const busy = new Set();
-  try {
-    const res = spawnSync('tailscale', ['serve', 'status', '--json'], {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 1500,
-      encoding: 'utf8',
-    });
-    if (res.status !== 0 || !res.stdout) return busy;
-    const parsed = JSON.parse(res.stdout);
-    const tcp = parsed?.TCP;
-    if (tcp && typeof tcp === 'object') {
-      for (const portKey of Object.keys(tcp)) {
-        const port = Number(portKey);
-        if (Number.isInteger(port) && port > 0) busy.add(port);
-      }
-    }
-    const web = parsed?.Web;
-    if (web && typeof web === 'object') {
-      for (const hostPort of Object.keys(web)) {
-        const match = hostPort.match(/:(\d+)$/);
-        if (match) busy.add(Number(match[1]));
-      }
-    }
-  } catch {
-    // Best-effort probe.
+// Every HTTPS port in a `tailscale serve status --json` answer, counting the ones a `serve` or
+// `funnel` still running in someone's terminal holds (nested under `Foreground`).
+export function tailscalePortsIn(config, ports = new Set()) {
+  if (!config || typeof config !== 'object') return ports;
+  for (const key of Object.keys(config.TCP || {})) ports.add(Number(key));
+  for (const key of Object.keys(config.Web || {})) {
+    const match = key.match(/:(\d+)$/);
+    if (match) ports.add(Number(match[1]));
   }
-  return busy;
+  for (const held of Object.values(config.Foreground || {})) tailscalePortsIn(held, ports);
+  return ports;
+}
+
+function probeBusyTailscalePorts() {
+  const res = spawnSync('tailscale', ['serve', 'status', '--json'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 3000,
+    encoding: 'utf8',
+  });
+  try {
+    if (res.status === 0) return tailscalePortsIn(JSON.parse(res.stdout || '{}'));
+  } catch {
+    // Said below.
+  }
+  throw new Error(
+    'Could not check which HTTPS ports Tailscale already serves, so nothing was opened that might replace one of them.',
+  );
 }
 
 export function pickUnusedTailscalePort(shares) {

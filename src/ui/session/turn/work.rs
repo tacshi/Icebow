@@ -4,7 +4,7 @@ use icebow_proto::{Quote, StepStatus, session_error::parse_executor_error};
 use nsh_base::{ButtonElement, theme};
 use nsh_core::{ResizeMode, element::ImageSrc, prelude::*};
 
-use super::super::{asks::plan_tile, error_card::executor_error_card};
+use super::super::{error_card::executor_error_card, plan::plan_tile};
 use super::{
     TurnActions, clock,
     drawing::WIDE,

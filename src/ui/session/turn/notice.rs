@@ -162,7 +162,7 @@ pub(super) fn role_notice(card: &RoleCard, status: Option<&RoleCardStatus>, reac
         source: SharedString::from(format!("@{}", card.handle)),
         subject,
         badge: badge.map(SharedString::from),
-        summary: says.unwrap_or_else(|| card.asked.clone()),
+        summary: says.unwrap_or_else(|| fallback_summary(&card.asked).into()),
         prompt: card.asked.clone(),
         icon,
         tag,
@@ -213,7 +213,7 @@ pub(super) fn spawned_notice(card: &SpawnedCard, status: Option<&RoleCardStatus>
         source,
         subject,
         badge: badge.map(SharedString::from),
-        summary: says.unwrap_or_else(|| card.asked.clone()),
+        summary: says.unwrap_or_else(|| fallback_summary(&card.asked).into()),
         prompt: card.asked.clone(),
         icon,
         tag,
@@ -363,7 +363,8 @@ fn take_digits(s: &str) -> Option<String> {
 fn fallback_summary(body: &str) -> String {
     let first_line = body.lines().find(|line| !line.trim().is_empty()).unwrap_or(body).trim();
     let sentence = first_line.split_once(". ").map_or(first_line, |(head, _)| head);
-    sentence.replace('`', "")
+    let unmarked = sentence.trim_start_matches(['#', '>', '-', '*', ' ']);
+    unmarked.replace("**", "").replace('`', "")
 }
 
 fn accent_color(tone: Tone) -> AdaptiveColor {
@@ -685,7 +686,9 @@ pub(super) fn automated_card(
                 .py_2p5()
                 .gap_1p5()
                 .child(header)
-                .child(label(summary, Type::Step).text_pretty().text_color(|| theme().foreground))
+                .child(
+                    label(summary, Type::Step).number_of_lines(4_u32).text_pretty().text_color(|| theme().foreground),
+                )
                 .child(toggle)
                 .child(expanded),
         );

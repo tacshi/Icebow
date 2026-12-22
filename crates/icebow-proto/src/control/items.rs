@@ -259,7 +259,8 @@ pub struct SidecarMirror {
     /// Canonical repository key (`host/owner/repo`), or empty when the folder has no git remote.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repo_key: String,
-    /// Display/folder name of the repository (e.g. `"Icebow"`).
+    /// Folder name of the repository (e.g. `"Icebow"`), made distinct among the parent's
+    /// repositories. The peer finds the mirror to refresh by this name.
     #[serde(default)]
     pub name: String,
     /// Parent worktree's `HEAD` commit SHA.

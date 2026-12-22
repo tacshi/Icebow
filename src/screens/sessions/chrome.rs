@@ -489,11 +489,16 @@ pub(super) fn quota_entries(desk: Desk) -> Vec<QuotaEntry> {
         .into_iter()
         .filter(|entry| show_in_quota_strip(&entry.offer))
         .map(|entry| QuotaEntry {
-            id: entry.offer.id.into(),
+            id: if entry.several_accounts {
+                format!("{}-{}", entry.offer.id, entry.source_host).into()
+            } else {
+                entry.offer.id.into()
+            },
             glyph: Icon::of_agent(&entry.offer.name),
             name: entry.offer.name.into(),
             quota: entry.offer.quota,
-            host: (several && !entry.on_current_host && !entry.source_host.is_empty()).then_some(entry.source_host),
+            host: (several && (entry.several_accounts || !entry.on_current_host) && !entry.source_host.is_empty())
+                .then_some(entry.source_host),
         })
         .collect()
 }

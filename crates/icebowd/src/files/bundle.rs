@@ -20,7 +20,6 @@ pub(crate) struct Bundle {
 /// uncommitted tracked or untracked non-ignored changes, `into/changes.patch` (a binary git diff).
 /// Never mutates `repo`'s working tree or real git index.
 pub(crate) fn pack(repo: &Path, into: &Path) -> Result<Bundle> {
-    static MADE: AtomicU64 = AtomicU64::new(0);
     if !is_repository(repo) {
         bail!("{} is not a git repository.", repo.display());
     }
@@ -33,18 +32,7 @@ pub(crate) fn pack(repo: &Path, into: &Path) -> Result<Bundle> {
     out(git(repo).args(["bundle", "create"]).arg(&bundle_path).arg("HEAD"))
         .context("Could not create git bundle for HEAD.")?;
 
-    // Build a temporary index containing all tracked + untracked non-ignored files so
-    // `git diff --cached --binary HEAD` captures every uncommitted edit without touching `.git/index`.
-    let git_dir = PathBuf::from(word(git(repo).args(["rev-parse", "--absolute-git-dir"]))?);
-    let temp_index = into.join(format!("index-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::copy(git_dir.join("index"), &temp_index);
-    let diff = (|| -> Result<Vec<u8>> {
-        out(git(repo).env("GIT_INDEX_FILE", &temp_index).args(["add", "--all", "--", "."]))?;
-        out(git(repo).env("GIT_INDEX_FILE", &temp_index).args(["diff", "--cached", "--binary", "HEAD"]))
-    })();
-    let _ = std::fs::remove_file(&temp_index);
-    let diff = diff.context("Could not compute uncommitted diff.")?;
-
+    let diff = compute_uncommitted_patch(repo, into)?;
     let patch = if diff.is_empty() {
         None
     } else {
@@ -202,6 +190,39 @@ pub(crate) fn allocate_sidecar_mirror_path(home: &Path, parent_id: &str, repo_na
     sidecar_mirrors_root(home).join(bucket).join(safe_mirror_segment(repo_name))
 }
 
+/// Allocates the folder one consult stages its outgoing bundles in. Each call gets its own, so
+/// sidecars consulted at the same time never clear each other's files.
+pub(crate) fn allocate_mirror_stage(home: &Path, parent_id: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let folder = format!("{}-{}-{seq}", safe_mirror_segment(parent_id), std::process::id());
+    sidecar_mirrors_root(home).join("stage").join(folder)
+}
+
+/// Makes repository folder names distinct (`api`, `api-2`), keeping the first of each as it is, so
+/// a name alone identifies one mirror of a sidecar.
+pub(crate) fn distinct_mirror_names(names: &[String]) -> Vec<String> {
+    let mut distinct: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        let mut candidate = name.clone();
+        let mut copy = 2;
+        while distinct.contains(&candidate) {
+            candidate = format!("{name}-{copy}");
+            copy += 1;
+        }
+        distinct.push(candidate);
+    }
+    distinct
+}
+
+/// What a sidecar on another computer is told of a repository it has no current copy of.
+pub(crate) fn missed_mirror(name: &str, why: &str) -> String {
+    format!(
+        "The parent's workspace \"{name}\" was not copied here for this request: {why}. A copy of it here, if any, \
+         may be out of date: say so when your answer depends on it."
+    )
+}
+
 /// Collects known commit SHAs in `repo` (`HEAD`, `origin/HEAD`, trunk refs) so a parent host can
 /// exclude commits this peer already has when building an incremental git bundle.
 pub(crate) fn collect_repo_have_tips(repo: &Path) -> Vec<String> {
@@ -228,7 +249,8 @@ pub(crate) fn collect_repo_have_tips(repo: &Path) -> Vec<String> {
 }
 
 /// Computes a binary git diff capturing all uncommitted tracked edits and untracked non-ignored
-/// files relative to `HEAD` without mutating `repo`'s working tree or `.git/index`.
+/// files relative to `HEAD` without mutating `repo`'s working tree or `.git/index`. The person's own
+/// diff settings (colours, prefixes, an external tool) are set aside, for `git apply` to read it.
 fn compute_uncommitted_patch(repo: &Path, scratch: &Path) -> Result<Vec<u8>> {
     static MADE: AtomicU64 = AtomicU64::new(0);
     let git_dir = PathBuf::from(word(git(repo).args(["rev-parse", "--absolute-git-dir"]))?);
@@ -236,7 +258,17 @@ fn compute_uncommitted_patch(repo: &Path, scratch: &Path) -> Result<Vec<u8>> {
     let _ = std::fs::copy(git_dir.join("index"), &temp_index);
     let diff = (|| -> Result<Vec<u8>> {
         out(git(repo).env("GIT_INDEX_FILE", &temp_index).args(["add", "--all", "--", "."]))?;
-        out(git(repo).env("GIT_INDEX_FILE", &temp_index).args(["diff", "--cached", "--binary", "HEAD"]))
+        out(git(repo).env("GIT_INDEX_FILE", &temp_index).args([
+            "diff",
+            "--cached",
+            "--binary",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "HEAD",
+        ]))
     })();
     let _ = std::fs::remove_file(&temp_index);
     diff.context("Could not compute uncommitted diff.")
@@ -589,6 +621,37 @@ mod tests {
         assert!(!bucket.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_patch_applies_whatever_the_persons_diff_settings_are() {
+        let root = temp_dir("diff-settings");
+        let src = root.join("src");
+        init_repo(&src);
+        for (key, value) in [
+            ("diff.noprefix", "true"),
+            ("diff.mnemonicPrefix", "true"),
+            ("color.ui", "always"),
+            ("color.diff", "always"),
+            ("diff.external", "false"),
+        ] {
+            out(git(&src).args(["config", key, value])).unwrap();
+        }
+        std::fs::write(src.join("hello.txt"), "changed\n").unwrap();
+        let packed = pack(&src, &root.join("staged")).unwrap();
+        let mirror = root.join("mirror");
+        unpack_sidecar_mirror(&mirror, None, Some(&packed.bundle), packed.patch.as_deref(), &packed.head).unwrap();
+        assert_eq!(std::fs::read_to_string(mirror.join("hello.txt")).unwrap().trim_end(), "changed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mirror_names_and_stages_are_never_shared() {
+        let names = ["api", "web", "api", "api-2"].map(str::to_owned);
+        assert_eq!(distinct_mirror_names(&names), ["api", "web", "api-2", "api-2-2"]);
+
+        let home = Path::new("home");
+        assert_ne!(allocate_mirror_stage(home, "w-1"), allocate_mirror_stage(home, "w-1"));
     }
 
     #[test]

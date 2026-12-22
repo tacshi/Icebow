@@ -12,6 +12,7 @@ use crate::ui::{
     button::{NavFocusable, focus_ring},
     icons::{Icon, icon, icon_of},
     motion,
+    session::turn::brief_text,
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
@@ -467,12 +468,7 @@ pub fn errand_request_body(selection: ErrandSelection, prompt: SharedString, det
             .border_color(|| theme().border.opacity(0.65))
             .px_3()
             .py_2()
-            .child(
-                label(move || prompt.get(), Type::Step)
-                    .text_pretty()
-                    .selectable(true)
-                    .text_color(|| theme().foreground),
-            )
+            .child(brief_text(move || prompt.get(), Type::Step))
     });
 
     let has_details = !details.is_empty();

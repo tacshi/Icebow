@@ -882,6 +882,15 @@ impl Sessions {
             .filter(|p| files::is_repository(p))
     }
 
+    /// The mirror worktrees `child` already works in. Each is named after the `SidecarMirror` it
+    /// was unpacked from.
+    pub(super) fn sidecar_mirrors(&self, child: &SessionId) -> Vec<Kept> {
+        let root = files::bundle::sidecar_mirrors_root(self.shared.home());
+        let mut places = self.store().places(child).unwrap_or_default();
+        places.retain(|place| place.path.starts_with(&root));
+        places
+    }
+
     /// Unpacks or refreshes ephemeral read-only mirror worktrees for `mirrors` uploaded from a
     /// parent host. Always deletes temporary uploaded bundle/patch files after unpacking.
     /// Returns `(mirrored_places, prompt_notes)`.
@@ -895,18 +904,12 @@ impl Sessions {
             return (Vec::new(), Vec::new());
         }
         let home = self.shared.home();
-        let mirrors_root = files::bundle::sidecar_mirrors_root(home);
-        let existing_mirror_dirs: Vec<PathBuf> = existing_child
-            .and_then(|id| self.store().places(id).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.path)
-            .filter(|p| p.starts_with(&mirrors_root))
-            .collect();
+        let mut existing_mirrors = existing_child.map(|id| self.sidecar_mirrors(id)).unwrap_or_default();
 
         let mut kept = Vec::new();
         let mut notes = Vec::new();
-        for (idx, mirror) in mirrors.iter().enumerate() {
+        for mirror in mirrors {
+            let label = if mirror.name.is_empty() { "repo" } else { mirror.name.as_str() };
             let bundle_path = match (&mirror.bundle_id, &mirror.bundle_name) {
                 (Some(id), Some(name)) => attached::kept_file(home, id, name),
                 _ => None,
@@ -917,10 +920,11 @@ impl Sessions {
             };
 
             let base_repo = self.matching_local_repo_for_key(&mirror.repo_key);
-            let mirror_dir = existing_mirror_dirs
-                .get(idx)
-                .cloned()
-                .unwrap_or_else(|| files::bundle::allocate_sidecar_mirror_path(home, &remote_parent.0, &mirror.name));
+            // Taken out once matched: older hosts may send two repositories under one name.
+            let mirror_dir = match existing_mirrors.iter().position(|existing| existing.name == label) {
+                Some(at) => existing_mirrors.remove(at).path,
+                None => files::bundle::allocate_sidecar_mirror_path(home, &remote_parent.0, &mirror.name),
+            };
 
             let unpacked = files::bundle::unpack_sidecar_mirror(
                 &mirror_dir,
@@ -958,7 +962,6 @@ impl Sessions {
                             )
                         })
                         .unwrap_or_default();
-                    let label = if mirror.name.is_empty() { "repo" } else { mirror.name.as_str() };
                     notes.push(format!(
                         "Mirrored parent workspace \"{label}\" at {} (HEAD {short_head}{base_hint}).",
                         dir.display()
@@ -978,6 +981,7 @@ impl Sessions {
                         mirror.name,
                         remote_parent.0
                     );
+                    notes.push(files::bundle::missed_mirror(label, "its copy could not be unpacked"));
                 }
             }
         }
@@ -1068,7 +1072,11 @@ impl Sessions {
             }
             let remote_ctx = req.remote_context.as_deref().map(str::trim).filter(|s| !s.is_empty());
             if let Some(child_id) = existing {
-                let (_, mirror_notes) = self.apply_remote_mirrors(&remote_parent, Some(&child_id), &req.remote_mirrors);
+                let (places, mirror_notes) =
+                    self.apply_remote_mirrors(&remote_parent, Some(&child_id), &req.remote_mirrors);
+                if let Some(event) = self.store().add_session_places(&child_id, &places)? {
+                    self.tell(Change::Shell(event));
+                }
                 let said = Item::Said {
                     delivery: None,
                     text: prompt.clone(),
@@ -2235,13 +2243,15 @@ impl Sessions {
 mod tests {
     use std::process::Command;
 
-    use icebow_proto::{Item, Quote, Seq, SessionId, SidecarContextMode};
+    use icebow_proto::{
+        Event, Item, Quote, Seq, SessionId, SessionSidecar, SidecarAccess, SidecarContextMode, SidecarMirror,
+    };
 
     use super::{
         READ_ONLY_DISABLED_TOOLS, SIDECAR_DISABLED_TOOLS, Sessions, Shared, build_diff_pack, build_goal_summary,
         diff_hash, format_main_delta, resolve_context_mode,
     };
-    use crate::store::Timed;
+    use crate::store::{Taken, Timed};
 
     fn timed(seq: u64, item: Item) -> Timed {
         Timed { seq: Seq(seq), at: seq * 1_000, item }
@@ -2281,6 +2291,113 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_followup_refreshes_each_mirror_by_name_and_keeps_new_ones() {
+        let root = std::env::temp_dir().join(format!("icebow-sidecar-mirrors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let host = crate::host::Host::open(
+            &home,
+            std::time::Duration::ZERO,
+            None,
+            vec![],
+            vec![],
+            None,
+            std::sync::Arc::new(crate::host::Terminals::default()),
+        )
+        .unwrap();
+        let sessions = &host.sessions;
+
+        let commit = |name: &str, text: &str| {
+            let repo = root.join(name);
+            std::fs::create_dir_all(&repo).unwrap();
+            std::fs::write(repo.join("which.txt"), text).unwrap();
+            for args in [
+                &["init", "-q"][..],
+                &["add", "."],
+                &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", text],
+            ] {
+                let done = Command::new("git").args(args).current_dir(&repo).output().unwrap();
+                assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+            }
+        };
+        // Uploads `name` the way a parent host does, as attachment number `id`.
+        let sent = |name: &str, id: u64| {
+            let id = format!("{id:016x}");
+            let packed = crate::files::bundle::pack_incremental(
+                &root.join(name),
+                &root.join("stage"),
+                &[],
+                crate::files::bundle::MAX_MIRROR_BUNDLE_BYTES,
+            )
+            .unwrap();
+            let folder = crate::attached::folder(&home).join(&id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(packed.bundle.unwrap(), folder.join("repo.bundle")).unwrap();
+            SidecarMirror {
+                name: name.into(),
+                head: packed.head,
+                bundle_id: Some(id),
+                bundle_name: Some("repo.bundle".into()),
+                ..Default::default()
+            }
+        };
+        for name in ["api", "web", "docs"] {
+            commit(name, &format!("{name} one"));
+        }
+
+        let parent = SessionId("w-parent".into());
+        let (places, _) = sessions.apply_remote_mirrors(&parent, None, &[sent("api", 1), sent("web", 2)]);
+        let role = SessionSidecar {
+            agent_id: "agy".into(),
+            handle: "agy".into(),
+            label: "Antigravity".into(),
+            parent: parent.clone(),
+            parent_host: None,
+            access: SidecarAccess::ReadOnly,
+            model: None,
+            effort: None,
+        };
+        let taken = Taken { agent: "Antigravity", choice: "agy", hops: 0 };
+        let started = sessions.store().begin_role("Look", "Starting", &places, taken, &role).unwrap();
+        let Event::Session { session, .. } = started else { panic!("expected session") };
+        let child = session.id;
+
+        // `api` did not change, so only `web` and the newly added `docs` are sent.
+        commit("web", "web two");
+        let (places, _) = sessions.apply_remote_mirrors(&parent, Some(&child), &[sent("web", 3), sent("docs", 4)]);
+        assert!(sessions.store().add_session_places(&child, &places).unwrap().is_some());
+        assert!(sessions.store().add_session_places(&child, &places).unwrap().is_none());
+
+        let mirrors = sessions.sidecar_mirrors(&child);
+        let holds: Vec<(&str, String)> = mirrors
+            .iter()
+            .map(|m| (m.name.as_str(), std::fs::read_to_string(m.path.join("which.txt")).unwrap()))
+            .collect();
+        assert_eq!(
+            holds,
+            [("api", "api one".to_owned()), ("web", "web two".to_owned()), ("docs", "docs one".to_owned())]
+        );
+
+        // One that cannot be unpacked is told to the sidecar, not left to look current.
+        let broken = SidecarMirror { name: "web".into(), head: "0".repeat(40), ..Default::default() };
+        let (places, notes) = sessions.apply_remote_mirrors(&parent, Some(&child), &[broken]);
+        assert!(places.is_empty());
+        assert!(notes[0].contains("may be out of date"), "{notes:?}");
+
+        // The probe answers by name too, and tells a host that sends no names of no mirror.
+        let probe = |names: &[String]| {
+            let answer = sessions.sidecar_mirror_base(&parent, Some(&child), &["".into()], names).unwrap();
+            answer["repos"][0]["mirror_head"].as_str().map(str::to_owned)
+        };
+        assert_eq!(probe(&["web".into()]), Some(sent("web", 5).head));
+        assert_eq!(probe(&[]), None);
+
+        drop(host);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

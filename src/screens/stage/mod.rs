@@ -65,7 +65,7 @@ fn animate_split() {
     }
 }
 
-fn dragged(
+pub(in crate::screens) fn dragged(
     view: View,
     stage: Stage,
     from: impl Fn() + 'static,

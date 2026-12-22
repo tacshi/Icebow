@@ -512,8 +512,8 @@ impl Host {
             Call::BrowseMainFiles { session, path, query, direct } => {
                 sessions.browse_main_files_async(&session, path, query, direct).await
             }
-            Call::SidecarMirrorBase { parent, child, repos } => {
-                sessions.sidecar_mirror_base(&parent, child.as_ref(), &repos)
+            Call::SidecarMirrorBase { parent, child, repos, names } => {
+                sessions.sidecar_mirror_base(&parent, child.as_ref(), &repos, &names)
             }
             Call::SyncConfig { config } => setup.sync_config(&config).map(done),
             Call::Describe { session } => sessions.describe(&session),

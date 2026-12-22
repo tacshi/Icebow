@@ -30,6 +30,12 @@ const REMOTE_MIRROR_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_MIRROR_REPOS: usize = 4;
 
 impl Sessions {
+    /// `context` with what the sidecar has no current copy of said first.
+    fn context_with_missed(missed: Vec<String>, context: Option<String>) -> Option<String> {
+        let parts: Vec<String> = missed.into_iter().chain(context).collect();
+        (!parts.is_empty()).then(|| parts.join("\n\n"))
+    }
+
     fn resolve_paired_peer(home: &Path, query: &str) -> Option<(HostId, String)> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -587,7 +593,7 @@ impl Sessions {
 
         let diff_unchanged =
             existing_remote.is_some() && sync_plan.as_ref().is_some_and(|s| s.next_diff_hash.is_none());
-        let remote_mirrors = self
+        let (remote_mirrors, missed) = self
             .prepare_remote_mirrors(&parent, &folders, peer_id, &own_name, existing_remote.as_ref(), diff_unchanged)
             .await;
 
@@ -596,6 +602,7 @@ impl Sessions {
         } else {
             initial_context.as_ref().and_then(|(ctx, _, _)| (!ctx.is_empty()).then(|| ctx.clone()))
         };
+        let remote_context = Self::context_with_missed(missed, remote_context);
 
         let forwarded = ConsultSidecar {
             session: None,
@@ -643,9 +650,10 @@ impl Sessions {
                 Ok((pack, folders))
             })
             .await??;
-            let fresh_mirrors =
+            let (fresh_mirrors, missed) =
                 self.prepare_remote_mirrors(&parent, &fresh_folders, peer_id, &own_name, None, false).await;
-            let retry_context = (!fresh_pack.0.is_empty()).then(|| fresh_pack.0.clone());
+            let retry_context =
+                Self::context_with_missed(missed, (!fresh_pack.0.is_empty()).then(|| fresh_pack.0.clone()));
             let retry_call = ConsultSidecar {
                 remote_child: None,
                 remote_context: retry_context,
@@ -1076,24 +1084,19 @@ impl Sessions {
         _parent: &SessionId,
         child: Option<&SessionId>,
         repos: &[String],
+        names: &[String],
     ) -> Result<Value> {
         let projects = self.store().projects().unwrap_or_default();
-        let mirror_root = files::bundle::sidecar_mirrors_root(self.shared.home());
-        let existing_mirrors: Vec<PathBuf> = child
-            .and_then(|id| self.store().places(id).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| p.path)
-            .filter(|p| p.starts_with(&mirror_root) && files::is_repository(p))
-            .collect();
+        let existing_mirrors = child.map(|id| self.sidecar_mirrors(id)).unwrap_or_default();
 
         let mut results = Vec::new();
         for (idx, repo_key) in repos.iter().enumerate() {
             let mut have: Vec<String> = Vec::new();
             let mut mirror_head: Option<String> = None;
 
-            if let Some(mirror_dir) = existing_mirrors.get(idx) {
-                let tips = files::bundle::collect_repo_have_tips(mirror_dir);
+            let existing = names.get(idx).and_then(|name| existing_mirrors.iter().find(|m| &m.name == name));
+            if let Some(mirror) = existing {
+                let tips = files::bundle::collect_repo_have_tips(&mirror.path);
                 mirror_head = tips.first().cloned();
                 for sha in tips {
                     if !have.contains(&sha) {
@@ -1134,6 +1137,7 @@ impl Sessions {
     /// Probes the peer for known commit SHAs, packs minimal incremental git bundles + uncommitted
     /// patches for the parent session's git folders, and uploads them to the peer. Never fails a
     /// `@provider` consult — any error or unsupported older peer gracefully falls back to Layer 1+2.
+    /// Also returns a line for each repository the sidecar has no current copy of, to be told it.
     async fn prepare_remote_mirrors(
         self: &Arc<Self>,
         parent: &SessionId,
@@ -1142,7 +1146,7 @@ impl Sessions {
         own_name: &str,
         existing_child: Option<&SessionId>,
         diff_unchanged: bool,
-    ) -> Vec<SidecarMirror> {
+    ) -> (Vec<SidecarMirror>, Vec<String>) {
         let projects = self.store().projects().unwrap_or_default();
         let mut repo_targets: Vec<(PathBuf, String, String)> = Vec::new();
         for folder in folders {
@@ -1164,22 +1168,33 @@ impl Sessions {
             }
         }
         if repo_targets.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
 
         let home = self.shared.home().to_path_buf();
         let repo_keys: Vec<String> = repo_targets.iter().map(|(_, k, _)| k.clone()).collect();
+        // Named before any repository is skipped below, so a repository keeps its name whichever
+        // of the others are sent with it.
+        let folder_names: Vec<String> = repo_targets.iter().map(|(_, _, n)| n.clone()).collect();
+        let names = files::bundle::distinct_mirror_names(&folder_names);
+        for (target, name) in repo_targets.iter_mut().zip(&names) {
+            target.2.clone_from(name);
+        }
         let probe = crate::vouch::ask_timeout(
             &home,
             peer_id,
             own_name.to_owned(),
-            Call::SidecarMirrorBase { parent: parent.clone(), child: existing_child.cloned(), repos: repo_keys },
+            Call::SidecarMirrorBase { parent: parent.clone(), child: existing_child.cloned(), repos: repo_keys, names },
             REMOTE_MIRROR_PROBE_TIMEOUT,
         )
         .await;
         let Ok(probe_val) = probe else {
             // Peer may be an older Icebow version without mirror support; gracefully degrade.
-            return Vec::new();
+            let missed = existing_child.map(|_| {
+                let all = repo_targets.iter().map(|(_, _, name)| name.as_str()).collect::<Vec<_>>().join("\", \"");
+                files::bundle::missed_mirror(&all, "this computer did not say which copies it has")
+            });
+            return (Vec::new(), missed.into_iter().collect());
         };
         let peer_infos = probe_val["repos"].as_array().cloned().unwrap_or_default();
 
@@ -1188,15 +1203,11 @@ impl Sessions {
             code: None,
             name: own_name.to_owned(),
         };
-        let parent_id = parent.0.clone();
-        let stage_root = home.join("mirrors").join("stage").join(format!(
-            "{}-{}",
-            files::bundle::safe_mirror_segment(&parent_id),
-            std::process::id()
-        ));
+        let stage_root = files::bundle::allocate_mirror_stage(&home, &parent.0);
 
-        tokio::task::spawn_blocking(move || -> Vec<SidecarMirror> {
+        tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
+            let mut missed = Vec::new();
             for (idx, (folder, repo_key, name)) in repo_targets.into_iter().enumerate() {
                 let peer_info = peer_infos.get(idx);
                 let mirror_head = peer_info.and_then(|v| v["mirror_head"].as_str()).map(str::to_owned);
@@ -1207,7 +1218,10 @@ impl Sessions {
 
                 let current_head = match files::git_output(&folder, &["rev-parse", "--verify", "HEAD"]) {
                     Some(h) => h,
-                    None => continue,
+                    None => {
+                        missed.push(files::bundle::missed_mirror(&name, "it has no commit yet"));
+                        continue;
+                    }
                 };
                 // Skip uploading when the follow-up turn's diff & HEAD are already synced in the mirror.
                 if diff_unchanged && mirror_head.as_deref() == Some(current_head.as_str()) {
@@ -1224,11 +1238,13 @@ impl Sessions {
                     Ok(p) if !p.skipped_too_large => p,
                     Ok(_) => {
                         let _ = std::fs::remove_dir_all(&stage);
+                        missed.push(files::bundle::missed_mirror(&name, "it is too large to copy"));
                         continue;
                     }
                     Err(why) => {
                         crate::host_log!("sidecar mirror pack skipped for {}: {why:#}", folder.display());
                         let _ = std::fs::remove_dir_all(&stage);
+                        missed.push(files::bundle::missed_mirror(&name, "it could not be packed"));
                         continue;
                     }
                 };
@@ -1257,6 +1273,7 @@ impl Sessions {
                     Ok(u) => u,
                     Err(why) => {
                         crate::host_log!("sidecar mirror upload failed for {}: {why:#}", folder.display());
+                        missed.push(files::bundle::missed_mirror(&name, "it could not be sent"));
                         continue;
                     }
                 };
@@ -1267,7 +1284,10 @@ impl Sessions {
                     cursor += 1;
                     match pair {
                         Some((id, fname)) => (Some(id), Some(fname)),
-                        None => continue,
+                        None => {
+                            missed.push(files::bundle::missed_mirror(&name, "it could not be sent"));
+                            continue;
+                        }
                     }
                 } else {
                     (None, None)
@@ -1275,7 +1295,10 @@ impl Sessions {
                 let (patch_id, patch_name) = if has_patch {
                     match uploaded.get(cursor).cloned() {
                         Some((id, fname)) => (Some(id), Some(fname)),
-                        None => continue,
+                        None => {
+                            missed.push(files::bundle::missed_mirror(&name, "it could not be sent"));
+                            continue;
+                        }
                     }
                 } else {
                     (None, None)
@@ -1294,7 +1317,7 @@ impl Sessions {
                 });
             }
             let _ = std::fs::remove_dir_all(&stage_root);
-            out
+            (out, missed)
         })
         .await
         .unwrap_or_default()
@@ -1580,7 +1603,7 @@ mod tests {
         assert!(escaped.is_err(), "browse_main_files must reject parent directory traversal");
 
         // 5. sidecar_mirror_base reports local repo tips when canonical key matches.
-        let base_probe = sessions.sidecar_mirror_base(&parent, None, &["".into()]).unwrap();
+        let base_probe = sessions.sidecar_mirror_base(&parent, None, &["".into()], &["repo".into()]).unwrap();
         assert_eq!(base_probe["repos"].as_array().unwrap().len(), 1);
 
         drop(host);

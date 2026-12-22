@@ -63,9 +63,9 @@ pub(crate) use motion::{
     swipe_spring, words_rise,
 };
 pub(crate) use session::turn::{
-    Unfolded, history,
+    Unfolded, brief_text, history,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
-    reading, reading_document,
+    reading, reading_document, said_by_person,
     todos::todos_card,
 };
 pub(crate) use session::{

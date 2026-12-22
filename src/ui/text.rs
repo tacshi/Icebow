@@ -19,7 +19,7 @@ pub enum Type {
 }
 
 impl Type {
-    pub(super) fn size(self) -> f32 {
+    pub(crate) fn size(self) -> f32 {
         match self {
             Type::Head => 20.0,
             Type::Title => 16.0,

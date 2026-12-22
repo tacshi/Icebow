@@ -3,10 +3,14 @@ import { createInterface } from 'node:readline';
 
 const TAILSCALE_HTTPS_PORTS = [8443, 10000, 443];
 const PROVIDER_CACHE_MS = 15000;
+const DEFAULT_MINUTES = 60;
+const MAX_MINUTES = 24 * 60;
+// How a tunnel reaches Tailscale: private to the person's own devices, or public.
+const TAILSCALE_WAYS = { 'tailscale-private': 'serve', tailscale: 'funnel' };
 
 let nextRpcId = 1;
 const pendingHostCalls = new Map();
-const tunnels = new Map(); // port -> { port, httpsPort, label, session, provider, url, status, logs, child, timer }
+const tunnels = new Map(); // port -> { port, httpsPort, label, session, provider, url, status, expiresAt, logs, child, timer, expiry }
 const detectedServers = new Map(); // `${session}:${port}` -> { session, port, name, url }
 
 let cachedProviders = { cloudflared: false, tailscale: false, tailscaleDnsName: '' };
@@ -91,6 +95,7 @@ function serializeState() {
       provider: t.provider,
       url: t.url,
       status: t.status,
+      expiresAt: t.expiresAt || null,
       logs: t.logs.slice(-12),
     })),
   };
@@ -129,17 +134,18 @@ function stopTunnel(port) {
   if (!entry) return false;
   tunnels.delete(port);
   if (entry.timer) clearTimeout(entry.timer);
+  if (entry.expiry) clearTimeout(entry.expiry);
   if (entry.rlOut) entry.rlOut.close();
   if (entry.rlErr) entry.rlErr.close();
   if (entry.child && !entry.child.killed) {
     entry.child.kill('SIGTERM');
   }
-  if (entry.provider === 'tailscale') {
-    const httpsPort = entry.httpsPort || 8443;
+  const way = TAILSCALE_WAYS[entry.provider];
+  if (way && entry.httpsPort) {
     try {
-      spawnSync('tailscale', ['funnel', `--https=${httpsPort}`, 'off'], { stdio: 'ignore', timeout: 2000 });
+      spawnSync('tailscale', [way, `--https=${entry.httpsPort}`, 'off'], { stdio: 'ignore', timeout: 2000 });
     } catch {
-      // Best-effort Tailscale funnel teardown for this specific port.
+      // Best-effort teardown of this port alone.
     }
   }
   return true;
@@ -156,18 +162,37 @@ function stopAllTunnels(filterFn = () => true) {
   return stopped;
 }
 
-async function openTunnel({ port, provider = 'auto', label = '', session = null }) {
+function tunnelMinutes(minutes) {
+  if (minutes == null) return DEFAULT_MINUTES;
+  const asked = Number(minutes);
+  if (!Number.isInteger(asked) || asked < 1 || asked > MAX_MINUTES) {
+    throw new Error(`minutes must be an integer between 1 and ${MAX_MINUTES}.`);
+  }
+  return asked;
+}
+
+function closeAfter(entry, minutes) {
+  entry.expiresAt = Date.now() + minutes * 60 * 1000;
+  entry.expiry = setTimeout(() => {
+    if (tunnels.get(entry.port) !== entry) return;
+    stopTunnel(entry.port);
+    pushCanvasState();
+  }, minutes * 60 * 1000);
+}
+
+async function openTunnel({ port, provider = 'auto', label = '', session = null, minutes = null }) {
   const numPort = Number(port);
   if (!Number.isInteger(numPort) || numPort < 1024 || numPort > 65535) {
     throw new Error('Port must be an integer between 1024 and 65535.');
   }
+  const openFor = tunnelMinutes(minutes);
   stopTunnel(numPort);
   const prov = detectProviders({ force: true });
 
   let chosen = provider;
   if (chosen === 'auto') {
-    if (prov.cloudflared) chosen = 'cloudflared';
-    else if (prov.tailscale) chosen = 'tailscale';
+    if (prov.tailscale) chosen = 'tailscale-private';
+    else if (prov.cloudflared) chosen = 'cloudflared';
     else throw new Error('Neither `cloudflared` nor `tailscale` was found or active.');
   }
 
@@ -188,15 +213,15 @@ async function openTunnel({ port, provider = 'auto', label = '', session = null 
   }
 
   if (chosen === 'cloudflared') {
-    return startCloudflared(numPort, label, session);
+    return startCloudflared(numPort, label, session, openFor);
   }
-  if (chosen === 'tailscale') {
-    return startTailscale(numPort, label, session);
+  if (TAILSCALE_WAYS[chosen]) {
+    return startTailscale(numPort, label, session, chosen, openFor);
   }
   throw new Error(`Unsupported tunnel provider: ${chosen}`);
 }
 
-function startCloudflared(port, label, session) {
+function startCloudflared(port, label, session, minutes) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       'cloudflared',
@@ -214,6 +239,7 @@ function startCloudflared(port, label, session) {
       child,
     };
     tunnels.set(port, entry);
+    closeAfter(entry, minutes);
     let settled = false;
 
     const timer = setTimeout(async () => {
@@ -274,19 +300,49 @@ function startCloudflared(port, label, session) {
   });
 }
 
+// Every HTTPS port in a `tailscale serve status --json` answer, counting the ones a `serve` or
+// `funnel` still running in someone's terminal holds (nested under `Foreground`).
+function tailscalePortsIn(config, ports = new Set()) {
+  if (!config || typeof config !== 'object') return ports;
+  for (const key of Object.keys(config.TCP || {})) ports.add(Number(key));
+  for (const key of Object.keys(config.Web || {})) {
+    const match = key.match(/:(\d+)$/);
+    if (match) ports.add(Number(match[1]));
+  }
+  for (const held of Object.values(config.Foreground || {})) tailscalePortsIn(held, ports);
+  return ports;
+}
+
+function usedTailscalePorts() {
+  const res = spawnSync('tailscale', ['serve', 'status', '--json'], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 3000,
+    encoding: 'utf8',
+  });
+  try {
+    if (res.status === 0) return tailscalePortsIn(JSON.parse(res.stdout || '{}'));
+  } catch {
+    // Said below.
+  }
+  throw new Error(
+    'Could not check which HTTPS ports Tailscale already serves, so nothing was opened that might replace one of them.',
+  );
+}
+
 function allocateTailscaleHttpsPort() {
-  const used = new Set();
+  const used = usedTailscalePorts();
   for (const t of tunnels.values()) {
-    if (t.provider === 'tailscale' && t.httpsPort) used.add(t.httpsPort);
+    if (t.httpsPort) used.add(t.httpsPort);
   }
   const found = TAILSCALE_HTTPS_PORTS.find((p) => !used.has(p));
   if (!found) {
-    throw new Error('All Tailscale Funnel HTTPS ports (8443, 10000, 443) are already in use.');
+    throw new Error('All the HTTPS ports Tailscale offers here (8443, 10000, 443) are already in use.');
   }
   return found;
 }
 
-function startTailscale(port, label, session) {
+function startTailscale(port, label, session, provider, minutes) {
+  const way = TAILSCALE_WAYS[provider];
   const httpsPort = allocateTailscaleHttpsPort();
   const prov = detectProviders();
   const fallbackUrl = prov.tailscaleDnsName
@@ -295,7 +351,7 @@ function startTailscale(port, label, session) {
       : `https://${prov.tailscaleDnsName}:${httpsPort}`
     : '';
   return new Promise((resolve, reject) => {
-    const child = spawn('tailscale', ['funnel', `--https=${httpsPort}`, `http://127.0.0.1:${port}`], {
+    const child = spawn('tailscale', [way, `--https=${httpsPort}`, `http://127.0.0.1:${port}`], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const entry = {
@@ -303,7 +359,7 @@ function startTailscale(port, label, session) {
       httpsPort,
       label: label || `localhost:${port}`,
       session,
-      provider: 'tailscale',
+      provider,
       url: '',
       status: 'starting',
       logs: [],
@@ -311,6 +367,7 @@ function startTailscale(port, label, session) {
       timer: null,
     };
     tunnels.set(port, entry);
+    closeAfter(entry, minutes);
     let settled = false;
 
     const timer = setTimeout(async () => {
@@ -328,6 +385,18 @@ function startTailscale(port, label, session) {
 
     const onLine = async (line) => {
       appendLog(entry, line);
+      // Tailscale waits for the person here; the address would answer nothing yet.
+      if (/not enabled on your tailnet/i.test(String(line)) && !settled) {
+        settled = true;
+        stopTunnel(port);
+        await pushCanvasState();
+        reject(
+          new Error(
+            `Tailscale ${way} is not enabled on your tailnet. Run \`tailscale ${way} ${port}\` once and follow its link, or choose another provider.`,
+          ),
+        );
+        return;
+      }
       const match = String(line).match(/https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?/i);
       if (match && !entry.url) {
         entry.url = match[0];
@@ -354,7 +423,7 @@ function startTailscale(port, label, session) {
       if (tunnels.get(port) === entry) tunnels.delete(port);
       if (!settled) {
         settled = true;
-        reject(new Error(`Failed to launch tailscale funnel: ${err.message}`));
+        reject(new Error(`Failed to launch tailscale ${way}: ${err.message}`));
       }
     });
     child.on('exit', async (code) => {
@@ -378,11 +447,18 @@ function startTailscale(port, label, session) {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        reject(new Error(`tailscale funnel exited early (code ${code ?? 'unknown'}).`));
+        reject(new Error(`tailscale ${way} exited early (code ${code ?? 'unknown'}).`));
       }
     });
   });
 }
+
+// Who can open a tunnel, said with its address.
+const REACH = {
+  'tailscale-private': 'Only devices on your tailnet can open it. For anyone else, open it again with `tailscale` or `cloudflared`.',
+  tailscale: 'Anyone with the address can open it.',
+  cloudflared: 'Anyone with the address can open it.',
+};
 
 async function handleAction(method, args, session) {
   if (method === 'open') {
@@ -391,14 +467,17 @@ async function handleAction(method, args, session) {
       provider: args?.provider || 'auto',
       label: args?.label || '',
       session: session || null,
+      minutes: args?.minutes,
     });
+    const reach = REACH[opened.provider] || '';
     return {
       port: opened.port,
       provider: opened.provider,
       status: opened.status,
       url: opened.url,
+      expiresAt: opened.expiresAt || null,
       text: opened.url
-        ? `Preview tunnel live at ${opened.url} (forwarding 127.0.0.1:${opened.port} via ${opened.provider}).`
+        ? `Preview tunnel live at ${opened.url} (forwarding 127.0.0.1:${opened.port} via ${opened.provider}). ${reach}`.trim()
         : `Preview tunnel starting on 127.0.0.1:${opened.port} via ${opened.provider}.`,
     };
   }

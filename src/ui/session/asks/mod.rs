@@ -16,8 +16,7 @@ use crate::ui::{
 mod asking;
 mod errand;
 
-pub(super) use asking::plan_tile;
-pub use asking::{Answers, plan_name, plan_tile_bound, questions_form};
+pub use asking::{Answers, questions_form};
 pub use errand::{ErrandSelection, errand_request_body};
 
 pub fn request_card<M>(

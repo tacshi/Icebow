@@ -7,7 +7,6 @@ use nsh_core::{
     element::{IntoChild, Orientation, desktop::current_window},
     geometry::Axis,
     prelude::*,
-    time::unix_ms,
 };
 
 use super::{
@@ -1572,14 +1571,12 @@ const TURNERS: f32 = 64.0;
 /// The room above them, where the button that puts them away is.
 const CLOSER: f32 = 52.0;
 
-const FOLLOWS: f32 = 40.0;
-const MOVED_BY_PERSON: f64 = 600.0;
-
 /// A conversation that follows its end as new turns arrive, and offers `Latest` when scrolled up
-/// unless `hide_latest` holds (such as while quoting).
+/// unless `hide_latest` holds (such as while quoting). `sent` counts what the person said in it,
+/// `None` while it loads: saying more goes back to the end.
 pub fn following<M>(
     content: impl IntoChild<M>,
-    sent: impl Fn() -> usize + 'static,
+    sent: impl Fn() -> Option<usize> + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
@@ -1590,7 +1587,7 @@ pub fn following<M>(
 /// bar below the scroll view rather than floating the global Line over it).
 pub fn following_in_stage<M>(
     content: impl IntoChild<M>,
-    sent: impl Fn() -> usize + 'static,
+    sent: impl Fn() -> Option<usize> + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
 ) -> impl IntoElement {
@@ -1599,7 +1596,7 @@ pub fn following_in_stage<M>(
 
 fn following_with<M>(
     content: impl IntoChild<M>,
-    sent: impl Fn() -> usize + 'static,
+    sent: impl Fn() -> Option<usize> + 'static,
     live: impl Fn() -> bool + Copy + 'static,
     hide_latest: impl Fn() -> bool + Copy + 'static,
     under_line: bool,
@@ -1607,80 +1604,88 @@ fn following_with<M>(
 ) -> impl IntoElement {
     let list = element_ref();
     let pinned = signal(true);
-    let seen = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
-    let max_scroll = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
-    let counted = std::rc::Rc::new(std::cell::Cell::new(None::<usize>));
-    effect(move || {
-        let now = sent();
-        if counted.replace(Some(now)).is_some_and(|was| was < now) {
-            pinned.set(true);
+    let follow = std::rc::Rc::new(std::cell::RefCell::new(Follow::default()));
+    let settle = {
+        let follow = follow.clone();
+        move |change: &dyn Fn(&mut Follow)| {
+            let follows = {
+                let mut follow = follow.borrow_mut();
+                change(&mut follow);
+                follow.follows()
+            };
+            if pinned.get_untracked() != follows {
+                pinned.set(follows);
+            }
+        }
+    };
+    let to_end = {
+        let settle = settle.clone();
+        std::rc::Rc::new(move || {
+            settle(&Follow::to_end);
             list.scroll_to_end(!reduce_motion());
+        })
+    };
+    let counted = std::cell::Cell::new(None::<usize>);
+    effect({
+        let to_end = to_end.clone();
+        move || {
+            let Some(now) = sent() else { return };
+            if counted.replace(Some(now)).is_some_and(|was| was < now) {
+                to_end();
+            }
         }
     });
     let room = room_below();
     let below = move || if under_line { room() } else { 0.0 };
     let last_size = std::cell::Cell::new((0.0_f32, 0.0_f32));
+    let laid_out = follow.clone();
     let body = column(view().gap_4().child(content)).pt_1().style_with(move |s| s.pb(px(20.0 + below()))).on_layout(
         move |bounds: &Bounds<Points>| {
             let (prev_w, prev_h) = last_size.replace((bounds.size.width.0, bounds.size.height.0));
             let width_changed = prev_w > 0.0 && (prev_w - bounds.size.width.0).abs() > 0.5;
             let height_changed = prev_h > 0.0 && (prev_h - bounds.size.height.0).abs() > 0.5;
-            if pinned.get_untracked() {
+            if laid_out.borrow().keeps_up() {
                 list.scroll_to_end(width_changed && height_changed && motion::pane_animating());
             }
         },
     );
-    let touched = std::rc::Rc::new(std::cell::Cell::new(f64::MIN));
-    let (wheeled, dragged) = (touched.clone(), touched.clone());
     if under_line {
         runs_underneath(list);
         if let Some(kb) = crate::keybindings::current_keybindings() {
-            let seen_scroll = seen.clone();
-            let max_ref = max_scroll.clone();
-            let touched_scroll = touched.clone();
+            let (settle, follow) = (settle.clone(), follow.clone());
             kb.set_feed_scroll(move |delta: f32| {
-                touched_scroll.set(unix_ms());
-                let end = max_ref.get();
-                let next = (seen_scroll.get() + delta).clamp(0.0, end);
-                seen_scroll.set(next);
-                if end - next <= FOLLOWS {
-                    pinned.set(true);
-                } else if delta < 0.0 {
-                    pinned.set(false);
-                }
-                list.scroll_to_offset(Points(next), false);
+                settle(&|follow| follow.step(delta));
+                let to = follow.borrow().at;
+                list.scroll_to_offset(Points(to), false);
             });
         }
     }
-    let max_on_scroll = max_scroll.clone();
+    let (wheeled, held, let_go) = (settle.clone(), settle.clone(), settle.clone());
+    let (coasts, rests, settle_scroll) = (settle.clone(), settle.clone(), settle);
     let scroll = scrolling()
         .test_id(test_id)
         .label("Conversation")
         .element_ref(&list)
         .fading_edge_length(move || if under_line { touch_bottom_fade() } else { FadingEdge::default() })
         .event_throttle(50.0)
-        .on_wheel(move |_: &WheelEvent| wheeled.set(unix_ms()))
-        .on_scroll_drag_start(move |_: &Point<Points>| dragged.set(unix_ms()))
+        .on_wheel(move |wheel: &WheelEvent| {
+            let down = wheel.delta.points(Points(1.0)).y.0;
+            wheeled(&|follow| follow.wheel(down));
+        })
+        .on_scroll_drag_start(move |_: &Point<Points>| held(&|follow| follow.held = true))
+        .on_scroll_drag_end(move |_: &Point<Points>| let_go(&|follow| follow.held = false))
+        .on_momentum_start(move |_: &Point<Points>| coasts(&|follow| follow.held = true))
+        .on_momentum_end(move |_: &Point<Points>| rests(&|follow| follow.held = false))
         .on_scroll(move |moved: &ScrollEvent| {
             let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
-            max_on_scroll.set(end);
-            let at = moved.offset.y.0;
-            let went_up = at < seen.get() - 1.0;
-            seen.set(at);
-            let by_person = unix_ms() - touched.get() < MOVED_BY_PERSON;
-            if end - at <= FOLLOWS {
-                if !pinned.get_untracked() {
-                    pinned.set(true);
-                }
-            } else if went_up && by_person && pinned.get_untracked() {
-                pinned.set(false);
-            }
+            settle_scroll(&|follow| follow.moved(moved.offset.y.0, end));
         })
         .child(body);
     let latest = when(
         move || !pinned.get() && !hide_latest(),
         move || {
             let arrives = motion().entering(motion::line_arrives());
+            let (to_end, press) = (to_end.clone(), to_end.clone());
             nsh_base::button()
                 .bind_motion(&arrives)
                 .size(px(32.0))
@@ -1694,13 +1699,9 @@ fn following_with<M>(
                 .hover(|s| s.bg(|| theme().muted))
                 .focus_visible(focus_ring)
                 .accessibility_label(|| Some(SharedString::from("Scroll to the latest")))
-                .on_press(move || {
-                    pinned.set(true);
-                    list.scroll_to_end(!reduce_motion());
-                })
+                .on_press(move || press())
                 .nav_focus_in_scope(15, 50, false, move || {
-                    pinned.set(true);
-                    list.scroll_to_end(!reduce_motion());
+                    to_end();
                     true
                 })
                 .child(hint_on("Scroll to the latest", Placement::Top))
@@ -1740,11 +1741,13 @@ fn to_the_end(flowing: bool) -> View {
 }
 
 mod bar;
+mod follow;
 mod lists;
 mod pages;
 mod pictures;
 mod sheets;
 pub use bar::{BarAction, BarButton, capsule, capsule_button, foot_menu_button};
+use follow::Follow;
 pub use lists::*;
 pub use pages::*;
 pub use pictures::*;

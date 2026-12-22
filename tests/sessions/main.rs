@@ -1251,11 +1251,11 @@ fn with_no_session_open_a_wide_window_offers_its_recent_projects_and_leaves_its_
     app.wait_for("label:Where: harbour")?;
     app.press("label:Work in storefront")?;
     app.wait_for("label:Where: storefront")?;
-    app.wait_for("text:/^Say what you want$/")?;
+    app.wait_for("text:What should we work on?")?;
     assert!(leads(&app, "harbour", "storefront")?, "picking a project moves none while the page shows");
     say(&mut app, "Look around")?;
     app.wait_for("text:/^Nothing was done/")?;
-    app.wait_for_gone("text:/^Say what you want$/", GONE)?;
+    app.wait_for_gone("text:What should we work on?", GONE)?;
     assert_eq!(app.screen().count("label:Work in storefront")?, 0, "a session opened clears the page");
     app.press("label:New session")?;
     app.wait_for("label:Work in storefront")?;

@@ -1295,7 +1295,28 @@ async function pollActiveBuild(build) {
   }
 }
 
-async function buildAndServe({
+// Set while a build is being prepared, before `activeBuild` holds it: two asked for at once would
+// otherwise both start.
+let preparingBuild = false;
+
+async function buildAndServe(options = {}) {
+  if (preparingBuild) {
+    return {
+      status: 'starting',
+      built: false,
+      inProgress: true,
+      text: 'Another build is just starting. Ask again in a moment to see it.',
+    };
+  }
+  preparingBuild = true;
+  try {
+    return await prepareBuild(options);
+  } finally {
+    preparingBuild = false;
+  }
+}
+
+async function prepareBuild({
   platform = '',
   project = '',
   file = '',

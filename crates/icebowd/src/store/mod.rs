@@ -192,6 +192,26 @@ pub(crate) struct Kept {
     pub files: u32,
 }
 
+/// Adds a folder the session did not make after all its others. Positions stay strictly above both
+/// active `session_projects` and historical `turns` rows, so removing and re-adding folders never
+/// collides with prior turn history, and never occupies `position = 0` on a folderless session.
+fn append_place(tx: &Transaction<'_>, id: i64, name: &str, path: &str) -> Result<()> {
+    let max_pos: i64 = tx.query_row(
+        "SELECT MAX(pos) FROM (
+            SELECT COALESCE(MAX(position), 0) AS pos FROM session_projects WHERE session_id = ?1
+            UNION ALL
+            SELECT COALESCE(MAX(position), 0) AS pos FROM turns WHERE session_id = ?1
+        )",
+        [id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, 0)",
+        params![id, max_pos + 1, name, path],
+    )?;
+    Ok(())
+}
+
 pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64)
 }
@@ -340,11 +360,10 @@ fn migrate_session_roles_remote(tx: &Transaction<'_>) -> Result<()> {
 }
 
 fn migrate_sessions_team(tx: &Transaction<'_>) -> Result<()> {
-    let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'team_meta')",
-        [],
-        |r| r.get(0),
-    )?;
+    let exists: bool =
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'team_meta')", [], |r| {
+            r.get(0)
+        })?;
     if !exists {
         tx.execute("ALTER TABLE sessions ADD COLUMN team_meta TEXT", [])?;
     }
@@ -1245,26 +1264,29 @@ impl Store {
                 }
             }
         }
-        // Keep positions strictly above both active `session_projects` and historical `turns`
-        // rows so removing and re-adding folders never collides with prior turn history, and never
-        // occupies `position = 0` on a folderless session.
-        let max_pos: i64 = tx.query_row(
-            "SELECT MAX(pos) FROM (
-                SELECT COALESCE(MAX(position), 0) AS pos FROM session_projects WHERE session_id = ?1
-                UNION ALL
-                SELECT COALESCE(MAX(position), 0) AS pos FROM turns WHERE session_id = ?1
-            )",
-            [id],
-            |r| r.get(0),
-        )?;
-        let next_pos = max_pos + 1;
-        tx.execute(
-            "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, 0)",
-            params![id, next_pos, name, path],
-        )?;
+        append_place(&tx, id, &name, &path)?;
         let event = changed(&tx, id)?;
         tx.commit()?;
         Ok(Some((name, target, event)))
+    }
+
+    /// Records folders `session` came to work in after it began, leaving out those it already has.
+    /// Returns `None` if there was nothing to add.
+    pub(crate) fn add_session_places(&mut self, session: &SessionId, places: &[Kept]) -> Result<Option<Event>> {
+        let known = self.places(session)?;
+        let fresh: Vec<&Kept> =
+            places.iter().filter(|place| !known.iter().any(|kept| kept.path == place.path)).collect();
+        if fresh.is_empty() {
+            return Ok(None);
+        }
+        let id = self.row(session)?;
+        let tx = immediate_tx(&mut self.db)?;
+        for place in fresh {
+            append_place(&tx, id, &place.name, &place.path.to_string_lossy())?;
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(Some(event))
     }
 
     /// Removes a non-primary, non-worktree context repository from `session`.
