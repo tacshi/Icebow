@@ -19,10 +19,10 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going},
     ui::{
-        Icon, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size,
-        Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage, history,
-        icon_action_button, note, offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip, unfolded,
-        waiting, waiting_list,
+        Icon, KeptInputs, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus,
+        RoleCards, Size, Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage,
+        history, icon_action_button, note, offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip,
+        unfolded, waiting, waiting_list,
     },
 };
 
@@ -93,9 +93,18 @@ pub(super) enum StoppedResumeKind {
     Quiet,
     /// Stopped by itself, and Icebow retries it shortly: retry now, or call the retry off.
     Retrying,
+    /// Initial managed-repository fetch or worktree preparation failed or was interrupted.
+    PrepareFailure,
 }
 
 pub(super) fn stopped_resume_kind(session: &SessionSummary) -> Option<StoppedResumeKind> {
+    if session.state == SessionState::Stopped
+        && !session.settled
+        && !session.archived
+        && session.prepare_failure.is_some()
+    {
+        return Some(StoppedResumeKind::PrepareFailure);
+    }
     if session.retrying() && !session.settled && !session.archived {
         return Some(StoppedResumeKind::Retrying);
     }
@@ -122,6 +131,12 @@ fn sentence(words: &str) -> String {
 /// What a stopped session's strip says: why it stopped and, for a turn that stopped by itself,
 /// when Icebow retries it or that its retries did not help.
 pub(super) fn stopped_line(session: &SessionSummary, now_ms: f64) -> String {
+    if session.state == SessionState::Stopped
+        && let Some(failure) = session.prepare_failure.as_ref()
+        && !failure.message.trim().is_empty()
+    {
+        return failure.message.trim().to_owned();
+    }
     let Some(recovery) = session.recovery.as_ref().filter(|_| session.state == SessionState::Stopped) else {
         return session.says.trim().to_owned();
     };
@@ -746,9 +761,116 @@ fn opened_feed_live(
                         let Some(kind) = resume_kind.get() else {
                             return view().into_element();
                         };
+                        if kind == StoppedResumeKind::PrepareFailure {
+                            let failure = untracked(|| of().prepare_failure).unwrap_or_default();
+                            let retrying_prep = signal(false);
+                            let active_sig = signal(false);
+                            let active = move || active_sig.get();
+                            let session_key = computed(move || {
+                                let session = of();
+                                (session.id, session.updated_ms)
+                            });
+                            effect(move || {
+                                let _ = session_key.get();
+                                retrying_prep.set(false);
+                            });
+                            let do_retry = Rc::new(move || {
+                                if retrying_prep.get_untracked() {
+                                    return false;
+                                }
+                                if !host.retry_prepare(&id()) {
+                                    host.say("The host did not hear that.");
+                                    return false;
+                                }
+                                retrying_prep.set(true);
+                                spawn(async move {
+                                    timer(std::time::Duration::from_secs(4)).await;
+                                    let _ = retrying_prep.try_set(false);
+                                });
+                                true
+                            });
+                            if failure.retryable
+                                && let Some(kb) = current_keybindings()
+                            {
+                                let card_id = kb.register_card(
+                                    CardPriority::Offer,
+                                    CardHandlers {
+                                        primary: Some(do_retry.clone()),
+                                        choices: vec![do_retry.clone()],
+                                        ..CardHandlers::default()
+                                    },
+                                );
+                                effect(move || active_sig.set(kb.is_active_card(card_id)));
+                            }
+                            let mut row = view().flex_row().flex_wrap().items_center().gap_2();
+                            if failure.kind == icebow_proto::PrepareFailureKind::Auth {
+                                let forge_name =
+                                    failure.forge.map(icebow_proto::ForgeKind::display_name).unwrap_or("code host");
+                                let target_id: &'static str = match failure.forge {
+                                    Some(icebow_proto::ForgeKind::GitHub) => "github",
+                                    Some(icebow_proto::ForgeKind::GitLab) => "gitlab",
+                                    Some(icebow_proto::ForgeKind::Codeberg) => "codeberg",
+                                    Some(icebow_proto::ForgeKind::Bitbucket) => "bitbucket",
+                                    _ => "",
+                                };
+                                let label_text = format!("Reconnect {forge_name}");
+                                let open_connectors = move || {
+                                    if target_id.is_empty() {
+                                        gh.settings().open_connectors();
+                                    } else {
+                                        gh.settings().connect(target_id);
+                                    }
+                                };
+                                let reconnect_btn = button(Variant::Default, Size::Sm, label_text.clone())
+                                    .test_id("prepare-reconnect")
+                                    .accessibility_label(label_text)
+                                    .on_press(open_connectors)
+                                    .nav_focus_scoped(NavZone::Session, 10, 10, false, move || {
+                                        open_connectors();
+                                        true
+                                    });
+                                row = row.child(reconnect_btn);
+                            }
+                            if failure.retryable {
+                                let do_retry_nav = do_retry.clone();
+                                let retry_text = move || {
+                                    SharedString::from(if retrying_prep.get() { "Retrying\u{2026}" } else { "Retry" })
+                                };
+                                let retry_btn = icon_action_button(
+                                    Variant::Primary,
+                                    Size::Sm,
+                                    Icon::Refresh,
+                                    retry_text,
+                                    ActionId::CardPrimary,
+                                    active,
+                                )
+                                .test_id("prepare-retry")
+                                .accessibility_label(move || {
+                                    Some(SharedString::from(if retrying_prep.get() {
+                                        "Retrying repository fetch"
+                                    } else {
+                                        "Retry repository fetch"
+                                    }))
+                                })
+                                .disabled(move || retrying_prep.get())
+                                .on_press(move || {
+                                    let _ = do_retry();
+                                })
+                                .nav_focus_ring_scoped_when(
+                                    NavZone::Session,
+                                    10,
+                                    20,
+                                    false,
+                                    move || !retrying_prep.get(),
+                                    move || do_retry_nav(),
+                                );
+                                row = row.child(bindable(ActionId::CardPrimary, retry_btn));
+                            }
+                            return row.into_element();
+                        }
                         let variant = match kind {
                             StoppedResumeKind::Primary | StoppedResumeKind::Retrying => Variant::Primary,
-                            StoppedResumeKind::Quiet => Variant::Default,
+                            StoppedResumeKind::Quiet | StoppedResumeKind::PrepareFailure => Variant::Default,
                         };
                         let retrying = kind == StoppedResumeKind::Retrying;
                         let resuming = signal(false);
@@ -991,6 +1113,7 @@ fn opened_feed_live(
     let quoting = Quoting::new();
     provide_context(quoting);
     provide_context(Unfolded::dynamic(move || host.unfolded(&id())));
+    provide_context(KeptInputs::new(move || host.card_inputs(&id()), move || host.keep_card_inputs()));
     provide_context(crate::ui::InlineCanvasRenderer {
         render: Rc::new(move |shown, fallback| {
             crate::screens::canvas::render_timeline_canvas_card(desk, host, id, field, shown, fallback)

@@ -203,6 +203,31 @@ impl Host {
             Update::ScreenControl(control) => self.screen_control.set(control),
             Update::ChoosesBranches(chooses) => self.chooses_branches.set(chooses),
             Update::SupportsBoard(yes) => self.supports_board.set(yes),
+            Update::SupportsManagedRepos(yes) => self.supports_managed_repos.set(yes),
+            Update::ForgeRepos { search_remote, response } => self.hear_forge_repos(search_remote, *response),
+            Update::ForgeReposFailed { search_remote, why } => {
+                self.forge_repos.update(|state| {
+                    if search_remote {
+                        state.searching_remote = false;
+                    } else {
+                        state.loading = false;
+                    }
+                    state.error = Some(why.into());
+                });
+            }
+            Update::ManagedProjectStatus { project, status } => {
+                self.managed_errors.update(|m| {
+                    m.remove(&project);
+                });
+                self.managed_statuses.update(|m| {
+                    m.insert(project, status);
+                });
+            }
+            Update::ManagedProjectFailed { project, why } => {
+                self.managed_errors.update(|m| {
+                    m.insert(project, why.into());
+                });
+            }
             Update::Team(snap) => self.hear_team(*snap),
             Update::BoardPost { root, post } => self.hear_board_post(root, post),
             Update::Sessions(sessions) => self.hear_sessions(sessions),
@@ -365,6 +390,38 @@ impl Host {
         }
     }
 
+    fn hear_forge_repos(&self, search_remote: bool, response: icebow_proto::ForgeReposResponse) {
+        self.forge_repos.update(|state| {
+            let incoming: Vec<icebow_proto::ForgeRepo> =
+                response.hosts.into_iter().flat_map(|group| group.repos).collect();
+            if search_remote {
+                for repo in incoming {
+                    let key = canonical_remote_key(&repo.host, &repo.full_name);
+                    if let Some(existing) =
+                        state.repos.iter_mut().find(|r| canonical_remote_key(&r.host, &r.full_name) == key)
+                    {
+                        *existing = repo;
+                    } else {
+                        state.repos.push(repo);
+                    }
+                }
+                state.searching_remote = false;
+            } else {
+                state.repos = incoming;
+                state.loading = false;
+                state.loaded = true;
+                state.stale = response.stale;
+                state.updated_ms = response.updated_ms;
+            }
+            state.repos.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| a.full_name.cmp(&b.full_name)));
+            state.error = if state.repos.is_empty() && !response.failed.is_empty() {
+                Some(response.failed.join("; ").into())
+            } else {
+                None
+            };
+        });
+    }
+
     fn hear_link(&self, link: Link) {
         let prev_connected = self.link.with_untracked(|prev| *prev == Link::Connected);
         let back = link == Link::Connected;
@@ -409,6 +466,10 @@ impl Host {
         if crate::keybindings::hardware_input_enabled() {
             enqueue_client_controller_op(ClientControllerOp::DisconnectHost { host_key });
         }
+        self.forge_repos.update(|state| {
+            state.loading = false;
+            state.searching_remote = false;
+        });
         // Whatever the computer's system was asking may be answered before the link is back.
         self.asking.set(false);
         self.asking_at_computer.set(false);
@@ -599,6 +660,7 @@ impl Host {
         self.unfolded.with(|all| {
             all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || Self::is_session_known(sessions, id))
         });
+        self.cards.retain(|id| Self::is_session_known(sessions, id));
     }
 
     fn hear_sessions(&self, sessions: Vec<SessionSummary>) {
@@ -912,6 +974,25 @@ impl Host {
             settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
         let has_connected_rex =
             settings.rex_hosts.iter().any(|h| h.enabled && h.state == icebow_proto::RexHostState::Connected);
+        let prev_forges = self.settings.with_untracked(|cur| {
+            cur.as_ref().map(|st| {
+                (
+                    st.github_disabled,
+                    st.forge_connections
+                        .iter()
+                        .map(|c| (c.kind, c.host.clone(), c.configured, c.account.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+        });
+        let next_forges = (
+            settings.github_disabled,
+            settings
+                .forge_connections
+                .iter()
+                .map(|c| (c.kind, c.host.clone(), c.configured, c.account.clone()))
+                .collect::<Vec<_>>(),
+        );
         let prev_taking = self.settings.with_untracked(|cur| cur.as_ref().and_then(|st| st.taking.clone()));
         let selected_stale = self.agent.get_untracked().is_some_and(|chosen| {
             !settings.agents.is_empty()
@@ -927,6 +1008,9 @@ impl Host {
         let new_session_options = self.new_session_options_of(&settings);
         self.drafts.clear_preferred_matching(self.place().home(), &new_session_options);
         self.settings.set(Some(settings));
+        if prev_forges.is_some() && prev_forges.as_ref() != Some(&next_forges) {
+            self.invalidate_forge_repos();
+        }
         if self.elsewhere && !allow_tunnels {
             let released = self.tunnels.get_untracked();
             if !released.is_empty() {

@@ -1,12 +1,20 @@
 //! What agents read of the code hosts connected here: which there are, their repositories, and the
 //! pull requests and issues of any of those, with or without a checkout of it.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    ForgeAnswer, ForgeConnectionSummary, ForgeKind, ForgeQuery, ForgeRemote, ForgeRepos, GitHubDetail, GitHubKind,
-    GitHubList,
+    ForgeAnswer, ForgeConnectionSummary, ForgeKind, ForgeQuery, ForgeRemote, ForgeRepo, ForgeRepos, ForgeReposResponse,
+    GitHubDetail, GitHubKind, GitHubList,
 };
 
 use crate::files::{
@@ -16,6 +24,213 @@ use crate::files::{
 
 /// The most of anything one question is answered with.
 const MOST: u32 = 100;
+const CACHE_FETCH_LIMIT: usize = 200;
+const CACHE_TTL_MS: u64 = 5 * 60 * 1000;
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+#[derive(Debug, Clone)]
+struct CachedHostRepos {
+    repos: Vec<ForgeRepo>,
+    updated_ms: u64,
+}
+
+/// Host-side in-memory cache for client-facing `forge.repos` browsing, with background refresh and
+/// page-by-page remote search fallback for older repositories outside the warm cache.
+#[derive(Default)]
+pub(in crate::host) struct ForgeReposCache {
+    entries: Mutex<HashMap<String, CachedHostRepos>>,
+    refreshing: Mutex<HashSet<String>>,
+    epoch: AtomicU64,
+}
+
+impl ForgeReposCache {
+    pub(in crate::host) fn invalidate(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.entries.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.refreshing.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    fn matches_query(repo: &ForgeRepo, query: &str) -> bool {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        let full = repo.full_name.to_ascii_lowercase();
+        let host = repo.host.to_ascii_lowercase();
+        let desc = repo.description.to_ascii_lowercase();
+        trimmed.split_whitespace().all(|term| {
+            let term = term.to_ascii_lowercase();
+            full.contains(&term) || host.contains(&term) || desc.contains(&term)
+        })
+    }
+
+    fn merge_into_cache(&self, expected_epoch: u64, host: &str, incoming: Vec<ForgeRepo>, stamp: u64, replace: bool) {
+        let mut guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        if self.epoch.load(Ordering::SeqCst) != expected_epoch {
+            return;
+        }
+        if replace {
+            let mut repos = incoming;
+            repos.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| a.full_name.cmp(&b.full_name)));
+            guard.insert(host.to_owned(), CachedHostRepos { repos, updated_ms: stamp });
+            return;
+        }
+        let entry =
+            guard.entry(host.to_owned()).or_insert_with(|| CachedHostRepos { repos: Vec::new(), updated_ms: stamp });
+        for repo in incoming {
+            if let Some(existing) = entry.repos.iter_mut().find(|r| r.full_name.eq_ignore_ascii_case(&repo.full_name)) {
+                *existing = repo;
+            } else {
+                entry.repos.push(repo);
+            }
+        }
+        entry.repos.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| a.full_name.cmp(&b.full_name)));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::host) async fn list(
+        self: &Arc<Self>,
+        connectors: &Arc<ForgeConnectors>,
+        forge: &Arc<ForgeRegistry>,
+        home: &Path,
+        host_filter: &str,
+        query: &str,
+        refresh: bool,
+        search_remote: bool,
+        limit: Option<u32>,
+    ) -> Result<ForgeReposResponse> {
+        let mut hosts = connectors.connected();
+        if host_filter.trim().is_empty() || named(&hosts, host_filter).is_err() {
+            hosts.extend(connectors.github().await);
+        }
+        let asked = if host_filter.trim().is_empty() {
+            hosts
+        } else {
+            match named(&hosts, host_filter) {
+                Ok(found) => vec![found.clone()],
+                Err(why) => return Err(why),
+            }
+        };
+        if asked.is_empty() {
+            return Ok(ForgeReposResponse::default());
+        }
+        let cap = limit.map(|l| l.clamp(1, 200) as usize).unwrap_or(CACHE_FETCH_LIMIT);
+        let now = now_ms();
+        let start_epoch = self.epoch.load(Ordering::SeqCst);
+
+        // Explicit remote fallback search (used when warm cache had no match for a non-empty query).
+        if search_remote && !query.trim().is_empty() {
+            let queries = asked.iter().map(|on| {
+                let forge = forge.clone();
+                let home = home.to_path_buf();
+                let host = on.host.clone();
+                let q = query.to_owned();
+                async move {
+                    let res = {
+                        let ctx = ForgeCtx { folder: &home, repo: "", host: &host };
+                        forge.list_repos(ctx, &q, cap).await
+                    };
+                    (host, res)
+                }
+            });
+            let (mut out_hosts, mut failed) = (Vec::new(), Vec::new());
+            for (host, res) in futures_util::future::join_all(queries).await {
+                match res {
+                    Ok(repos) => {
+                        self.merge_into_cache(start_epoch, &host, repos.clone(), now, false);
+                        out_hosts.push(ForgeRepos { host, repos });
+                    }
+                    Err(why) => failed.push(format!("{host}: {why:#}")),
+                }
+            }
+            return Ok(ForgeReposResponse { hosts: out_hosts, failed, stale: false, updated_ms: now });
+        }
+
+        let mut need_sync: Vec<ForgeConnectionSummary> = Vec::new();
+        let mut need_bg: Vec<ForgeConnectionSummary> = Vec::new();
+        {
+            let guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+            for on in &asked {
+                match guard.get(&on.host) {
+                    None => need_sync.push(on.clone()),
+                    Some(_) if refresh => need_sync.push(on.clone()),
+                    Some(cached) if now.saturating_sub(cached.updated_ms) >= CACHE_TTL_MS => {
+                        need_bg.push(on.clone());
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        let mut failed = Vec::new();
+        if !need_sync.is_empty() {
+            let fetched = need_sync.iter().map(|on| {
+                let forge = forge.clone();
+                let home = home.to_path_buf();
+                let host = on.host.clone();
+                async move {
+                    let res = {
+                        let ctx = ForgeCtx { folder: &home, repo: "", host: &host };
+                        forge.list_repos(ctx, "", CACHE_FETCH_LIMIT).await
+                    };
+                    (host, res)
+                }
+            });
+            let stamp = now_ms();
+            for (host, res) in futures_util::future::join_all(fetched).await {
+                match res {
+                    Ok(repos) => self.merge_into_cache(start_epoch, &host, repos, stamp, true),
+                    Err(why) => failed.push(format!("{host}: {why:#}")),
+                }
+            }
+        }
+
+        let stale = !need_bg.is_empty();
+        if stale {
+            let mut to_spawn = Vec::new();
+            {
+                let mut inflight = self.refreshing.lock().unwrap_or_else(|p| p.into_inner());
+                for on in need_bg {
+                    if inflight.insert(on.host.clone()) {
+                        to_spawn.push(on.host);
+                    }
+                }
+            }
+            if !to_spawn.is_empty() {
+                let cache = Arc::clone(self);
+                let forge = Arc::clone(forge);
+                let home = home.to_path_buf();
+                tokio::spawn(async move {
+                    for host in to_spawn {
+                        let ctx = ForgeCtx { folder: &home, repo: "", host: &host };
+                        if let Ok(repos) = forge.list_repos(ctx, "", CACHE_FETCH_LIMIT).await {
+                            cache.merge_into_cache(start_epoch, &host, repos, now_ms(), true);
+                        }
+                        if cache.epoch.load(Ordering::SeqCst) == start_epoch {
+                            cache.refreshing.lock().unwrap_or_else(|p| p.into_inner()).remove(&host);
+                        }
+                    }
+                });
+            }
+        }
+
+        let guard = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out_hosts = Vec::new();
+        let mut latest_ms = 0_u64;
+        for on in &asked {
+            if let Some(cached) = guard.get(&on.host) {
+                latest_ms = latest_ms.max(cached.updated_ms);
+                let repos: Vec<ForgeRepo> =
+                    cached.repos.iter().filter(|repo| Self::matches_query(repo, query)).take(cap).cloned().collect();
+                out_hosts.push(ForgeRepos { host: on.host.clone(), repos });
+            }
+        }
+        Ok(ForgeReposResponse { hosts: out_hosts, failed, stale, updated_ms: latest_ms })
+    }
+}
 
 fn bounded(limit: u32) -> usize {
     limit.clamp(1, MOST) as usize
@@ -240,5 +455,41 @@ mod tests {
             assert!(check_path(wrong).is_err(), "{wrong}");
         }
         assert!(check_path("org/sub.group/app_1").is_ok());
+    }
+
+    #[test]
+    fn forge_repos_cache_merges_filters_and_invalidates() {
+        let cache = ForgeReposCache::default();
+        let make = |full_name: &str, updated_ms: u64| ForgeRepo {
+            kind: ForgeKind::GitHub,
+            host: "github.com".into(),
+            full_name: full_name.into(),
+            updated_ms,
+            ..ForgeRepo::default()
+        };
+        let epoch0 = cache.epoch.load(Ordering::SeqCst);
+        cache.merge_into_cache(epoch0, "github.com", vec![make("acme/web", 100), make("acme/api", 200)], 500, true);
+        cache.merge_into_cache(
+            epoch0,
+            "github.com",
+            vec![make("acme/old-tool", 50), make("acme/api", 300)],
+            600,
+            false,
+        );
+
+        let guard = cache.entries.lock().unwrap();
+        let repos = &guard["github.com"].repos;
+        assert_eq!(repos.len(), 3);
+        assert_eq!(repos[0].full_name, "acme/api");
+        assert_eq!(repos[0].updated_ms, 300);
+        assert!(ForgeReposCache::matches_query(&repos[2], "old tool"));
+        assert!(!ForgeReposCache::matches_query(&repos[0], "old tool"));
+        drop(guard);
+
+        cache.invalidate();
+        assert!(cache.entries.lock().unwrap().is_empty());
+        // A stale in-flight refresh from before `invalidate()` must not refill the cache.
+        cache.merge_into_cache(epoch0, "github.com", vec![make("acme/stale", 999)], 700, true);
+        assert!(cache.entries.lock().unwrap().is_empty());
     }
 }

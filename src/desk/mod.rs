@@ -32,14 +32,18 @@ pub(crate) use self::hosts::home_of;
 pub(crate) use self::hosts::home_of_in;
 #[cfg(test)]
 use self::projects::matching_projects;
-pub(crate) use self::projects::{MergedProject, matching_project_note, merged_subtitle, other_computers_label};
+#[cfg(test)]
+use self::projects::resolve_switched_projects;
+pub(crate) use self::projects::{
+    MergedProject, SwitchedTarget, matching_target_note, merged_subtitle, other_computers_label,
+};
 pub(crate) use self::quota::FleetQuotaAgent;
 pub(crate) use self::routing::FleetAgent;
 use self::{
     composer::{PASTED, clear_pasted},
     hosts::{KEPT, LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index},
     plugins::DesktopPlugins,
-    projects::resolve_switched_projects,
+    projects::resolve_switched_target,
 };
 use crate::{
     drafts::Drafts,
@@ -164,9 +168,25 @@ fn session_pref_key(host: &Host, session: &SessionId) -> String {
     format!("{}\t{}", host.place().home().display(), session.0)
 }
 
+fn make_sidecar_activity_memo(hosts: Signal<Vec<Host>>) -> Memo<HashMap<order::SessionKey, order::SidecarActivity>> {
+    computed(move || {
+        let all_hosts = hosts.get();
+        let listed: Vec<Listed> = all_hosts
+            .iter()
+            .flat_map(|&host| host.sessions().into_iter().map(move |session| Listed { host, session }))
+            .collect();
+        let pairs: Vec<(order::SessionKey, &SessionSummary)> =
+            listed.iter().map(|item| (item.key(), &item.session)).collect();
+        order::collect_sidecar_activity(&pairs, |child_key, role| {
+            order::resolve_sidecar_parent(child_key, role, &all_hosts)
+        })
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Desk {
     hosts: Signal<Vec<Host>>,
+    sidecar_activity: Memo<HashMap<order::SessionKey, order::SidecarActivity>>,
     shown: Signal<PathBuf>,
     pinned_offline: Stored<Option<PathBuf>>,
     /// Explicit computer pin in `No project` mode; `None` means auto-route across paired hosts.
@@ -193,7 +213,7 @@ pub(crate) struct Desk {
     sign_ins: sign_in::SignIns,
     sidecar_drafts: Signal<HashMap<(PathBuf, Option<SessionId>), SidecarDraft>>,
     sidecar_panes: Signal<HashMap<order::SessionKey, sidecars::SessionSidecarPane>>,
-    sidecar_activity: Stored<sidecars::SidecarActivityTracker>,
+    sidecar_tracker: Stored<sidecars::SidecarActivityTracker>,
     sidecar_unread_version: Signal<u64>,
     sidecar_reply_drafts: Stored<HashMap<order::SessionKey, String>>,
     seen_closed_sidecar: Stored<u64>,
@@ -236,8 +256,11 @@ impl Desk {
         let stage = Stage::new(prefs, glancing);
         let initial_sidecar_panes = load_sidecar_panes(prefs);
         let client_tsnet = tsnet::ClientTsnet::start(homes[0].clone(), true);
+        let hosts = signal(hosts);
+        let sidecar_activity = make_sidecar_activity_memo(hosts);
         let desk = Self {
-            hosts: signal(hosts),
+            hosts,
+            sidecar_activity,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -263,7 +286,7 @@ impl Desk {
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
             sidecar_panes: signal(initial_sidecar_panes),
-            sidecar_activity: stored(sidecars::SidecarActivityTracker::default()),
+            sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
             sidecar_reply_drafts: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
@@ -299,8 +322,11 @@ impl Desk {
         let stage = Stage::new(prefs, glancing);
         let initial_sidecar_panes = load_sidecar_panes(prefs);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), false);
+        let hosts = signal(hosts);
+        let sidecar_activity = make_sidecar_activity_memo(hosts);
         Self {
-            hosts: signal(hosts),
+            hosts,
+            sidecar_activity,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -326,7 +352,7 @@ impl Desk {
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
             sidecar_panes: signal(initial_sidecar_panes),
-            sidecar_activity: stored(sidecars::SidecarActivityTracker::default()),
+            sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
             sidecar_reply_drafts: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
@@ -359,8 +385,11 @@ impl Desk {
         let initial_sidecar_panes = load_sidecar_panes(prefs);
         let initial_shared_config = load_shared_config(&home);
         let client_tsnet = tsnet::ClientTsnet::start(home.clone(), own_now);
+        let hosts = signal(hosts);
+        let sidecar_activity = make_sidecar_activity_memo(hosts);
         let desk = Self {
-            hosts: signal(hosts),
+            hosts,
+            sidecar_activity,
             shown,
             pinned_offline: stored(None),
             pinned_machine: signal(None),
@@ -386,7 +415,7 @@ impl Desk {
             sign_ins: sign_in::SignIns::new(),
             sidecar_drafts: signal(HashMap::new()),
             sidecar_panes: signal(initial_sidecar_panes),
-            sidecar_activity: stored(sidecars::SidecarActivityTracker::default()),
+            sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
             sidecar_reply_drafts: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
@@ -605,7 +634,7 @@ impl Desk {
                 None
             };
             let unread_changed =
-                self.sidecar_activity.with(|t| t.reconcile(&synced_hosts, &snapshots, viewed_sidecar.as_ref()));
+                self.sidecar_tracker.with(|t| t.reconcile(&synced_hosts, &snapshots, viewed_sidecar.as_ref()));
             if unread_changed {
                 self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
             }
@@ -691,7 +720,7 @@ impl Desk {
     }
 
     fn mark_sidecar_viewed(&self, key: &order::SessionKey) {
-        if self.sidecar_activity.with(|t| t.mark_viewed(key)) {
+        if self.sidecar_tracker.with(|t| t.mark_viewed(key)) {
             self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
         }
     }
@@ -762,7 +791,7 @@ impl Desk {
         let child_key = (child_host.place().home().clone(), child_id.clone());
         parent_host.ask(Call::ResetSidecar { session: parent_id.clone(), agent: agent.to_owned() });
         batch(|| {
-            if self.sidecar_activity.with(|t| t.forget(&child_key)) {
+            if self.sidecar_tracker.with(|t| t.forget(&child_key)) {
                 self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
             }
             self.sidecar_reply_drafts.with(|drafts| {
@@ -792,7 +821,7 @@ impl Desk {
     pub(crate) fn is_sidecar_unread(&self, sidecar_host: &Host, sidecar_id: &SessionId) -> bool {
         let _ = self.sidecar_unread_version.get();
         let key = (sidecar_host.place().home().clone(), sidecar_id.clone());
-        self.sidecar_activity.with(|t| t.is_unread(&key))
+        self.sidecar_tracker.with(|t| t.is_unread(&key))
     }
 
     /// Subtle background sidecar activity summary for `(parent_host, parent_id)`'s row in the
@@ -810,7 +839,7 @@ impl Desk {
             .filter(|entry| !entry.session.archived && !entry.session.settled)
             .map(|entry| {
                 let key = (entry.host.place().home().clone(), entry.session.id.clone());
-                let unread = self.sidecar_activity.with(|t| t.is_unread(&key));
+                let unread = self.sidecar_tracker.with(|t| t.is_unread(&key));
                 (entry.sidecar.handle, entry.session.state, entry.session.request.is_some(), unread)
             })
             .collect();
@@ -872,6 +901,20 @@ impl Desk {
         if let Some((home, session)) = self.drafts.shown_session() {
             self.flush_draft_for(&home, &session);
         }
+    }
+
+    pub(crate) fn sidecar_activity_map(&self) -> HashMap<order::SessionKey, order::SidecarActivity> {
+        self.sidecar_activity.get()
+    }
+
+    pub(crate) fn sidecar_activity_for(&self, host: Host, session: &SessionId) -> order::SidecarActivity {
+        let key = (host.place().home().clone(), session.clone());
+        self.sidecar_activity.with(|map| map.get(&key).cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn has_active_sidecars(&self, host: Host, session: &SessionId) -> bool {
+        let key = (host.place().home().clone(), session.clone());
+        self.sidecar_activity.with(|map| map.contains_key(&key))
     }
 
     /// Resolves the host owning `sidecar.parent` (which differs from `child_host` when a parent
@@ -1549,21 +1592,28 @@ impl Desk {
         }
         let before = untracked(|| self.current());
         if before != *host {
-            let (was_explicit_none, next_projects) = untracked(|| {
+            let next = untracked(|| {
                 let chosen = before.chosen_projects();
-                let explicit_none = chosen.is_empty() && before.chose_none_explicit();
+                let cloud = before.chosen_cloud_repo();
+                let explicit_none = chosen.is_empty() && cloud.is_none() && before.chose_none_explicit();
                 let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
                 let existing = host.chosen_ids();
-                let next =
-                    if explicit_none { Vec::new() } else { resolve_switched_projects(&chosen, &existing, &target) };
-                (explicit_none, next)
+                resolve_switched_target(
+                    explicit_none,
+                    &chosen,
+                    cloud.as_ref(),
+                    &existing,
+                    &target,
+                    host.supports_managed_repos(),
+                    |forge_host| host.has_forge_host(forge_host),
+                )
             });
             batch(|| {
                 host.close_session();
-                if was_explicit_none {
-                    host.work_in_no_folder();
-                } else {
-                    host.work_in_projects(next_projects);
+                match next {
+                    SwitchedTarget::NoFolder => host.work_in_no_folder(),
+                    SwitchedTarget::Projects(projects) => host.work_in_projects(projects),
+                    SwitchedTarget::CloudRepo(remote) => host.pick_cloud_repo(remote),
                 }
                 self.show(host);
                 self.reconcile_sidecars();
@@ -1599,6 +1649,16 @@ impl Desk {
             self.reconcile_sidecars();
         });
         self.sync_draft_target();
+    }
+
+    /// Readies the Line for a new session on a connected-forge cloud repository on `host`.
+    pub(crate) fn start_in_cloud_repo(&self, host: &Host, remote: icebow_proto::ForgeRemote) {
+        self.pinned_machine.set(None);
+        batch(|| {
+            host.close_session();
+            host.pick_cloud_repo(remote);
+            self.show(host);
+        });
     }
 
     /// Host home directory of the first host-local attachment in the composer, if any.
@@ -1940,19 +2000,24 @@ impl Desk {
     }
 
     /// Jumps to the next session across all hosts that needs the user's attention (cycling after
-    /// the currently open session if it is already waiting).
+    /// the currently open session if it is already waiting), including parent sessions whose bound
+    /// sidecar is waiting on the user.
     pub(crate) fn open_next_waiting(&self) -> bool {
         let current = untracked(|| {
             let host = self.current();
             host.open_session().map(|s| (host.place().home().clone(), s.id))
         });
+        let sidecars = untracked(|| self.sidecar_activity_map());
         let waiting: Vec<Listed> = untracked(|| self.sessions())
             .into_iter()
             .filter(|listed| {
-                listed.session.role.is_none()
-                    && !listed.session.archived
-                    && !listed.session.settled
-                    && (listed.session.state == icebow_proto::SessionState::Waiting || listed.session.request.is_some())
+                if listed.session.role.is_some() || listed.session.archived {
+                    return false;
+                }
+                let self_waiting =
+                    !listed.session.settled && (order::needs_you(&listed.session) || listed.session.request.is_some());
+                let sidecar_waiting = sidecars.get(&listed.key()).is_some_and(order::SidecarActivity::has_waiting);
+                self_waiting || sidecar_waiting
             })
             .collect();
         if waiting.is_empty() {
@@ -1963,6 +2028,14 @@ impl Desk {
             None => &waiting[0],
         };
         self.open_on(&target.host, &target.session.id);
+        if !order::needs_you(&target.session)
+            && target.session.request.is_none()
+            && let Some(waiting_sidecar) = untracked(|| self.sidecars_for(target.host, &target.session.id))
+                .into_iter()
+                .find(|entry| order::needs_you(&entry.session))
+        {
+            self.stage.open_beside(target.host, &waiting_sidecar.host, &waiting_sidecar.session.id);
+        }
         true
     }
 
@@ -1985,6 +2058,7 @@ impl Desk {
         }
         let list = untracked(|| self.sessions());
         let hosts = untracked(|| self.hosts());
+        let sidecars = untracked(|| self.sidecar_activity_map());
         let include_settled = self.settled_open.get_untracked();
         let folds = self.thread_folds.get_untracked();
         let beside = untracked(|| self.stage.beside().map(|(h, id)| (h.place().home().clone(), id)));
@@ -1996,6 +2070,7 @@ impl Desk {
             Listed::key,
             |l| &l.session,
             |child_key, asker| order::resolve_asker_parent(child_key, asker, &hosts),
+            |child_key, role| order::resolve_sidecar_parent(child_key, role, &hosts),
             |root_key, children| {
                 if children.is_empty() {
                     return false;
@@ -2005,6 +2080,7 @@ impl Desk {
                         let ck = c.key();
                         order::needs_you(&c.session)
                             || order::at_work(&c.session)
+                            || sidecars.get(&ck).is_some_and(order::SidecarActivity::is_active)
                             || current.as_ref() == Some(&ck)
                             || beside.as_ref() == Some(&ck)
                     })

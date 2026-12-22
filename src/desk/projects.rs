@@ -7,10 +7,10 @@
 
 use std::collections::HashMap;
 
-use icebow_proto::{Project, ProjectId};
+use icebow_proto::{ForgeKind, ForgeRemote, Project, ProjectId};
 use nsh_core::prelude::SharedString;
 
-use crate::host::Host;
+use crate::host::{Host, canonical_remote_key, remote_short_name};
 
 /// Canonical cross-machine repository identity (`host` + lowercase `owner/repo` slug).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -102,6 +102,108 @@ pub(crate) fn matching_project_note(chosen: &[Project], target: &[Project]) -> O
         }
     }
     Some(SharedString::from(format!("Has {} matching folders", matched.len())))
+}
+
+/// Result of resolving a composer target when switching from one paired computer to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SwitchedTarget {
+    NoFolder,
+    Projects(Vec<ProjectId>),
+    CloudRepo(ForgeRemote),
+}
+
+fn remote_of_project(project: &Project) -> Option<ForgeRemote> {
+    let (host, repo) = project.canonical_repo()?;
+    let kind = project.forge.unwrap_or_else(|| {
+        if host == "github.com" {
+            ForgeKind::GitHub
+        } else if host == "gitlab.com" {
+            ForgeKind::GitLab
+        } else if host == "codeberg.org" {
+            ForgeKind::Codeberg
+        } else if host == "bitbucket.org" {
+            ForgeKind::Bitbucket
+        } else {
+            ForgeKind::Unknown
+        }
+    });
+    Some(ForgeRemote { kind, host, repo })
+}
+
+fn match_remote_project(remote: &ForgeRemote, target: &[Project]) -> Option<ProjectId> {
+    let key = canonical_remote_key(&remote.host, &remote.repo);
+    target.iter().find(|p| p.canonical_repo_key().as_deref() == Some(key.as_str())).map(|p| p.id.clone())
+}
+
+/// Short subtitle describing whether `target` holds a local/managed copy of the active draft
+/// target or can lazily fetch it as a managed cloud repository.
+pub(crate) fn matching_target_note(
+    chosen: &[Project],
+    from_cloud: Option<&ForgeRemote>,
+    target: &[Project],
+    target_supports_managed: bool,
+    target_has_forge: impl Fn(&str) -> bool,
+) -> Option<SharedString> {
+    if let Some(note) = matching_project_note(chosen, target) {
+        return Some(note);
+    }
+    let active_remote =
+        from_cloud.cloned().or_else(|| if chosen.len() == 1 { remote_of_project(&chosen[0]) } else { None })?;
+    if let Some(matched_id) = match_remote_project(&active_remote, target) {
+        let name = target
+            .iter()
+            .find(|p| p.id == matched_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| remote_short_name(&active_remote.repo));
+        if !name.is_empty() {
+            return Some(SharedString::from(format!("Has {name}")));
+        }
+    }
+    if target_supports_managed && target_has_forge(&active_remote.host) {
+        let name = remote_short_name(&active_remote.repo);
+        if !name.is_empty() {
+            return Some(SharedString::from(format!("Will fetch {name}")));
+        }
+    }
+    None
+}
+
+/// Resolves the draft target when switching computers:
+/// 1. Preserves explicit `No project`;
+/// 2. Matches existing local/managed checkouts on the target computer (from local projects or a
+///    selected cloud repo);
+/// 3. Preserves a cloud repo target when the target computer advertises `Feature::ManagedRepos`
+///    and has that forge host connected;
+/// 4. Otherwise falls back to the target computer's existing or most recent project.
+pub(crate) fn resolve_switched_target(
+    explicit_none: bool,
+    from_chosen: &[Project],
+    from_cloud: Option<&ForgeRemote>,
+    target_existing: &[ProjectId],
+    target_recent: &[Project],
+    target_supports_managed: bool,
+    target_has_forge: impl Fn(&str) -> bool,
+) -> SwitchedTarget {
+    if explicit_none {
+        return SwitchedTarget::NoFolder;
+    }
+    if !from_chosen.is_empty() {
+        let matched = matching_projects(from_chosen, target_recent);
+        if !matched.is_empty() {
+            return SwitchedTarget::Projects(matched);
+        }
+    }
+    let active_remote =
+        from_cloud.cloned().or_else(|| if from_chosen.len() == 1 { remote_of_project(&from_chosen[0]) } else { None });
+    if let Some(remote) = active_remote {
+        if let Some(matched_id) = match_remote_project(&remote, target_recent) {
+            return SwitchedTarget::Projects(vec![matched_id]);
+        }
+        if target_supports_managed && target_has_forge(&remote.host) {
+            return SwitchedTarget::CloudRepo(remote);
+        }
+    }
+    SwitchedTarget::Projects(resolve_switched_projects(&[], target_existing, target_recent))
 }
 
 /// Resolves the project selection when switching from one computer to another:
@@ -310,6 +412,7 @@ mod tests {
             forge_repo: slug.map(str::to_owned),
             added_ms: 0,
             logo: None,
+            managed: false,
         }
     }
 
@@ -328,6 +431,7 @@ mod tests {
             forge_repo: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         };
         let gh_full =
             make_project("p2", "icebow-win", Some(ForgeKind::GitHub), Some("GitHub.com"), Some("owner/icebow"));
@@ -470,5 +574,67 @@ mod tests {
             Some(SharedString::from("Has Console"))
         );
         assert_eq!(matching_project_note(std::slice::from_ref(&mac_gl), &[pc_other]), None);
+    }
+
+    #[test]
+    fn resolve_switched_target_preserves_cloud_repo_only_when_supported_and_connected() {
+        let mac_api = make_project("p1", "api", Some(ForgeKind::GitHub), Some("github.com"), Some("acme/api"));
+        let pc_other = make_project("p2", "other", Some(ForgeKind::GitHub), Some("github.com"), Some("acme/other"));
+        let cloud_api = ForgeRemote { kind: ForgeKind::GitHub, host: "github.com".into(), repo: "acme/api".into() };
+
+        // Switching to a newer host with GitHub connected preserves the cloud repo target.
+        assert_eq!(
+            resolve_switched_target(
+                false,
+                &[],
+                Some(&cloud_api),
+                std::slice::from_ref(&pc_other.id),
+                std::slice::from_ref(&pc_other),
+                true,
+                |h| h == "github.com",
+            ),
+            SwitchedTarget::CloudRepo(cloud_api.clone())
+        );
+
+        // Switching to a host that already has a local/managed copy resolves straight to its ProjectId.
+        let pc_api = make_project("p9", "api", Some(ForgeKind::GitHub), Some("github.com"), Some("acme/api"));
+        assert_eq!(
+            resolve_switched_target(
+                false,
+                &[],
+                Some(&cloud_api),
+                std::slice::from_ref(&pc_other.id),
+                &[pc_other.clone(), pc_api.clone()],
+                true,
+                |_| false,
+            ),
+            SwitchedTarget::Projects(vec![pc_api.id.clone()])
+        );
+
+        // Switching to an older host without Feature::ManagedRepos NEVER keeps a cloud target.
+        assert_eq!(
+            resolve_switched_target(
+                false,
+                &[],
+                Some(&cloud_api),
+                std::slice::from_ref(&pc_other.id),
+                std::slice::from_ref(&pc_other),
+                false,
+                |h| h == "github.com",
+            ),
+            SwitchedTarget::Projects(vec![pc_other.id.clone()])
+        );
+
+        // MachinePicker subtitle says `Will fetch api` only when supported and connected.
+        assert_eq!(
+            matching_target_note(std::slice::from_ref(&mac_api), None, std::slice::from_ref(&pc_other), true, |h| h
+                == "github.com",),
+            Some(SharedString::from("Will fetch api"))
+        );
+        assert_eq!(
+            matching_target_note(std::slice::from_ref(&mac_api), None, std::slice::from_ref(&pc_other), false, |h| h
+                == "github.com",),
+            None
+        );
     }
 }

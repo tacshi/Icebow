@@ -47,7 +47,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     -- JSON-encoded Recovery while Icebow retries a turn that stopped by itself.
     recovery TEXT,
     -- JSON-encoded StallWarning while a running turn has gone unusually quiet.
-    stall_warning TEXT
+    stall_warning TEXT,
+    -- JSON-encoded PrepareFailure when fetching a managed repository or creating its worktree failed.
+    prepare_failure TEXT
 );
 -- The devices this host trusts, each by its own key on the link.
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, added_ms INTEGER NOT NULL, given TEXT);
@@ -74,7 +76,18 @@ CREATE TABLE IF NOT EXISTS projects (
     path TEXT NOT NULL UNIQUE,
     repository INTEGER NOT NULL,
     github INTEGER NOT NULL DEFAULT 0,
-    added_ms INTEGER NOT NULL DEFAULT 0
+    added_ms INTEGER NOT NULL DEFAULT 0,
+    managed INTEGER NOT NULL DEFAULT 0,
+    forge TEXT NOT NULL DEFAULT '',
+    forge_host TEXT NOT NULL DEFAULT '',
+    forge_repo TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS session_pending_prepare (
+    session_id INTEGER PRIMARY KEY,
+    repos_json TEXT NOT NULL DEFAULT '[]',
+    branching_json TEXT NOT NULL,
+    preferred_base TEXT,
+    prompt_json TEXT NOT NULL
 );
 -- The folders a session runs in, as they were when it started: a project renamed or removed since
 -- does not change where the session was.

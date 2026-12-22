@@ -32,6 +32,7 @@ fn project(name: &str, added_ms: u64) -> Project {
         forge_repo: None,
         added_ms,
         logo: None,
+        managed: false,
     }
 }
 
@@ -65,6 +66,7 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId(format!("w{updated_ms}")),
@@ -227,6 +229,7 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId("w173".into()),
@@ -321,6 +324,7 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId("w1".into()),
@@ -501,6 +505,7 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId(id.into()),
@@ -812,6 +817,7 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         next: None,
@@ -876,6 +882,7 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
             |s| s.id.0.clone(),
             |s| s,
             |_, asker| Some(asker.session.0.clone()),
+            |_, role| Some(role.parent.0.clone()),
             |_, children| expand_threads && !children.is_empty(),
         )
         .map(|s| s.id.0.as_str())
@@ -923,10 +930,65 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
         |s| s.id.0.clone(),
         |s| s,
         |_, _| None,
+        |_, role| Some(role.parent.0.clone()),
         |_, _| false,
     )
     .map(|s| s.id.0.as_str());
     assert_eq!(picked, Some("s2"));
+
+    // A Done parent whose sidecar is Running promotes into Working order for stepping,
+    // and a Done parent whose sidecar is Waiting promotes into NeedsYou order.
+    let mut with_sidecars = vec![
+        make("done_plain", icebow_proto::SessionState::Done, false, false, false, 10, 900, None),
+        make("done_sc_work", icebow_proto::SessionState::Done, false, false, false, 20, 800, None),
+        make("done_sc_wait", icebow_proto::SessionState::Done, false, false, false, 30, 700, None),
+        icebow_proto::SessionSummary {
+            role: Some(icebow_proto::SessionSidecar {
+                agent_id: "codex-acp".into(),
+                handle: "codex".into(),
+                label: "Codex".into(),
+                parent: icebow_proto::SessionId("done_sc_work".into()),
+                parent_host: None,
+                access: icebow_proto::SidecarAccess::ReadOnly,
+                model: None,
+                effort: None,
+            }),
+            ..make("sc_work", icebow_proto::SessionState::Running, false, false, false, 500, 950, None)
+        },
+        icebow_proto::SessionSummary {
+            role: Some(icebow_proto::SessionSidecar {
+                agent_id: "claude-agent-acp".into(),
+                handle: "claude".into(),
+                label: "Claude".into(),
+                parent: icebow_proto::SessionId("done_sc_wait".into()),
+                parent_host: None,
+                access: icebow_proto::SidecarAccess::ReadOnly,
+                model: None,
+                effort: None,
+            }),
+            ..make("sc_wait", icebow_proto::SessionState::Waiting, false, false, false, 600, 960, None)
+        },
+    ];
+    with_sidecars.sort_by_key(|s| std::cmp::Reverse(s.updated_ms));
+    let step_sc = |cur: Option<&str>, dir: isize| -> Option<&str> {
+        let cur_owned = cur.map(str::to_owned);
+        super::order::pick_step_session(
+            &with_sidecars,
+            cur_owned.as_ref(),
+            dir,
+            false,
+            |s| s.id.0.clone(),
+            |s| s,
+            |_, asker| Some(asker.session.0.clone()),
+            |_, role| Some(role.parent.0.clone()),
+            |_, _| false,
+        )
+        .map(|s| s.id.0.as_str())
+    };
+    assert_eq!(step_sc(None, 1), Some("done_sc_wait"));
+    assert_eq!(step_sc(Some("done_sc_wait"), 1), Some("done_sc_work"));
+    assert_eq!(step_sc(Some("done_sc_work"), 1), Some("done_plain"));
+    assert_eq!(step_sc(Some("done_plain"), 1), Some("done_sc_wait"));
 }
 
 #[test]
@@ -944,6 +1006,7 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
         forge_repo: repo.map(str::to_owned),
         added_ms: 0,
         logo: None,
+        managed: false,
     };
 
     let mac_icebow = make("p1", "Icebow", Some("owner/Icebow"));
@@ -1293,6 +1356,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
             context_usage: None,
             draft: None,
             recovery: None,
+            prepare_failure: None,
             stall_warning: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),

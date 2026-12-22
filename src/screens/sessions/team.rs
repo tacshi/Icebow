@@ -538,7 +538,9 @@ fn roster(
                                     .child(
                                         label(member_display_name(m), Type::Step)
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(|| theme().foreground),
+                                            .text_color(|| theme().foreground)
+                                            .min_w(px(0.0))
+                                            .flex_shrink(1.0),
                                     )
                                     .child(label(sid_tag, Type::Micro).text_color(|| theme().muted_foreground))
                                     .children(chips),

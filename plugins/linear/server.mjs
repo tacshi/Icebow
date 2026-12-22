@@ -1382,38 +1382,114 @@ function cardBodyForIssue(issue) {
   return chunks.join('\n\n');
 }
 
+// The status list's first choice, which leaves the issue where it is.
+const KEEP_STATUS = ':keep';
+const CARD_COMMENTS = 3;
+const CARD_COMMENT_CHARS = 240;
+
+// What a card shows and asks beyond its text. An app keeps what was typed for as long as a field
+// keeps its id, so each id carries what would make that typing stale: a change to the issue for the
+// status, a newer comment for the comment box.
+function cardBlocksForIssue(issue, states) {
+  const blocks = [];
+  const comments = [...issue.comment_entries].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  if (comments.length > 0) {
+    blocks.push({
+      type: 'list',
+      items: comments.slice(-CARD_COMMENTS).map((c) => {
+        const chars = Array.from(c.body.replace(/\s+/g, ' '));
+        const said = chars.length > CARD_COMMENT_CHARS ? `${chars.slice(0, CARD_COMMENT_CHARS).join('')}…` : chars.join('');
+        return { title: said, subtitle: c.author };
+      }),
+    });
+  }
+  const others = states.filter((s) => s.name && s.name !== issue.state).slice(0, 49);
+  if (others.length > 0) {
+    blocks.push({
+      type: 'select_field',
+      id: `status-${Date.parse(issue.updated_at) || issue.state_id}`,
+      label: 'Status',
+      options: [
+        { value: KEEP_STATUS, label: `${issue.state} (no change)` },
+        ...others.map((s) => ({ value: s.name, label: s.name })),
+      ],
+      value: KEEP_STATUS,
+    });
+  }
+  const newest = comments.at(-1);
+  blocks.push({
+    type: 'text_field',
+    id: `comment-${newest?.id || newest?.created_at || 'first'}`,
+    label: 'Comment',
+    placeholder: 'Add a comment…',
+    multiline: true,
+  });
+  return blocks;
+}
+
 async function postCardForIssue(session, issue) {
   if (!session) throw new Error('A session id is required to post an issue card.');
-  const actions = [];
-  if (issue.state_type !== 'started' && issue.state.toLowerCase() !== 'in progress') {
-    actions.push({ id: 'state:In Progress', label: 'Start work', primary: true });
+  let shown = issue;
+  let states = [];
+  try {
+    const auth = await requireAuth('read');
+    if (!shown.has_detail) shown = (await fetchIssueById(auth, issue.id, { detailed: true })) || issue;
+    states = await listWorkflowStates(auth, shown.team_id);
+  } catch {
+    // The card still says what is already known about the issue.
   }
-  if (issue.state_type !== 'completed' && issue.state.toLowerCase() !== 'done') {
-    actions.push({
-      id: 'state:Done',
-      label: 'Mark Done',
-      primary: issue.state_type === 'started' || issue.state.toLowerCase() === 'in progress',
-    });
+
+  // `update` submits the status and comment, so it has to be the primary action.
+  const actions = [{ id: 'update', label: 'Update', primary: true }];
+  const state = shown.state.toLowerCase();
+  if (shown.state_type === 'started' || state === 'in progress') {
+    actions.push({ id: 'state:Done', label: 'Mark Done', primary: false });
+  } else if (shown.state_type !== 'completed' && state !== 'done') {
+    actions.push({ id: 'state:In Progress', label: 'Start work', primary: false });
   }
   actions.push({ id: 'open_board', label: 'Open Board', primary: false, open_canvas: 'board' });
 
   await hostCall('sessions.post_card', {
     session,
-    card_id: `linear-${issue.id}`,
-    title: `${issue.id} · ${issue.title}`,
-    subtitle: cardSubtitleForIssue(issue),
-    body: cardBodyForIssue(issue),
-    tone: toneForIssue(issue),
-    actions: actions.slice(0, 3),
+    card_id: `linear-${shown.id}`,
+    title: `${shown.id} · ${shown.title}`,
+    subtitle: cardSubtitleForIssue(shown),
+    body: cardBodyForIssue(shown),
+    tone: toneForIssue(shown),
+    blocks: cardBlocksForIssue(shown, states),
+    actions,
   });
   await hostCall('sessions.link_item', {
     session,
-    id: issue.id,
+    id: shown.id,
     kind_label: 'Linear',
-    title: `${issue.id} · ${issue.title}`,
-    url: issue.url || '',
+    title: `${shown.id} · ${shown.title}`,
+    url: shown.url || '',
     canvas: 'board',
   });
+}
+
+// Sends what a card's fields hold, then posts the card again as the issue now stands: also after a
+// failure, so that whatever did go through is not offered a second time.
+async function updateFromCard(session, issueId, fields) {
+  const held = (prefix) => String(Object.entries(fields).find(([id]) => id.startsWith(prefix))?.[1] ?? '').trim();
+  const status = held('status-');
+  const comment = held('comment-');
+  const moves = status !== '' && status !== KEEP_STATUS;
+  if (!moves && !comment) throw new Error('Choose a status or write a comment first.');
+  try {
+    if (moves) await setIssueState({ id: issueId, state: status });
+    if (comment) await addComment({ id: issueId, body: comment });
+  } finally {
+    if (session) {
+      try {
+        const found = await fetchIssueById(await requireAuth('read'), issueId, { detailed: true });
+        if (found) await postCardForIssue(session, found);
+      } catch {
+        // The writes, or their error, are what the person is told about.
+      }
+    }
+  }
 }
 
 async function dispatch(method, args, session) {
@@ -1694,7 +1770,10 @@ rl.on('line', async (line) => {
       const cardId = String(frame.params?.card_id || '');
       const actionId = String(frame.params?.action_id || '');
       const issueId = cardId.replace(/^linear-/, '');
-      if (actionId.startsWith('state:')) {
+      if (actionId === 'update') {
+        await updateFromCard(session, issueId, frame.params?.payload?.fields || {});
+        reply({ ok: true });
+      } else if (actionId.startsWith('state:')) {
         const nextState = actionId.slice('state:'.length);
         const { issue } = await dispatch('set_state', { id: issueId, state: nextState }, session);
         if (session && issue) {

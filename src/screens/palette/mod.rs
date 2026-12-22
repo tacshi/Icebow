@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use icebow_proto::{Call, PluginDockIcon, ProjectId, SessionId, SessionState, SessionSummary};
+use icebow_proto::{Call, ForgeRemote, PluginDockIcon, ProjectId, SessionId, SessionState, SessionSummary};
 use nsh_base::{input, theme};
 use nsh_core::{keymap::When, prelude::*};
 
@@ -12,11 +12,10 @@ use crate::{
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
-        Corner, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip, bindable, corner,
-        icon, ink, label, mono, overlay_presence, palette_closes, palette_opens, path_line, project_mark, segmented,
-        small_icon_button,
+        Corner, Heard, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip, bindable,
+        corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes, palette_opens,
+        path_line, project_mark, segmented, small_icon_button,
     },
-    voice,
 };
 
 const EMPTY_SESSIONS_CAP: usize = 4;
@@ -111,6 +110,7 @@ enum CommandId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryKind {
     Project { host_idx: usize, id: ProjectId, name: String, path: String, computer: String, other_computers: usize },
+    CloudRepo { host_idx: usize, remote: ForgeRemote },
     Session { host_idx: usize, id: SessionId, state: SessionState, muted: bool, pinned: bool },
     Sidecar { host_idx: usize, id: SessionId, state: SessionState, connected: bool },
     RexPane { host_idx: usize, target: rex::RexTarget, blocked: bool, working: bool },
@@ -187,6 +187,7 @@ enum Section {
     Commands,
     Rex,
     Repos,
+    CodeHosts,
     Sessions,
 }
 
@@ -196,6 +197,7 @@ impl Section {
             Self::Commands => "Commands",
             Self::Rex => "Rex panes",
             Self::Repos => "New session in",
+            Self::CodeHosts => "Code hosts",
             Self::Sessions => "Sessions",
         }
     }
@@ -207,6 +209,7 @@ impl EntryKind {
             Self::Command(_) | Self::PluginDock { .. } | Self::Sidecar { .. } => Some(Section::Commands),
             Self::RexPane { .. } => Some(Section::Rex),
             Self::Project { .. } => Some(Section::Repos),
+            Self::CloudRepo { .. } => Some(Section::CodeHosts),
             Self::Session { .. } => Some(Section::Sessions),
             Self::CreateSession(_) => None,
         }
@@ -520,7 +523,9 @@ fn sidecar_matches_query(query: &str, item: &SidecarPaletteRow) -> bool {
     matches_query(query, &[&at_handle, &item.handle, &item.agent, &item.subtitle, "sidecar"])
 }
 
+mod cloud;
 mod commands;
+use cloud::{CloudRepoPaletteRow, cloud_repo_entry, cloud_repo_matches, collect_cloud_repos};
 use commands::{PalettePlatform, build_commands, command_action};
 
 fn dock_entry(item: &DockPaletteRow) -> Entry {
@@ -591,6 +596,41 @@ fn build_entries_with_dock(
     results: &SessionResults,
     platform: PalettePlatform,
 ) -> PaletteView {
+    build_entries_with_cloud(
+        mode,
+        query,
+        projects,
+        &[],
+        sessions,
+        rex_panes,
+        dock_items,
+        has_open,
+        open_pinned,
+        open_muted,
+        github_shown,
+        rex_shown,
+        results,
+        platform,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_entries_with_cloud(
+    mode: Mode,
+    query: &str,
+    projects: &[ProjectEntry],
+    cloud_repos: &[CloudRepoPaletteRow],
+    sessions: &[SessionRow],
+    rex_panes: &[RexPaletteRow],
+    dock_items: &[DockPaletteRow],
+    has_open: bool,
+    open_pinned: Option<bool>,
+    open_muted: bool,
+    github_shown: bool,
+    rex_shown: bool,
+    results: &SessionResults,
+    platform: PalettePlatform,
+) -> PaletteView {
     let trimmed = query.trim();
 
     // Commands mode (⇧⌘P): all matching commands + enabled plugin dock apps.
@@ -614,15 +654,19 @@ fn build_entries_with_dock(
         matched_repos.sort_by_key(|(tier, _)| *tier);
     }
 
-    // Repos mode (Tab from All): every matching repo uncapped, with ⌘1–⌘4 on top when empty.
+    // Repos mode (Tab from All): every matching repo uncapped, with ⌘1–⌘4 on top when empty,
+    // followed by matching uncloned connected-forge repositories.
     if mode == Mode::Repos {
         let mut entries: Vec<Entry> = matched_repos.iter().map(|(_, p)| project_entry(p)).collect();
+        let cloud_entries: Vec<Entry> =
+            cloud_repos.iter().filter(|row| cloud_repo_matches(trimmed, row)).map(cloud_repo_entry).collect();
+        entries.extend(cloud_entries);
         if trimmed.is_empty() {
             for (pos, entry) in entries.iter_mut().take(QUICK_KEYS).enumerate() {
                 entry.shortcut = quick_shortcut(pos);
             }
         }
-        return PaletteView { entries, total_sessions: 0, total_repos: projects.len() };
+        return PaletteView { entries, total_sessions: 0, total_repos: projects.len() + cloud_repos.len() };
     }
 
     let total_sessions = sessions.len();
@@ -643,6 +687,16 @@ fn build_entries_with_dock(
     let repo_name_matched = !trimmed.is_empty() && matched_repos.iter().any(|(tier, _)| *tier <= 1);
 
     let mut repos: Vec<Entry> = matched_repos.iter().take(repo_cap).map(|(_, p)| project_entry(p)).collect();
+    let mut cloud_entries: Vec<Entry> = if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        cloud_repos
+            .iter()
+            .filter(|row| cloud_repo_matches(trimmed, row))
+            .take(SEARCH_REPOS_CAP)
+            .map(cloud_repo_entry)
+            .collect()
+    };
     let mut session_entries: Vec<Entry> = ranked.into_iter().take(session_cap).map(session_entry).collect();
     let mut rex_entries: Vec<Entry> = if trimmed.is_empty() {
         rex_panes.iter().filter(|item| item.row.needs_attention()).take(EMPTY_REX_CAP).map(rex_entry).collect()
@@ -658,9 +712,11 @@ fn build_entries_with_dock(
             || rex_entries.iter().any(|e| matches!(e.kind, EntryKind::RexPane { blocked: true, .. }))
     };
 
-    let mut entries = Vec::with_capacity(rex_entries.len() + session_entries.len() + repos.len() + 1);
+    let mut entries =
+        Vec::with_capacity(rex_entries.len() + session_entries.len() + repos.len() + cloud_entries.len() + 1);
     if repo_name_matched {
         entries.append(&mut repos);
+        entries.append(&mut cloud_entries);
         if rex_prioritized {
             entries.append(&mut rex_entries);
             entries.append(&mut session_entries);
@@ -672,9 +728,11 @@ fn build_entries_with_dock(
         entries.append(&mut rex_entries);
         entries.append(&mut session_entries);
         entries.append(&mut repos);
+        entries.append(&mut cloud_entries);
     } else {
         entries.append(&mut session_entries);
         entries.append(&mut repos);
+        entries.append(&mut cloud_entries);
         entries.append(&mut rex_entries);
     }
 
@@ -733,6 +791,19 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
         EntryKind::Project { host_idx, id, .. } => {
             if let Some(host) = hosts.get(*host_idx).copied() {
                 fresh_line(desk, composing, rex_open, field, Some((host, id)));
+            }
+        }
+        EntryKind::CloudRepo { host_idx, remote } => {
+            if let Some(host) = hosts.get(*host_idx).copied() {
+                batch(|| {
+                    desk.set_glancing(false);
+                    rex_open.close();
+                    if !crate::ui::panes() && !is_desktop() {
+                        composing.set(true);
+                    }
+                    desk.start_in_cloud_repo(&host, remote.clone());
+                });
+                field.focus();
             }
         }
         EntryKind::Session { host_idx, id, .. } => {
@@ -948,6 +1019,30 @@ fn render_row(
         .active(|s| s.bg(|| theme().border))
         .on_press(on_press);
 
+    if let EntryKind::CloudRepo { remote, .. } = entry.kind {
+        let shortcut_view = if !shortcut.is_empty() {
+            shortcut_cap(shortcut)
+        } else if reserve_repo_shortcut {
+            view().flex_shrink_0().w(px(26.0))
+        } else {
+            view()
+        };
+        return base
+            .child(forge_tile(remote.kind))
+            .child(
+                view()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap_0p5()
+                    .child(label(entry.title, Type::Step).number_of_lines(1).text_color(|| theme().foreground))
+                    .child(
+                        label(entry.subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
+                    ),
+            )
+            .child(shortcut_view)
+            .into_element();
+    }
+
     if let EntryKind::Project { name, path, computer, other_computers, .. } = entry.kind {
         let mark = project_mark(&SharedString::from(name.clone()), if mobile { 22.0 } else { 20.0 });
         let spoken = if other_computers > 0 {
@@ -1116,6 +1211,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         host.rex_refresh_list(None);
                     }
                 }
+                let current = actions.desk.current();
+                if current.supports_managed_repos() && current.has_any_forge_connected() {
+                    current.look_forge_repos(false);
+                }
             });
         }
     });
@@ -1252,21 +1351,28 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             let rows: Vec<SessionRow> = if current_mode == Mode::Repos {
                 Vec::new()
             } else {
+                let sidecars = actions.desk.sidecar_activity_map();
                 actions
                     .desk
                     .sessions()
                     .into_iter()
-                    .map(|item| SessionRow {
-                        host_idx: host_index(item.host),
-                        muted: actions.desk.is_muted(&item.host, &item.session.id),
-                        computer: item.host.computer_name().to_string(),
-                        folder: item.session.projects.into_iter().next(),
-                        id: item.session.id,
-                        title: item.session.title,
-                        state: item.session.state,
-                        archived: item.session.archived,
-                        pinned: item.session.pinned,
-                        updated_ms: item.session.updated_ms,
+                    .filter(|item| item.session.role.is_none())
+                    .map(|item| {
+                        let key = item.key();
+                        let own_state = crate::timeline::shown_state(&item.session);
+                        let state = sidecars.get(&key).map_or(own_state, |sc| sc.effective_state(own_state));
+                        SessionRow {
+                            host_idx: host_index(item.host),
+                            muted: actions.desk.is_muted(&item.host, &item.session.id),
+                            computer: item.host.computer_name().to_string(),
+                            folder: item.session.projects.into_iter().next(),
+                            id: item.session.id,
+                            title: item.session.title,
+                            state,
+                            archived: item.session.archived,
+                            pinned: item.session.pinned,
+                            updated_ms: item.session.updated_ms,
+                        }
                     })
                     .collect()
             };
@@ -1321,10 +1427,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 let sidecars = collect_open_sidecars(actions.desk, current, open_session.as_ref(), &mut host_index);
                 SessionResults { sidecars, ..SessionResults::default() }
             };
-            let view = build_entries_with_dock(
+            let cloud_repos = collect_cloud_repos(actions.desk.current(), &mut host_index);
+            let view = build_entries_with_cloud(
                 current_mode,
                 &q,
                 &projects,
+                &cloud_repos,
                 &rows,
                 &rex_panes,
                 &dock_items,
@@ -1338,6 +1446,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             );
             (view, hosts)
         });
+
+        cloud::install_remote_search_effect(open, query, snapshot, actions.desk);
 
         effect(move || {
             let len = snapshot.with(|(v, _)| v.entries.len());
@@ -1397,8 +1507,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         let execute = move |index: usize| {
             let (view, hosts) = snapshot.get_untracked();
             if let Some(entry) = view.entries.get(index) {
-                let keeps_keyboard =
-                    matches!(entry.kind, EntryKind::Project { .. } | EntryKind::Command(CommandId::NewSession));
+                let keeps_keyboard = matches!(
+                    entry.kind,
+                    EntryKind::Project { .. } | EntryKind::CloudRepo { .. } | EntryKind::Command(CommandId::NewSession)
+                );
                 if mobile && !keeps_keyboard {
                     dismiss_keyboard();
                 }
@@ -1409,70 +1521,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
         if is_desktop() {
             let kb = actions.desk.keybindings();
-            let palette_mic_holding = signal(false);
-            let palette_voice_id = stored(0_u64);
-            let drive_palette_voice = move |mut events: tokio::sync::mpsc::UnboundedReceiver<voice::Event>,
-                                            run_id: u64| {
-                spawn(async move {
-                    while let Some(ev) = events.recv().await {
-                        if palette_voice_id.with(|cur| *cur != run_id) {
-                            break;
-                        }
-                        match ev {
-                            voice::Event::Partial(spoken) | voice::Event::Final(spoken) => {
-                                let trimmed = spoken.trim().to_owned();
-                                if !trimmed.is_empty() {
-                                    query.set(trimmed);
-                                    selected.set(0);
-                                    list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
-                                }
-                            }
-                            voice::Event::Stopped | voice::Event::Error(_) => break,
-                            voice::Event::Started | voice::Event::Level(_) => {}
-                        }
-                    }
-                });
-            };
-            let on_palette_mic_press = move || -> bool {
-                if !voice::available() {
-                    return true;
-                }
-                if palette_mic_holding.get_untracked() {
-                    return true;
-                }
-                palette_mic_holding.set(true);
-                let run_id = palette_voice_id.with(|id| {
-                    *id = id.wrapping_add(1);
-                    *id
-                });
-                if let Some((ble_rx, _)) = kb.start_external_mic_pcm() {
-                    if let Ok(events) = voice::start_pcm_stream(16_000.0, ble_rx) {
-                        drive_palette_voice(events, run_id);
-                        return true;
-                    }
-                    kb.stop_external_mic_pcm();
-                }
-                if let Ok(events) = voice::start() {
-                    drive_palette_voice(events, run_id);
-                } else {
-                    palette_mic_holding.set(false);
-                }
-                true
-            };
-            let on_palette_mic_release = move || -> bool {
-                if palette_mic_holding.get_untracked() {
-                    palette_mic_holding.set(false);
-                    kb.stop_external_mic_pcm();
-                    voice::finish();
-                }
-                true
-            };
-            cleanup(move || {
-                if untracked(|| palette_mic_holding.try_get()).unwrap_or(false) {
-                    let _ = palette_mic_holding.try_set(false);
-                    kb.stop_external_mic_pcm();
-                    voice::stop();
-                }
+            let (mic_press, mic_release) = held_mic(kb, move || {
+                Some(Box::new(move |spoken: &str| {
+                    query.set(spoken.to_owned());
+                    selected.set(0);
+                    list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
+                }) as Heard)
             });
             kb.nav().register_nav(
                 NavPriority::Overlay,
@@ -1505,8 +1559,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         close();
                         true
                     })),
-                    mic_press: Some(Rc::new(on_palette_mic_press)),
-                    mic_release: Some(Rc::new(on_palette_mic_release)),
+                    mic_press: Some(mic_press),
+                    mic_release: Some(mic_release),
                     ..NavHandlers::default()
                 },
             );

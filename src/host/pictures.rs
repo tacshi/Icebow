@@ -270,3 +270,134 @@ pub(super) fn picture_data_uri(src: &str, bg: [u8; 3]) -> Result<String, String>
     let (bytes, ext) = picture_bytes(src, bg)?;
     Ok(data_uri(mime_for_ext(ext), &bytes))
 }
+
+impl Host {
+    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
+    /// file), to display, open, or download in Icebow.
+    pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
+        let name = SharedString::from(linked_file_name(path));
+        self.opened_file.set(Some(OpenedFile {
+            session: session.clone(),
+            path: path.to_owned(),
+            name,
+            loaded: None,
+            from: None,
+        }));
+        if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
+            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
+        } else {
+            self.opened_file.set(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn opened_file(&self) -> Option<OpenedFile> {
+        self.opened_file.get()
+    }
+
+    pub(crate) fn close_file(&self) {
+        self.opened_file.set(None);
+    }
+
+    pub(crate) fn artifacts_of(&self, session: &SessionId) -> Vec<ArtifactFile> {
+        self.artifacts.with(|all| all.get(session).cloned().unwrap_or_default())
+    }
+
+    pub(crate) fn load_artifacts(&self, session: &SessionId) {
+        if self.connected() {
+            let _ = self.ask(Call::ListArtifacts { session: session.clone() });
+        }
+    }
+
+    /// Refreshes `session`'s artifacts and opens the best match for `query` (or the most recently
+    /// updated artifact when `query` is `None`) in Icebow's Right Stage file viewer.
+    pub(crate) fn open_artifact(&self, session: &SessionId, query: Option<String>) {
+        self.pending_artifact_open.replace(Some((session.clone(), query)));
+        if !self.ask(Call::ListArtifacts { session: session.clone() }) {
+            self.pending_artifact_open.replace(None);
+            self.say("The host did not hear that.");
+        }
+    }
+
+    pub(crate) fn saved_linked(&self, session: &SessionId, path: &str) -> Option<Saved> {
+        self.saved_linked.with(|saved| saved.get(&(session.clone(), path.to_owned())).cloned())
+    }
+
+    /// Downloads the currently opened linked file into local downloads (and on mobile shares it,
+    /// or on desktop opens it with the OS default app when `open_after` is true and safe).
+    pub(crate) fn save_opened_file(&self, open_after: bool) {
+        let Some(open) = self.opened_file.get_untracked() else { return };
+        let Some(loaded) = open.loaded else { return };
+        let key = (open.session.clone(), loaded.path.clone());
+        let current = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned());
+        match current {
+            Some(Saved::Saving) => return,
+            Some(Saved::At(place)) => {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    self.task(async move {
+                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
+                    });
+                } else if open_after && is_desktop() && is_safe_os_open(&place) {
+                    drop(open_path(place));
+                } else {
+                    drop(reveal_path(place));
+                }
+                return;
+            }
+            None | Some(Saved::Failed) => {}
+        }
+        let Some(from) = open.from.filter(|_| !loaded.download.is_empty()) else {
+            self.say("This host does not support downloading that file.");
+            return;
+        };
+        let host = *self;
+        let download = loaded.download.clone();
+        let display_name = loaded.name.clone();
+        self.saved_linked.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
+        self.task(async move {
+            let fetched = off_thread(move || icebow_client::save(&from, &download, &downloads())).await;
+            let (now, saved_place, says) = Self::saved_outcome(&display_name, fetched);
+            if let Some(place) = &saved_place {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
+                } else if open_after && is_desktop() && is_safe_os_open(place) {
+                    drop(open_path(place));
+                }
+            }
+            host.saved_linked.update(|saved| drop(saved.insert(key, now)));
+            host.say(says);
+        });
+    }
+
+    /// Opens the currently opened linked file with the OS default app (directly on a local host,
+    /// or after downloading on a remote desktop).
+    pub(crate) fn open_opened_file(&self) {
+        let Some(open) = self.opened_file.get_untracked() else { return };
+        let Some(loaded) = open.loaded else { return };
+        if !self.elsewhere() && is_desktop() {
+            let path = PathBuf::from(&loaded.path);
+            if is_safe_os_open(&path) {
+                drop(open_path(path));
+            } else {
+                drop(reveal_path(path));
+            }
+            return;
+        }
+        self.save_opened_file(true);
+    }
+
+    /// Reveals the currently opened linked file in Finder / Explorer: the original file on a local
+    /// host, or the downloaded copy on a remote host.
+    pub(crate) fn reveal_opened_file(&self) {
+        let Some(open) = self.opened_file.get_untracked() else { return };
+        let Some(loaded) = open.loaded else { return };
+        if !self.elsewhere() && is_desktop() {
+            drop(reveal_path(loaded.path));
+            return;
+        }
+        let key = (open.session, loaded.path);
+        if let Some(Saved::At(place)) = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned()) {
+            drop(reveal_path(place));
+        }
+    }
+}

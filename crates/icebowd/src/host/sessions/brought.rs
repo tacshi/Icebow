@@ -418,6 +418,11 @@ impl Sessions {
     }
 
     pub(in crate::host) fn remove_project(&self, project: &ProjectId) -> Result<()> {
+        if let Some(found) = self.store().projects()?.into_iter().find(|p| p.id == *project)
+            && found.managed
+        {
+            bail!("{} is a managed repository. Remove it from Managed repos in Settings.", found.name);
+        }
         let Some(removed) = self.store().remove_project(project)? else { bail!("That project is not on this host.") };
         self.tell(Change::Shell(removed));
         Ok(())

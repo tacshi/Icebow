@@ -93,7 +93,7 @@ const HOME_APPDATA_DIRS: [&str; 2] = ["library", "appdata"];
 
 /// Icebow internal subdirectories under `~/.icebow` that are never user projects
 /// (while allowing `~/.icebow/plugins/<name>` for plugin authoring).
-const ICEBOW_INTERNAL_SUBDIRS: [&str; 6] = ["worktrees", "attached", "handed", "received", "agents", "logs"];
+const ICEBOW_INTERNAL_SUBDIRS: [&str; 7] = ["worktrees", "repos", "attached", "handed", "received", "agents", "logs"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PathRoot {

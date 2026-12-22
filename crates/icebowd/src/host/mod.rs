@@ -28,8 +28,8 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Call, Cells, Computer, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request, Saying, Seq,
-    SessionId, SessionSummary, Shell, Simulator, StepDetail,
+    Call, Cells, Computer, ConsultSidecar, DeviceId, Event, HostActivity, HostId, HostSettings, ProjectId, Request,
+    Saying, Seq, SessionId, SessionSummary, Shell, Simulator, StepDetail,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
@@ -69,11 +69,13 @@ use crate::{
 pub(crate) use devices::{
     RexBlockKey, RexHubEvent, RexJobRequest, RexStreamGuard, RexStreamSubscription, icebow_client_actions,
 };
+pub use git::credential::run_git_credential;
 
 pub(crate) struct Host {
     shared: Arc<Shared>,
     forges: Arc<ForgeConnectors>,
     forge: Arc<ForgeRegistry>,
+    forge_repos: Arc<git::forge::ForgeReposCache>,
     connectors: Arc<HostConnectors>,
     sessions: Arc<Sessions>,
     plugins: Arc<PluginManager>,
@@ -112,6 +114,7 @@ impl Host {
         let shared = Shared::open(home)?;
         let forges = ForgeConnectors::open(home)?;
         let forge = ForgeRegistry::new(forges.clone());
+        let forge_repos = Arc::new(git::forge::ForgeReposCache::default());
         let connectors = HostConnectors::open(home)?;
         forges.attach_oauth(connectors.clone());
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
@@ -243,6 +246,7 @@ impl Host {
             shared,
             forges,
             forge,
+            forge_repos,
             connectors,
             sessions,
             plugins,
@@ -489,17 +493,19 @@ impl Host {
         self.sessions.answer_team_call(call, self.home(), from, screen, agent_peer, ui_client).await
     }
 
+    pub(crate) async fn consult_on(&self, req: ConsultSidecar, screen: Screen, agent_peer: bool) -> Result<Value> {
+        if let Some(ref parent) = req.session {
+            self.reject_if_sidecar(parent, "consult")?;
+        }
+        self.sessions.consult_sidecar_async(&req, screen, agent_peer).await
+    }
+
     pub(crate) async fn answer_on(&self, call: Call, from: Option<&DeviceId>, screen: Screen) -> Result<Value> {
         let (sessions, pairing, setup, results) = (&self.sessions, &self.pairing, &self.setup, &self.results);
         let done = |()| Value::Null;
         match call {
             Call::Send(said) => sessions.take_said(said, screen).await,
-            Call::Consult(req) => {
-                if let Some(ref parent) = req.session {
-                    self.reject_if_sidecar(parent, "consult")?;
-                }
-                sessions.consult_sidecar_async(&req, screen).await
-            }
+            Call::Consult(req) => self.consult_on(req, screen, false).await,
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
             Call::SetSidecarAccess { session, access, retry } => {
                 let sessions = Arc::clone(sessions);
@@ -767,6 +773,7 @@ impl Host {
                 Ok(json!({ "prefix": prefix, "query": query, "source_items": items }))
             }
             Call::PluginCardAction { session, plugin, card_id, action_id, payload } => {
+                self.shared.store().check_card_action(&session, &plugin, &card_id, &action_id, &payload)?;
                 let result = self.plugins.card_action(&session, &plugin, &card_id, &action_id, payload).await?;
                 Ok(json!({ "result": result }))
             }
@@ -941,6 +948,20 @@ impl Host {
             }
             Call::Branches { project } => Ok(json!({ "branches": sessions.branches(&project).await? })),
             Call::RemoveProject { project } => sessions.remove_project(&project).map(done),
+            Call::ManagedProjectStatus { project } => {
+                Ok(json!({ "status": sessions.managed_project_status(&project).await? }))
+            }
+            Call::RemoveManagedProject { project, force } => {
+                sessions.remove_managed_project(&project, force).await.map(done)
+            }
+            Call::ForgeRepos { host, query, refresh, search_remote, limit } => {
+                let repos = self
+                    .forge_repos
+                    .list(&self.forges, &self.forge, self.shared.home(), &host, &query, refresh, search_remote, limit)
+                    .await?;
+                Ok(json!({ "repos": repos }))
+            }
+            Call::RetryPrepare { session } => sessions.retry_prepare(&session).map(done),
             Call::WatchCi { session, watch } => self.ci.answer(&session, watch).map(done),
             Call::OpenPr { session, open } => match self.ci.open_pr(&session, open)? {
                 Some((text, offered)) => {
@@ -1092,6 +1113,7 @@ impl Host {
             }
             Call::SetForgeConnection { kind, host, token, account } => {
                 let connectors = self.forges.set(kind, &host, token.as_deref(), account.as_deref())?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "forge_connections": connectors }))
             }
@@ -1102,6 +1124,7 @@ impl Host {
             Call::ProbeForgeCli {} | Call::ForgeCliLogout { .. } => {
                 if let Call::ForgeCliLogout { kind } = call {
                     self.forges.cli_logout(kind).await?;
+                    self.forge_repos.invalidate();
                 }
                 let clis = self.forges.probe_cli().await;
                 for cli in &clis {
@@ -1111,6 +1134,7 @@ impl Host {
             }
             Call::ImportForgeCli { kind, host } => {
                 let (connectors, account) = self.forges.import_cli(kind, &host).await?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "forge_connections": connectors, "account": account }))
             }
@@ -1120,6 +1144,7 @@ impl Host {
             }
             Call::RemoveForgeConnection { kind, host } => {
                 let connectors = self.forges.remove(kind, &host)?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "forge_connections": connectors }))
             }
@@ -1860,135 +1885,5 @@ impl Host {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_installs_and_secrets_stay_own_screen() {
-        plugins::allow_unsandboxed_plugins_on_unsupported_os();
-        let tmp = std::env::temp_dir().join(format!("icebow-host-plugin-elsewhere-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let terminals = Arc::new(Terminals::default());
-        let host = Host::open(&tmp, Duration::from_millis(50), None, Vec::new(), Vec::new(), None, terminals).unwrap();
-
-        let enabled = host
-            .answer_on(
-                Call::SetPluginEnabled { plugin: "preview-tunnel".into(), enabled: true, local_only: false },
-                None,
-                Screen::Elsewhere,
-            )
-            .await
-            .unwrap();
-        assert_eq!(enabled["plugin"]["enabled"], true);
-
-        let reloaded = host
-            .answer_on(Call::ReloadPlugin { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        assert_eq!(reloaded["plugin"]["enabled"], true);
-
-        let removed = host
-            .answer_on(Call::RemovePlugin { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        assert_eq!(removed["removed"], true);
-
-        let restored = host
-            .answer_on(Call::InstallBuiltInPlugin { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        assert_eq!(restored["plugin"]["id"], "preview-tunnel");
-        assert_eq!(restored["plugin"]["enabled"], true);
-
-        let checked = host
-            .answer_on(Call::CheckPluginUpdates { plugin: Some("preview-tunnel".into()) }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        assert!(checked["plugins"].is_array());
-
-        let preview = host
-            .answer_on(Call::PreviewPluginUpdate { plugin: "preview-tunnel".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap();
-        let staged_hash = preview["preview"]["staged_hash"].as_str().unwrap().to_owned();
-        let applied = host
-            .answer_on(
-                Call::ApplyPluginUpdate { plugin: "preview-tunnel".into(), expected_hash: staged_hash },
-                None,
-                Screen::Elsewhere,
-            )
-            .await
-            .unwrap();
-        assert_eq!(applied["plugin"]["id"], "preview-tunnel");
-        assert_eq!(applied["plugin"]["enabled"], true);
-
-        let add_err = host
-            .answer_on(Call::AddPlugin { path: "/tmp/some-plugin".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap_err();
-        assert!(add_err.to_string().contains("host's own screen"), "{add_err}");
-
-        let mcp_err = host
-            .answer_on(
-                Call::AddMcpPlugin {
-                    id: "demo".into(),
-                    name: None,
-                    command: vec!["echo".into()],
-                    env: Default::default(),
-                    secret_env: Default::default(),
-                    url: None,
-                    auth_provider: None,
-                },
-                None,
-                Screen::Elsewhere,
-            )
-            .await
-            .unwrap_err();
-        assert!(mcp_err.to_string().contains("host's own screen"), "{mcp_err}");
-
-        let secret_err = host
-            .answer_on(
-                Call::SetPluginSecret {
-                    plugin: "linear".into(),
-                    key: "LINEAR_API_KEY".into(),
-                    value: Some("x".into()),
-                },
-                None,
-                Screen::Elsewhere,
-            )
-            .await
-            .unwrap_err();
-        assert!(secret_err.to_string().contains("host's own screen"), "{secret_err}");
-
-        let add_remote_err = host
-            .answer_on(Call::AddPlugin { path: "github:acme/demo".into() }, None, Screen::Elsewhere)
-            .await
-            .unwrap_err();
-        assert!(add_remote_err.to_string().contains("host's own screen"), "{add_remote_err}");
-
-        let rex_toggle_err = host
-            .answer_on(Call::RexSetEnabled { id: "rex".into(), enabled: false }, None, Screen::Elsewhere)
-            .await
-            .unwrap_err();
-        assert!(
-            !rex_toggle_err.to_string().contains("host's own screen"),
-            "paired devices should be allowed to connect/disconnect existing Rex hosts: {rex_toggle_err}"
-        );
-
-        for blocked_call in [
-            Call::RexAddHost { label: Some("Box".into()), host: "rex.tail1234.ts.net".into(), port: None },
-            Call::RexRemoveHost { id: "rex".into() },
-            Call::Set { key: "guardian".into(), value: "true".into() },
-            Call::Set { key: "tailscale_embedded".into(), value: "on".into() },
-            Call::Set { key: "tailscale_login".into(), value: String::new() },
-            Call::Set { key: "tailscale_logout".into(), value: String::new() },
-        ] {
-            let err = host.answer_on(blocked_call, None, Screen::Elsewhere).await.unwrap_err();
-            assert!(err.to_string().contains("host's own screen"), "{err}");
-        }
-
-        host.plugins.shutdown().await;
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-}
+#[path = "shared/host_tests.rs"]
+mod tests;

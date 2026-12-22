@@ -83,6 +83,7 @@ fn resolves_project_for_github_url_and_ignores_foreign_repos() {
         forge_repo: Some(slug.into()),
         added_ms: 0,
         logo: None,
+        managed: false,
     };
     let projects = [project("p1", "ada/icebow"), project("p2", "studio/icebow")];
     assert_eq!(resolve_project(&projects, "Studio/Icebow"), Some(ProjectId("p2".into())));
@@ -104,6 +105,7 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         forge_repo: slug.map(str::to_owned),
         added_ms: 0,
         logo: None,
+        managed: false,
     };
     let link = |url: &str, repo: &str| GitHubLink {
         kind: GitHubKind::PullRequest,
@@ -189,6 +191,7 @@ fn resolves_link_project_across_renamed_repos_missing_slugs_and_session_fallback
         branch: None,
         added_ms: 0,
         logo: None,
+        managed: false,
     };
     let portkey = project("p_pk", "Portkey", Some("tacshi/Portkey"));
     assert_eq!(
@@ -441,6 +444,7 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
     };
 
     let open_pr = PullDetail {

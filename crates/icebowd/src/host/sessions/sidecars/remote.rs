@@ -483,22 +483,30 @@ impl Sessions {
     }
 
     /// Unified async entrypoint for `Call::Consult` supporting local sidecars, wait mode, and
-    /// cross-host peer sidecars.
+    /// cross-host peer sidecars. Clears the parent session's synced composer draft on successful
+    /// human composer consults (`!agent_peer && req.wait_seconds.is_none()`).
     pub(in crate::host) async fn consult_sidecar_async(
         self: &Arc<Self>,
         req: &ConsultSidecar,
         screen: Screen,
+        agent_peer: bool,
     ) -> Result<Value> {
-        if let Some((peer_id, peer_computer)) = self.resolve_target_peer(req)? {
-            return self.consult_remote_sidecar(req, &peer_id, &peer_computer, screen).await;
-        }
-        if let Some(wait_secs) = req.wait_seconds {
-            self.consult_sidecar_wait(req, screen, wait_secs).await
+        let value = if let Some((peer_id, peer_computer)) = self.resolve_target_peer(req)? {
+            self.consult_remote_sidecar(req, &peer_id, &peer_computer, screen).await?
+        } else if let Some(wait_secs) = req.wait_seconds {
+            self.consult_sidecar_wait(req, screen, wait_secs).await?
         } else {
             let sessions_bg = Arc::clone(self);
             let req_owned = req.clone();
-            tokio::task::spawn_blocking(move || sessions_bg.consult_sidecar(&req_owned, screen)).await?
+            tokio::task::spawn_blocking(move || sessions_bg.consult_sidecar(&req_owned, screen)).await??
+        };
+        if !agent_peer
+            && req.wait_seconds.is_none()
+            && let Some(ref parent) = req.session
+        {
+            let _ = self.clear_draft(parent);
         }
+        Ok(value)
     }
 
     async fn consult_remote_sidecar(
@@ -1352,6 +1360,7 @@ mod tests {
             forge_repo: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         };
         assert_eq!(gh.canonical_repo_key().as_deref(), Some("github.com/ada/icebow"));
 

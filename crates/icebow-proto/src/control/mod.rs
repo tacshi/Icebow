@@ -1,5 +1,11 @@
+mod card;
 pub mod checks;
 mod items;
+
+pub use card::{
+    PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
+    parse_card_blocks, submitting_action,
+};
 
 pub use items::{
     Brought, ConsultSidecar, Delivery, Item, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror,
@@ -472,6 +478,20 @@ pub enum Call {
         #[serde(default)]
         wait: u64,
     },
+    /// Client-facing cached repository listing across connected code hosts.
+    #[serde(rename = "forge.repos")]
+    ForgeRepos {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        host: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        query: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        refresh: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        search_remote: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     /// Registers a forge host (e.g. `gitlab.com` or self-hosted GitLab/Gitea) and stores or
     /// clears its token in the host OS Keychain.
     #[serde(rename = "forge.setConnection")]
@@ -550,6 +570,10 @@ pub enum Call {
     #[serde(rename = "sessions.keepWaiting")]
     KeepWaiting { session: SessionId },
     /// Sends a non-destructive mid-turn check-in to a quiet running agent without stopping it.
+    /// Retries initial repository fetch / worktree preparation for a stopped session whose
+    /// preparation failed or was interrupted by a host restart.
+    #[serde(rename = "sessions.retryPrepare")]
+    RetryPrepare { session: SessionId },
     #[serde(rename = "sessions.nudgeQuiet")]
     NudgeQuiet { session: SessionId },
     /// Compacts a resting session's context via native provider compaction or host-driven fresh handoff.
@@ -578,6 +602,18 @@ pub enum Call {
     AddProject { path: String },
     #[serde(rename = "projects.remove")]
     RemoveProject { project: ProjectId },
+    /// Reports disk usage, linked worktrees, uncommitted changes, stashes, and unpushed commits
+    /// for a host-managed repository clone.
+    #[serde(rename = "projects.managedStatus")]
+    ManagedProjectStatus { project: ProjectId },
+    /// Safely removes a host-managed repository clone from disk and the project list. Refuses
+    /// while active sessions run, and refuses unsaved work unless `force` is true.
+    #[serde(rename = "projects.removeManaged")]
+    RemoveManagedProject {
+        project: ProjectId,
+        #[serde(default, skip_serializing_if = "is_false")]
+        force: bool,
+    },
     #[serde(rename = "folders.list")]
     Folders {
         #[serde(default)]

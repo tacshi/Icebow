@@ -102,3 +102,19 @@ pub struct ForgeRepos {
     pub host: String,
     pub repos: Vec<ForgeRepo>,
 }
+
+/// Client-facing cached repository listing across connected code hosts (`forge.repos`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgeReposResponse {
+    #[serde(default)]
+    pub hosts: Vec<ForgeRepos>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    /// True when served from a cache entry older than the host's refresh TTL while a background
+    /// refresh is in flight.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+    /// Epoch milliseconds when this cache snapshot was last refreshed (`0` when uncached).
+    #[serde(default)]
+    pub updated_ms: u64,
+}

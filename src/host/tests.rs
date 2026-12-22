@@ -152,6 +152,7 @@ fn pending_start(seq: u64, shown: bool) -> PendingStart {
             draft: None,
             recovery: None,
             stall_warning: None,
+            prepare_failure: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),
             id: SessionId(STARTING_ID.to_owned()),
@@ -593,6 +594,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         forge_repo: None,
         added_ms,
         logo: None,
+        managed: false,
     };
     let session = |id: &str, projects: &[&str], updated_ms: u64| SessionSummary {
         pinned: false,
@@ -600,6 +602,7 @@ fn sort_projects_by_recent_orders_by_latest_session_or_added_time_and_preserves_
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: SessionId(id.into()),
@@ -1191,6 +1194,7 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
             draft: None,
             recovery: None,
             stall_warning: None,
+            prepare_failure: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),
         };
@@ -1207,6 +1211,7 @@ fn remote_host_hydrates_local_cache_on_cold_start_and_clears_on_unpair() -> Resu
             forge_repo: None,
             added_ms: 100,
             logo: None,
+            managed: false,
         };
         let cached_step = Step {
             text: "Cached reply".into(),

@@ -19,6 +19,10 @@ pub use control::{
     STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer,
     StepStatus, StepSubagent, Todo, TodoState,
 };
+pub use control::{
+    PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
+    parse_card_blocks, submitting_action,
+};
 pub use device::{
     Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,
     Permissions, Picture, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot,
@@ -34,10 +38,10 @@ pub use files::{
 };
 pub use git::{
     Base, BranchLeft, Branches, Branching, CheckItem, CheckRollup, ForgeAnswer, ForgeCapabilities, ForgeCliStatus,
-    ForgeConnectionSummary, ForgeKind, ForgeQuery, ForgeRemote, ForgeRepo, ForgeRepos, GitHubApproval, GitHubComment,
-    GitHubDetail, GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary, KnownBranch, MergeMethod,
-    Mergeability, OpenPull, PrOffer, PrWatchState, PullDetail, PullFile, PullSummary, ReviewDecision, ReviewThread,
-    ReviewVerdict,
+    ForgeConnectionSummary, ForgeKind, ForgeQuery, ForgeRemote, ForgeRepo, ForgeRepos, ForgeReposResponse,
+    GitHubApproval, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, GitHubList, IssueDetail, IssueSummary,
+    KnownBranch, MergeMethod, Mergeability, OpenPull, PrOffer, PrWatchState, PullDetail, PullFile, PullSummary,
+    ReviewDecision, ReviewThread, ReviewVerdict,
 };
 pub use id::{
     DeviceId, HostId, ProjectId, SESSION_ID_ALPHABET, SESSION_ID_RANDOM_LEN, Seq, SessionId, is_generated_session_id,
@@ -67,9 +71,10 @@ pub use session::team::{
 };
 pub use session::{
     Asker, Changes, Choice, ChoiceKind, Ci, CiState, Claim, CompactMode, CompactionStatus, CompactionTrigger,
-    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, MAX_DRAFT_BYTES, Numeric, Opener, Patched,
-    PatchedFile, PatchedProject, PatchedTurn, Paused, Project, PullRequest, Question, QuestionAnswer, Recovery,
-    Request, RequestDetail, SessionDraft, SessionSidecar, SessionState, SessionSummary, StallWarning, Task, TaskState,
+    ContextUsage, Device, ErrandOffer, Event, FileChangeKind, Handed, Held, MAX_DRAFT_BYTES, ManagedProjectStatus,
+    Numeric, Opener, Patched, PatchedFile, PatchedProject, PatchedTurn, Paused, PrepareFailure, PrepareFailureKind,
+    Project, PullRequest, Question, QuestionAnswer, Recovery, Request, RequestDetail, SessionDraft, SessionSidecar,
+    SessionState, SessionSummary, StallWarning, Task, TaskState,
 };
 pub use settings::{
     AGENT_AUTO, AGENT_CUSTOM, AgentCommand, AgentOffer, AgentOption, AgentQuota, AgentSource, Bringing, Chosen,

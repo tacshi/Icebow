@@ -14,17 +14,21 @@ pub(crate) mod forge;
 pub(crate) mod github;
 mod hooks;
 mod logo;
+pub(crate) mod managed;
 mod pr_detect;
 mod remote;
 mod worktree;
 
 pub(crate) use branch::{
     Branch, RepoRefs, branch_created_since, branches, checked_out, delete_left, fast_forward_trunk, has_commits,
-    is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
+    is_managed_origin, is_trunk, left_of, on_branch, on_trunk, sync_trunk, tidy_landed_branch,
 };
 pub(crate) use find::{changed_within, find};
 pub(crate) use github::{BranchPr, PrLinkMeta, repo_slug};
 pub(crate) use logo::Logos;
+pub(crate) use managed::{
+    ManagedRepoLocks, managed_default_branch, repo_display_name, worktree_has_skipped_setup_hooks,
+};
 pub(crate) use pr_detect::is_pr_create_command;
 pub(crate) use remote::{Pushed, Remotes, other_worktree_branches};
 pub(crate) use worktree::Worktree;

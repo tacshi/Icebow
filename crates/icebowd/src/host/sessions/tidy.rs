@@ -4,10 +4,15 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use icebow_proto::{Base, Branches, Branching, ProjectId, SessionId, SessionState};
+use icebow_proto::{
+    Base, Branches, Branching, ForgeRemote, ManagedProjectStatus, PrepareFailure, PrepareFailureKind, ProjectId,
+    SessionId, SessionState, SessionSummary,
+};
+use tokio::sync::oneshot;
 
-use super::Sessions;
+use super::{PREPARING, PrepareSpec, Sessions};
 use crate::{
+    agent::Ask,
     files::{self, Worktree, forge::ForgeProvider},
     host::shared::Change,
 };
@@ -33,26 +38,44 @@ impl Sessions {
         let _guard = self.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let places = self.store().places(session)?;
         let mut moment = None;
+        let mut skipped_hook_files: Vec<&'static str> = Vec::new();
         for (at, place) in places.into_iter().filter(|place| files::is_repository(&place.path)).enumerate() {
+            if place.path.join(".git").is_file() {
+                continue;
+            }
             let home = self.shared.home();
+            let managed = files::is_managed_origin(&place.path);
+            if managed {
+                let _ = files::managed::refresh_managed_config(home, &place.path, self.program().as_deref());
+            }
             let (worktree, named) = match branching {
                 Branching::New { from } => {
                     if !files::has_commits(&place.path) {
                         continue;
                     }
+                    let base = if managed { Base::Trunk } else { *from };
                     let wt = Worktree::of(home, &session.0, &place.name, place.path);
-                    let named = wt.make_from_preferred_or(*from, preferred_base);
+                    let named = wt.make_from_preferred_or(base, preferred_base);
                     (wt, named)
                 }
                 Branching::Existing { branch } if at == 0 => {
+                    let base = if managed { Base::Trunk } else { Base::Current };
                     let wt = Worktree::on(home, &session.0, &place.name, place.path, branch.clone());
-                    let named = wt.make_from(Base::Current);
+                    let named = wt.make_from(base);
                     (wt, named)
                 }
                 Branching::PullRequest { number, branch, fork } if at == 0 => {
                     let wt =
                         Worktree::for_pr(home, &session.0, &place.name, place.path, *number, branch.clone(), *fork);
                     let named = wt.make_for_pr(*number, *fork).map(|()| None);
+                    (wt, named)
+                }
+                Branching::Existing { .. } | Branching::PullRequest { .. } | Branching::Here if managed => {
+                    if !files::has_commits(&place.path) {
+                        continue;
+                    }
+                    let wt = Worktree::of(home, &session.0, &place.name, place.path);
+                    let named = wt.make_from_preferred_or(Base::Trunk, preferred_base);
                     (wt, named)
                 }
                 Branching::Existing { .. } | Branching::PullRequest { .. } | Branching::Here => continue,
@@ -65,6 +88,12 @@ impl Sessions {
                     bail!("{detail}");
                 }
             };
+            if managed
+                && let Some(hook_file) = files::worktree_has_skipped_setup_hooks(&worktree.at)
+                && !skipped_hook_files.contains(&hook_file)
+            {
+                skipped_hook_files.push(hook_file);
+            }
             let apart = self.store().work_apart(session, place.position, &worktree)?;
             self.tell(Change::Shell(apart));
             let branch = &worktree.branch;
@@ -77,6 +106,12 @@ impl Sessions {
         }
         if let Some(moment) = moment {
             self.moment(session, &moment);
+        }
+        for hook_file in skipped_hook_files {
+            self.moment(
+                session,
+                &format!("Skipped worktree setup hooks from {hook_file} for this managed repository."),
+            );
         }
         Ok(())
     }
@@ -565,5 +600,251 @@ impl Sessions {
             self.tell(Change::Shell(event));
         }
         Ok(())
+    }
+
+    /// Retries managed repository fetch & worktree preparation for a stopped session without
+    /// duplicating turn 1's user message.
+    pub(in crate::host) fn retry_prepare(self: &Arc<Self>, session: &SessionId) -> Result<()> {
+        let pending = self
+            .store()
+            .pending_prepare(session)?
+            .context("There is no pending repository preparation to retry for this session.")?;
+        let spec =
+            PrepareSpec { repos: pending.repos, branching: pending.branching, preferred_base: pending.preferred_base };
+        let reopened = self.store().reopen_for_prepare(session, &spec.initial_busy())?;
+        self.tell(Change::Shell(reopened));
+        let turn = pending.turn.unwrap_or(1);
+        let agent = self.setup.taking_for(session).map(|(name, _)| name).unwrap_or_default();
+        let chosen = self.chosen(session, &agent)?;
+        let ask = Ask::Turn {
+            turn,
+            of: None,
+            text: pending.prompt,
+            files: pending.files.into_iter().map(PathBuf::from).collect(),
+            chosen,
+            origin_plugin: None,
+        };
+        self.hand(session, turn, ask, Some(spec))
+    }
+
+    pub(in crate::host) async fn managed_project_status(&self, project: &ProjectId) -> Result<ManagedProjectStatus> {
+        let found = self
+            .store()
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == *project)
+            .context("That project is not on this host.")?;
+        if !found.managed {
+            bail!("{} is not a managed repository.", found.name);
+        }
+        let path = PathBuf::from(&found.path);
+        let (active, archived) = self.store().session_counts_for_path(&path)?;
+        tokio::task::spawn_blocking(move || files::managed::inspect_managed_repo(&path, active, archived)).await?
+    }
+
+    pub(in crate::host) async fn remove_managed_project(&self, project: &ProjectId, force: bool) -> Result<()> {
+        let found = self
+            .store()
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == *project)
+            .context("That project is not on this host.")?;
+        if !found.managed {
+            bail!("{} is not a managed repository. Remove user folders with projects.remove instead.", found.name);
+        }
+        let path = PathBuf::from(&found.path);
+        let (active, archived) = self.store().session_counts_for_path(&path)?;
+        if active > 0 {
+            bail!(
+                "Stop {} active {} in {} before removing its managed copy.",
+                active,
+                if active == 1 { "session" } else { "sessions" },
+                found.name
+            );
+        }
+        let status = {
+            let path_bg = path.clone();
+            tokio::task::spawn_blocking(move || files::managed::inspect_managed_repo(&path_bg, active, archived))
+                .await??
+        };
+        if !force && status.has_unsaved_work() {
+            bail!(
+                "{} still has local work ({} worktrees, {} dirty, {} unpushed commits, {} stashes). Confirm force removal to delete it.",
+                found.name,
+                status.worktrees,
+                status.dirty_worktrees,
+                status.unpushed_commits,
+                status.stashes
+            );
+        }
+        let path_rm = path.clone();
+        tokio::task::spawn_blocking(move || files::managed::remove_managed_repo(&path_rm)).await??;
+        if let Some(removed) = self.store().remove_project(project)? {
+            self.tell(Change::Shell(removed));
+        }
+        Ok(())
+    }
+
+    /// Refreshes repo-local credential helper paths on all managed clones at daemon startup.
+    pub(super) fn refresh_managed_configs(&self) {
+        let Ok(projects) = self.store().projects() else { return };
+        let managed_paths: Vec<PathBuf> =
+            projects.into_iter().filter(|p| p.managed).map(|p| PathBuf::from(p.path)).collect();
+        if managed_paths.is_empty() {
+            return;
+        }
+        let home = self.shared.home().to_path_buf();
+        let exe = self.program();
+        std::thread::spawn(move || {
+            for repo_dir in managed_paths {
+                let _ = files::managed::refresh_managed_config(&home, &repo_dir, exe.as_deref());
+            }
+        });
+    }
+
+    /// Clones pending managed repositories and makes linked worktrees for a session before its
+    /// agent starts. Returns `None` when the session was stopped/archived or preparation failed.
+    pub(super) async fn prepare_managed_and_worktrees(
+        self: &Arc<Self>,
+        session: &SessionId,
+        spec: PrepareSpec,
+    ) -> Option<(SessionSummary, Vec<PathBuf>)> {
+        let mut last_remote: Option<ForgeRemote> = spec.repos.first().cloned();
+        let is_still_running =
+            || self.store().summary(session).ok().flatten().is_some_and(|now| now.state == SessionState::Running);
+        let record_interrupted = |remote: Option<&ForgeRemote>| {
+            let failure = PrepareFailure {
+                message: "Stopped while preparing the repository.".into(),
+                kind: PrepareFailureKind::Interrupted,
+                forge: remote.map(|r| r.kind),
+                forge_host: remote.map(|r| r.host.clone()),
+                retryable: true,
+            };
+            if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
+                self.tell(Change::Shell(event));
+            }
+        };
+        for remote in &spec.repos {
+            if !is_still_running() {
+                record_interrupted(Some(remote));
+                return None;
+            }
+            last_remote = Some(remote.clone());
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+            self.preparing_cancels.lock().unwrap_or_else(|p| p.into_inner()).insert(session.clone(), cancel_tx);
+            let host_cb = self.clone();
+            let session_cb = session.clone();
+            let cloned = files::managed::ensure_cloned(
+                self.shared.home(),
+                remote,
+                &self.managed_locks,
+                self.program().as_deref(),
+                None,
+                Some(cancel_rx),
+                move |text| {
+                    host_cb.busy(&session_cb, |busy| busy.told = Some(text.clone()));
+                    host_cb.tell(Change::Busy { session: session_cb.clone(), text: Some(text) });
+                },
+            )
+            .await;
+            self.preparing_cancels.lock().unwrap_or_else(|p| p.into_inner()).remove(session);
+            let repo_dir = match cloned {
+                Ok(dir) => dir,
+                Err(files::managed::ManagedCloneError::Cancelled) => {
+                    record_interrupted(Some(remote));
+                    return None;
+                }
+                Err(err) => {
+                    let failure = err.to_prepare_failure(remote);
+                    if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
+                        self.tell(Change::Shell(event));
+                    }
+                    let _ = self.asking.end(session, SessionState::Stopped, err.message());
+                    return None;
+                }
+            };
+            let name = files::repo_display_name(remote);
+            let branch = files::managed_default_branch(&repo_dir);
+            let registered = {
+                let mut store = self.store();
+                store.add_managed_project(&name, &repo_dir, remote, branch)
+            };
+            match registered {
+                Ok((project, proj_event)) => {
+                    if let Some(event) = proj_event {
+                        self.tell(Change::Shell(event));
+                    }
+                    if let Ok(event) = self.store().attach_materialized_project(session, &project) {
+                        self.tell(Change::Shell(event));
+                    }
+                }
+                Err(why) => {
+                    let msg = format!("Could not register managed repository {}: {why:#}", remote.repo);
+                    let failure = PrepareFailure {
+                        message: msg.clone(),
+                        kind: PrepareFailureKind::Other,
+                        forge: Some(remote.kind),
+                        forge_host: Some(remote.host.clone()),
+                        retryable: true,
+                    };
+                    if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
+                        self.tell(Change::Shell(event));
+                    }
+                    let _ = self.asking.end(session, SessionState::Stopped, &msg);
+                    return None;
+                }
+            }
+        }
+
+        if !is_still_running() {
+            record_interrupted(last_remote.as_ref());
+            return None;
+        }
+        self.busy(session, |busy| busy.told = Some(PREPARING.into()));
+        self.tell(Change::Busy { session: session.clone(), text: Some(PREPARING.into()) });
+
+        let (host, apart) = (self.clone(), session.clone());
+        let branching = spec.branching.clone();
+        let preferred_base = spec.preferred_base.clone();
+        let made = tokio::task::spawn_blocking(move || {
+            host.work_apart_with_preferred(&apart, &branching, preferred_base.as_deref())
+        })
+        .await;
+        let folders = match made {
+            Ok(Ok(())) => self.folders(session),
+            Ok(Err(why)) => Err(why),
+            Err(why) => Err(anyhow::anyhow!("{why}")),
+        };
+        let folders = match folders {
+            Ok(folders) => folders,
+            Err(why) => {
+                let msg = format!("Could not make its worktree: {why:#}");
+                let failure = PrepareFailure {
+                    message: msg.clone(),
+                    kind: PrepareFailureKind::Other,
+                    forge: last_remote.as_ref().map(|r| r.kind),
+                    forge_host: last_remote.as_ref().map(|r| r.host.clone()),
+                    retryable: true,
+                };
+                if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
+                    self.tell(Change::Shell(event));
+                }
+                let _ = self.asking.end(session, SessionState::Stopped, &msg);
+                return None;
+            }
+        };
+        let Some(summary) = self.store().summary(session).ok().flatten() else {
+            record_interrupted(last_remote.as_ref());
+            return None;
+        };
+        if summary.state != SessionState::Running {
+            record_interrupted(last_remote.as_ref());
+            return None;
+        }
+        let _ = self.store().clear_pending_prepare(session);
+        if let Ok(event) = self.store().set_prepare_failure(session, None) {
+            self.tell(Change::Shell(event));
+        }
+        Some((summary, folders))
     }
 }

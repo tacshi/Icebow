@@ -813,3 +813,118 @@ fn session_project_call_round_trips() {
     assert_eq!(encoded["params"]["include"], false);
     assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), remove);
 }
+
+#[test]
+fn managed_repo_calls_and_types_round_trip() {
+    use crate::{
+        ForgeKind, ForgeRemote, ForgeRepo, ForgeRepos, ForgeReposResponse, ManagedProjectStatus, PrepareFailure,
+        PrepareFailureKind, Project,
+    };
+
+    let list = Frame::Req {
+        id: 10,
+        call: Call::ForgeRepos {
+            host: "github.com".into(),
+            query: "icebow".into(),
+            refresh: true,
+            search_remote: true,
+            limit: Some(50),
+        },
+    };
+    let encoded = wire(&list);
+    assert_eq!(encoded["method"], "forge.repos");
+    assert_eq!(encoded["params"]["search_remote"], true);
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), list);
+
+    let legacy_list = json!({ "frame": "req", "id": 11, "method": "forge.repos", "params": {} });
+    assert_eq!(
+        serde_json::from_value::<Frame>(legacy_list).unwrap(),
+        Frame::Req {
+            id: 11,
+            call: Call::ForgeRepos {
+                host: String::new(),
+                query: String::new(),
+                refresh: false,
+                search_remote: false,
+                limit: None,
+            },
+        }
+    );
+
+    let retry = Frame::Req { id: 12, call: Call::RetryPrepare { session: SessionId("w9".into()) } };
+    let encoded = wire(&retry);
+    assert_eq!(encoded["method"], "sessions.retryPrepare");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), retry);
+
+    let status = Frame::Req { id: 13, call: Call::ManagedProjectStatus { project: ProjectId("p7".into()) } };
+    let encoded = wire(&status);
+    assert_eq!(encoded["method"], "projects.managedStatus");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), status);
+
+    let remove =
+        Frame::Req { id: 14, call: Call::RemoveManagedProject { project: ProjectId("p7".into()), force: true } };
+    let encoded = wire(&remove);
+    assert_eq!(encoded["method"], "projects.removeManaged");
+    assert_eq!(encoded["params"]["force"], true);
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), remove);
+
+    let mut saying = Saying { text: "Check CI".into(), ..Saying::default() };
+    saying.repos.push(ForgeRemote { kind: ForgeKind::GitHub, host: "github.com".into(), repo: "tacshi/Icebow".into() });
+    let send = Frame::Req { id: 15, call: Call::Send(saying.clone()) };
+    let encoded = wire(&send);
+    assert_eq!(encoded["params"]["repos"][0]["repo"], "tacshi/Icebow");
+    assert_eq!(serde_json::from_value::<Frame>(encoded).unwrap(), send);
+
+    let failure = PrepareFailure {
+        message: "Authentication failed".into(),
+        kind: PrepareFailureKind::Auth,
+        forge: Some(ForgeKind::GitHub),
+        forge_host: Some("github.com".into()),
+        retryable: true,
+    };
+    let failure_wire = serde_json::to_value(&failure).unwrap();
+    assert_eq!(serde_json::from_value::<PrepareFailure>(failure_wire).unwrap(), failure);
+    let unknown_kind: PrepareFailure =
+        serde_json::from_value(json!({ "message": "oops", "kind": "future_kind" })).unwrap();
+    assert_eq!(unknown_kind.kind, PrepareFailureKind::Other);
+
+    let resp = ForgeReposResponse {
+        hosts: vec![ForgeRepos {
+            host: "github.com".into(),
+            repos: vec![ForgeRepo {
+                kind: ForgeKind::GitHub,
+                host: "github.com".into(),
+                full_name: "tacshi/Icebow".into(),
+                ..ForgeRepo::default()
+            }],
+        }],
+        failed: Vec::new(),
+        stale: true,
+        updated_ms: 12345,
+    };
+    assert_eq!(serde_json::from_value::<ForgeReposResponse>(serde_json::to_value(&resp).unwrap()).unwrap(), resp);
+
+    let managed_status = ManagedProjectStatus {
+        bytes: 4096,
+        active_sessions: 0,
+        archived_sessions: 1,
+        worktrees: 1,
+        dirty_worktrees: 1,
+        unpushed_commits: 2,
+        stashes: 1,
+        unpushed_branches: vec!["w1".into()],
+    };
+    assert!(managed_status.has_unsaved_work());
+    assert_eq!(
+        serde_json::from_value::<ManagedProjectStatus>(serde_json::to_value(&managed_status).unwrap()).unwrap(),
+        managed_status
+    );
+
+    let legacy_project: Project = serde_json::from_value(json!({
+        "id": "p1",
+        "name": "Icebow",
+        "path": "/tmp/Icebow"
+    }))
+    .unwrap();
+    assert!(!legacy_project.managed);
+}

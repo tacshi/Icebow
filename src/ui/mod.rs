@@ -15,10 +15,10 @@ mod widgets;
 
 pub(crate) use button::{
     NavFocusable, Size, TILE, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph,
-    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, glyph_tile, hint_on, hint_with_detail,
-    icon_action_button, icon_button, icon_text_button, picked_tile_row, picker_button, pressable, provider_tile,
-    sidebar_icon_button, sized_icon_button, small_icon_button, small_icon_button_of, small_icon_button_sized,
-    system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
+    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, forge_tile, glyph_tile, hint_on,
+    hint_with_detail, icon_action_button, icon_button, icon_text_button, picked_tile_row, picker_button, pressable,
+    provider_tile, sidebar_icon_button, sized_icon_button, small_icon_button, small_icon_button_of,
+    small_icon_button_sized, system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
 };
 #[cfg(test)]
 pub(crate) use button::{nav_focus_surface, section_icon_button};
@@ -50,12 +50,12 @@ pub(crate) use layout::{
     side_search_with, sidebar_tabs, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
-    ContextMeter, ContextNudgeBar, ContextSnapshot, Given, Line, LineField, MachinePicker, Offer, PhoneComposerMenu,
-    PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker, SessionPlace, Shown, SidecarAccessPicker,
-    SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, afloat,
-    afloat_surface, along_row, context_nudge_reason, file_size, just_chat_row, offer_list, quotes_going,
-    this_device_label,
+    AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
+    CloudReposPicker, CloudReposView, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot, Given, Line, LineField,
+    MachinePicker, Offer, PhoneComposerMenu, PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker,
+    SessionPlace, Shown, SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar, Stop, Taker,
+    WherePicker, add_menu, afloat, afloat_surface, along_row, context_nudge_reason, file_size, just_chat_row,
+    offer_list, quotes_going, this_device_label,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{
@@ -64,7 +64,7 @@ pub(crate) use motion::{
     swipe_spring, words_rise,
 };
 pub(crate) use session::turn::{
-    Unfolded, brief_text, history,
+    KeptInputs, Unfolded, brief_text, history,
     prose::{OpenLink, QuoteCover, Quoting, is_shell_language, reply_card},
     reading, reading_document, said_by_person,
     todos::todos_card,
@@ -102,6 +102,7 @@ pub(crate) use tokens::{
     grouped_here, ink, small, take_the_systems_colours, touch_target, wide_stage,
 };
 pub(crate) use widgets::agents::{AgentRow, agent_list, agent_split};
+pub(crate) use widgets::dictation::{Heard, held_mic};
 pub(crate) use widgets::glow::{HostGlowInput, border_glow, resolve_glow};
 pub(crate) use widgets::key_bar::{
     WheelDirection, key_attach_menu_button, key_bar_divider, key_bar_frame_with_leading, key_button, key_circle_button,

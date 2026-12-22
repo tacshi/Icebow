@@ -408,6 +408,7 @@ fn multi_repo_pr_watch_keeps_same_number_prs_distinct_and_hands_off_on_merge() {
             branch: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         };
         let p_b = icebow_proto::Project {
             id: icebow_proto::ProjectId("p2".into()),
@@ -422,6 +423,7 @@ fn multi_repo_pr_watch_keeps_same_number_prs_distinct_and_hands_off_on_merge() {
             branch: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         };
         let Ok(icebow_proto::Event::Session { session, .. }) =
             store.start("Multi repo PRs", "Starting", &[p_ws, p_b], taken, None)
@@ -504,6 +506,7 @@ fn cross_repo_pr_outside_session_folders_links_and_receives_watch_handoff() {
             branch: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         };
         let Ok(icebow_proto::Event::Session { session, .. }) =
             store.start("Cross repo PRs", "Starting", &[p_ws], taken, None)

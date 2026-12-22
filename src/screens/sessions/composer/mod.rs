@@ -1198,6 +1198,21 @@ pub(super) fn bar(
             untracked(|| desk.flush_current_draft());
         }
     });
+    let was_active = stored(untracked(|| lifecycle() == nsh_core::platform::Lifecycle::Active));
+    effect(move || {
+        let active = lifecycle() == nsh_core::platform::Lifecycle::Active;
+        let leaving = was_active.with(|prev| {
+            let was = *prev;
+            *prev = active;
+            was && !active
+        });
+        if leaving {
+            untracked(|| {
+                field.sync();
+                desk.flush_current_draft();
+            });
+        }
+    });
 
     cleanup(move || {
         cancel_voice_all();

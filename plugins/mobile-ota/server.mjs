@@ -47,6 +47,8 @@ const MAX_TTL_MINUTES = 60;
 const DEFAULT_MAX_DOWNLOADS = 3;
 const MIN_MAX_DOWNLOADS = 1;
 const MAX_MAX_DOWNLOADS = 20;
+const RESERVE_MINUTES = [5, 15, 30, MAX_TTL_MINUTES];
+const RESERVE_DOWNLOADS = [1, 3, 5, 10, MAX_MAX_DOWNLOADS];
 const DOWNLOAD_GRACE_MS = 5000;
 const SERVE_SYNC_BUDGET_MS = 10000;
 const MAX_VERIFY_MS = 12 * 60 * 1000;
@@ -751,6 +753,28 @@ function startLocalHttpServer(entry, bindHost = '127.0.0.1') {
   });
 }
 
+function selectField(id, label, choices, value, say) {
+  const options = [...new Set([...choices, value])]
+    .sort((a, b) => a - b)
+    .map((n) => ({ value: String(n), label: say(n) }));
+  return { type: 'select_field', id, label, options, value: String(value) };
+}
+
+// What a card for an ended link asks before serving the same package again. The action has to be
+// the card's primary one, so that it is the one the fields are sent with.
+function reserveForm(shareId) {
+  const downloads = rememberedShares.get(shareId)?.maxDownloads || DEFAULT_MAX_DOWNLOADS;
+  return {
+    blocks: [
+      selectField('minutes', 'Open for', RESERVE_MINUTES, MAX_TTL_MINUTES, (n) => `${n} minutes`),
+      selectField('downloads', 'Download limit', RESERVE_DOWNLOADS, downloads, (n) =>
+        n === 1 ? '1 download' : `${n} downloads`,
+      ),
+    ],
+    action: { id: `reserve:${shareId}`, label: 'Re-serve', primary: true },
+  };
+}
+
 function armExpiryTimer(entry, ttlMs) {
   if (entry.expiryTimer) clearTimeout(entry.expiryTimer);
   entry.expiresAt = Date.now() + ttlMs;
@@ -765,15 +789,17 @@ function armExpiryTimer(entry, ttlMs) {
       await syncDockBadge();
       if (expiredPostCard && expiredSession) {
         try {
+          const reserve = reserveForm(expiredId);
           await hostCall('sessions.post_card', {
             session: expiredSession,
             card_id: `mobile-ota-${expiredId}`,
             title: `${platLabel} OTA Link Expired (${appName})`,
             subtitle: expiredId,
-            body: 'The temporary install link expired. Tap **Re-serve (60m)** to generate a fresh link immediately without rebuilding.',
+            body: 'The temporary install link expired. **Re-serve** makes a fresh one right away, without rebuilding.',
             tone: 'neutral',
+            blocks: reserve.blocks,
             actions: [
-              { id: `reserve:${expiredId}`, label: 'Re-serve (60m)', primary: true },
+              reserve.action,
               { id: 'open_installer', label: 'Open Installer', primary: false, open_canvas: 'installer' },
             ],
           });
@@ -833,17 +859,15 @@ async function postSessionArtifacts(entry) {
   const linkLine = isAndroid
     ? `[Open Android Install Page](${serialized.installUrl}) · [Direct APK Download](${serialized.apkUrl})`
     : `[Open Install Page in Safari](${serialized.installUrl})`;
-  const abiSuffix =
-    isAndroid && Array.isArray(entry.meta.abis) && entry.meta.abis.length > 0
-      ? ` · **ABIs:** ${entry.meta.abis.join(', ')}`
-      : '';
-  const body = [
-    linkLine,
-    '',
-    `- **${isAndroid ? 'Package' : 'Bundle ID'}:** \`${entry.meta.identifier}\`${abiSuffix}`,
-    `- **Size:** ${formatBytes(entry.meta.sizeBytes)} · **Expires:** ~${minsLeft}m (max ${entry.maxDownloads} downloads)`,
-    `- **Transport:** ${providerNote(entry.provider, entry.platform)}`,
-  ].join('\n');
+  // The links and their limits stay in `body`, which every app draws.
+  const body = `${linkLine}\n\nExpires in ~${minsLeft}m · max ${entry.maxDownloads} downloads`;
+  const abis = isAndroid && Array.isArray(entry.meta.abis) ? entry.meta.abis.join(', ') : '';
+  const facts = [
+    { title: isAndroid ? 'Package' : 'Bundle ID', subtitle: entry.meta.identifier },
+    ...(abis ? [{ title: 'ABIs', subtitle: abis }] : []),
+    // List text is drawn as written, so the note's code marks come off.
+    { title: 'Transport', subtitle: providerNote(entry.provider, entry.platform).replaceAll('`', '') },
+  ];
 
   try {
     await hostCall('sessions.post_card', {
@@ -853,6 +877,7 @@ async function postSessionArtifacts(entry) {
       subtitle: `${entry.provider} · ${formatBytes(entry.meta.sizeBytes)}`,
       body,
       tone: 'info',
+      blocks: [{ type: 'list', items: facts }],
       actions: [
         { id: 'open_installer', label: 'Open Installer & QR', primary: true, open_canvas: 'installer' },
         { id: `stop:${entry.id}`, label: 'Stop Link', primary: false },
@@ -1645,10 +1670,8 @@ async function handleCardAction(params) {
     await pushCanvasState();
     await syncDockBadge();
     if (params?.session && params?.card_id) {
-      const actions = [];
-      if (rememberedShares.has(shareId)) {
-        actions.push({ id: `reserve:${shareId}`, label: 'Re-serve (60m)', primary: true });
-      }
+      const reserve = rememberedShares.has(shareId) ? reserveForm(shareId) : null;
+      const actions = reserve ? [reserve.action] : [];
       actions.push({ id: 'open_installer', label: 'Open Installer', primary: false, open_canvas: 'installer' });
       try {
         await hostCall('sessions.post_card', {
@@ -1658,6 +1681,7 @@ async function handleCardAction(params) {
           subtitle: shareId,
           body: removed ? 'The temporary install link has been shut down.' : 'This install link had already expired.',
           tone: 'neutral',
+          blocks: reserve?.blocks,
           actions,
         });
       } catch {
@@ -1686,11 +1710,13 @@ async function handleCardAction(params) {
         error: 'Could not find the previous package to re-serve. Open the Installer panel to select one.',
       };
     }
+    // A card posted before it had fields sends none.
+    const asked = params?.payload?.fields || {};
     const served = await servePackage({
       file: remembered.file,
       provider: remembered.provider || 'auto',
-      ttl_minutes: 60,
-      max_downloads: remembered.maxDownloads || DEFAULT_MAX_DOWNLOADS,
+      ttl_minutes: Number(asked.minutes) || MAX_TTL_MINUTES,
+      max_downloads: Number(asked.downloads) || remembered.maxDownloads || DEFAULT_MAX_DOWNLOADS,
       post_card: true,
       session: params?.session || null,
     });

@@ -311,6 +311,10 @@ pub struct SessionSummary {
     /// stall recovery fires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stall_warning: Option<StallWarning>,
+    /// Preparation error when fetching a managed repository or creating its initial worktree failed,
+    /// allowing inline retry or forge reconnect without losing the session's first prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepare_failure: Option<PrepareFailure>,
 }
 
 impl SessionSummary {
@@ -340,6 +344,63 @@ impl SessionSummary {
         (self.state == SessionState::Running && !self.settled && !self.archived)
             .then_some(self.stall_warning.as_ref())
             .flatten()
+    }
+}
+
+/// Why initial session preparation (fetching a managed repository or creating its worktree) failed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrepareFailureKind {
+    Auth,
+    Network,
+    EmptyRepo,
+    Interrupted,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+/// Structured preparation error persisted on a stopped session so the UI can show inline `Retry`
+/// and (on authentication errors) `Reconnect <Forge>` actions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrepareFailure {
+    pub message: String,
+    #[serde(default)]
+    pub kind: PrepareFailureKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<ForgeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge_host: Option<String>,
+    #[serde(default)]
+    pub retryable: bool,
+}
+
+/// Disk usage and unsaved-work summary for a host-managed repository clone (`projects.managedStatus`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedProjectStatus {
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub active_sessions: u32,
+    #[serde(default)]
+    pub archived_sessions: u32,
+    #[serde(default)]
+    pub worktrees: u32,
+    #[serde(default)]
+    pub dirty_worktrees: u32,
+    #[serde(default)]
+    pub unpushed_commits: u32,
+    #[serde(default)]
+    pub stashes: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unpushed_branches: Vec<String>,
+}
+
+impl ManagedProjectStatus {
+    /// Whether removing this managed repository would discard linked worktrees, uncommitted files,
+    /// stashes, or unpushed commits.
+    pub fn has_unsaved_work(&self) -> bool {
+        self.worktrees > 0 || self.dirty_worktrees > 0 || self.unpushed_commits > 0 || self.stashes > 0
     }
 }
 
@@ -670,6 +731,9 @@ pub struct Project {
     /// The picture its own files give it, an app's icon or a logo, as a `data:` URL of a small PNG.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+    /// Whether Icebow manages this repository's local partial clone under `<ICEBOW_HOME>/repos/`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
 }
 
 impl Project {
