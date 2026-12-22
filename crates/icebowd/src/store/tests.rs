@@ -355,6 +355,75 @@ fn a_project_carries_when_it_was_added_and_the_branch_last_seen_and_a_switch_is_
 }
 
 #[test]
+fn a_non_repository_project_promotes_and_persists_when_git_and_remote_appear() {
+    let (folder, mut store) = fresh("promote-repo");
+    let plain = Folder {
+        path: "/code/gptvoice".into(),
+        repository: false,
+        branch: None,
+        slug: None,
+        forge: None,
+        forge_host: None,
+    };
+    let Some(Event::Projects { projects, .. }) = store.add_project("GPTVoice", &plain).unwrap() else {
+        panic!("a project added is told")
+    };
+    assert!(!projects[0].repository);
+    assert!(!projects[0].github);
+    assert_eq!(projects[0].github_repo, None);
+
+    // First, `git init` without a remote promotes `repository` to true.
+    let init_seen = HashMap::from([(
+        "/code/gptvoice".to_owned(),
+        Repository { branch: Some("main".into()), slug: None, forge: None, forge_host: None },
+    )]);
+    let Some(Event::Projects { projects, .. }) = store.branches_seen(init_seen.clone()).unwrap() else {
+        panic!("initializing git in a non-repo project must emit updated projects")
+    };
+    assert!(projects[0].repository);
+    assert_eq!(projects[0].branch.as_deref(), Some("main"));
+    assert!(!projects[0].github);
+    assert_eq!(projects[0].github_repo, None);
+    assert!(store.branches_seen(init_seen).unwrap().is_none(), "unchanged git state tells nothing");
+
+    // Next, adding a GitHub remote promotes github/forge metadata and persists it in SQLite.
+    let remote_seen = HashMap::from([(
+        "/code/gptvoice".to_owned(),
+        Repository {
+            branch: Some("main".into()),
+            slug: Some("tacshi/GPTVoice".into()),
+            forge: Some(icebow_proto::ForgeKind::GitHub),
+            forge_host: Some("github.com".into()),
+        },
+    )]);
+    let Some(Event::Projects { projects, .. }) = store.branches_seen(remote_seen.clone()).unwrap() else {
+        panic!("adding a remote must emit updated projects")
+    };
+    assert!(projects[0].repository);
+    assert!(projects[0].github);
+    assert_eq!(projects[0].github_repo.as_deref(), Some("tacshi/GPTVoice"));
+    assert_eq!(projects[0].forge, Some(icebow_proto::ForgeKind::GitHub));
+    assert_eq!(projects[0].forge_host.as_deref(), Some("github.com"));
+    assert_eq!(projects[0].forge_repo.as_deref(), Some("tacshi/GPTVoice"));
+    assert!(store.branches_seen(remote_seen).unwrap().is_none(), "unchanged remote tells nothing");
+
+    // Persists across Store::open even before a git branch scan populates `self.branches`.
+    let db_path = folder.join("state.sqlite");
+    drop(store);
+    let reopened = Store::open(&db_path).unwrap();
+    let loaded = &reopened.projects().unwrap()[0];
+    assert!(loaded.repository);
+    assert!(loaded.github);
+    assert_eq!(loaded.github_repo.as_deref(), Some("tacshi/GPTVoice"));
+    assert_eq!(loaded.forge, Some(icebow_proto::ForgeKind::GitHub));
+    assert_eq!(loaded.forge_host.as_deref(), Some("github.com"));
+    assert_eq!(loaded.forge_repo.as_deref(), Some("tacshi/GPTVoice"));
+
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_project_carries_the_logo_its_folder_gives_it_and_a_change_is_told_once() {
     let (folder, mut store) = fresh("logos");
     let tide = Folder {
