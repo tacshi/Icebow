@@ -26,14 +26,23 @@ use crate::{
 mod detail;
 mod markdown;
 mod offer;
+mod pulls;
 mod state;
 mod surface;
+mod team;
 
 pub(super) use offer::offer_banner;
+#[cfg(test)]
+pub(super) use pulls::tests as pulls_tests;
+pub(super) use pulls::{
+    disambiguated_repo_name, distinct_repo_slugs, pr_dedup_key, pr_label_prefix, pr_matches_link, primary_pull_request,
+    pull_request_chip_state, pull_requests, running_checks,
+};
 pub(super) use state::{
     DetailMode, Open, cached_detail, close, open_default, open_link, parse_github_repo_slug, toggle_auto_wake,
 };
 pub(in crate::screens) use surface::GitHubSurface;
+pub(super) use team::{pull_chips as team_pull_chips, pulls_of as team_pulls_of, under_line as team_pulls_under_line};
 
 use detail::{empty_state, issue_tone, item_detail_view, pr_glyph_tone, quiet};
 use state::on_github;

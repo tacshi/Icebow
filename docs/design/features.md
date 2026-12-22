@@ -284,6 +284,8 @@ Docked, the Team panel is one column: `Members` or `Board`, and a member opened 
 - **Something is always chosen:** at first the member that most needs the person, or the Board for a team with none.
 - **The heading** names what is chosen, its state, and `Stop` while it works on this computer. Posts and their field stay 660pt wide at most, for lines to be easy to read.
 - A member's feed, the Board and a half-written post stay as they are while the team's state updates.
+- **Pull requests** a member made show as chips in its row and in the heading. The unfinished ones also show under the Line of the session that leads the team, after its own; more than three there are one `N team PRs` chip that opens the panel. They come from the member's own session, so one on a computer this device is not paired with shows none.
+- The panel's icon is `Icon::People`. `Icon::Fork` is for forking a session and for subagents.
 
 ## Motion inventory
 

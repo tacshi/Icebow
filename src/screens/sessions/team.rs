@@ -226,7 +226,7 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
         .p(px(2.0))
         .rounded(|| corner(Corner::Small))
         .bg(|| ink(Ink::Selection))
-        .child(seg(TeamTab::Members, "Team", Icon::Fork, 0))
+        .child(seg(TeamTab::Members, "Team", Icon::People, 0))
         .child(seg(TeamTab::Board, "Board", Icon::Comment, 1))
         .into_element()
 }
@@ -332,6 +332,7 @@ fn render_member_tasks(tasks: &[Task]) -> Option<AnyElement> {
 /// person left it.
 fn render_team_roster(
     desk: Desk,
+    gh: github::Open,
     root_host: Host,
     snap: impl Fn() -> TeamSnapshot + Copy + 'static,
     focused_member: Signal<Option<FocusedMember>>,
@@ -342,13 +343,14 @@ fn render_team_roster(
         .test_id("team-roster")
         .child(dynamic(move || {
             let snap = snap();
-            untracked(move || roster(desk, root_host, snap, focused_member))
+            untracked(move || roster(desk, gh, root_host, snap, focused_member))
         }))
         .into_element()
 }
 
 fn roster(
     desk: Desk,
+    gh: github::Open,
     root_host: Host,
     snap: TeamSnapshot,
     focused_member: Signal<Option<FocusedMember>>,
@@ -579,9 +581,28 @@ fn roster(
                     })
                 });
 
+                let made = {
+                    let member = m.clone();
+                    let pulls = computed(move || github::team_pulls_of(desk, root_host, &member));
+                    when(
+                        move || pulls.with(|pulls| !pulls.is_empty()),
+                        move || {
+                            view()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_1p5()
+                                .pl(px(28.0))
+                                .pr_3()
+                                .pb_2()
+                                .child(github::team_pull_chips(gh, pulls, NavZone::Stage, || true))
+                        },
+                    )
+                };
+
                 view()
                     .child(when(move || idx > 0, || view().ml(px(36.0)).h(px(0.5)).bg(|| theme().border.opacity(0.55))))
                     .child(view().flex_row().items_center().pr_1p5().child(main_btn).children(stop_btn))
+                    .child(made)
                     .into_element()
             })
             .collect();
@@ -937,7 +958,7 @@ impl Surface for TeamSurface {
             scope: SurfaceScope::Host,
             title: computed(move || SharedString::from("Team")),
             close_label: computed(|| SharedString::from("Close team panel")),
-            icon: Icon::Fork,
+            icon: Icon::People,
             symbol: "person.2",
             min_width: 360.0,
             can_split_bottom: false,
@@ -1048,7 +1069,7 @@ impl Surface for TeamSurface {
             }
         });
         let wide = computed(move || is_wide(ctx));
-        let beside = Wide { desk, team, tab, focused, board_seen: self.board_seen, width: self.side_width };
+        let beside = Wide { desk, gh, team, tab, focused, board_seen: self.board_seen, width: self.side_width };
         beside.keep_chosen(wide);
         beside.keep_seen();
         let chosen = dynamic(move || {
@@ -1078,7 +1099,7 @@ impl Surface for TeamSurface {
                     }
                 })
                 .into_element(),
-                Shown::Roster(host, root) => render_team_roster(desk, host, latest(team, root), focused),
+                Shown::Roster(host, root) => render_team_roster(desk, gh, host, latest(team, root), focused),
                 Shown::Board(host, root) => render_board(host, latest(team, root), drafts),
             })
         });
@@ -1169,7 +1190,7 @@ pub(super) fn toolbar_button(desk: Desk) -> impl IntoElement {
                     |(_, snap)| SharedString::from(format!("Team \u{00b7} {}", team_summary_line(&snap.members))),
                 )
             };
-            tool_button(Icon::Fork, tip, move || stage.is_surface_visible(&SurfaceId::team()))
+            tool_button(Icon::People, tip, move || stage.is_surface_visible(&SurfaceId::team()))
                 .test_id("team-button")
                 .on_press(move || {
                     stage.toggle(SurfaceId::team());
@@ -1195,7 +1216,7 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
         TeamSurface::active_team(desk)
             .is_some_and(|(_, snap)| snap.members.iter().any(|m| m.state == TeamMemberState::NeedsYou))
     };
-    BarButton::new("team-button", Icon::Fork, "person.2", name, move || {
+    BarButton::new("team-button", Icon::People, "person.2", name, move || {
         stage.toggle(SurfaceId::team());
     })
     .shown_when(move || active_team_target(desk).is_some())
@@ -1206,11 +1227,14 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
 
 #[cfg(test)]
 pub(super) mod tests {
+    use icebow_client::Update;
+    use icebow_proto::{SessionState, SessionSummary, SessionTeam};
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
     use nsh_testing::Headless;
 
-    use super::*;
+    use super::{super::inbox::gone, *};
+    use crate::ui::LineField;
 
     pub(super) fn sample_snapshot() -> TeamSnapshot {
         TeamSnapshot {
@@ -1287,6 +1311,86 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_team_update_leaves_the_open_member_feed_as_it_is() {
+        #[component]
+        fn MemberFeedHarness() -> impl IntoElement {
+            let home = std::env::temp_dir().join(format!("icebow-team-feed-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = desk.hosts().into_iter().next().expect("test host");
+            let summary = |id: &str, is_root| SessionSummary {
+                state: SessionState::Running,
+                turns: 2,
+                team: Some(SessionTeam {
+                    root: SessionId("w-root".into()),
+                    root_host: None,
+                    root_computer: None,
+                    is_root,
+                    working: 1,
+                    waiting: 0,
+                    needs_you: 1,
+                    total_members: 2,
+                }),
+                ..gone(&SessionId(id.into()))
+            };
+            host.hear_for_test(Update::SupportsBoard(true));
+            host.hear_for_test(Update::Sessions(vec![summary("w-root", true), summary("w-fe", false)]));
+            host.hear_for_test(Update::Steps { session: SessionId("w-fe".into()), steps: Vec::new() });
+            host.hear_for_test(Update::Team(Box::new(sample_snapshot())));
+            host.open(&SessionId("w-root".into()));
+
+            let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+            let surface = TeamSurface::new(desk, gh);
+            surface.focused_member.set(Some(FocusedMember {
+                session: SessionId("w-fe".into()),
+                title: "Frontend panel".into(),
+                host: None,
+            }));
+            let ctx = SurfaceContext {
+                stage: desk.stage(),
+                presentation: computed(|| Presentation::Docked),
+                active: computed(|| true),
+                in_switcher: computed(|| false),
+                field: LineField::default(),
+            };
+            let update = move || {
+                let mut snap = sample_snapshot();
+                snap.members[0].state = TeamMemberState::Working;
+                snap.members[0].activity = "Reading files".into();
+                snap.updated_ms += 1;
+                host.hear_for_test(Update::Team(Box::new(snap)));
+            };
+            let activity = move || {
+                host.team_for(&SessionId("w-root".into()))
+                    .map(|snap| SharedString::from(format!("Now: {}", snap.members[0].activity)))
+                    .unwrap_or_default()
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(move || {
+                view()
+                    .flex_1()
+                    .child(nsh_base::button().test_id("update").on_press(update).child(text(activity)))
+                    .child(surface.body(ctx))
+            })
+        }
+
+        let mut config = EngineConfig::new(Root::of::<MemberFeedHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = ViewportSize::new(Points(460.0), Points(720.0));
+        let mut app = Headless::start(config).unwrap();
+
+        // A running member offers Stop until there are words to send, which only this build of the
+        // panel holds: were it built again, Stop would be back.
+        app.wait_for("id:stage-session-stop").unwrap();
+        app.type_text("id:stage-session-input", "Looks good").unwrap();
+        app.wait_for("id:stage-session-send").unwrap();
+
+        app.press("id:update").unwrap();
+        app.wait_for("text:Now: Reading files").unwrap();
+        assert!(app.screen().layout("id:team-member-feed").unwrap().is_some());
+        assert!(app.screen().layout("id:stage-session-stop").unwrap().is_none(), "the update rebuilt the feed");
+    }
+
+    #[test]
     fn desktop_team_panel_shows_members_todos_board_and_remote_drill_down() {
         #[component]
         fn DesktopTeamHarness() -> impl IntoElement {
@@ -1298,6 +1402,7 @@ pub(super) mod tests {
             let focused = signal(None);
             let draft = signal(String::new());
             let snap = stored(sample_snapshot());
+            let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
             nsh_core::element::desktop::window().id("main").open(true).content(move || {
                 view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused))).child(dynamic(
@@ -1309,7 +1414,7 @@ pub(super) mod tests {
                             return render_unpaired_remote_member(m, tab, focused);
                         }
                         match tab.get() {
-                            TeamTab::Members => render_team_roster(desk, host, move || snap.get(), focused),
+                            TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
                             TeamTab::Board => render_board(host, move || snap.get(), draft),
                         }
                     },
@@ -1348,10 +1453,11 @@ pub(super) mod tests {
             let focused = signal(None);
             let draft = signal(String::new());
             let snap = stored(sample_snapshot());
+            let gh = github::Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
 
             view().flex_1().child(view().p_2().child(switcher_tab_bar(desk, tab, focused))).child(dynamic(move || {
                 match tab.get() {
-                    TeamTab::Members => render_team_roster(desk, host, move || snap.get(), focused),
+                    TeamTab::Members => render_team_roster(desk, gh, host, move || snap.get(), focused),
                     TeamTab::Board => render_board(host, move || snap.get(), draft),
                 }
             }))

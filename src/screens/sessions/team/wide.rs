@@ -13,7 +13,7 @@ use crate::{
     desk::Desk,
     host::Host,
     keybindings::NavZone,
-    screens::stage::dragged,
+    screens::{github, stage::dragged},
     stage::Stage,
     ui::{
         Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, fingers, icon, ink,
@@ -30,6 +30,7 @@ const GRIP: f32 = 6.0;
 #[derive(Clone, Copy)]
 pub(super) struct Wide {
     pub desk: Desk,
+    pub gh: github::Open,
     pub team: Memo<Option<(Host, TeamSnapshot)>>,
     pub tab: Signal<TeamTab>,
     pub focused: Signal<Option<FocusedMember>>,
@@ -351,6 +352,11 @@ impl Wide {
                 Some((*host, snap.members.iter().find(|m| m.session == chosen.session)?.clone()))
             })
         });
+        let pulls = computed(move || {
+            member.with(|member| {
+                member.as_ref().map(|(host, m)| github::team_pulls_of(self.desk, *host, m)).unwrap_or_default()
+            })
+        });
         let title = move || {
             let name = member.with(|member| member.as_ref().map(|(_, m)| member_display_name(m)));
             SharedString::from(name.unwrap_or_else(|| "Board".to_owned()))
@@ -396,6 +402,7 @@ impl Wide {
                     .min_w(px(0.0))
                     .text_color(|| theme().muted_foreground),
             )
+            .child(github::team_pull_chips(self.gh, pulls, NavZone::Stage, || true))
             .child(state)
     }
 }
@@ -430,6 +437,7 @@ mod tests {
             let team = signal(sample_snapshot());
             let wide = Wide {
                 desk,
+                gh: github::Open::new(desk, crate::screens::settings::Opener::new(signal(None))),
                 team: computed(move || Some((host, team.get()))),
                 tab: signal(TeamTab::Members),
                 focused: signal(None),

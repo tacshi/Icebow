@@ -45,10 +45,10 @@ use crate::{
     stage::SurfaceId,
     ui::{
         BarTitle, HostGlowInput, Icon, Ink, LineField, NavFocusable, OpenLink, PaneSwipes, QuoteCover, STRONG, Top,
-        Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form,
-        frame, frame_with_sub, frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable,
-        provide_keyboard_accessory, quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with,
-        sidebar_icon_button, small_icon_button, stack, stacked, steps_aside, toast, way_button,
+        Type, action_tooltip, away_mark, bar, bar_row, bindable, border_glow, for_form, frame, frame_with_sub,
+        frame_with_swipes, hint_on, ink, label, leave_room_underneath, panes, pressable, provide_keyboard_accessory,
+        quick_bind_overlay, resolve_glow, side_list, side_list_with_pull, side_search_with, sidebar_icon_button,
+        small_icon_button, stack, stacked, steps_aside, toast, way_button,
     },
 };
 
@@ -1041,7 +1041,7 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
             let host = untracked(|| desk.current());
             if untracked(|| host.github_enabled())
                 && let Some(session) = untracked(|| host.open_session())
-                && let Some(link) = tray::primary_pull_request(&session)
+                && let Some(link) = github::primary_pull_request(&session)
             {
                 let _ = plugins.dismiss_overlay();
                 desk.set_glancing(false);
