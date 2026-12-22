@@ -12,10 +12,45 @@ use icebow_client::Delivered;
 use icebow_proto::Call;
 
 /// How long an answer is tried, within the half minute iOS keeps an app awake for it.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const TRYING: Duration = Duration::from_secs(25);
+
+/// Synchronously delivers `call` to the host kept in the folder `home` finds, retrying for up to
+/// `budget`. Calls `unreached` and returns `false` if the host could not be reached in time.
+pub(super) fn deliver_blocking(
+    home: impl Fn() -> Option<PathBuf>,
+    call: Call,
+    budget: Duration,
+    unreached: impl FnOnce(),
+) -> bool {
+    let (started, mut pause) = (Instant::now(), Duration::from_millis(500));
+    loop {
+        let delivered = match home() {
+            Some(home) => icebow_client::deliver(&host(home), call.clone()),
+            None => Delivered::Unreached("Where Icebow keeps that computer is not known yet.".to_owned()),
+        };
+        match delivered {
+            Delivered::Taken(_) => return true,
+            Delivered::Refused(why) => {
+                log::warn!("notices: the host did not take an answer: {why}");
+                return true;
+            }
+            Delivered::Unreached(_) if started.elapsed() + pause < budget => {
+                std::thread::sleep(pause);
+                pause *= 2;
+            }
+            Delivered::Unreached(why) => {
+                log::warn!("notices: an answer did not reach its host: {why}");
+                unreached();
+                return false;
+            }
+        }
+    }
+}
 
 /// Gives `call` to the host kept in the folder `home` finds, which it may not know at once, and calls
 /// `unreached` if it could not reach the host in time.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub(super) fn give(
     home: impl Fn() -> Option<PathBuf> + Send + 'static,
     call: Call,
@@ -24,29 +59,7 @@ pub(super) fn give(
     let awake = Awake::begin();
     std::thread::spawn(move || {
         let _awake = awake;
-        let (started, mut pause) = (Instant::now(), Duration::from_millis(500));
-        loop {
-            let delivered = match home() {
-                Some(home) => icebow_client::deliver(&host(home), call.clone()),
-                None => Delivered::Unreached("Where Icebow keeps that computer is not known yet.".to_owned()),
-            };
-            match delivered {
-                Delivered::Taken(_) => break,
-                Delivered::Refused(why) => {
-                    log::warn!("notices: the host did not take an answer: {why}");
-                    break;
-                }
-                Delivered::Unreached(_) if started.elapsed() + pause < TRYING => {
-                    std::thread::sleep(pause);
-                    pause *= 2;
-                }
-                Delivered::Unreached(why) => {
-                    log::warn!("notices: an answer did not reach its host: {why}");
-                    unreached();
-                    break;
-                }
-            }
-        }
+        let _ = deliver_blocking(home, call, TRYING, unreached);
     });
 }
 
@@ -62,10 +75,10 @@ fn host(home: PathBuf) -> icebow_client::Host {
 use self::ios::Awake;
 
 /// Elsewhere Icebow goes on running while an answer is carried.
-#[cfg(not(target_os = "ios"))]
+#[cfg(target_os = "macos")]
 struct Awake;
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(target_os = "macos")]
 impl Awake {
     fn begin() -> Self {
         Awake

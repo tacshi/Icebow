@@ -103,7 +103,7 @@ async fn blocked_rex_pane_dedupes_resets_on_unblock_and_respects_mute_toggle() {
     });
 
     let pushes = Pushes::new(shared.clone(), Some(url));
-    assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+    assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), icebow_proto::PushKind::Apns).unwrap());
 
     let pairing = Pairing::new(shared.clone());
     let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());

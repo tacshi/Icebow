@@ -1364,9 +1364,9 @@ impl Host {
                 Ok(json!({ "relays": relays }))
             }
             Call::Devices {} => Ok(json!({ "devices": pairing.devices()? })),
-            Call::Push { token, sandbox, key } => {
+            Call::Push { token, sandbox, key, kind } => {
                 let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };
-                Ok(json!({ "pushes": self.pushes.keep(device, &token, sandbox, key.as_deref())? }))
+                Ok(json!({ "pushes": self.pushes.keep(device, &token, sandbox, key.as_deref(), kind)? }))
             }
             Call::Unpush {} => {
                 let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };

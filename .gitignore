@@ -7,3 +7,4 @@ out/
 .cloudflare/
 .wrangler/
 node_modules/
+packaging/android/notices/google-services.json

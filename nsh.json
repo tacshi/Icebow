@@ -14,7 +14,10 @@
   "android": {
     "permissions": [
       "android.permission.CAMERA",
-      "android.permission.RECORD_AUDIO"
+      "android.permission.RECORD_AUDIO",
+      "android.permission.POST_NOTIFICATIONS",
+      "com.google.android.c2dm.permission.RECEIVE",
+      "android.permission.WAKE_LOCK"
     ]
   },
   "ios": {
