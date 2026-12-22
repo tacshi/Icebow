@@ -37,13 +37,12 @@ fn session_places_for(
         } else {
             false
         };
-        let place = SessionPlace {
-            key: project.id.0.into(),
-            name: project.name.into(),
-            path: host.written(&project.path),
-            chosen,
-            locked,
+        let path = if project.managed {
+            SharedString::from(format!("Managed copy on {}", host.computer_name()))
+        } else {
+            host.written(&project.path)
         };
+        let place = SessionPlace { key: project.id.0.into(), name: project.name.into(), path, chosen, locked };
         if locked {
             locked_items.push(place);
         } else if chosen {
@@ -136,12 +135,17 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
         } else {
             Vec::new()
         };
+        let active_cloud = if current.open_session().is_none() { current.chosen_cloud_repo() } else { None };
         let computer = |host: Host| {
             let chosen = host == current;
             let place = |(project, ticked): (icebow_proto::Project, bool)| Place {
                 key: project.id.0.into(),
                 name: project.name.into(),
-                path: host.written(&project.path),
+                path: if project.managed {
+                    SharedString::from(format!("Managed copy on {}", host.computer_name()))
+                } else {
+                    host.written(&project.path)
+                },
                 repository: project.repository,
                 chosen: chosen && ticked,
             };
@@ -150,12 +154,18 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
             } else {
                 host.projects()
             };
-            let match_note = if active_chosen.is_empty() {
+            let match_note = if active_chosen.is_empty() && active_cloud.is_none() {
                 None
             } else {
                 let target: Vec<icebow_proto::Project> =
                     raw_places.iter().map(|(project, _)| project.clone()).collect();
-                crate::desk::matching_project_note(&active_chosen, &target)
+                crate::desk::matching_target_note(
+                    &active_chosen,
+                    active_cloud.as_ref(),
+                    &target,
+                    host.supports_managed_repos(),
+                    |forge_host| host.has_forge_host(forge_host),
+                )
             };
             let places = raw_places.into_iter().map(place).collect();
             Computer {
@@ -207,6 +217,70 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
             on_open: move |path: Option<SharedString>| desk.current().browse(path.map(|path| path.to_string())),
             on_take: move |path: SharedString| desk.current().add_folder(path.to_string()),
         },
+        cloud: Some(crate::ui::CloudReposPicker {
+            state: std::rc::Rc::new(move || {
+                let host = desk.current();
+                if !host.supports_managed_repos() || !host.has_any_forge_connected() {
+                    return crate::ui::CloudReposView::default();
+                }
+                let local_keys: std::collections::HashSet<String> =
+                    host.projects_added().iter().filter_map(icebow_proto::Project::canonical_repo_key).collect();
+                let picked_key = host.chosen_cloud_repo().map(|r| crate::host::canonical_remote_key(&r.host, &r.repo));
+                let cache = host.forge_repos_state();
+                let repos = cache
+                    .repos
+                    .into_iter()
+                    .filter_map(|repo| {
+                        let key = crate::host::canonical_remote_key(&repo.host, &repo.full_name);
+                        if local_keys.contains(&key) {
+                            return None;
+                        }
+                        let name = crate::host::remote_short_name(&repo.full_name);
+                        let owner = repo.full_name.rsplit_once('/').map(|(prefix, _)| prefix).unwrap_or("");
+                        let subtitle = if owner.is_empty() {
+                            repo.host.clone()
+                        } else {
+                            format!("{owner} \u{00b7} {}", repo.host)
+                        };
+                        let chosen = picked_key.as_deref() == Some(key.as_str());
+                        Some(crate::ui::CloudRepo {
+                            key: key.into(),
+                            kind: repo.kind,
+                            host: repo.host.into(),
+                            full_name: repo.full_name.into(),
+                            name: name.into(),
+                            subtitle: subtitle.into(),
+                            description: repo.description.into(),
+                            chosen,
+                        })
+                    })
+                    .collect();
+                crate::ui::CloudReposView {
+                    supported: true,
+                    repos,
+                    loading: cache.loading,
+                    searching_remote: cache.searching_remote,
+                    error: cache.error,
+                }
+            }),
+            on_open: std::rc::Rc::new(move |refresh: bool| {
+                desk.current().look_forge_repos(refresh);
+            }),
+            on_search_remote: std::rc::Rc::new(move |query: String| {
+                desk.current().search_forge_repos_remote(query);
+            }),
+            on_pick: std::rc::Rc::new(move |picked: &crate::ui::CloudRepo| {
+                let host = desk.current();
+                desk.start_in_cloud_repo(
+                    &host,
+                    icebow_proto::ForgeRemote {
+                        kind: picked.kind,
+                        host: picked.host.to_string(),
+                        repo: picked.full_name.to_string(),
+                    },
+                );
+            }),
+        }),
     };
     let several_machines = computed(move || {
         let current = desk.current();

@@ -266,6 +266,7 @@ mod tests {
             draft: None,
             recovery: None,
             stall_warning: None,
+            prepare_failure: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),
         }
@@ -285,6 +286,7 @@ mod tests {
             forge_repo: None,
             added_ms: 10,
             logo: None,
+            managed: false,
         }
     }
 

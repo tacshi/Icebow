@@ -686,6 +686,19 @@ pub fn provider_tile(logo: ProviderLogo) -> View {
         .child(provider_badge(logo, TILE))
 }
 
+/// Leading tile for a connected code-host repository: uses the forge's full-color logo badge when
+/// unambiguous (`GitHub`, `GitLab`, `Bitbucket`, `Codeberg`), and falls back to `Icon::Code` for
+/// Gitea/Forgejo or unknown hosts so no server wears the wrong brand.
+pub fn forge_tile(kind: icebow_proto::ForgeKind) -> View {
+    match kind {
+        icebow_proto::ForgeKind::GitHub => provider_tile(ProviderLogo::GitHub),
+        icebow_proto::ForgeKind::GitLab => provider_tile(ProviderLogo::GitLab),
+        icebow_proto::ForgeKind::Bitbucket => provider_tile(ProviderLogo::Bitbucket),
+        icebow_proto::ForgeKind::Codeberg => provider_tile(ProviderLogo::Codeberg),
+        icebow_proto::ForgeKind::Gitea | icebow_proto::ForgeKind::Unknown => glyph_tile(Icon::Code),
+    }
+}
+
 pub const TILE: f32 = 30.0;
 
 pub fn tile_row<M>(

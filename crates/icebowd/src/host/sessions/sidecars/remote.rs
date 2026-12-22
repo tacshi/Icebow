@@ -1360,6 +1360,7 @@ mod tests {
             forge_repo: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         };
         assert_eq!(gh.canonical_repo_key().as_deref(), Some("github.com/ada/icebow"));
 

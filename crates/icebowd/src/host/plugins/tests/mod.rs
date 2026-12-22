@@ -694,10 +694,9 @@ async fn spawn_mock_linear_graphql(expected_key: &'static str) -> (String, tokio
                         });
                         if let Some(issue) =
                             issues.lock().unwrap().iter_mut().find(|i| i["id"].as_str() == Some(issue_id))
+                            && let Some(arr) = issue["comments"]["nodes"].as_array_mut()
                         {
-                            if let Some(arr) = issue["comments"]["nodes"].as_array_mut() {
-                                arr.push(comment.clone());
-                            }
+                            arr.push(comment.clone());
                         }
                         ("200 OK", json!({ "data": { "commentCreate": { "success": true, "comment": comment } } }))
                     } else if query.contains("mutation IssueUpdate") {

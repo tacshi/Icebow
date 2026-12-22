@@ -32,6 +32,7 @@ fn project(name: &str, added_ms: u64) -> Project {
         forge_repo: None,
         added_ms,
         logo: None,
+        managed: false,
     }
 }
 
@@ -65,6 +66,7 @@ fn a_project_was_last_used_when_a_session_in_it_last_changed_or_else_when_it_was
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId(format!("w{updated_ms}")),
@@ -227,6 +229,7 @@ fn a_search_finds_a_session_by_every_word_typed_its_title_first() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId("w173".into()),
@@ -321,6 +324,7 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId("w1".into()),
@@ -501,6 +505,7 @@ fn bare_session_reference_prefers_active_or_recent_cross_machine_session() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: icebow_proto::SessionId(id.into()),
@@ -812,6 +817,7 @@ fn step_session_follows_visual_sidebar_order_and_respects_settled_fold() {
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         next: None,
@@ -1000,6 +1006,7 @@ fn matching_projects_keeps_same_project_across_machines_and_falls_back_to_just_c
         forge_repo: repo.map(str::to_owned),
         added_ms: 0,
         logo: None,
+        managed: false,
     };
 
     let mac_icebow = make("p1", "Icebow", Some("owner/Icebow"));

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use icebow_proto::{Call, Permissions, Project, ProjectId};
+use icebow_proto::{Call, ForgeKind, ManagedProjectStatus, Permissions, Project, ProjectId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -15,8 +15,9 @@ use crate::{
     desk::Desk,
     host::Host,
     ui::{
-        Allowance, FolderBrowser, Icon, Kept, Listing, Pick, Projects, Type, allowances, group_of, habits, kept_words,
-        label, note, scope_pick, setting, spaced, toggle, workings,
+        Allowance, FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, allowances,
+        button, file_size, forge_tile, group_of, habits, kept_words, label, note, row_button, scope_pick, setting,
+        spaced, toggle, workings,
     },
 };
 
@@ -219,6 +220,178 @@ pub(super) fn projects(desk: Desk, open: Open) -> impl IntoElement {
     per_computer(desk, open, |host, _| projects_on(host).into_element())
 }
 
+fn managed_loss_summary(status: &ManagedProjectStatus) -> String {
+    let mut parts = Vec::new();
+    if status.worktrees > 0 {
+        parts.push(if status.worktrees == 1 {
+            "1 worktree".to_owned()
+        } else {
+            format!("{} worktrees", status.worktrees)
+        });
+    }
+    if status.dirty_worktrees > 0 {
+        parts.push("uncommitted edits".to_owned());
+    }
+    if status.unpushed_commits > 0 {
+        parts.push(if status.unpushed_commits == 1 {
+            "1 unpushed commit".to_owned()
+        } else {
+            format!("{} unpushed commits", status.unpushed_commits)
+        });
+    }
+    if status.stashes > 0 {
+        parts.push(if status.stashes == 1 { "1 stash".to_owned() } else { format!("{} stashes", status.stashes) });
+    }
+    match parts.len() {
+        0 => String::new(),
+        1 => format!("{} will be deleted.", parts[0]),
+        2 => format!("{} and {} will be deleted.", parts[0], parts[1]),
+        _ => {
+            let last = parts.pop().unwrap_or_default();
+            format!("{}, and {last} will be deleted.", parts.join(", "))
+        }
+    }
+}
+
+fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElement {
+    let id = project.with_untracked(|p| p.id.clone());
+    let name = move || SharedString::from(project.with(|p| p.name.clone()));
+    let kind = project.with_untracked(|p| p.forge.unwrap_or(ForgeKind::Unknown));
+    let confirming = signal(false);
+    let id_for_status = id.clone();
+    let id_for_look = id.clone();
+    let id_for_remove = id.clone();
+    let id_for_err = id.clone();
+
+    // Load disk size / worktree status once when mounted on a connected host.
+    effect(move || {
+        if host.connected() && host.supports_managed_repos() {
+            host.look_managed_project_status(&id_for_look);
+        }
+    });
+
+    let detail = move || {
+        let p = project.get();
+        let slug = match (&p.forge_host, &p.forge_repo) {
+            (Some(h), Some(r)) if !h.is_empty() && !r.is_empty() => format!("{h}/{r}"),
+            (_, Some(r)) if !r.is_empty() => r.clone(),
+            _ => p.path.clone(),
+        };
+        if let Some(status) = host.managed_project_status(&id_for_status)
+            && status.bytes > 0
+        {
+            SharedString::from(format!("{slug} \u{00b7} {}", file_size(status.bytes)))
+        } else {
+            SharedString::from(slug)
+        }
+    };
+
+    let start_confirm = {
+        let id_check = id.clone();
+        move || {
+            host.look_managed_project_status(&id_check);
+            confirming.set(true);
+        }
+    };
+
+    let trail = dynamic(move || {
+        if !confirming.get() {
+            let start_nav = start_confirm.clone();
+            return row_button("Remove\u{2026}", true)
+                .disabled(move || !host.connected())
+                .accessibility_label(move || Some(SharedString::from(format!("Remove managed copy of {}", name()))))
+                .on_press(start_confirm.clone())
+                .nav_focus_in_scope_when(
+                    2,
+                    100,
+                    false,
+                    move || host.connected(),
+                    move || {
+                        start_nav();
+                        true
+                    },
+                )
+                .into_element();
+        }
+        let id_act = id_for_remove.clone();
+        let id_nav = id_for_remove.clone();
+        let status = host.managed_project_status(&id_act);
+        let active_blocked = status.as_ref().is_some_and(|s| s.active_sessions > 0);
+        let needs_force = status.as_ref().is_some_and(ManagedProjectStatus::has_unsaved_work);
+        let cancel = button(Variant::Default, Size::Sm, "Cancel")
+            .on_press(move || confirming.set(false))
+            .nav_focus_in_scope(2, 100, false, move || {
+                confirming.set(false);
+                true
+            });
+        let delete = button(Variant::Danger, Size::Sm, "Delete local copy")
+            .disabled(move || !host.connected() || active_blocked)
+            .accessibility_label(move || Some(SharedString::from(format!("Delete local copy of {}", name()))))
+            .on_press(move || {
+                host.remove_managed_project(&id_act, needs_force);
+                confirming.set(false);
+            })
+            .nav_focus_in_scope_when(
+                2,
+                105,
+                false,
+                move || host.connected() && !active_blocked,
+                move || {
+                    host.remove_managed_project(&id_nav, needs_force);
+                    confirming.set(false);
+                    true
+                },
+            );
+        view().flex_row().items_center().gap_1p5().child(cancel).child(delete).into_element()
+    });
+
+    let warning = dynamic(move || {
+        let err = host.managed_project_error(&id_for_err);
+        if let Some(err) = err {
+            return label(err, Type::Micro).text_pretty().text_color(|| theme().destructive).into_element();
+        }
+        if !confirming.get() {
+            return view().into_element();
+        }
+        let Some(status) = host.managed_project_status(&id_for_err) else {
+            return label("Checking local work\u{2026}", Type::Micro)
+                .text_color(|| theme().muted_foreground)
+                .into_element();
+        };
+        if status.active_sessions > 0 {
+            return label("Stop active session first.", Type::Micro).text_color(|| theme().destructive).into_element();
+        }
+        if status.has_unsaved_work() {
+            return label(managed_loss_summary(&status), Type::Micro)
+                .text_pretty()
+                .text_color(|| theme().destructive)
+                .into_element();
+        }
+        view().into_element()
+    });
+
+    view()
+        .gap_1()
+        .py_1()
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2p5()
+                .child(forge_tile(kind))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap_0p5()
+                        .child(label(name, Type::Step).number_of_lines(1))
+                        .child(label(detail, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                )
+                .child(trail),
+        )
+        .child(warning)
+}
+
 fn projects_on(host: Host) -> impl IntoElement {
     host.look_settings();
     let content = move || {
@@ -228,7 +401,7 @@ fn projects_on(host: Host) -> impl IntoElement {
             path: host.written(&project.path),
         };
         let listed = Projects {
-            projects: move || host.projects().into_iter().map(kept).collect(),
+            projects: move || host.projects().into_iter().filter(|(p, _)| !p.managed).map(kept).collect(),
             here: move || host.connected(),
             browsed: host.elsewhere(),
             on_remove: move |project: &SharedString| {
@@ -241,6 +414,21 @@ fn projects_on(host: Host) -> impl IntoElement {
                 on_take: move |path: SharedString| host.add_folder(path.to_string()),
             },
         };
+        let managed =
+            move || host.projects().into_iter().filter(|(p, _)| p.managed).map(|(p, _)| p).collect::<Vec<_>>();
+        let managed_group = when(
+            move || !managed().is_empty(),
+            move || {
+                group_of(
+                    "Managed repos",
+                    spaced(view().gap_1().child(each(
+                        managed,
+                        |project: &Project| project.id.0.clone(),
+                        move |project: ReadSignal<Project>, _| managed_repo_row(host, project),
+                    ))),
+                )
+            },
+        );
         let github_on = move || host.github_enabled();
         let github_toggle = setting(
             GITHUB_SHOWN,
@@ -248,7 +436,10 @@ fn projects_on(host: Host) -> impl IntoElement {
             toggle(GITHUB_SHOWN, github_on, move |on| host.set("github", if on { "true" } else { "false" })),
             false,
         );
-        view().child(group_of("GitHub", github_toggle)).child(group_of("Folders", spaced(listed.rows())))
+        view()
+            .child(group_of("GitHub", github_toggle))
+            .child(group_of("Folders", spaced(listed.rows())))
+            .child(managed_group)
     };
     view()
         .child(when(move || !host.has_host(), || note("Pair a computer first to manage its projects.")))

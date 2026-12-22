@@ -717,3 +717,82 @@ fn palette_includes_open_session_sidecars_in_commands_and_all_search() {
         Some(EntryKind::Sidecar { host_idx: 1, id, .. }) if id.0 == "w-side"
     ));
 }
+
+#[test]
+fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
+    let desktop = PalettePlatform::desktop_default();
+    let none = SessionResults::default();
+    let cloud = vec![CloudRepoPaletteRow {
+        host_idx: 0,
+        remote: icebow_proto::ForgeRemote {
+            kind: icebow_proto::ForgeKind::Codeberg,
+            host: "codeberg.org".into(),
+            repo: "rocky/notes".into(),
+        },
+        name: "notes".into(),
+        subtitle: "rocky/notes \u{b7} Codeberg".into(),
+        description: "Personal engineering handbook".into(),
+    }];
+
+    let repos_view = build_entries_with_cloud(
+        Mode::Repos,
+        "",
+        &[],
+        &cloud,
+        &[],
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert_eq!(repos_view.entries.len(), 1);
+    assert_eq!(repos_view.entries[0].kind.section(), Some(Section::CodeHosts));
+    assert!(matches!(
+        &repos_view.entries[0].kind,
+        EntryKind::CloudRepo { host_idx: 0, remote } if remote.repo == "rocky/notes"
+    ));
+
+    let searched = build_entries_with_cloud(
+        Mode::All,
+        "codeberg notes",
+        &[],
+        &cloud,
+        &[],
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert!(searched.entries.iter().any(|e| matches!(
+        &e.kind,
+        EntryKind::CloudRepo { remote, .. } if remote.host == "codeberg.org" && remote.repo == "rocky/notes"
+    )));
+
+    let by_desc = build_entries_with_cloud(
+        Mode::Repos,
+        "handbook",
+        &[],
+        &cloud,
+        &[],
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert_eq!(by_desc.entries.len(), 1, "remote description match should not be filtered out");
+}

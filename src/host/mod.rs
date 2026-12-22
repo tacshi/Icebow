@@ -14,10 +14,10 @@ use icebow_link::{Given, Invitation};
 use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, BoardPost, Branches, Branching, Brought, BrowseSort,
     Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing,
-    FolderListing, ForgeCliStatus, ForgeKind, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
-    HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem, PluginSummary, Project,
-    ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile, SidecarAccess,
-    SidecarContextMode, TeamSnapshot,
+    FolderListing, ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
+    HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, Patched, Permissions, PluginSourceItem,
+    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
+    ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot,
 };
 use nsh_core::{element::create_root, file_dialog::OpenDialog, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -30,9 +30,10 @@ use crate::{
 };
 
 pub(crate) use types::{
-    Background, CanvasKey, Files, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile, Pictures, Place,
-    PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank, device_name, downloads,
-    is_safe_os_open, off_thread, pick_artifact, this_device,
+    Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
+    Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
+    canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact, remote_short_name,
+    this_device,
 };
 use types::{
     folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases, this_computer,
@@ -460,12 +461,17 @@ pub(crate) struct Host {
     flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
+    chosen_cloud_repo: Signal<Option<ForgeRemote>>,
     chose_none_explicit: Signal<bool>,
     agent: Signal<Option<String>>,
     branching: Signal<Option<Branching>>,
     branches: Signal<Option<Branches>>,
     chooses_branches: Signal<bool>,
     supports_board: Signal<bool>,
+    supports_managed_repos: Signal<bool>,
+    forge_repos: Signal<ForgeReposCacheState>,
+    managed_statuses: Signal<HashMap<ProjectId, ManagedProjectStatus>>,
+    managed_errors: Signal<HashMap<ProjectId, SharedString>>,
     teams: Signal<HashMap<SessionId, TeamSnapshot>>,
     github: Signal<GitHubCache>,
     adding: Signal<bool>,
@@ -693,12 +699,17 @@ impl Host {
                 flush_drafts_after_snapshot: stored(false),
                 projects: signal(initial_projects),
                 chosen: signal(initial_chosen),
+                chosen_cloud_repo: signal(None),
                 chose_none_explicit: signal(false),
                 agent: signal(None),
                 branching: signal(None),
                 branches: signal(None),
                 chooses_branches: signal(false),
                 supports_board: signal(false),
+                supports_managed_repos: signal(false),
+                forge_repos: signal(ForgeReposCacheState::default()),
+                managed_statuses: signal(HashMap::new()),
+                managed_errors: signal(HashMap::new()),
                 teams: signal(HashMap::new()),
                 github: signal(GitHubCache::default()),
                 adding: signal(false),
@@ -1076,13 +1087,29 @@ impl Host {
             let new = projects.iter().find(|project| !known.iter().any(|known| known.id == project.id));
             if let Some(new) = new {
                 batch(|| {
+                    self.chosen_cloud_repo.set(None);
                     self.chosen.update(|chosen| chosen.push(new.id.clone()));
                     self.chose_none_explicit.set(false);
                     self.adding.set(false);
                 });
             }
         }
+        if let Some(cloud) = self.chosen_cloud_repo.get_untracked() {
+            let key = canonical_remote_key(&cloud.host, &cloud.repo);
+            if let Some(materialized) =
+                projects.iter().find(|project| project.canonical_repo_key().as_deref() == Some(key.as_str()))
+            {
+                let id = materialized.id.clone();
+                batch(|| {
+                    self.chosen_cloud_repo.set(None);
+                    self.chosen.set(vec![id]);
+                    self.chose_none_explicit.set(false);
+                });
+            }
+        }
         self.chosen.update(|chosen| chosen.retain(|id| projects.iter().any(|project| project.id == *id)));
+        self.managed_statuses.update(|map| map.retain(|id, _| projects.iter().any(|p| p.id == *id)));
+        self.managed_errors.update(|map| map.retain(|id, _| projects.iter().any(|p| p.id == *id)));
         self.projects.set(projects);
         self.mark_cache_dirty();
     }
@@ -1794,84 +1821,6 @@ impl Host {
         self.ask(Call::Settings {});
     }
 
-    /// Latest GitHub/GitLab CLI sign-in status from this host, or `None` while its first probe
-    /// is still running. Reading subscribes the caller to updates.
-    pub(crate) fn forge_clis(&self) -> Option<Vec<ForgeCliStatus>> {
-        self.forge_clis.get()
-    }
-
-    /// Whether the GitHub connector (`gh` for github.com) is signed in on this host: `Some(false)`
-    /// only when `gh` is missing or said no one is signed in, and `None` while that is not known,
-    /// including when its check could not finish (a slow or missing network), so GitHub is never
-    /// hidden for that. Reading subscribes the caller to updates.
-    pub(crate) fn github_signed_in(&self) -> Option<bool> {
-        let clis = self.forge_clis()?;
-        let gh = clis.iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))?;
-        if gh.authenticated {
-            Some(true)
-        } else if !gh.installed || gh.signed_out {
-            Some(false)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn forge_clis_untracked(&self) -> Option<Vec<ForgeCliStatus>> {
-        self.forge_clis.try_get().flatten()
-    }
-
-    /// Records a probe result obtained outside [`Self::refresh_forge_clis`] (sign-out), superseding
-    /// any probe still in flight so its older answer cannot resurrect the previous state.
-    pub(crate) fn set_forge_clis(&self, statuses: Vec<ForgeCliStatus>) {
-        let _ = self.forge_clis_gen.try_with(|generation| *generation = generation.wrapping_add(1));
-        let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
-        let _ = self.forge_clis.try_set(Some(statuses));
-    }
-
-    /// Asks the host which forge CLIs (`gh`, `glab`) are signed in. Keeps the previous answer
-    /// until a new one arrives and skips overlapping probes. A failed probe keeps the previous
-    /// answer (or stays unloaded, so the next trigger retries) rather than claiming nothing is
-    /// connected.
-    pub(crate) fn refresh_forge_clis(self) {
-        if !self.connected() {
-            return;
-        }
-        let Some(probe_id) = self.forge_clis_gen.try_with(|generation| {
-            *generation = generation.wrapping_add(1);
-            *generation
-        }) else {
-            return;
-        };
-        let claimed = self.forge_clis_probe.try_with(|probe| {
-            if probe.is_some() {
-                false
-            } else {
-                *probe = Some(probe_id);
-                true
-            }
-        });
-        if claimed != Some(true) {
-            return;
-        }
-        let asker = self.asker();
-        self.task(async move {
-            let outcome = off_thread(move || {
-                let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(6))?;
-                let val = raw.get("clis").cloned().unwrap_or(raw);
-                serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
-            })
-            .await;
-            // Superseded by forget/sign-out (or disposed): leave the slot to its new owner.
-            if self.forge_clis_probe.try_with(|probe| *probe == Some(probe_id)) != Some(true) {
-                return;
-            }
-            let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
-            if let Some(Ok(list)) = outcome {
-                let _ = self.forge_clis.try_set(Some(list));
-            }
-        });
-    }
-
     pub(crate) fn set(&self, key: &str, value: &str) {
         if key == "agent" && self.agent.get_untracked().is_none() {
             self.drafts.clear_preferred_for(self.place().home());
@@ -2002,135 +1951,6 @@ impl Host {
         }
     }
 
-    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
-    /// file), to display, open, or download in Icebow.
-    pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
-        let name = SharedString::from(linked_file_name(path));
-        self.opened_file.set(Some(OpenedFile {
-            session: session.clone(),
-            path: path.to_owned(),
-            name,
-            loaded: None,
-            from: None,
-        }));
-        if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
-            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
-        } else {
-            self.opened_file.set(None);
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn opened_file(&self) -> Option<OpenedFile> {
-        self.opened_file.get()
-    }
-
-    pub(crate) fn close_file(&self) {
-        self.opened_file.set(None);
-    }
-
-    pub(crate) fn artifacts_of(&self, session: &SessionId) -> Vec<ArtifactFile> {
-        self.artifacts.with(|all| all.get(session).cloned().unwrap_or_default())
-    }
-
-    pub(crate) fn load_artifacts(&self, session: &SessionId) {
-        if self.connected() {
-            let _ = self.ask(Call::ListArtifacts { session: session.clone() });
-        }
-    }
-
-    /// Refreshes `session`'s artifacts and opens the best match for `query` (or the most recently
-    /// updated artifact when `query` is `None`) in Icebow's Right Stage file viewer.
-    pub(crate) fn open_artifact(&self, session: &SessionId, query: Option<String>) {
-        self.pending_artifact_open.replace(Some((session.clone(), query)));
-        if !self.ask(Call::ListArtifacts { session: session.clone() }) {
-            self.pending_artifact_open.replace(None);
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn saved_linked(&self, session: &SessionId, path: &str) -> Option<Saved> {
-        self.saved_linked.with(|saved| saved.get(&(session.clone(), path.to_owned())).cloned())
-    }
-
-    /// Downloads the currently opened linked file into local downloads (and on mobile shares it,
-    /// or on desktop opens it with the OS default app when `open_after` is true and safe).
-    pub(crate) fn save_opened_file(&self, open_after: bool) {
-        let Some(open) = self.opened_file.get_untracked() else { return };
-        let Some(loaded) = open.loaded else { return };
-        let key = (open.session.clone(), loaded.path.clone());
-        let current = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned());
-        match current {
-            Some(Saved::Saving) => return,
-            Some(Saved::At(place)) => {
-                if cfg!(any(target_os = "ios", target_os = "android")) {
-                    self.task(async move {
-                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
-                    });
-                } else if open_after && is_desktop() && is_safe_os_open(&place) {
-                    drop(open_path(place));
-                } else {
-                    drop(reveal_path(place));
-                }
-                return;
-            }
-            None | Some(Saved::Failed) => {}
-        }
-        let Some(from) = open.from.filter(|_| !loaded.download.is_empty()) else {
-            self.say("This host does not support downloading that file.");
-            return;
-        };
-        let host = *self;
-        let download = loaded.download.clone();
-        let display_name = loaded.name.clone();
-        self.saved_linked.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
-        self.task(async move {
-            let fetched = off_thread(move || icebow_client::save(&from, &download, &downloads())).await;
-            let (now, saved_place, says) = Self::saved_outcome(&display_name, fetched);
-            if let Some(place) = &saved_place {
-                if cfg!(any(target_os = "ios", target_os = "android")) {
-                    let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
-                } else if open_after && is_desktop() && is_safe_os_open(place) {
-                    drop(open_path(place));
-                }
-            }
-            host.saved_linked.update(|saved| drop(saved.insert(key, now)));
-            host.say(says);
-        });
-    }
-
-    /// Opens the currently opened linked file with the OS default app (directly on a local host,
-    /// or after downloading on a remote desktop).
-    pub(crate) fn open_opened_file(&self) {
-        let Some(open) = self.opened_file.get_untracked() else { return };
-        let Some(loaded) = open.loaded else { return };
-        if !self.elsewhere() && is_desktop() {
-            let path = PathBuf::from(&loaded.path);
-            if is_safe_os_open(&path) {
-                drop(open_path(path));
-            } else {
-                drop(reveal_path(path));
-            }
-            return;
-        }
-        self.save_opened_file(true);
-    }
-
-    /// Reveals the currently opened linked file in Finder / Explorer: the original file on a local
-    /// host, or the downloaded copy on a remote host.
-    pub(crate) fn reveal_opened_file(&self) {
-        let Some(open) = self.opened_file.get_untracked() else { return };
-        let Some(loaded) = open.loaded else { return };
-        if !self.elsewhere() && is_desktop() {
-            drop(reveal_path(loaded.path));
-            return;
-        }
-        let key = (open.session, loaded.path);
-        if let Some(Saved::At(place)) = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned()) {
-            drop(reveal_path(place));
-        }
-    }
-
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
         self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
     }
@@ -2139,6 +1959,7 @@ impl Host {
 mod cache;
 mod card_inputs;
 mod hear;
+mod managed;
 mod pictures;
 mod rex;
 pub(crate) use rex::layout_resize_split;
@@ -2150,6 +1971,8 @@ mod tree;
 pub(crate) use tree::FileTree;
 mod tunnels;
 mod types;
-use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
+#[cfg(test)]
+use pictures::linked_file_name;
+use pictures::{card_rgb, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
 #[cfg(test)]
 mod tests;

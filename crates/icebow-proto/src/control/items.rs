@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     files::HandedFile,
-    git::{Branching, GitHubLink},
+    git::{Branching, ForgeRemote, GitHubLink},
     id::{HostId, ProjectId, SessionId},
     session::Asker,
     settings::Chosen,
@@ -157,6 +157,9 @@ pub struct Saying {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// Unmaterialized connected-forge repositories to clone as host-managed projects on session start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<ForgeRemote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Asker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

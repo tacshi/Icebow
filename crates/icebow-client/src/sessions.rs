@@ -115,6 +115,7 @@ mod tests {
             draft: None,
             recovery: None,
             stall_warning: None,
+            prepare_failure: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),
         }
@@ -188,6 +189,7 @@ mod tests {
             forge_repo: None,
             logo: None,
             added_ms: 0,
+            managed: false,
         };
         let all = Event::Snapshot { seq: Seq(3), sessions: vec![session("a", "one")], projects: vec![project("p1")] };
         assert_eq!(sessions.hear(all), Heard::Everything);

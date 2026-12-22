@@ -575,3 +575,35 @@ pub(crate) struct IncomingPreviewCommand {
     pub session: SessionId,
     pub command: icebow_proto::PreviewCommand,
 }
+
+/// Cached connected-forge repositories for a host, used by `WherePicker` and Command Palette.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ForgeReposCacheState {
+    pub repos: Vec<icebow_proto::ForgeRepo>,
+    pub loading: bool,
+    pub searching_remote: bool,
+    pub loaded: bool,
+    pub stale: bool,
+    pub updated_ms: u64,
+    pub error: Option<SharedString>,
+}
+
+/// Canonical lowercase `<host>/<owner/repo>` identity key matching `Project::canonical_repo_key`.
+pub(crate) fn canonical_remote_key(host: &str, repo: &str) -> String {
+    let host = host
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let repo = repo.trim().trim_matches('/').to_ascii_lowercase();
+    let repo = repo.strip_suffix(".git").unwrap_or(&repo).trim_end_matches('/');
+    format!("{host}/{repo}")
+}
+
+/// Short human-facing repository name (last segment of `owner/repo` or `group/sub/repo`).
+pub(crate) fn remote_short_name(repo: &str) -> String {
+    let trimmed = repo.trim().trim_matches('/');
+    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    trimmed.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(trimmed).to_owned()
+}

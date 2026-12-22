@@ -322,6 +322,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: SessionId("w2".into()),
@@ -377,6 +378,7 @@ fn each_computer_is_told_with_its_agents_projects_and_sessions_and_one_not_reach
             forge_repo: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         }],
         sessions: vec![session],
         ..Described::default()
@@ -600,6 +602,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
     };
@@ -641,6 +644,7 @@ fn list_computers_surfaces_config_running_tasks_filters_and_cached_offline_peers
             forge_repo: None,
             added_ms: 0,
             logo: None,
+            managed: false,
         }],
         sessions: vec![running_session, done_session],
         jobs: vec![JobSummary {
@@ -870,6 +874,7 @@ fn resource_aware_routing_schemas_and_fleet_summaries_surface_load_and_capabilit
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
         project_paths: Vec::new(),
         locked_project_paths: Vec::new(),
         id: SessionId("w1".into()),
@@ -1012,6 +1017,7 @@ fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters
         draft: None,
         recovery: None,
         stall_warning: None,
+        prepare_failure: None,
     };
     let active = SessionSummary {
         id: SessionId("w10".into()),

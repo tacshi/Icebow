@@ -12,7 +12,7 @@ use std::{
 use icebow_link::{Code, DialCancel, DialError, Doors, Given, Invitation, Line, PortProbe};
 use icebow_proto::{
     Answer, Call, CanvasScope, CompactMode, CompactionStatus, ContextUsage, Event, Feature, Frame, Hello, HostId, Item,
-    Reader, Seq, SessionId, Shell, TerminalId, agree, try_encode_wire,
+    ProjectId, Reader, Seq, SessionId, Shell, TerminalId, agree, try_encode_wire,
 };
 
 use crate::{
@@ -239,6 +239,11 @@ enum Asking {
     Watch(SessionId),
     JobFiles,
     StartJob,
+    ForgeRepos {
+        search_remote: bool,
+    },
+    ManagedProjectStatus(ProjectId),
+    RemoveManagedProject(ProjectId),
     Look,
     RexList,
     RexRead,
@@ -325,6 +330,9 @@ impl Shared {
             Call::Push { .. } | Call::Unpush {} => Asking::Push,
             Call::JobFiles { .. } => Asking::JobFiles,
             Call::StartJob { .. } => Asking::StartJob,
+            Call::ForgeRepos { search_remote, .. } => Asking::ForgeRepos { search_remote: *search_remote },
+            Call::ManagedProjectStatus { project } => Asking::ManagedProjectStatus(project.clone()),
+            Call::RemoveManagedProject { project, .. } => Asking::RemoveManagedProject(project.clone()),
             Call::Look { .. } => Asking::Look,
             Call::RexList { .. } => Asking::RexList,
             Call::RexRead { .. } => Asking::RexRead,
@@ -1107,6 +1115,7 @@ impl Keeper {
                 emit(&self.hear, Update::ChoosesBranches(theirs.has(Feature::Branches)));
                 emit(&self.hear, Update::RunsJobs(theirs.has(Feature::Jobs)));
                 emit(&self.hear, Update::SupportsBoard(theirs.has(Feature::Board)));
+                emit(&self.hear, Update::SupportsManagedRepos(theirs.has(Feature::ManagedRepos)));
                 self.named(theirs.name);
                 if let Some(home) = theirs.home {
                     emit(&self.hear, Update::Home(home));
@@ -1816,6 +1825,20 @@ impl Keeper {
                 {
                     emit(&self.hear, Update::JobStarted(icebow_proto::JobId(job.to_owned())));
                 }
+                if let Asking::ForgeRepos { search_remote } = asked.asking
+                    && let Some(repos) = value.get("repos")
+                    && let Ok(response) = serde_json::from_value::<icebow_proto::ForgeReposResponse>(repos.clone())
+                {
+                    emit(&self.hear, Update::ForgeRepos { search_remote, response: Box::new(response) });
+                    return;
+                }
+                if let Asking::ManagedProjectStatus(project) = asked.asking
+                    && let Some(status) = value.get("status")
+                    && let Ok(status) = serde_json::from_value::<icebow_proto::ManagedProjectStatus>(status.clone())
+                {
+                    emit(&self.hear, Update::ManagedProjectStatus { project, status });
+                    return;
+                }
                 if let Some(status) = value.get("status")
                     && let Ok(status) = serde_json::from_value::<icebow_proto::JobStatus>(status.clone())
                 {
@@ -1854,13 +1877,18 @@ impl Keeper {
                     emit(&self.hear, Update::TerminalFailed { tag, why });
                 }
             }
-            Answer::Error(why) => {
-                if let Asking::PluginCall { scope, plugin, canvas, call_id } = asked.asking {
+            Answer::Error(why) => match asked.asking {
+                Asking::PluginCall { scope, plugin, canvas, call_id } => {
                     emit(&self.hear, Update::PluginAnswered { scope, plugin, canvas, call_id, result: Err(why) });
-                } else {
-                    emit(&self.hear, Update::Refused(why));
                 }
-            }
+                Asking::ForgeRepos { search_remote } => {
+                    emit(&self.hear, Update::ForgeReposFailed { search_remote, why });
+                }
+                Asking::ManagedProjectStatus(project) | Asking::RemoveManagedProject(project) => {
+                    emit(&self.hear, Update::ManagedProjectFailed { project, why });
+                }
+                _ => emit(&self.hear, Update::Refused(why)),
+            },
         }
     }
 }
@@ -1909,60 +1937,9 @@ pub(crate) fn next(stream: &mut dyn Read, reader: &mut Reader) -> Result<Frame, 
     }
 }
 
-fn apply_step(
-    steps: &mut Vec<Step>,
-    text: String,
-    moment: bool,
-    detail: Option<icebow_proto::StepDetail>,
-    at: u64,
-    seq: u64,
-) {
-    if !moment && let Some(incoming) = detail.as_ref().filter(|d| !d.id.is_empty()) {
-        let existing = if incoming.subagent.is_some() {
-            steps.iter_mut().rev().find(|s| {
-                s.by == By::Agent && s.detail.as_ref().is_some_and(|d| d.subagent.is_some() && d.id == incoming.id)
-            })
-        } else {
-            let mut crossed_person = false;
-            steps.iter_mut().rev().take_while(|s| s.by != By::Answer).find(|s| {
-                if s.by == By::Person {
-                    crossed_person = true;
-                    return false;
-                }
-                s.by == By::Agent
-                    && s.detail.as_ref().is_some_and(|d| {
-                        d.id == incoming.id && (!crossed_person || d.status == icebow_proto::StepStatus::Running)
-                    })
-            })
-        };
-        if let Some(existing) = existing {
-            if !text.is_empty() {
-                existing.text = text;
-            }
-            existing.detail = detail;
-            return;
-        }
-    }
-    steps.push(Step {
-        text,
-        by: if moment { By::Moment } else { By::Agent },
-        about: Vec::new(),
-        from: None,
-        drawn: None,
-        canvas: None,
-        plugin_card: None,
-        role: None,
-        spawned: None,
-        compacted: None,
-        detail,
-        files: Vec::new(),
-        mentions: Vec::new(),
-        todos: Vec::new(),
-        at,
-        seq,
-        point: None,
-    });
-}
+#[path = "steps.rs"]
+mod steps;
+use steps::apply_step;
 
 #[cfg(test)]
 #[path = "step_tests.rs"]

@@ -230,8 +230,21 @@ fn stopped_resume_kind_distinguishes_interrupted_user_stopped_and_suppressed_sta
     let archived = icebow_proto::SessionSummary { archived: true, ..base.clone() };
     assert_eq!(stopped_resume_kind(&archived), None);
 
-    let done = icebow_proto::SessionSummary { state: icebow_proto::SessionState::Done, ..base };
+    let done = icebow_proto::SessionSummary { state: icebow_proto::SessionState::Done, ..base.clone() };
     assert_eq!(stopped_resume_kind(&done), None);
+
+    let prep_failed = icebow_proto::SessionSummary {
+        prepare_failure: Some(icebow_proto::PrepareFailure {
+            kind: icebow_proto::PrepareFailureKind::Auth,
+            forge: Some(icebow_proto::ForgeKind::GitHub),
+            forge_host: Some("github.com".into()),
+            message: "GitHub sign-in expired while fetching acme/web.".into(),
+            retryable: true,
+        }),
+        ..base
+    };
+    assert_eq!(stopped_resume_kind(&prep_failed), Some(StoppedResumeKind::PrepareFailure));
+    assert_eq!(stopped_line(&prep_failed, 1_000.0), "GitHub sign-in expired while fetching acme/web.");
 }
 
 #[test]

@@ -605,6 +605,20 @@ impl Sessions {
     pub(super) fn recover_interrupted(self: &Arc<Self>, interrupted: Vec<Interrupted>) {
         let since = now_ms().saturating_sub(RESUME_WITHIN.as_millis() as u64);
         for Interrupted { session, moved_ms, worked } in interrupted {
+            if let Ok(Some(pending)) = self.store().pending_prepare(&session) {
+                let first = pending.repos.first();
+                let failure = icebow_proto::PrepareFailure {
+                    message: "Icebow restarted while preparing this repository.".into(),
+                    kind: icebow_proto::PrepareFailureKind::Interrupted,
+                    forge: first.map(|r| r.kind),
+                    forge_host: first.map(|r| r.host.clone()),
+                    retryable: true,
+                };
+                if let Ok(event) = self.store().set_prepare_failure(&session, Some(&failure)) {
+                    self.tell(crate::host::shared::Change::Shell(event));
+                }
+                continue;
+            }
             if let Err(why) = self.recover_stopped(&session, INTERRUPTED, worked && moved_ms >= since) {
                 crate::host_log!("{} was not picked up after the host started: {why:#}", session.0);
             }
@@ -976,6 +990,9 @@ impl Sessions {
         }
         if summary.retrying() {
             return self.retry_now(session);
+        }
+        if self.store().pending_prepare(session)?.is_some() {
+            return self.retry_prepare(session);
         }
         let hops = self.store().hops(session)?;
         let prompt = if summary.says == "Stopped by you." { RESUME_STOPPED } else { RESUME_INTERRUPTED };
