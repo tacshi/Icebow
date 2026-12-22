@@ -65,10 +65,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     host.sessions.keep_tasks(&child_id, &[]).unwrap();
 
     // `latest_answer_for_turn` must strictly match `completed_turn`, never re-posting an older answer.
-    host.shared
-        .store()
-        .append_any(&child_id, &Item::Message { text: "Turn 1 answer".into(), turn: 1 })
-        .unwrap();
+    host.shared.store().append_any(&child_id, &Item::Message { text: "Turn 1 answer".into(), turn: 1 }).unwrap();
     assert_eq!(host.sessions.latest_answer_for_turn(&child_id, 1).as_deref(), Some("Turn 1 answer"));
     assert_eq!(host.sessions.latest_answer_for_turn(&child_id, 2), None);
 
@@ -92,16 +89,17 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     let limit_err = host.check_team_live_limit(&root_id).unwrap_err();
     assert!(limit_err.to_string().contains("Team live session limit reached (2/2)"), "{limit_err:#}");
     let read_val = host
-        .answer_on(Call::TeamRead { session: root_id.clone(), since_post: Some(u64::MAX) }, Some(&peer_a_dev), Screen::Elsewhere)
+        .answer_on(
+            Call::TeamRead { session: root_id.clone(), since_post: Some(u64::MAX) },
+            Some(&peer_a_dev),
+            Screen::Elsewhere,
+        )
         .await
         .unwrap();
     assert_eq!(read_val["live_count"], 2);
     assert_eq!(read_val["max_live"], 2);
     let remote_limit_err = Sessions::enforce_remote_team_live_limit(&read_val, 8).unwrap_err();
-    assert!(
-        remote_limit_err.to_string().contains("Team live session limit reached (2/2)"),
-        "{remote_limit_err:#}"
-    );
+    assert!(remote_limit_err.to_string().contains("Team live session limit reached (2/2)"), "{remote_limit_err:#}");
     host.answer_on(Call::Set { key: "team_max_live".into(), value: "8".into() }, None, Screen::Own).await.unwrap();
 
     // Peer auth on `BoardPost`:
@@ -138,7 +136,12 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     // - Headless peer daemon RPC (`ui_client = false`) cannot post as `user`.
     assert!(
         host.answer_on(
-            Call::BoardPost { session: root_id.clone(), body: "spoof user".into(), from_user: true, author_session: None },
+            Call::BoardPost {
+                session: root_id.clone(),
+                body: "spoof user".into(),
+                from_user: true,
+                author_session: None
+            },
             Some(&peer_a_dev),
             Screen::Elsewhere,
         )
@@ -148,7 +151,12 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     // - Local agent subprocess (`agent_peer = true`) cannot post as `user`.
     assert!(
         host.answer_team_on(
-            Call::BoardPost { session: root_id.clone(), body: "agent spoof user".into(), from_user: true, author_session: None },
+            Call::BoardPost {
+                session: root_id.clone(),
+                body: "agent spoof user".into(),
+                from_user: true,
+                author_session: None
+            },
             None,
             Screen::Own,
             true,
@@ -513,10 +521,7 @@ async fn team_board_deadlock_safety_peer_auth_ordered_sync_limits_and_attributio
     let turn_no = host.shared.store().turn(&lag_child_id).unwrap();
     host.shared
         .store()
-        .append_any(
-            &lag_child_id,
-            &Item::Message { text: "Lag recovery turn answer".into(), turn: turn_no },
-        )
+        .append_any(&lag_child_id, &Item::Message { text: "Lag recovery turn answer".into(), turn: turn_no })
         .unwrap();
     host.shared.store().settle(&lag_child_id, SessionState::Done, "Finished").unwrap();
     let weak_sessions = Arc::downgrade(&host.sessions);

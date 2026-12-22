@@ -159,11 +159,7 @@ fn execute_stop_plan(plan: StopPlan) -> bool {
         (false, false) => None,
     };
     if let Some(side) = side {
-        let off = HapticTriggerRequest {
-            side,
-            mode: HapticTriggerMode::Off,
-            ..HapticTriggerRequest::default()
-        };
+        let off = HapticTriggerRequest { side, mode: HapticTriggerMode::Off, ..HapticTriggerRequest::default() };
         if set_trigger(&off) {
             handled = true;
         }
@@ -249,11 +245,7 @@ pub fn resolve_haptic_events(req: &HapticPlayRequest) -> Vec<HapticEventSpec> {
                 .unwrap_or_else(|| default_sharpness_for(ev.kind))
                 .clamp(0.0, 1.0);
             let continuous = ev.kind == HapticEventKind::Continuous || ev.duration_ms > 0;
-            let dur_ms = if continuous {
-                ev.duration_ms.clamp(20, MAX_HAPTIC_DURATION_MS)
-            } else {
-                0
-            };
+            let dur_ms = if continuous { ev.duration_ms.clamp(20, MAX_HAPTIC_DURATION_MS) } else { 0 };
             HapticEventSpec {
                 continuous,
                 intensity,
@@ -313,9 +305,8 @@ pub fn resolve_rumble_timeline(req: &HapticPlayRequest) -> Vec<RumbleKeyframe> {
                 right = right.max(s.right);
             }
         }
-        let same_as_prev = frames
-            .last()
-            .is_some_and(|prev| (prev.left - left).abs() < 1e-4 && (prev.right - right).abs() < 1e-4);
+        let same_as_prev =
+            frames.last().is_some_and(|prev| (prev.left - left).abs() < 1e-4 && (prev.right - right).abs() < 1e-4);
         if !same_as_prev {
             frames.push(RumbleKeyframe { at_ms: t, left, right });
         }
@@ -366,8 +357,8 @@ fn event_to_motors(ev: &HapticEvent) -> (f32, f32, u32) {
         }
     };
     let dur_ms = if ev.duration_ms > 0 { ev.duration_ms } else { default_dur }.clamp(20, MAX_HAPTIC_DURATION_MS);
-    let left = ev.low_frequency.unwrap_or_else(|| intensity * (1.0 - sharpness * 0.5)).clamp(0.0, 1.0);
-    let right = ev.high_frequency.unwrap_or_else(|| intensity * (0.4 + sharpness * 0.6)).clamp(0.0, 1.0);
+    let left = ev.low_frequency.unwrap_or(intensity * (1.0 - sharpness * 0.5)).clamp(0.0, 1.0);
+    let right = ev.high_frequency.unwrap_or(intensity * (0.4 + sharpness * 0.6)).clamp(0.0, 1.0);
     (left, right, dur_ms)
 }
 
@@ -469,18 +460,14 @@ mod tests {
 
     #[test]
     fn resolves_shorthand_and_custom_multi_event_timelines() {
-        let drive = resolve_haptic_events(&HapticPlayRequest {
-            style: Some("drive".into()),
-            ..HapticPlayRequest::default()
-        });
+        let drive =
+            resolve_haptic_events(&HapticPlayRequest { style: Some("drive".into()), ..HapticPlayRequest::default() });
         assert_eq!(drive.len(), 5);
         assert!(drive[0].continuous);
         assert!((drive[0].duration_secs - 1.4).abs() < 1e-6);
 
-        let shoot = resolve_haptic_events(&HapticPlayRequest {
-            style: Some("shoot".into()),
-            ..HapticPlayRequest::default()
-        });
+        let shoot =
+            resolve_haptic_events(&HapticPlayRequest { style: Some("shoot".into()), ..HapticPlayRequest::default() });
         assert_eq!(shoot.len(), 2);
         assert!(!shoot[0].continuous);
         assert!((shoot[0].intensity - 1.0).abs() < 1e-6);

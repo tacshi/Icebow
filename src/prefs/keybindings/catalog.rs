@@ -29,7 +29,7 @@ impl ActionGroup {
 }
 
 /// Context scope in which an action is active. Two actions in non-overlapping scopes may
-/// intentionally share a key or controller button (for example, `B` / `Esc` rejects an active
+/// intentionally share a key (for example, `Esc` rejects an active
 /// card or goes back when no card is active).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ActionScope {

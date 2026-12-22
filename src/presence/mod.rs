@@ -67,7 +67,11 @@ fn watch_widgets(desk: crate::desk::Desk) {
     effect(move || {
         let current = desk.current();
         let hosts: Vec<_> = desk.hosts().into_iter().filter(|h| h.has_host() || *h == current).collect();
-        let any_settings = hosts.iter().fold(false, |acc, h| h.settings().is_some() || acc);
+        // Read every host so changes to any of their settings rerun this effect.
+        let mut any_settings = false;
+        for host in &hosts {
+            any_settings |= host.settings().is_some();
+        }
         if !any_settings {
             return;
         }

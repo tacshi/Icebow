@@ -475,10 +475,8 @@ fn membership_in(db: &Connection, session: &SessionId) -> Result<Option<TeamMemb
             report: false,
         }));
     }
-    let asked_by_raw: Option<String> = db
-        .query_row("SELECT asked_by FROM sessions WHERE id = ?1", [row_id], |r| r.get(0))
-        .optional()?
-        .flatten();
+    let asked_by_raw: Option<String> =
+        db.query_row("SELECT asked_by FROM sessions WHERE id = ?1", [row_id], |r| r.get(0)).optional()?.flatten();
     let asker: Option<Asker> = asked_by_raw.as_deref().and_then(|s| serde_json::from_str(s).ok());
     let report = asker.as_ref().is_none_or(|a| a.report);
 
@@ -519,10 +517,8 @@ fn membership_in(db: &Connection, session: &SessionId) -> Result<Option<TeamMemb
         }));
     }
 
-    let raw_meta: Option<String> = db
-        .query_row("SELECT team_meta FROM sessions WHERE id = ?1", [row_id], |r| r.get(0))
-        .optional()?
-        .flatten();
+    let raw_meta: Option<String> =
+        db.query_row("SELECT team_meta FROM sessions WHERE id = ?1", [row_id], |r| r.get(0)).optional()?.flatten();
     if let Some(meta) = raw_meta.and_then(|s| serde_json::from_str::<SessionTeam>(&s).ok())
         && !meta.is_root
         && meta.root_host.is_some()
@@ -608,7 +604,13 @@ fn members_in(db: &Connection, root: &SessionId) -> Result<Vec<TeamMemberRow>> {
             let local_turns = row.get::<_, i64>(13)?.max(0) as u64;
 
             let (session, session_row, host, title, state) = if !remote_host.is_empty() {
-                (SessionId(remote_sid), None, Some(HostId(remote_host)), remote_title, parse_member_state(&remote_state))
+                (
+                    SessionId(remote_sid),
+                    None,
+                    Some(HostId(remote_host)),
+                    remote_title,
+                    parse_member_state(&remote_state),
+                )
             } else {
                 let st = local_state
                     .as_deref()
@@ -682,11 +684,7 @@ fn register_local_in(db: &mut Connection, root: &SessionId, parent: &SessionId, 
     ensure_team_row_in(&tx, root_row, now)?;
 
     let latest_seq: i64 = tx
-        .query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM team_posts WHERE root_session_id = ?1",
-            [root_row],
-            |r| r.get(0),
-        )
+        .query_row("SELECT COALESCE(MAX(seq), 0) FROM team_posts WHERE root_session_id = ?1", [root_row], |r| r.get(0))
         .unwrap_or(0);
 
     tx.execute(
@@ -731,11 +729,7 @@ fn register_remote_in(
     ensure_team_row_in(&tx, root_row, now)?;
 
     let latest_seq: i64 = tx
-        .query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM team_posts WHERE root_session_id = ?1",
-            [root_row],
-            |r| r.get(0),
-        )
+        .query_row("SELECT COALESCE(MAX(seq), 0) FROM team_posts WHERE root_session_id = ?1", [root_row], |r| r.get(0))
         .unwrap_or(0);
 
     tx.execute(
@@ -949,11 +943,10 @@ fn append_post_in(
     let root_row = row_in(&tx, root)?;
     ensure_team_row_in(&tx, root_row, now)?;
 
-    let next_seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) + 1 FROM team_posts WHERE root_session_id = ?1",
-        [root_row],
-        |r| r.get(0),
-    )?;
+    let next_seq: i64 =
+        tx.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM team_posts WHERE root_session_id = ?1", [root_row], |r| {
+            r.get(0)
+        })?;
     tx.execute(
         "INSERT INTO team_posts (root_session_id, seq, author, author_title, mentions_json, body, at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -1178,11 +1171,8 @@ mod tests {
     use crate::store::Taken;
 
     fn temp_store() -> Store {
-        let dir = std::env::temp_dir().join(format!(
-            "icebow-team-store-{}-{}",
-            std::process::id(),
-            crate::store::now_ms()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("icebow-team-store-{}-{}", std::process::id(), crate::store::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Store::open(&dir.join("icebow.db")).unwrap()
@@ -1337,9 +1327,8 @@ mod tests {
         };
         assert_eq!(w2, 1, "ResetAutoWakes must reset counter to 0 before next agent post");
 
-        let TeamMut::Unread(unread) = store
-            .team_mutate(TeamOp::TakeUnread { root: &root, member_session: &remote_sid, is_root: false })
-            .unwrap()
+        let TeamMut::Unread(unread) =
+            store.team_mutate(TeamOp::TakeUnread { root: &root, member_session: &remote_sid, is_root: false }).unwrap()
         else {
             panic!("expected Unread");
         };

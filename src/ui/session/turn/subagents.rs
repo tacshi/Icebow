@@ -439,7 +439,7 @@ fn subagent_row(
                             scroll()
                                 .max_h(px(BRIEF_MAX_H))
                                 .w_full()
-                                .child(brief_text(move || brief().unwrap_or_default().into(), Type::Meta)),
+                                .child(brief_text(move || brief().unwrap_or_default(), Type::Meta)),
                         )
                 },
             );
@@ -482,7 +482,7 @@ fn subagent_row(
                             scroll()
                                 .max_h(px(RESULT_MAX_H))
                                 .w_full()
-                                .child(brief_text(move || result().unwrap_or_default().into(), Type::Meta)),
+                                .child(brief_text(move || result().unwrap_or_default(), Type::Meta)),
                         )
                 },
             );

@@ -1416,12 +1416,7 @@ impl Host {
     }
 
     pub(crate) fn board_post(&self, session: &SessionId, body: String) {
-        if !self.ask(Call::BoardPost {
-            session: session.clone(),
-            body,
-            from_user: true,
-            author_session: None,
-        }) {
+        if !self.ask(Call::BoardPost { session: session.clone(), body, from_user: true, author_session: None }) {
             self.say("The host did not hear that.");
         }
     }

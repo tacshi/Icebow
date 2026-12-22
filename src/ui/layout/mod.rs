@@ -1621,7 +1621,7 @@ fn following_with<M>(
     let to_end = {
         let settle = settle.clone();
         std::rc::Rc::new(move || {
-            settle(&Follow::to_end);
+            settle(&Follow::resume_following);
             list.scroll_to_end(!reduce_motion());
         })
     };

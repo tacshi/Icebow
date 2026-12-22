@@ -25,7 +25,7 @@ impl Follow {
         !self.away && !self.held
     }
 
-    pub fn to_end(&mut self) {
+    pub fn resume_following(&mut self) {
         self.away = false;
         self.held = false;
     }

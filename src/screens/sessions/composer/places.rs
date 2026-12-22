@@ -406,10 +406,6 @@ pub(super) fn branch_menu(desk: Desk) -> AnyElement {
     let says = move || {
         SharedString::from(match host().branching() {
             Branching::Here => current(),
-            // Said where there is room: files changed there are not the ones in the project's folder.
-            Branching::New { from: base } if is_desktop() => {
-                format!("New from {} \u{b7} separate folder", from(base))
-            }
             Branching::New { from: base } => format!("New from {}", from(base)),
             Branching::Existing { branch } => format!("Carry on {branch}"),
             Branching::PullRequest { number, .. } => format!("PR #{number}"),

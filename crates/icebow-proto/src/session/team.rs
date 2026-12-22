@@ -180,14 +180,12 @@ pub fn parse_board_mentions(body: &str) -> Vec<String> {
                 continue;
             }
             if !in_code && bytes[i] == b'@' {
-                let prev_ok = i == 0
-                    || !(bytes[i - 1].is_ascii_alphanumeric()
-                        || matches!(bytes[i - 1], b'_' | b'-' | b'.'));
+                let prev_ok =
+                    i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'_' | b'-' | b'.'));
                 if prev_ok {
                     let start = i + 1;
                     let mut end = start;
-                    while end < bytes.len()
-                        && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_'))
+                    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_'))
                     {
                         end += 1;
                     }

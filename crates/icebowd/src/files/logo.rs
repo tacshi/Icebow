@@ -93,6 +93,10 @@ fn rank(folder: &str, file: &str, depth: usize) -> Option<u8> {
     {
         return Some(1);
     }
+    // Flutter projects often keep a branded source image in assets/app_icon.
+    if matches!(folder, "app_icon" | "app-icon" | "appicon") && depth <= 2 {
+        return Some(1);
+    }
     // Windows: an app package's tile, or the icon a program's resources carry.
     if stem.starts_with("square150x150logo") || stem.starts_with("square44x44logo") || stem.starts_with("storelogo") {
         return Some(1);
@@ -528,6 +532,13 @@ mod tests {
             folder(&["public/favicon.png", "logo.png", "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"]);
         let found = find(&kept.0).unwrap();
         assert!(found.ends_with("mipmap-xxxhdpi/ic_launcher.png"), "{found:?}");
+    }
+
+    #[test]
+    fn branded_app_icon_in_assets_beats_a_favicon() {
+        let icon = "assets/app_icon/bridgesense_icon_1024.png";
+        let kept = folder(&[icon, "web/favicon.png"]);
+        assert!(find(&kept.0).unwrap().ends_with(icon));
     }
 
     #[test]

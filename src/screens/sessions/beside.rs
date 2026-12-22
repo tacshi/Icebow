@@ -406,7 +406,11 @@ fn sidecar_switcher(
 }
 
 /// Compact reply bar docked at the bottom of the Right Stage Session surface.
-pub(super) fn compact_reply_bar(host: Host, id: SessionId, placeholder: impl Fn() -> String + Copy + 'static) -> impl IntoElement {
+pub(super) fn compact_reply_bar(
+    host: Host,
+    id: SessionId,
+    placeholder: impl Fn() -> String + Copy + 'static,
+) -> impl IntoElement {
     let id = stored(id);
     let id_get = move || id.get();
     let draft = signal(String::new());
