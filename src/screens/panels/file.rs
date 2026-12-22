@@ -1456,6 +1456,8 @@ mod tests {
         assert!(is_file_link("/Users/ada/notes.md"));
         assert!(is_file_link("~/notes.md"));
         assert!(is_file_link("src/host.rs#L12"));
+        assert!(is_file_link("./gptvoice-0.1.0-arm64.dmg"));
+        assert!(is_file_link("gptvoice-0.1.0-arm64.dmg"));
         assert!(is_file_link(r"C:\Users\ada\notes.md"));
         assert!(!is_file_link("https://github.com/tacshi/Icebow/pull/53"));
         assert!(!is_file_link("http://127.0.0.1:8080"));
@@ -1490,6 +1492,7 @@ mod tests {
         assert_eq!(file_kind_label("demo.MP4").as_ref(), "MP4 video");
         assert_eq!(file_kind_label("report.pdf").as_ref(), "PDF document");
         assert_eq!(file_kind_label("archive.zip").as_ref(), "ZIP archive");
+        assert_eq!(file_kind_label("gptvoice-0.1.0-arm64.dmg").as_ref(), "DMG disk image");
         assert_eq!(file_kind_label("README").as_ref(), "Binary file");
         assert_eq!(binary_meta_line("1796651007-降噪.m4a", 46_000_000).as_ref(), "M4A audio \u{b7} 46.0 MB");
         assert_eq!(saved_status_note("a.m4a", Some(&Saved::Saving)).as_deref(), Some("Downloading\u{2026}"));

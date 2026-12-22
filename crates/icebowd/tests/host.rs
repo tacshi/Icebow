@@ -727,6 +727,26 @@ fn binary_and_text_linked_files_can_be_read_and_downloaded_over_files_door() {
         _ => None,
     });
     assert_eq!(opened.text, "# Summary\nReady.\n");
+
+    // Relative links like `./gptvoice-0.1.0-arm64.dmg` resolve handed build artifacts and serve
+    // them as downloadable binaries even in sessions without a project folder.
+    let dmg_path = outbox.join("gptvoice-0.1.0-arm64.dmg");
+    let dmg_bytes: Vec<u8> = b"koly\x00\x00\x00\x04gptvoice-dmg-payload".to_vec();
+    std::fs::write(&dmg_path, &dmg_bytes).unwrap();
+    assert!(device.ask(Call::ReadFile { session: session.clone(), path: "./gptvoice-0.1.0-arm64.dmg".into() }));
+    let (dmg_shown, dmg_from) = until(&updates, |update| match update {
+        Update::FileRead { session: of, file, from } if *of == session && file.name == "gptvoice-0.1.0-arm64.dmg" => {
+            Some((file.as_ref().clone(), from.clone()))
+        }
+        _ => None,
+    });
+    assert!(dmg_shown.binary);
+    assert!(dmg_shown.text.is_empty());
+    assert_eq!(dmg_shown.bytes, dmg_bytes.len() as u64);
+    assert!(dmg_shown.download.starts_with("linked/"));
+    let saved_dmg = icebow_client::save(dmg_from.as_deref().unwrap(), &dmg_shown.download, &downloads_dir).unwrap();
+    assert_eq!(saved_dmg.file_name().and_then(|n| n.to_str()), Some("gptvoice-0.1.0-arm64.dmg"));
+    assert_eq!(std::fs::read(&saved_dmg).unwrap(), dmg_bytes);
 }
 
 #[test]
