@@ -145,6 +145,30 @@ pub(in crate::agent) fn asking_mode(options: &[AgentOption]) -> Option<(String, 
     Some((modes.id.clone(), asks.value.clone()))
 }
 
+/// When the agent's mode option is currently locked to a strict read-only value (such as Codex's
+/// `read-only` mode), returns `(option_id, workspace_value)` to leave read-only mode after a
+/// sidecar is upgraded to Workspace permissions. Returns `None` if the current mode already allows
+/// workspace edits or no non-read-only choice exists.
+pub(in crate::agent) fn workspace_mode(options: &[AgentOption]) -> Option<(String, String)> {
+    let flat = |value: &str| value.to_lowercase().replace(['-', '_', ' '], "");
+    let modes = options.iter().find(|option| option.id == "mode" || flat(&option.category) == "mode")?;
+    if flat(&modes.current) != "readonly" {
+        return None;
+    }
+    let pick = |wanted: &str| modes.choices.iter().find(|choice| flat(&choice.value) == wanted);
+    let next = pick("auto")
+        .or_else(|| pick("acceptedits"))
+        .or_else(|| pick("default"))
+        .or_else(|| pick("fullaccess"))
+        .or_else(|| {
+            modes.choices.iter().find(|choice| {
+                let f = flat(&choice.value);
+                f != "readonly" && !f.contains("plan")
+            })
+        })?;
+    Some((modes.id.clone(), next.value.clone()))
+}
+
 /// Whether the agent's mode option is currently set to a mode that auto-accepts workspace edits
 /// (`auto`, `accept-edits`, `acceptEdits`).
 pub(in crate::agent) fn auto_edits_mode(options: &[AgentOption]) -> bool {

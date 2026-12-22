@@ -1100,6 +1100,7 @@ impl Host {
             branching: chose,
             optimistic_follow_up,
             pending_role: None,
+            pending_sidecar_message: None,
         };
         let Unsent { draft: text, quotes: about, editing, attached, preferred } = taken;
         let mut local_files = Vec::new();
@@ -1215,8 +1216,11 @@ impl Host {
     /// Puts what was said and not sent back in the Line it was said in, with where its new session
     /// was to work, and says why and where it is.
     pub(super) fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
-        let Outgoing { line, said, branching, optimistic_follow_up, pending_role } = outgoing;
+        let Outgoing { line, said, branching, optimistic_follow_up, pending_role, pending_sidecar_message } = outgoing;
         let shown = batch(|| {
+            if let Some((sidecar_host, sidecar_id, seq)) = pending_sidecar_message {
+                sidecar_host.remove_pending_sidecar_message(&sidecar_id, seq);
+            }
             if let Some(session) = &line.1 {
                 if optimistic_follow_up {
                     self.pending_sends.update(|pending| rollback_pending_send(pending, session));

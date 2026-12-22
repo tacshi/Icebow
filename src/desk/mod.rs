@@ -557,6 +557,48 @@ impl Desk {
         list
     }
 
+    /// Active (non-archived, non-settled) bound sidecar for `(parent_host, parent_id)` matching
+    /// `agent_id` or `handle` (and `target_host` when specified).
+    pub(crate) fn active_sidecar_for(
+        &self,
+        parent_host: Host,
+        parent_id: &SessionId,
+        agent_id: &str,
+        handle: &str,
+        target_host: Option<&HostId>,
+    ) -> Option<BoundSidecar> {
+        self.sidecars_for(parent_host, parent_id).into_iter().find(|entry| {
+            if entry.session.archived || entry.session.settled {
+                return false;
+            }
+            let provider_matches = (!agent_id.is_empty() && entry.sidecar.agent_id.eq_ignore_ascii_case(agent_id))
+                || (!handle.is_empty() && entry.sidecar.handle.eq_ignore_ascii_case(handle));
+            if !provider_matches {
+                return false;
+            }
+            match target_host {
+                Some(target_id) => entry.host.stable_host_id().as_ref() == Some(target_id),
+                None => entry.host == parent_host,
+            }
+        })
+    }
+
+    /// Active (non-archived, non-settled) bound sidecar for `(parent_host, parent_id)` matching
+    /// `agent_id` across local and paired hosts.
+    pub(crate) fn active_sidecar_for_agent(
+        &self,
+        parent_host: Host,
+        parent_id: &SessionId,
+        agent_id: &str,
+    ) -> Option<BoundSidecar> {
+        if agent_id.is_empty() {
+            return None;
+        }
+        self.sidecars_for(parent_host, parent_id).into_iter().find(|entry| {
+            !entry.session.archived && !entry.session.settled && entry.sidecar.agent_id.eq_ignore_ascii_case(agent_id)
+        })
+    }
+
     /// Cross-device LWW reconciliation for portable user config (instructions and connection
     /// metadata), plus strictly in-memory Keychain secret relay over encrypted `icebow/2`.
     fn watch_shared_config(self) {
