@@ -18,7 +18,10 @@ use crate::{
     host::Host,
     keybindings::NavZone,
     stage::{Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
-    ui::{Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Type, corner, fingers, icon_of, ink, label},
+    ui::{
+        Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, SidecarAccessPicker, SidecarBlockedBar, Type, corner,
+        fingers, icon_of, ink, label,
+    },
 };
 
 /// Companion session registered as a built-in [`Surface`] inside the Right Stage.
@@ -75,11 +78,6 @@ fn format_origin_subtitle(session: &SessionSummary, computer: Option<SharedStrin
         if let Some(effort) = sidecar.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
             parts.push(effort.to_owned());
         }
-        parts.push(if sidecar.access == SidecarAccess::ReadOnly {
-            "Read-only".to_owned()
-        } else {
-            "Workspace".to_owned()
-        });
         if let Some(computer) = computer
             && !computer.is_empty()
         {
@@ -192,18 +190,55 @@ impl Surface for SessionSurface {
     fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
         let stage = ctx.stage;
-        let is_role = computed(move || beside_summary(desk).and_then(|(h, s)| s.role.map(|r| (h, r))));
+        let is_role = computed(move || beside_summary(desk).and_then(|(h, s)| s.role.map(|r| (h, s.id, r))));
         Some(
             dynamic(move || {
-                if let Some((host, sidecar)) = is_role.get() {
+                if let Some((host, child_id, sidecar)) = is_role.get() {
                     let parent = sidecar.parent.clone();
                     let agent =
                         if sidecar.agent_id.is_empty() { sidecar.handle.clone() } else { sidecar.agent_id.clone() };
                     let parent_remote = parent.clone();
                     let agent_remote = agent.clone();
                     let sidecar_press = sidecar.clone();
-                    let sidecar_nav = sidecar;
-                    crate::ui::pressable()
+                    let sidecar_nav = sidecar.clone();
+                    let child_for_access = stored(child_id.clone());
+                    let handle_str = stored(SharedString::from(sidecar.handle.clone()));
+                    let agent_for_draft = stored(sidecar.agent_id.clone());
+                    let remote_comp = stored(sidecar.parent_host.is_some().then(|| host.computer_name()));
+                    let access_picker = SidecarAccessPicker {
+                        handle: move || handle_str.get(),
+                        access: move || {
+                            child_for_access
+                                .with(|sid| host.session(sid).and_then(|s| s.role).map(|r| r.access))
+                                .unwrap_or(SidecarAccess::ReadOnly)
+                        },
+                        computer: move || remote_comp.get().filter(|c| !c.is_empty()),
+                        can_retry: move || {
+                            child_for_access.with(|sid| {
+                                let is_ro = host
+                                    .session(sid)
+                                    .and_then(|s| s.role)
+                                    .is_none_or(|r| r.access == SidecarAccess::ReadOnly);
+                                is_ro && host.read_only_blocks(sid).is_some()
+                            })
+                        },
+                        align: Align::End,
+                        zone: NavZone::Stage,
+                        test_id: SharedString::from("stage-role-access"),
+                        on_pick: move |next, retry| {
+                            agent_for_draft.with(|agent_id| {
+                                if !agent_id.is_empty() {
+                                    desk.update_sidecar_draft(agent_id, |d| d.access = next);
+                                }
+                            });
+                            let sid = child_for_access.get();
+                            if !host.ask(Call::SetSidecarAccess { session: sid, access: next, retry }) {
+                                host.say("The host did not hear that.");
+                            }
+                        },
+                    }
+                    .build();
+                    let reset_btn = crate::ui::pressable()
                         .flex_row()
                         .items_center()
                         .gap_1()
@@ -240,8 +275,8 @@ impl Surface for SessionSurface {
                             stage.close_beside();
                             true
                         })
-                        .child(label("Reset", Type::Meta).font_weight(STRONG))
-                        .into_element()
+                        .child(label("Reset", Type::Meta).font_weight(STRONG));
+                    view().flex_row().items_center().gap_1p5().child(access_picker).child(reset_btn).into_element()
                 } else {
                     crate::ui::pressable()
                         .flex_row()
@@ -293,6 +328,48 @@ impl Surface for SessionSurface {
                     })
                 });
                 let feed = opened_feed(desk, host, id.clone(), field, gh, true);
+                let id_for_blocked = stored(id.clone());
+                let dismissed_seq = signal(0_u64);
+                let active_blocks = computed(move || {
+                    let sidecar = role_meta.get()?;
+                    if sidecar.access != SidecarAccess::ReadOnly {
+                        return None;
+                    }
+                    let blocks = id_for_blocked.with(|sid| host.read_only_blocks(sid))?;
+                    (dismissed_seq.get() < blocks.latest_seq).then_some(blocks)
+                });
+                let blocked_bar = when(
+                    move || active_blocks.with(Option::is_some),
+                    move || {
+                        SidecarBlockedBar {
+                            count: move || active_blocks.with(|b| b.as_ref().map_or(0, |b| b.count)),
+                            reason: move || {
+                                active_blocks.with(|b| b.as_ref().map(|b| b.latest_reason.clone()).unwrap_or_default())
+                            },
+                            on_allow_retry: move || {
+                                if let Some(agent_id) =
+                                    untracked(|| role_meta.get().map(|r| r.agent_id)).filter(|a| !a.is_empty())
+                                {
+                                    desk.update_sidecar_draft(&agent_id, |d| d.access = SidecarAccess::Workspace);
+                                }
+                                let sid = id_for_blocked.get();
+                                if !host.ask(Call::SetSidecarAccess {
+                                    session: sid,
+                                    access: SidecarAccess::Workspace,
+                                    retry: true,
+                                }) {
+                                    host.say("The host did not hear that.");
+                                }
+                            },
+                            on_dismiss: move || {
+                                if let Some(seq) = untracked(|| active_blocks.get().map(|b| b.latest_seq)) {
+                                    dismissed_seq.set(seq);
+                                }
+                            },
+                        }
+                        .build()
+                    },
+                );
                 let id_for_placeholder = stored(id.clone());
                 let reply_placeholder = computed(move || {
                     role_meta
@@ -306,6 +383,7 @@ impl Surface for SessionSurface {
                     .test_id("stage-session-body")
                     .child(switcher)
                     .child(feed)
+                    .child(blocked_bar)
                     .child(reply)
                     .into_element()
             })
@@ -575,20 +653,17 @@ mod tests {
             model: Some("o3".into()),
             effort: None,
         });
-        assert_eq!(format_origin_subtitle(&sidecar, None), "o3 \u{00b7} Read-only");
-        assert_eq!(
-            format_origin_subtitle(&sidecar, Some("Mac Studio".into())),
-            "o3 \u{00b7} Read-only \u{00b7} Mac Studio"
-        );
+        assert_eq!(format_origin_subtitle(&sidecar, None), "o3");
+        assert_eq!(format_origin_subtitle(&sidecar, Some("Mac Studio".into())), "o3 \u{00b7} Mac Studio");
 
         sidecar.role.as_mut().unwrap().effort = Some("Low".into());
-        assert_eq!(format_origin_subtitle(&sidecar, None), "o3 \u{00b7} Low \u{00b7} Read-only");
+        assert_eq!(format_origin_subtitle(&sidecar, None), "o3 \u{00b7} Low");
 
         sidecar.role.as_mut().unwrap().model = None;
         sidecar.role.as_mut().unwrap().access = SidecarAccess::Workspace;
-        assert_eq!(format_origin_subtitle(&sidecar, None), "Low \u{00b7} Workspace");
+        assert_eq!(format_origin_subtitle(&sidecar, None), "Low");
 
         sidecar.role.as_mut().unwrap().effort = None;
-        assert_eq!(format_origin_subtitle(&sidecar, None), "Workspace");
+        assert_eq!(format_origin_subtitle(&sidecar, None), "");
     }
 }
