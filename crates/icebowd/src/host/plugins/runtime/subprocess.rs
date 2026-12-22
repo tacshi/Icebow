@@ -18,7 +18,7 @@ use icebow_proto::{
     MAX_CANVAS_HTML, MAX_CANVAS_STATE, MAX_PLUGIN_CARD_ACTIONS, MAX_SOURCE_ITEM_ID_LEN, PluginAuthSpec,
     PluginCardAction, PluginCardTone, PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockBadgeTone,
     PluginLink, PluginToolApproval, PluginToolSpec, RequestDetail, SessionId, SessionSummary, clamp_canvas_height,
-    valid_canvas_slug,
+    parse_card_blocks, valid_canvas_slug,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -1204,12 +1204,18 @@ fn dispatch_host_method(ctx: &HostContext, method: &str, params: &Value) -> Resu
                 }
             }
             actions.retain(|a| !a.id.trim().is_empty() && !a.label.trim().is_empty());
+            let blocks =
+                parse_card_blocks(&params["blocks"]).map_err(|why| anyhow::anyhow!("`sessions.post_card`: {why}."))?;
+            if actions.is_empty() && blocks.iter().any(|block| block.field_id().is_some()) {
+                bail!("`sessions.post_card` with fields requires an action to send them with.");
+            }
             let card = Item::PluginCard {
                 plugin: ctx.plugin_id.clone(),
                 card_id: card_id.to_owned(),
                 title: title.chars().take(200).collect(),
                 subtitle,
                 body,
+                blocks,
                 tone,
                 actions,
             };

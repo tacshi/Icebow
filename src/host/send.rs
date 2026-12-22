@@ -885,12 +885,12 @@ impl Host {
             Going::Rewind(to) => Call::Rewind { session, to, then: None },
             Going::Edit(to, words) => return self.drafts.edit(to, &words),
             Going::Canvas { .. } | Going::File(_) => return,
-            Going::PluginCardAction { plugin, card_id, action_id, .. } => Call::PluginCardAction {
+            Going::PluginCardAction { plugin, card_id, action_id, payload, .. } => Call::PluginCardAction {
                 session,
                 plugin: plugin.to_string(),
                 card_id: card_id.to_string(),
                 action_id: action_id.to_string(),
-                payload: serde_json::Value::Null,
+                payload,
             },
             Going::Compact { instructions, mode } => {
                 Call::Compact { session, instructions: instructions.map(|s| s.to_string()), mode }

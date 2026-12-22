@@ -120,6 +120,28 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `"triggers"`: `triggers.schedule` (`{ id, every_secs? | cron?, payload? }`), `triggers.cancel`, `triggers.list`
 - `"providers"`: `providers.report_quota` (`{ agent, quota: { windows: [...], credits?: ... } }`)
 
+## Timeline Cards (`sessions.post_card`)
+
+`{ session, card_id, title, subtitle?, body?, tone?, blocks?, actions? }` draws a native card; posting the same `card_id` again updates it in place. `body` is Markdown, `tone` is `neutral | info | success | warning | danger`, `actions` are up to 3 `{ id, label, primary?, open_canvas? }` buttons.
+
+`blocks` are drawn under `body`, in order. Prefer them to a Canvas for a short list, a small table or a few inputs:
+
+```json
+"blocks": [
+  { "type": "list", "items": [{ "title": "Build", "subtitle": "linux-x86_64", "detail": "Passed", "tone": "success" }] },
+  { "type": "table", "columns": [{ "label": "File" }, { "label": "KB", "numeric": true }], "rows": [["app.apk", "22300"]] },
+  { "type": "text_field", "id": "note", "label": "Release note", "placeholder": "What changed", "multiline": true, "required": true },
+  { "type": "select_field", "id": "channel", "label": "Channel", "value": "beta", "options": [{ "value": "beta", "label": "Beta" }, { "value": "stable", "label": "Stable" }] },
+  { "type": "toggle", "id": "notify", "label": "Notify the team", "value": true }
+],
+"actions": [{ "id": "publish", "label": "Publish", "primary": true }]
+```
+
+- **Sending:** every action on a card with fields sends `plugin.card_action` with `payload: { "fields": { "note": "...", "channel": "beta", "notify": true } }`; a card without fields sends `null`. Fields require at least one action. The host refuses the submitting action (the `primary` one, else the first) unless every field arrives, filled as the card asks, and tells the person why; an app too old to draw fields is told to update. Other actions are passed on unchecked.
+- **Required:** only a `text_field` can be `required`, and only the submitting action waits for it. Keep `Cancel` and `open_canvas` actions non-primary.
+- **Updates:** what the person typed or chose stays while the field keeps its `id` (also after the app is closed and opened again), whatever `value` a later post gives. To clear a form after it is sent, post its fields under new ids; an id posted again brings back what was typed. A select shows its `value`, else its first option.
+- **Limits (the whole call fails past them):** 12 blocks and 32 KB per card, 50 list items, 6 columns and 50 rows per table (one string cell per column), 50 select options, field ids unique and 1–64 characters.
+
 ## Inline & Right Stage Canvases (`OFFLINE_CSP` + MCP Apps)
 
 Agent and plugin Canvases run under strict `connect-src 'none'` (while MCP App `ui://` resources may declare validated `https:` / loopback `http:` origins in `_meta.ui.csp`). Session-scoped Canvases can render inline in the chat timeline (`display: "inline"`, with an "Open in side panel" handoff into Right Stage) or directly in Right Stage (`display: "stage"`). Write self-contained HTML/CSS/JS using Icebow's theme variables (`var(--icebow-bg)`, `var(--icebow-fg)`, `var(--icebow-card)`, `var(--icebow-muted)`, `var(--icebow-muted-fg)`, `var(--icebow-accent)`, `var(--icebow-accent-fg)`, `var(--icebow-border)`), read `window.icebow.state` / `window.icebow.onState(fn)`, and call your backend via `await window.icebow.call(method, params)`. MCP Apps additionally receive the standard `io.modelcontextprotocol/ui` JSON-RPC `postMessage` bridge (`ui/initialize`, `ui/notifications/tool-input`, `ui/notifications/tool-result`, `ui/notifications/size-changed`, `ui/notifications/host-context-changed`, `ui/open-link`, `ui/message`, `ui/update-model-context`, `ui/request-display-mode`, `tools/call`, and `resources/read`).

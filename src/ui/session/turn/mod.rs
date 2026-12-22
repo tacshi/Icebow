@@ -11,12 +11,14 @@ use nsh_base::{
 };
 use nsh_core::{prelude::*, time::unix_ms};
 
+mod card_blocks;
 mod compaction;
 mod drawing;
 mod notice;
 mod said;
 mod work;
 
+pub use card_blocks::KeptInputs;
 use said::{said, swipe_to_quote};
 pub use work::Unfolded;
 use work::work;

@@ -1339,13 +1339,13 @@ impl Keeper {
                                     ..step(title, By::Canvas)
                                 });
                             }
-                            Item::PluginCard { plugin, card_id, title, subtitle, body, tone, actions } => {
+                            Item::PluginCard { plugin, card_id, title, subtitle, body, blocks, tone, actions } => {
                                 if let Some(existing) = timeline.steps.iter_mut().find(|s| {
                                     s.plugin_card.as_ref().is_some_and(|c| c.plugin == plugin && c.card_id == card_id)
                                 }) {
                                     existing.text = title;
                                     existing.plugin_card =
-                                        Some(PluginCardRef { plugin, card_id, subtitle, body, tone, actions });
+                                        Some(PluginCardRef { plugin, card_id, subtitle, body, blocks, tone, actions });
                                 } else {
                                     timeline.steps.push(Step {
                                         plugin_card: Some(PluginCardRef {
@@ -1353,6 +1353,7 @@ impl Keeper {
                                             card_id,
                                             subtitle,
                                             body,
+                                            blocks,
                                             tone,
                                             actions,
                                         }),
