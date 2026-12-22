@@ -877,6 +877,17 @@ impl Host {
             settings.rex_hosts.iter().map(|h| (h.id.clone(), h.state, h.session_count, h.blocked_count)).collect();
         let has_connected_rex =
             settings.rex_hosts.iter().any(|h| h.enabled && h.state == icebow_proto::RexHostState::Connected);
+        let prev_taking = self.settings.with_untracked(|cur| cur.as_ref().and_then(|st| st.taking.clone()));
+        let selected_stale = self.agent.get_untracked().is_some_and(|chosen| {
+            !settings.agents.is_empty()
+                && !settings.agents.iter().any(|agent| agent.id == chosen && agent.found && !agent.disabled)
+        });
+        if selected_stale {
+            self.agent.set(None);
+            self.drafts.clear_preferred_for(self.place().home());
+        } else if self.agent.get_untracked().is_none() && prev_taking.is_some() && prev_taking != settings.taking {
+            self.drafts.clear_preferred_for(self.place().home());
+        }
         let allow_tunnels = settings.allow_tunnels;
         let new_session_options = self.new_session_options_of(&settings);
         self.drafts.clear_preferred_matching(self.place().home(), &new_session_options);

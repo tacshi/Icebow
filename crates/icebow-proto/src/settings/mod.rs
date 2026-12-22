@@ -714,12 +714,15 @@ pub fn active_option_name(option: &AgentOption, chosen: &[Chosen]) -> String {
 }
 
 fn resolve_option_value<'a>(option: &'a AgentOption, chosen: &'a [Chosen]) -> Option<&'a str> {
+    let valid = |value: &&str| {
+        !value.is_empty() && (option.choices.is_empty() || option.choices.iter().any(|choice| choice.value == *value))
+    };
     chosen
         .iter()
         .find(|c| c.id == option.id)
         .map(|c| c.value.as_str())
-        .filter(|v| !v.is_empty())
-        .or_else(|| (!option.chosen.is_empty()).then_some(option.chosen.as_str()))
+        .filter(valid)
+        .or_else(|| Some(option.chosen.as_str()).filter(valid))
         .or_else(|| (!option.current.is_empty()).then_some(option.current.as_str()))
 }
 
@@ -1223,6 +1226,35 @@ fn is_zero(ms: &u64) -> bool {
 
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn active_option_name_ignores_foreign_provider_override_and_falls_back_to_valid_choice() {
+        let agy_model = AgentOption {
+            id: "model".into(),
+            name: "Model".into(),
+            about: String::new(),
+            category: "model".into(),
+            choices: vec![
+                OptionChoice { value: "gemini-pro".into(), name: "Gemini Pro".into(), about: String::new() },
+                OptionChoice { value: "gemini-flash".into(), name: "Gemini Flash".into(), about: String::new() },
+            ],
+            current: "gemini-pro".into(),
+            chosen: "gemini-flash".into(),
+        };
+        let foreign = vec![Chosen { id: "model".into(), value: "sonnet".into() }];
+        assert_eq!(active_option_name(&agy_model, &foreign), "Gemini Flash");
+
+        let with_foreign_stored = AgentOption { chosen: "sonnet".into(), ..agy_model.clone() };
+        assert_eq!(active_option_name(&with_foreign_stored, &foreign), "Gemini Pro");
+
+        let valid = vec![Chosen { id: "model".into(), value: "gemini-pro".into() }];
+        assert_eq!(active_option_name(&agy_model, &valid), "Gemini Pro");
+    }
 }
 
 #[cfg(test)]

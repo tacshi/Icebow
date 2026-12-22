@@ -481,21 +481,23 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
         };
         return host.agents().into_iter().map(taker).collect();
     }
+    let auto_routing = desk.is_auto_routing();
+    let local_agents = host.agents();
     let usual = host.settings().and_then(|settings| settings.taking);
-    let next = host.next_agent();
+    let next = host.next_agent().filter(|id| auto_routing || local_agents.iter().any(|agent| agent.id == *id));
     let synced_default = desk.synced_default_agent();
     let is_chosen = |agent: &icebow_proto::AgentOffer| -> bool {
         if let Some(next_id) = next.as_ref() {
             return *next_id == agent.id;
         }
         if let Some(default_id) = synced_default.as_ref()
-            && desk.is_auto_routing()
+            && auto_routing
         {
             return *default_id == agent.id;
         }
         usual.as_deref() == Some(agent.name.as_str())
     };
-    let merged_fleet = if desk.is_auto_routing() {
+    let merged_fleet = if auto_routing {
         Some(desk.fleet_agents())
     } else if !host.chose_none() && desk.remote_attachment_host().is_none() {
         let fleet = desk.merged_project_fleet_agents();
@@ -509,7 +511,7 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
             .into_iter()
             .map(|entry| {
                 let agent = entry.offer;
-                let chosen = (desk.is_auto_routing() || entry.best_home == current_home) && is_chosen(&agent);
+                let chosen = (auto_routing || entry.best_home == current_home) && is_chosen(&agent);
                 let base_quota = note_for(&agent, chosen);
                 let quota_note = if entry.best_home != current_home {
                     if base_quota.is_empty() {
@@ -547,7 +549,7 @@ fn agent_takers(desk: Desk) -> Vec<Taker> {
             models,
         }
     };
-    host.agents().into_iter().map(taker).collect()
+    local_agents.into_iter().map(taker).collect()
 }
 
 fn take_agent(desk: Desk, key: &SharedString) {
@@ -579,31 +581,149 @@ fn take_agent(desk: Desk, key: &SharedString) {
     host.choose_agent(Some(key.to_string()).filter(|key| Some(key) != usual.as_ref()));
 }
 
-fn agent_options(desk: Desk) -> Vec<Choosable> {
+struct ActiveComposerAgent {
+    id: Option<String>,
+    name: SharedString,
+    options: Vec<icebow_proto::AgentOption>,
+    preferred: Vec<icebow_proto::Chosen>,
+    needs_take_before_choose: bool,
+}
+
+/// Resolves the single active provider and its option catalog for the composer chip and menu so
+/// the provider logo and displayed model/effort can never come from two different providers.
+fn active_composer_agent(desk: Desk) -> ActiveComposerAgent {
     let host = desk.current();
-    let preferred = host.preferred();
-    let option = |option: icebow_proto::AgentOption| {
-        let named = |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
-        let own = preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone());
-        let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty());
-        let chosen = own.clone().or(usual).unwrap_or_else(|| option.current.clone());
-        let choices = option
-            .choices
+    if let Some(session) = host.open_session() {
+        return ActiveComposerAgent {
+            id: None,
+            name: SharedString::from(session.agent),
+            options: host.agent_options(),
+            preferred: session.chosen,
+            needs_take_before_choose: false,
+        };
+    }
+    let settings = host.settings();
+    let usual = settings.as_ref().and_then(|s| s.taking.clone());
+    let next = host.next_agent();
+    if desk.is_auto_routing() {
+        let fleet = desk.fleet_agents();
+        let synced_default = desk.synced_default_agent();
+        let chosen_entry = fleet
             .iter()
-            .map(|c| Pick { key: c.value.clone().into(), name: c.name.clone().into(), about: c.about.clone().into() })
-            .collect();
-        Choosable {
-            key: option.id.clone().into(),
-            name: option.name.clone().into(),
-            category: option.category.clone().into(),
-            says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
-            own: own.is_some(),
-            default_value: option.current.clone().into(),
-            choices,
-            chosen: chosen.into(),
+            .find(|entry| {
+                if let Some(next_id) = next.as_ref() {
+                    *next_id == entry.offer.id
+                } else if let Some(default_id) = synced_default.as_ref() {
+                    *default_id == entry.offer.id
+                } else {
+                    usual.as_deref() == Some(entry.offer.name.as_str())
+                }
+            })
+            .or_else(|| (fleet.len() == 1).then(|| &fleet[0]));
+        if let Some(entry) = chosen_entry {
+            let on_current = entry.best_home == *host.place().home();
+            let host_matches = on_current
+                && (next.as_deref() == Some(entry.offer.id.as_str())
+                    || (next.is_none() && usual.as_deref() == Some(entry.offer.name.as_str())));
+            let options = if host_matches { host.agent_options() } else { entry.offer.options.clone() };
+            let preferred = if host_matches { host.preferred() } else { Vec::new() };
+            return ActiveComposerAgent {
+                id: Some(entry.offer.id.clone()),
+                name: SharedString::from(entry.offer.name.clone()),
+                options,
+                preferred,
+                needs_take_before_choose: !host_matches,
+            };
         }
-    };
-    host.agent_options().into_iter().map(option).collect()
+    }
+    let enabled = host.agents();
+    if let Some(agent) = next.as_deref().and_then(|id| enabled.iter().find(|a| a.id == id)) {
+        return ActiveComposerAgent {
+            id: Some(agent.id.clone()),
+            name: SharedString::from(agent.name.clone()),
+            options: host.agent_options(),
+            preferred: host.preferred(),
+            needs_take_before_choose: false,
+        };
+    }
+    if let Some(usual_name) = usual {
+        let id = enabled.iter().find(|a| a.name == usual_name).map(|a| a.id.clone());
+        return ActiveComposerAgent {
+            id,
+            name: SharedString::from(usual_name),
+            options: host.agent_options(),
+            preferred: host.preferred(),
+            needs_take_before_choose: false,
+        };
+    }
+    if enabled.len() == 1 {
+        let only = &enabled[0];
+        return ActiveComposerAgent {
+            id: Some(only.id.clone()),
+            name: SharedString::from(only.name.clone()),
+            options: only.options.clone(),
+            preferred: Vec::new(),
+            needs_take_before_choose: true,
+        };
+    }
+    ActiveComposerAgent {
+        id: None,
+        name: SharedString::default(),
+        options: Vec::new(),
+        preferred: Vec::new(),
+        needs_take_before_choose: false,
+    }
+}
+
+fn choosable_options(options: &[icebow_proto::AgentOption], preferred: &[icebow_proto::Chosen]) -> Vec<Choosable> {
+    options
+        .iter()
+        .map(|option| {
+            let valid = |value: &String| {
+                option.choices.is_empty() || option.choices.iter().any(|choice| choice.value == *value)
+            };
+            let named =
+                |value: &str| option.choices.iter().find(|choice| choice.value == value).map(|c| c.name.clone());
+            let own =
+                preferred.iter().find(|chosen| chosen.id == option.id).map(|chosen| chosen.value.clone()).filter(valid);
+            let usual = Some(option.chosen.clone()).filter(|usual| !usual.is_empty()).filter(valid);
+            let chosen = own.clone().or(usual).unwrap_or_else(|| option.current.clone());
+            let choices = option
+                .choices
+                .iter()
+                .map(|c| Pick {
+                    key: c.value.clone().into(),
+                    name: c.name.clone().into(),
+                    about: c.about.clone().into(),
+                })
+                .collect();
+            Choosable {
+                key: option.id.clone().into(),
+                name: option.name.clone().into(),
+                category: option.category.clone().into(),
+                says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
+                own: own.is_some(),
+                default_value: option.current.clone().into(),
+                choices,
+                chosen: chosen.into(),
+            }
+        })
+        .collect()
+}
+
+fn agent_options(desk: Desk) -> Vec<Choosable> {
+    let active = active_composer_agent(desk);
+    choosable_options(&active.options, &active.preferred)
+}
+
+fn choose_agent_option(desk: Desk, option: &SharedString, value: &SharedString) {
+    let active = untracked(|| active_composer_agent(desk));
+    if active.needs_take_before_choose
+        && let Some(id) = active.id
+    {
+        take_agent(desk, &SharedString::from(id));
+    }
+    desk.current().prefer(option, value);
 }
 
 fn agent_menu_title(desk: Desk) -> SharedString {
@@ -638,7 +758,7 @@ fn phone_menu(desk: Desk, remote_files_open: Signal<bool>) -> impl IntoElement {
         title: move || agent_menu_title(desk),
         options: move || agent_options(desk),
         on_open: move || host().look_settings(),
-        on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
+        on_choose: move |option: &SharedString, value: &SharedString| choose_agent_option(desk, option, value),
         folders: move || phone_folders_subtitle(desk),
         on_open_folders: move || folders_open.set(true),
         context: move || context_snapshot(desk),
@@ -661,14 +781,7 @@ fn agent(desk: Desk) -> impl IntoElement {
     let take = move |key: &SharedString| take_agent(desk, key);
     let all = move || agent_options(desk);
     let title = move || agent_menu_title(desk);
-    let named = move || match host().open_session() {
-        Some(session) => SharedString::from(session.agent),
-        None => {
-            let takers = takers();
-            let only = (takers.len() == 1).then(|| takers[0].name.clone());
-            takers.into_iter().find(|taker| taker.chosen).map(|taker| taker.name).or(only).unwrap_or_default()
-        }
-    };
+    let named = move || active_composer_agent(desk).name;
     let agent = move || match named() {
         name if name.is_empty() => SharedString::from("Agent"),
         name => name,
@@ -685,7 +798,7 @@ fn agent(desk: Desk) -> impl IntoElement {
             title,
             options: all,
             on_open: move || host().look_settings(),
-            on_choose: move |option: &SharedString, value: &SharedString| host().prefer(option, value),
+            on_choose: move |option: &SharedString, value: &SharedString| choose_agent_option(desk, option, value),
             on_pick_model: pick_model,
             pinned: move || prefs.pinned(),
             on_pin: move |agent_key: &SharedString, model_key: &SharedString| prefs.toggle_pin(agent_key, model_key),
@@ -1677,4 +1790,49 @@ pub(super) fn bar(
         .child(when(move || host().open_session().is_some(), move || dock(desk)))
         .child(line)
         .child(phone_dock)
+}
+
+#[cfg(test)]
+mod tests {
+    use icebow_proto::{AgentOption, Chosen, OptionChoice};
+
+    use super::choosable_options;
+
+    #[test]
+    fn choosable_options_ignores_foreign_model_override_from_another_provider() {
+        let options = vec![
+            AgentOption {
+                id: "model".into(),
+                name: "Model".into(),
+                about: String::new(),
+                category: "model".into(),
+                choices: vec![
+                    OptionChoice { value: "gemini-neon".into(), name: "Gemini Neon".into(), about: String::new() },
+                    OptionChoice { value: "gemini-carbon".into(), name: "Gemini Carbon".into(), about: String::new() },
+                ],
+                current: "gemini-neon".into(),
+                chosen: "gemini-carbon".into(),
+            },
+            AgentOption {
+                id: "thought_level".into(),
+                name: "Thinking".into(),
+                about: String::new(),
+                category: "thought_level".into(),
+                choices: vec![OptionChoice { value: "high".into(), name: "High".into(), about: String::new() }],
+                current: "high".into(),
+                chosen: String::new(),
+            },
+        ];
+        let stale_claude = vec![
+            Chosen { id: "model".into(), value: "sonnet".into() },
+            Chosen { id: "thought_level".into(), value: "high".into() },
+        ];
+
+        let built = choosable_options(&options, &stale_claude);
+        assert_eq!(built[0].chosen.as_str(), "gemini-carbon");
+        assert_eq!(built[0].says.as_str(), "Gemini Carbon");
+        assert!(!built[0].own);
+        assert_eq!(built[1].says.as_str(), "High");
+        assert!(built[1].own);
+    }
 }
