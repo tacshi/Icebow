@@ -20,22 +20,27 @@ use crate::{
     host::Host,
 };
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 mod answer;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple;
-#[cfg(any(target_os = "ios", test))]
+#[cfg(any(target_os = "ios", target_os = "android", test))]
 mod push_token;
 #[cfg(target_os = "windows")]
 mod toast;
 
 /// Hears what is done with notices, and on a phone the token pushes reach it by, from before the
 /// app launches: what the system tells then reaches only what listened already.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 pub(crate) fn hear() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     apple::hear();
     #[cfg(target_os = "ios")]
     push_token::hear();
+    #[cfg(target_os = "android")]
+    android::hear();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +57,7 @@ struct Answers {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Of {
     Home(PathBuf),
-    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios", target_os = "android")), allow(dead_code))]
     Host(HostId),
 }
 
@@ -82,13 +87,15 @@ enum Heard {
     Look {
         of: Of,
     },
-    #[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "ios", target_os = "android")), allow(dead_code))]
     Rex {
         of: Of,
     },
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 const ALLOW: &str = "Allow once";
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
 const DENY: &str = "Deny";
 const BETWEEN: char = '\u{1f}';
 
@@ -194,9 +201,11 @@ fn answer_naming(id: &str) -> Option<Heard> {
 fn ask(notice: &Notification, answers: &Answers) -> bool {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     return apple::ask(notice, answers);
+    #[cfg(target_os = "android")]
+    return android::ask(notice, answers);
     #[cfg(target_os = "windows")]
     return toast::ask(notice, answers);
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android", target_os = "windows")))]
     {
         let _ = (notice, answers);
         false
@@ -207,7 +216,9 @@ fn ask(notice: &Notification, answers: &Answers) -> bool {
 fn heard() -> (UnboundedSender<Heard>, UnboundedReceiver<Heard>) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     return apple::heard();
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    #[cfg(target_os = "android")]
+    return android::heard();
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
     tokio::sync::mpsc::unbounded_channel()
 }
 
@@ -272,23 +283,16 @@ fn asking_notice(name: &str, home: &std::path::Path, at_computer: bool) -> Notif
     Notification::new(asking_named(home), words.title, words.body)
 }
 
-fn show(notice: Notification, answers: Option<Answers>) {
-    spawn(async move {
-        if notification_permission().await == NotificationPermission::Default {
-            request_notification_permission().await;
-        }
-        if answers.is_some_and(|answers| ask(&notice, &answers)) {
-            return;
-        }
-        show_notification(notice).await;
-    });
+fn show(notice: Notification, answers: Option<Answers>, show_tx: &UnboundedSender<(Notification, Option<Answers>)>) {
+    drop(show_tx.send((notice, answers)));
 }
 
-/// Gives each host elsewhere the token Apple's push service reaches this device by, so that it
-/// pushes its news here while Icebow sleeps. The token is asked for once a host is paired, while
-/// Icebow is in front, after leave to show notices. While the person has turned notifications off,
-/// each host forgets the token instead, and is given it again once they turn them back on.
-#[cfg(target_os = "ios")]
+/// Gives each host elsewhere the push token (APNs on iOS, FCM on Android) that reaches this
+/// device, so that it pushes its news here while Icebow sleeps. The token is asked for once a host
+/// is paired, while Icebow is in front, after leave to show notices. While the person has turned
+/// notifications off, each host forgets the token instead, and is given it again once they turn
+/// them back on.
+#[cfg(any(target_os = "ios", target_os = "android"))]
 fn push_here(desk: Desk) {
     let token = signal(None::<push_token::Token>);
     spawn(async move {
@@ -301,8 +305,47 @@ fn push_here(desk: Desk) {
             }
         }
     });
-    let (asked, given) = (stored(false), stored(std::collections::HashSet::<(PathBuf, String, String)>::new()));
+    let (permission_settled, asking_permission) = (stored(false), stored(false));
+    let (token_asked, given) = (stored(false), stored(std::collections::HashSet::<(PathBuf, String, String)>::new()));
     let taken_back = stored(std::collections::HashSet::<PathBuf>::new());
+    // Run permission prompts and push-token requests in a task owned by `push_here` rather than
+    // inside `effect`: showing Android's runtime permission dialog pauses the Activity (changing
+    // `lifecycle()`), which re-runs the effect and would otherwise cancel a task spawned inside it
+    // before `push_token::ask()` ever runs.
+    let (ask_tx, mut ask_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    spawn(async move {
+        while ask_rx.recv().await.is_some() {
+            #[cfg(target_os = "android")]
+            {
+                // On Android, FCM registration does not require `POST_NOTIFICATIONS`; start it
+                // right away so the token is ready even while the system permission sheet is up.
+                if !token_asked.replace(true) {
+                    push_token::ask();
+                }
+            }
+            if !permission_settled.get() {
+                match notification_permission().await {
+                    NotificationPermission::Default => {
+                        request_notification_permission().await;
+                        permission_settled.replace(true);
+                    }
+                    NotificationPermission::Granted | NotificationPermission::Denied => {
+                        permission_settled.replace(true);
+                    }
+                    // On Android, `environment.notifications` is set once `nativeSetEnvironment`
+                    // arrives; leave `permission_settled` false so we retry once ready.
+                    NotificationPermission::Unavailable | _ => {}
+                }
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                if !token_asked.replace(true) {
+                    push_token::ask();
+                }
+            }
+            asking_permission.replace(false);
+        }
+    });
     let prefs = desk.prefs();
     effect(move || {
         let elsewhere: Vec<(Host, bool)> = desk
@@ -339,13 +382,14 @@ fn push_here(desk: Desk) {
             return;
         }
         taken_back.with(|taken| taken.clear());
-        if lifecycle() == Lifecycle::Active && !asked.replace(true) {
-            spawn(async {
-                if notification_permission().await == NotificationPermission::Default {
-                    request_notification_permission().await;
-                }
+        let have_token = token.get().is_some();
+        if lifecycle() == Lifecycle::Active {
+            if !permission_settled.get() && !asking_permission.replace(true) {
+                drop(ask_tx.send(()));
+            } else if !have_token {
+                // Retry token registration on foreground if an earlier attempt failed (e.g. offline).
                 push_token::ask();
-            });
+            }
         }
         let Some(token) = token.get() else { return };
         for (host, connected) in elsewhere {
@@ -353,11 +397,11 @@ fn push_here(desk: Desk) {
                 continue;
             }
             let Some(host_id) = host.host_id() else { continue };
-            let key = (host.place().home().clone(), host_id.0.clone(), token.hex.clone());
+            let key = (host.place().home().clone(), host_id.0.clone(), token.value.clone());
             if given.with(|given| !given.contains(&key)) {
                 let derived = token.key.as_deref().and_then(|master| icebow_link::push_host_key(master, &host_id));
-                let (hex, sandbox) = (token.hex.clone(), token.sandbox);
-                if host.ask(icebow_proto::Call::Push { token: hex, sandbox, key: derived }) {
+                let (value, sandbox, kind) = (token.value.clone(), token.sandbox, token.kind);
+                if host.ask(icebow_proto::Call::Push { token: value, sandbox, key: derived, kind }) {
                     given.with(|given| {
                         given.insert(key);
                     });
@@ -414,13 +458,32 @@ fn sessions_with_running_children(
 }
 
 pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     push_here(desk);
+    #[cfg(target_os = "android")]
+    effect(move || {
+        android::set_foreground(lifecycle() == Lifecycle::Active);
+    });
+    // Deliver local notifications on a task owned by `watch` rather than inside an `effect`, so
+    // subsequent reactive updates cannot cancel an in-flight `show_notification`.
+    let (show_tx, mut show_rx) = tokio::sync::mpsc::unbounded_channel::<(Notification, Option<Answers>)>();
+    spawn(async move {
+        while let Some((notice, answers)) = show_rx.recv().await {
+            if notification_permission().await == NotificationPermission::Default {
+                request_notification_permission().await;
+            }
+            if answers.is_some_and(|answers| ask(&notice, &answers)) {
+                continue;
+            }
+            show_notification(notice).await;
+        }
+    });
     let seen = stored(Seen::<(PathBuf, SessionId)>::default());
     let missed = stored(0_u32);
     let held_done = stored(HashMap::<(PathBuf, SessionId), u64>::new());
     let next_hold = stored(0_u64);
     let prefs = desk.prefs();
+    let show_sessions = show_tx.clone();
     effect(move || {
         let sessions = desk.sessions();
         let away = lifecycle() != Lifecycle::Active;
@@ -474,6 +537,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                 let notification = shown(notice, listed);
                 let host = listed.host;
                 let session_id = listed.session.id.clone();
+                let show_held = show_sessions.clone();
                 spawn(async move {
                     timer(notice::DONE_HOLD).await;
                     let still_held = held_done.with(|held| {
@@ -501,7 +565,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                     });
                     set_badge(needing + missed.get());
                     if untracked(|| prefs.notifications() && !host.pushes()) {
-                        show(notification, None);
+                        show(notification, None, &show_held);
                     }
                 });
                 continue;
@@ -513,7 +577,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
                 continue;
             }
             let answers = notice.answers.clone().map(|asked| answers(listed, asked));
-            show(shown(notice, listed), answers);
+            show(shown(notice, listed), answers, &show_sessions);
         }
         let needing = sessions
             .iter()
@@ -532,7 +596,7 @@ pub(crate) fn watch(desk: Desk, reveal: impl Fn() + Copy + 'static) {
             if asking && !before && away && !untracked(|| host.pushes() || !prefs.notifications()) {
                 let name = untracked(|| host.host_name()).unwrap_or_else(|| "A computer".into());
                 let at_computer = untracked(|| host.asking_at_computer());
-                show(asking_notice(&name, &home, at_computer), None);
+                show(asking_notice(&name, &home, at_computer), None, &show_tx);
             }
         }
     });

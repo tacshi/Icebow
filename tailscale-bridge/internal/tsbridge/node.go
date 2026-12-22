@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -113,6 +114,11 @@ func (n *Node) Start(cfg Config) error {
 		return fmt.Errorf("create state_dir: %w", err)
 	}
 	_ = os.Chmod(cfg.StateDir, 0o700)
+	// tsnet picks its log directory independently of Dir, and panics on Android, where an app
+	// process has no home or cache directory for it to find.
+	if runtime.GOOS == "android" {
+		_ = os.Setenv("TS_LOGS_DIR", cfg.StateDir)
+	}
 
 	hostname := sanitizeHostname(cfg.Hostname)
 	if hostname == "" {

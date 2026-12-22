@@ -1,10 +1,11 @@
 //! Notices this host pushes to phones, where Icebow sleeps between looks: a session that needs the
 //! person, ends its turn, has its CI fail or its pull request offer something, and this computer's
-//! system asking to allow something. A phone gives the host the token Apple's push service reaches
-//! it by (`devices.push`); each notice goes to Icebow's push service (services/push), which passes
-//! it on to Apple's, as only the service holds Icebow's key for that. Neither reads what a notice
-//! says: it is sealed with a key the phone gave with its token, and opened on the phone by Icebow's
-//! notice extension (packaging/ios/notices); what goes in the clear is the host and session it opens.
+//! system asking to allow something. A phone gives the host the token Apple's APNs or Google's FCM
+//! reaches it by (`devices.push`); each notice goes to Icebow's push service (services/push), which
+//! passes it on to APNs or FCM, as only the service holds Icebow's signing credentials. Neither
+//! reads what a notice says: it is sealed with a key the phone gave with its token, and opened on
+//! the phone by Icebow's notice extension (packaging/ios/notices on iOS, packaging/android/notices
+//! on Android); what goes in the clear is the host and session it opens.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,7 +15,7 @@ use std::{
 
 use anyhow::{Result, bail};
 use icebow_proto::{
-    Bytes, DeviceId, Event, HostId, ProxySettings, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
+    Bytes, DeviceId, Event, HostId, ProxySettings, PushKind, SessionId, SessionState, SessionSummary, THIS_COMPUTER,
     notice::{self, News, Notice, Opens, Seen},
 };
 use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
@@ -200,9 +201,17 @@ impl Pushes {
         token: &str,
         sandbox: bool,
         key: Option<&str>,
+        kind: PushKind,
     ) -> Result<bool> {
         let hex = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !(64..=200).contains(&token.len()) || !hex(token) {
+        let valid_token = match kind {
+            PushKind::Apns => (64..=200).contains(&token.len()) && hex(token),
+            PushKind::Fcm => {
+                (40..=512).contains(&token.len())
+                    && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-' | b'.'))
+            }
+        };
+        if !valid_token {
             bail!("That is not a push token.");
         }
         if key.is_some_and(|key| key.len() != 64 || !hex(key)) {
@@ -213,12 +222,13 @@ impl Pushes {
         }
         let now =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let kind_str = kind.as_str();
         self.shared.store().write(|tx| {
             tx.execute("DELETE FROM push_tokens WHERE token = ?1 AND device != ?2", params![token, device.0])?;
             tx.execute(
-                "INSERT INTO push_tokens (device, token, sandbox, key, given_ms) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (device) DO UPDATE SET token = ?2, sandbox = ?3, key = ?4, given_ms = ?5",
-                params![device.0, token, sandbox, key, now],
+                "INSERT INTO push_tokens (device, token, sandbox, key, kind, given_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (device) DO UPDATE SET token = ?2, sandbox = ?3, key = ?4, kind = ?5, given_ms = ?6",
+                params![device.0, token, sandbox, key, kind_str, now],
             )?;
             Ok(())
         })?;
@@ -394,13 +404,25 @@ impl Pushes {
             .unwrap_or_else(|| collapse(&opens));
         let (pushes, bearer) = (self.clone(), self.token.clone());
         tokio::spawn(async move {
-            for Phone { token, sandbox, key } in phones {
-                let payload = payload(&notice, &opens, key.as_ref());
-                let notice = json!({ "token": token, "sandbox": sandbox, "payload": payload, "collapse": collapse });
-                match post(&client, &url, bearer.as_deref(), &notice).await {
+            for Phone { token, sandbox, key, kind } in phones {
+                let wire = match kind {
+                    PushKind::Apns => {
+                        let payload = payload(&notice, &opens, key.as_ref());
+                        json!({ "token": token, "sandbox": sandbox, "payload": payload, "collapse": collapse })
+                    }
+                    PushKind::Fcm => {
+                        let payload = fcm_payload(&notice, &opens, key.as_ref());
+                        json!({ "kind": "fcm", "token": token, "payload": payload, "collapse": collapse })
+                    }
+                };
+                match post(&client, &url, bearer.as_deref(), &wire).await {
                     Ok(answer) if answer["gone"] == true => pushes.forget(&token),
                     Ok(answer) if answer["status"] != 200 => {
-                        crate::host_log!("Apple did not take a notice: {} {}", answer["status"], answer["reason"]);
+                        let provider = match kind {
+                            PushKind::Apns => "Apple",
+                            PushKind::Fcm => "Firebase",
+                        };
+                        crate::host_log!("{provider} did not take a notice: {} {}", answer["status"], answer["reason"]);
                     }
                     Ok(_) => {}
                     Err(why) => crate::host_log!("a notice was not pushed: {why:#}"),
@@ -412,11 +434,18 @@ impl Pushes {
     /// The phones of the devices this host still trusts.
     fn phones(&self) -> Result<Vec<Phone>> {
         self.shared.store().read(|db| {
-            let mut given =
-                db.prepare("SELECT p.token, p.sandbox, p.key FROM push_tokens p JOIN devices d ON d.id = p.device")?;
+            let mut given = db.prepare(
+                "SELECT p.token, p.sandbox, p.key, p.kind FROM push_tokens p JOIN devices d ON d.id = p.device",
+            )?;
             let phones = given.query_map([], |r| {
                 let key: Option<String> = r.get(2)?;
-                Ok(Phone { token: r.get(0)?, sandbox: r.get(1)?, key: key.as_deref().and_then(key_of) })
+                let kind: String = r.get(3)?;
+                Ok(Phone {
+                    token: r.get(0)?,
+                    sandbox: r.get(1)?,
+                    key: key.as_deref().and_then(key_of),
+                    kind: PushKind::parse(&kind),
+                })
             })?;
             Ok(phones.collect::<rusqlite::Result<_>>()?)
         })
@@ -434,13 +463,15 @@ impl Pushes {
     }
 }
 
-/// A phone this host pushes to: the token Apple reaches it by, whether that is one of Apple's
-/// sandbox, and the key it opens what its notices say with, when it gave one.
+/// A phone this host pushes to: the token APNs or FCM reaches it by, whether an APNs token is one
+/// of Apple's sandbox, the key it opens what its notices say with, when it gave one, and its push
+/// transport kind.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Phone {
     token: String,
     sandbox: bool,
     key: Option<[u8; 32]>,
+    kind: PushKind,
 }
 
 fn key_of(hex: &str) -> Option<[u8; 32]> {
@@ -475,6 +506,20 @@ fn payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
     let aad = aad_of(opens);
     if let Some(sealed) = key.and_then(|key| seal(key, aad.as_bytes(), &told(notice))) {
         payload["aps"]["mutable-content"] = json!(1);
+        payload["sealed"] = json!(sealed);
+    }
+    payload
+}
+
+/// What goes to Firebase Cloud Messaging of `notice`: routing fields (`opens`, `host`, optional
+/// `session`), notification thread grouping (`thread`), and the exact same AEAD-sealed payload
+/// Android opens locally in `PushReceiver`.
+fn fcm_payload(notice: &Notice, opens: &Opens, key: Option<&[u8; 32]>) -> Value {
+    let mut payload = serde_json::to_value(opens).unwrap_or_else(|_| json!({}));
+    let (host, of) = of(opens);
+    payload["thread"] = json!(format!("{of}@{}", host.0));
+    let aad = aad_of(opens);
+    if let Some(sealed) = key.and_then(|key| seal(key, aad.as_bytes(), &told(notice))) {
         payload["sealed"] = json!(sealed);
     }
     payload
@@ -721,21 +766,21 @@ pub(in crate::host::devices) mod tests {
         let pushes = Pushes::new(shared.clone(), Some("http://127.0.0.1:9/v1/push".into()));
         let (phone, ipad) = (DeviceId("phone".into()), DeviceId("ipad".into()));
         let (first, second, key) = ("ab".repeat(32), "cd".repeat(32), "2a".repeat(32));
-        assert!(pushes.keep(&phone, "not hex", true, None).is_err());
-        assert!(pushes.keep(&phone, &first, true, Some("short")).is_err());
-        assert!(pushes.keep(&phone, &first, true, None).unwrap());
+        assert!(pushes.keep(&phone, "not hex", true, None, PushKind::Apns).is_err());
+        assert!(pushes.keep(&phone, &first, true, Some("short"), PushKind::Apns).is_err());
+        assert!(pushes.keep(&phone, &first, true, None, PushKind::Apns).unwrap());
         assert_eq!(pushes.phones().unwrap(), Vec::new(), "not pushed to before it is trusted");
         Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         Devices::new(shared.clone()).trust(&ipad, "iPad").unwrap();
-        assert!(pushes.keep(&phone, &second, false, Some(&key)).unwrap());
-        let keyed = Phone { token: second.clone(), sandbox: false, key: Some(KEY) };
+        assert!(pushes.keep(&phone, &second, false, Some(&key), PushKind::Apns).unwrap());
+        let keyed = Phone { token: second.clone(), sandbox: false, key: Some(KEY), kind: PushKind::Apns };
         assert_eq!(pushes.phones().unwrap(), vec![keyed.clone()]);
-        assert!(pushes.keep(&ipad, &second, false, Some(&key)).unwrap());
+        assert!(pushes.keep(&ipad, &second, false, Some(&key), PushKind::Apns).unwrap());
         assert_eq!(pushes.phones().unwrap(), vec![keyed], "a token goes with its last device");
         pushes.forget(&second);
         assert_eq!(pushes.phones().unwrap(), Vec::new());
         let none = Pushes::new(shared, None);
-        assert!(!none.keep(&phone, &first, true, None).unwrap(), "a host that pushes none says so");
+        assert!(!none.keep(&phone, &first, true, None, PushKind::Apns).unwrap(), "a host that pushes none says so");
         drop(none);
         drop(pushes);
         let _ = std::fs::remove_dir_all(&home);
@@ -750,7 +795,7 @@ pub(in crate::host::devices) mod tests {
         Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::with_done_hold(shared.clone(), Some(url), Duration::from_millis(80));
-        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
         pushes.watch();
 
         let pr_event = |state: &str, says: &str| {
@@ -790,7 +835,7 @@ pub(in crate::host::devices) mod tests {
         Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
-        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
         pushes.watch();
 
         let event = |state: &str, says: &str, tasks: Value| {
@@ -876,7 +921,7 @@ pub(in crate::host::devices) mod tests {
         Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
-        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
         pushes.watch();
 
         let send = |wire: Value| {
@@ -934,7 +979,7 @@ pub(in crate::host::devices) mod tests {
         Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         let (url, mut heard) = service(true).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
-        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
         pushes.watch();
         let event = |state: &str| {
             Change::Shell(Event::Session { seq: icebow_proto::Seq(1), session: Box::new(summary(state)) })
@@ -1066,7 +1111,7 @@ pub(in crate::host::devices) mod tests {
         Devices::new(shared.clone()).trust(&phone, "iPhone").unwrap();
         let (url, mut heard) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
-        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        assert!(pushes.keep(&phone, &"ab".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
         pushes.watch();
 
         shared.tell(Change::Asking(Asking::AtComputer));
@@ -1159,7 +1204,7 @@ pub(in crate::host::devices) mod tests {
 
         let (url, mut hears) = service(false).await;
         let pushes = Pushes::new(shared.clone(), Some(url));
-        assert!(pushes.keep(&phone, &"cd".repeat(32), true, Some(&"2a".repeat(32))).unwrap());
+        assert!(pushes.keep(&phone, &"cd".repeat(32), true, Some(&"2a".repeat(32)), PushKind::Apns).unwrap());
 
         // Standalone blocked Rex pane -> Opens::Rex + custom per-block collapse key.
         let standalone = notice::rex_blocked(
@@ -1215,6 +1260,52 @@ pub(in crate::host::devices) mod tests {
             })
         );
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn android_fcm_tokens_validate_and_deliver_sealed_fcm_notices() {
+        let home = std::env::temp_dir().join(format!("icebow-fcm-push-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shared = host(&home);
+        let android = DeviceId("pixel-9".into());
+        Devices::new(shared.clone()).trust(&android, "Pixel 9").unwrap();
+
+        let (url, mut heard) = service(false).await;
+        let pushes = Pushes::new(shared.clone(), Some(url));
+
+        // Short or invalid-character FCM tokens are rejected.
+        assert!(pushes.keep(&android, "short", false, None, PushKind::Fcm).is_err());
+        assert!(pushes.keep(&android, &"bad token ".repeat(10), false, None, PushKind::Fcm).is_err());
+
+        let fcm_token = format!("cAbCdEf1234567890_-:APA91b{}", "xY9_z-0".repeat(16));
+        assert!(pushes.keep(&android, &fcm_token, false, Some(&"2a".repeat(32)), PushKind::Fcm).unwrap());
+        assert_eq!(
+            pushes.phones().unwrap(),
+            vec![Phone { token: fcm_token.clone(), sandbox: false, key: Some(KEY), kind: PushKind::Fcm }]
+        );
+
+        pushes.watch();
+        let event = |state: &str| {
+            Change::Shell(Event::Session { seq: icebow_proto::Seq(1), session: Box::new(summary(state)) })
+        };
+        shared.tell(event("running"));
+        shared.tell(event("done"));
+
+        let pushed = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
+        assert_eq!(pushed["kind"].as_str(), Some("fcm"));
+        assert_eq!(pushed["token"].as_str(), Some(fcm_token.as_str()));
+        assert!(pushed.get("sandbox").is_none());
+        assert!(pushed["payload"].get("aps").is_none());
+        assert_eq!(pushed["payload"]["opens"].as_str(), Some("session"));
+        assert_eq!(pushed["payload"]["session"].as_str(), Some("w7"));
+        assert!(pushed["payload"]["thread"].as_str().is_some_and(|t| t.starts_with("w7@")));
+        assert!(!pushed["payload"].to_string().contains("Deployed"), "FCM payload must stay sealed");
+        assert_eq!(opened(&KEY, &pushed["payload"])["body"], "Done \u{b7} Deployed it.");
+
+        drop(pushes);
+        drop(shared);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

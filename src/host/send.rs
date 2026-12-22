@@ -891,12 +891,12 @@ impl Host {
             Going::Rewind(to) => Call::Rewind { session, to, then: None },
             Going::Edit(to, words) => return self.drafts.edit(to, &words),
             Going::Canvas { .. } | Going::File(_) => return,
-            Going::PluginCardAction { plugin, card_id, action_id, .. } => Call::PluginCardAction {
+            Going::PluginCardAction { plugin, card_id, action_id, payload, .. } => Call::PluginCardAction {
                 session,
                 plugin: plugin.to_string(),
                 card_id: card_id.to_string(),
                 action_id: action_id.to_string(),
-                payload: serde_json::Value::Null,
+                payload,
             },
             Going::Compact { instructions, mode } => {
                 Call::Compact { session, instructions: instructions.map(|s| s.to_string()), mode }
@@ -1106,6 +1106,8 @@ impl Host {
             said: taken.clone(),
             branching: chose,
             optimistic_follow_up,
+            pending_role: None,
+            pending_sidecar_message: None,
         };
         let Unsent { draft: text, quotes: about, editing, attached, preferred } = taken;
         let mut local_files = Vec::new();
@@ -1133,7 +1135,17 @@ impl Host {
         } else {
             Vec::new()
         };
-        let preferred = if starts { preferred } else { Vec::new() };
+        let preferred = if starts {
+            self.settings.with_untracked(|settings| match settings.as_ref() {
+                Some(settings) => {
+                    let options = self.new_session_options_of(settings);
+                    filter_valid_preferred(preferred, &options)
+                }
+                None => preferred,
+            })
+        } else {
+            Vec::new()
+        };
         let agent = if starts { self.agent.get_untracked() } else { None };
         let (mentions, there) = Self::partition_pointed(pointed, &home);
         let said = move |files: Vec<String>, brought: Vec<Brought>| {
@@ -1196,7 +1208,7 @@ impl Host {
     }
 
     /// Gives the host `call`, which carries what was said, kept until the host takes it.
-    fn give(&self, call: Call, outgoing: Outgoing) {
+    pub(super) fn give(&self, call: Call, outgoing: Outgoing) {
         match self.client.with(|client| client.say(call)) {
             Some(said) => self.outgoing.with(|all| drop(all.insert(said, outgoing))),
             None => self.put_back(outgoing, "The host did not hear that."),
@@ -1217,11 +1229,17 @@ impl Host {
     /// Puts what was said and not sent back in the Line it was said in, with where its new session
     /// was to work, and says why and where it is.
     pub(super) fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
-        let Outgoing { line, said, branching, optimistic_follow_up } = outgoing;
+        let Outgoing { line, said, branching, optimistic_follow_up, pending_role, pending_sidecar_message } = outgoing;
         let shown = batch(|| {
+            if let Some((sidecar_host, sidecar_id, seq)) = pending_sidecar_message {
+                sidecar_host.remove_pending_sidecar_message(&sidecar_id, seq);
+            }
             if let Some(session) = &line.1 {
                 if optimistic_follow_up {
                     self.pending_sends.update(|pending| rollback_pending_send(pending, session));
+                }
+                if let Some(seq) = pending_role {
+                    self.remove_pending_role(session, seq);
                 }
             } else {
                 self.starting.set(None);
@@ -1250,7 +1268,7 @@ impl Host {
 
     pub(crate) fn choose_agent(&self, agent: Option<String>) {
         if self.agent.get_untracked() != agent {
-            self.drafts.forget_preferred();
+            self.drafts.clear_preferred_for(self.place().home());
             self.agent.set(agent);
         }
     }
@@ -1267,27 +1285,8 @@ impl Host {
         self.command(Call::SwitchAgent { session, agent: id.to_owned(), resume: false });
     }
 
-    fn taker(&self) -> Option<AgentOffer> {
-        let settings = self.settings()?;
-        let usual = settings.taking;
-        let mut agents = settings.agents.into_iter().filter(|agent| Some(&agent.name) != usual.as_ref());
-        match self.open_session() {
-            Some(open) => agents.find(|agent| agent.name == open.agent),
-            None => self.agent.get().and_then(|chosen| agents.find(|agent| agent.id == chosen)),
-        }
-    }
-
     pub(super) fn new_session_options_of(&self, settings: &HostSettings) -> Vec<AgentOption> {
-        let usual = settings.taking.as_deref();
-        match self.agent.get_untracked() {
-            Some(chosen) => settings
-                .agents
-                .iter()
-                .find(|agent| agent.id == chosen && Some(agent.name.as_str()) != usual)
-                .map(|agent| agent.options.clone())
-                .unwrap_or_else(|| settings.options.clone()),
-            None => settings.options.clone(),
-        }
+        options_for_agent(settings, None, self.agent.get_untracked().as_deref())
     }
 
     pub(super) fn draft_option_for_setting_key<'a>(&self, key: &'a str) -> Option<&'a str> {
@@ -1318,17 +1317,21 @@ impl Host {
     }
 
     pub(crate) fn agent_options(&self) -> Vec<AgentOption> {
-        match self.taker() {
-            Some(taker) => taker.options,
-            None => self.settings().map(|settings| settings.options).unwrap_or_default(),
-        }
+        let Some(settings) = self.settings() else { return Vec::new() };
+        let open = self.open_session();
+        let chosen = if open.is_none() { self.agent.get() } else { None };
+        options_for_agent(&settings, open.as_ref().map(|session| session.agent.as_str()), chosen.as_deref())
     }
 
     pub(crate) fn agent_commands(&self) -> Vec<AgentCommand> {
-        let mut base = match self.taker() {
-            Some(taker) => taker.commands,
-            None => self.settings().map(|settings| settings.commands).unwrap_or_default(),
-        };
+        let mut base = self
+            .settings()
+            .map(|settings| {
+                let open = self.open_session();
+                let chosen = if open.is_none() { self.agent.get() } else { None };
+                commands_for_agent(&settings, open.as_ref().map(|session| session.agent.as_str()), chosen.as_deref())
+            })
+            .unwrap_or_default();
         for plugin in self.enabled_plugins() {
             for cmd in plugin.commands {
                 if !base.iter().any(|existing| existing.name.eq_ignore_ascii_case(&cmd.name)) {
@@ -1367,14 +1370,23 @@ impl Host {
             }
             return;
         }
-        self.drafts.prefer(option, value);
-        let should_persist = self.settings.with_untracked(|settings| {
-            let Some(settings) = settings.as_ref() else { return false };
+        let (allowed, should_persist) = self.settings.with_untracked(|settings| {
+            let Some(settings) = settings.as_ref() else { return (true, false) };
             let options = self.new_session_options_of(settings);
-            let Some(offered) = options.iter().find(|o| o.id == option) else { return false };
-            let valid = value.is_empty() || offered.choices.iter().any(|c| c.value == value);
-            valid && !is_plan_mode_choice(offered, value)
+            if options.is_empty() {
+                return (true, false);
+            }
+            let Some(offered) = options.iter().find(|o| o.id == option) else { return (false, false) };
+            let valid =
+                value.is_empty() || offered.choices.is_empty() || offered.choices.iter().any(|c| c.value == value);
+            let persist = (value.is_empty() || offered.choices.iter().any(|c| c.value == value))
+                && !is_plan_mode_choice(offered, value);
+            (valid, valid && persist)
         });
+        if !allowed {
+            return;
+        }
+        self.drafts.prefer_for(self.place().home(), option, value);
         if should_persist {
             let key = match self.agent.get_untracked() {
                 Some(agent) => format!("option:{agent}:{option}"),
@@ -1579,6 +1591,79 @@ fn is_plan_mode_choice(option: &AgentOption, value: &str) -> bool {
     is_mode && value.to_ascii_lowercase().contains("plan")
 }
 
+/// Resolves the options belonging to the open session's agent (or the selected/default new-session
+/// agent), never falling back to a different provider's `settings.options`.
+pub(super) fn options_for_agent(
+    settings: &HostSettings,
+    open_agent: Option<&str>,
+    chosen_agent: Option<&str>,
+) -> Vec<AgentOption> {
+    if let Some(open_name) = open_agent {
+        if settings.taking.as_deref() == Some(open_name) {
+            return settings.options.clone();
+        }
+        return settings
+            .agents
+            .iter()
+            .find(|agent| agent.name == open_name)
+            .map(|agent| agent.options.clone())
+            .unwrap_or_default();
+    }
+    if let Some(chosen) = chosen_agent
+        && let Some(agent) = settings.agents.iter().find(|agent| agent.id == chosen && agent.found && !agent.disabled)
+    {
+        return if settings.taking.as_deref() == Some(agent.name.as_str()) {
+            settings.options.clone()
+        } else {
+            agent.options.clone()
+        };
+    }
+    settings.options.clone()
+}
+
+fn commands_for_agent(
+    settings: &HostSettings,
+    open_agent: Option<&str>,
+    chosen_agent: Option<&str>,
+) -> Vec<AgentCommand> {
+    if let Some(open_name) = open_agent {
+        if settings.taking.as_deref() == Some(open_name) {
+            return settings.commands.clone();
+        }
+        return settings
+            .agents
+            .iter()
+            .find(|agent| agent.name == open_name)
+            .map(|agent| agent.commands.clone())
+            .unwrap_or_default();
+    }
+    if let Some(chosen) = chosen_agent
+        && let Some(agent) = settings.agents.iter().find(|agent| agent.id == chosen && agent.found && !agent.disabled)
+    {
+        return if settings.taking.as_deref() == Some(agent.name.as_str()) {
+            settings.commands.clone()
+        } else {
+            agent.commands.clone()
+        };
+    }
+    settings.commands.clone()
+}
+
+pub(super) fn filter_valid_preferred(preferred: Vec<Chosen>, options: &[AgentOption]) -> Vec<Chosen> {
+    if options.is_empty() {
+        return preferred;
+    }
+    preferred
+        .into_iter()
+        .filter(|chosen| {
+            options.iter().any(|opt| {
+                opt.id == chosen.id
+                    && (opt.choices.is_empty() || opt.choices.iter().any(|choice| choice.value == chosen.value))
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use icebow_proto::{PrOffer, PrWatchState, SessionId, SessionState, SessionSummary};
@@ -1672,5 +1757,56 @@ mod tests {
 
         let model = opt("model", "Model", "model");
         assert!(!super::is_plan_mode_choice(&model, "plan-model"));
+    }
+
+    #[test]
+    fn options_for_agent_never_fall_back_to_another_providers_options() {
+        let model_opt = |value: &str, name: &str| icebow_proto::AgentOption {
+            id: "model".into(),
+            name: "Model".into(),
+            about: String::new(),
+            category: "model".into(),
+            choices: vec![icebow_proto::OptionChoice { value: value.into(), name: name.into(), about: String::new() }],
+            current: value.into(),
+            chosen: String::new(),
+        };
+        let claude_opts = vec![model_opt("sonnet", "Sonnet")];
+        let agy_opts = vec![model_opt("gemini-pro", "Gemini Pro")];
+        let settings = icebow_proto::HostSettings {
+            taking: Some("Claude Code".into()),
+            options: claude_opts.clone(),
+            agents: vec![
+                icebow_proto::AgentOffer {
+                    id: "claude-agent-acp".into(),
+                    name: "Claude Code".into(),
+                    found: true,
+                    disabled: false,
+                    options: claude_opts.clone(),
+                    ..Default::default()
+                },
+                icebow_proto::AgentOffer {
+                    id: "agy".into(),
+                    name: "Antigravity".into(),
+                    found: true,
+                    disabled: true,
+                    options: agy_opts.clone(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Open session for an agent missing from `settings.agents` must not show Claude's options.
+        assert!(super::options_for_agent(&settings, Some("Codex"), None).is_empty());
+        // Open session for an agent present in `settings.agents` gets its own options.
+        assert_eq!(super::options_for_agent(&settings, Some("Antigravity"), None), agy_opts);
+        // New session pointing at a disabled agent falls back to the host's active `taking` options.
+        assert_eq!(super::options_for_agent(&settings, None, Some("agy")), claude_opts);
+        // Stale foreign preferred model is filtered out before sending a new session.
+        let filtered = super::filter_valid_preferred(
+            vec![icebow_proto::Chosen { id: "model".into(), value: "sonnet".into() }],
+            &agy_opts,
+        );
+        assert!(filtered.is_empty());
     }
 }

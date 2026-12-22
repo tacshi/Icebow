@@ -14,10 +14,10 @@ use icebow_link::{Given, Invitation};
 use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, BoardPost, Branches, Branching, Brought, BrowseSort,
     Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing,
-    FolderListing, ForgeCliStatus, ForgeKind, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
-    HostActivity, HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, Patched, Permissions,
-    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
-    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot,
+    FolderListing, ForgeCliStatus, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
+    HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, Patched, Permissions, PluginSourceItem,
+    PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig,
+    ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot,
 };
 use nsh_core::{element::create_root, file_dialog::OpenDialog, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -65,6 +65,81 @@ struct Outgoing {
     said: Unsent,
     branching: Option<Branching>,
     optimistic_follow_up: bool,
+    pending_role: Option<u64>,
+    pending_sidecar_message: Option<(Host, SessionId, u64)>,
+}
+
+/// Optimistic `@provider` sidecar card shown in the timeline immediately after sending, while
+/// `Call::Consult` is still on the wire or packing context before the host acknowledges it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingRole {
+    pub seq: u64,
+    pub handle: SharedString,
+    pub agent: SharedString,
+    pub asked: SharedString,
+    pub read_only: bool,
+    pub host: Option<HostId>,
+    pub computer: Option<SharedString>,
+    pub role_steps_before: usize,
+    pub sending_since_ms: u64,
+}
+
+impl PendingRole {
+    pub(super) fn to_role_card(&self) -> timeline::RoleCard {
+        timeline::RoleCard {
+            handle: self.handle.clone(),
+            label: self.agent.clone(),
+            agent: self.agent.clone(),
+            child: SessionId(String::new()),
+            asked: self.asked.clone(),
+            host: self.host.clone(),
+            computer: self.computer.clone(),
+            sending: true,
+            read_only: self.read_only,
+            sending_since_ms: Some(self.sending_since_ms),
+        }
+    }
+}
+
+pub(super) fn reconcile_pending_roles_with_steps(entries: &mut Vec<PendingRole>, steps: &[Step]) -> bool {
+    let role_steps: Vec<&icebow_client::RoleRef> =
+        steps.iter().filter(|s| s.by == icebow_client::By::Role).filter_map(|s| s.role.as_ref()).collect();
+    let before = entries.len();
+    entries.retain(|pending| {
+        let matched = role_steps
+            .iter()
+            .skip(pending.role_steps_before)
+            .any(|role| role.handle.eq_ignore_ascii_case(&pending.handle) && role.host == pending.host);
+        !matched
+    });
+    entries.len() != before
+}
+
+/// Optimistic follow-up prompt shown directly inside an already-bound sidecar's timeline while
+/// `Call::Consult` is in flight, so Main never flashes a temporary role card that vanishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingSidecarMessage {
+    pub seq: u64,
+    pub text: SharedString,
+    pub at_ms: u64,
+    pub busy: SharedString,
+    pub person_steps_before: Option<usize>,
+}
+
+pub(super) fn reconcile_pending_sidecar_messages_with_steps(
+    entries: &mut Vec<PendingSidecarMessage>,
+    steps: &[Step],
+) -> bool {
+    let person_steps: Vec<&Step> = steps.iter().filter(|s| s.by == icebow_client::By::Person).collect();
+    let before = entries.len();
+    entries.retain(|pending| {
+        let matched = match pending.person_steps_before {
+            Some(count) => person_steps.len() > count,
+            None => person_steps.last().is_some_and(|step| step.text.trim() == pending.text.trim()),
+        };
+        !matched
+    });
+    entries.len() != before
 }
 
 #[derive(Clone, Copy)]
@@ -124,12 +199,14 @@ fn handle_lifecycle(
                 since.get_or_insert_with(unix_ms);
             });
             host.flush_cache_now();
+            host.flush_card_inputs();
         }
         Lifecycle::Inactive => {
             behind_since_ms.with(|since| {
                 since.get_or_insert_with(unix_ms);
             });
             host.flush_cache_now();
+            host.flush_card_inputs();
         }
         Lifecycle::Active => {
             let woke_from_background = away.replace(false);
@@ -428,6 +505,7 @@ pub(crate) struct Host {
     /// The stretches of each session's work the person opened to their steps or folded, by their
     /// place in its conversation.
     unfolded: Stored<HashMap<SessionId, Signal<Folds>>>,
+    cards: card_inputs::KeptCards,
     background: Signal<Option<Background>>,
     /// The session whose results are listed on a sheet (touch screens; see `screens::tray`).
     tray: Signal<Option<SessionId>>,
@@ -449,6 +527,13 @@ pub(crate) struct Host {
     /// Resting existing sessions with a follow-up send in flight, so the composer immediately
     /// drops stale prompt predictions and shows the working placeholder before `Update::Sessions`.
     pending_sends: Signal<HashMap<SessionId, PendingFollowUp>>,
+    /// Optimistic `@provider` role cards awaiting host acknowledgement of `Call::Consult`.
+    pending_roles: Signal<HashMap<SessionId, Vec<PendingRole>>>,
+    /// Optimistic follow-up prompts shown inside an already-bound sidecar while `Call::Consult` is
+    /// in flight.
+    pending_sidecar_messages: Signal<HashMap<SessionId, Vec<PendingSidecarMessage>>>,
+    /// Monotonic sequence identifying each optimistic `PendingRole` or `PendingSidecarMessage`.
+    pending_role_seq: Stored<u64>,
     /// Sessions messaged directly via [`Host::send_to`] (e.g., from the Right Stage) or follow-up
     /// sends to an existing session via [`Host::send`] whose `Update::Started` response must not
     /// hijack the main open session.
@@ -652,6 +737,7 @@ impl Host {
                 sent_along: signal(HashMap::new()),
                 pending_first_attachments: signal(HashMap::new()),
                 unfolded: stored(HashMap::new()),
+                cards: card_inputs::KeptCards::load(place.home()),
                 background: signal(None),
                 tray: signal(None),
                 pictures: shared.pictures,
@@ -662,6 +748,9 @@ impl Host {
                 sending_count: signal(0),
                 outgoing: stored(HashMap::new()),
                 pending_sends: signal(HashMap::new()),
+                pending_roles: signal(HashMap::new()),
+                pending_sidecar_messages: signal(HashMap::new()),
+                pending_role_seq: stored(0),
                 quiet_sends: stored(Vec::new()),
                 starting: signal(None),
                 start_seq: stored(0),
@@ -904,12 +993,15 @@ impl Host {
         self.sent_along.set(HashMap::new());
         self.pending_first_attachments.set(HashMap::new());
         self.unfolded.with(HashMap::clear);
+        self.cards.forget(self.place().home());
         self.open_as(None);
         self.starting.set(None);
         self.started_view.set(None);
         self.sending_count.set(0);
         self.outgoing.with(HashMap::clear);
         self.pending_sends.set(HashMap::new());
+        self.pending_roles.set(HashMap::new());
+        self.pending_sidecar_messages.set(HashMap::new());
         self.quiet_sends.with(Vec::clear);
         self.drafts.forget_host(self.place().home());
     }
@@ -1368,6 +1460,100 @@ impl Host {
         })
     }
 
+    pub(super) fn remove_pending_role(&self, parent: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_roles.update(|all| {
+            if let Some(entries) = all.get_mut(parent) {
+                let before = entries.len();
+                entries.retain(|entry| entry.seq != seq);
+                if entries.len() != before {
+                    changed = true;
+                }
+                if entries.is_empty() {
+                    all.remove(parent);
+                }
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(parent);
+        }
+    }
+
+    pub(super) fn mark_pending_role_taken(&self, parent: SessionId, seq: u64) {
+        let exists = self
+            .pending_roles
+            .with_untracked(|all| all.get(&parent).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq)));
+        if !exists {
+            return;
+        }
+        // New sidecar thread: keep the optimistic card briefly so `hear_steps` can morph it into
+        // the real `By::Role` block in place without a 1-frame gap, then clean up as a safety net.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(600)).await;
+            host.remove_pending_role(&parent, seq);
+        });
+    }
+
+    pub(super) fn add_pending_sidecar_message(&self, session: &SessionId, text: String, busy: SharedString) -> u64 {
+        let seq = self.pending_role_seq.with(|s| {
+            *s += 1;
+            *s
+        });
+        let person_steps_before = self.steps_signal(session).with_untracked(|steps| {
+            steps.as_ref().map(|all| all.iter().filter(|s| s.by == icebow_client::By::Person).count())
+        });
+        let entry = PendingSidecarMessage {
+            seq,
+            text: SharedString::from(text),
+            at_ms: unix_ms() as u64,
+            busy,
+            person_steps_before,
+        };
+        batch(|| {
+            self.pending_sidecar_messages.update(|all| {
+                all.entry(session.clone()).or_default().push(entry);
+            });
+            self.bump_timeline_rev(session);
+        });
+        seq
+    }
+
+    pub(super) fn remove_pending_sidecar_message(&self, session: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_sidecar_messages.update(|all| {
+            if let Some(entries) = all.get_mut(session) {
+                let before = entries.len();
+                entries.retain(|entry| entry.seq != seq);
+                if entries.len() != before {
+                    changed = true;
+                }
+                if entries.is_empty() {
+                    all.remove(session);
+                }
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(session);
+        }
+    }
+
+    pub(super) fn mark_pending_sidecar_message_taken(&self, session: SessionId, seq: u64) {
+        let exists = self.pending_sidecar_messages.with_untracked(|all| {
+            all.get(&session).is_some_and(|entries| entries.iter().any(|entry| entry.seq == seq))
+        });
+        if !exists {
+            return;
+        }
+        // Keep the optimistic message until `hear_steps` delivers the real `By::Person` step,
+        // with a generous safety net in case the remote sidecar was stale and replaced.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(2_500)).await;
+            host.remove_pending_sidecar_message(&session, seq);
+        });
+    }
+
     /// Invokes a `@provider` sidecar bound to the open session, or creates a new draft session
     /// with the sidecar when called from the blank New Session composer.
     #[allow(clippy::too_many_arguments)]
@@ -1375,24 +1561,22 @@ impl Host {
         &self,
         raw_text: String,
         agent: &str,
+        handle: &str,
+        agent_name: &str,
         body: String,
         model: Option<String>,
         effort: Option<String>,
         access: SidecarAccess,
         context_mode: SidecarContextMode,
         target_host: Option<HostId>,
+        target_computer: Option<SharedString>,
+        existing_bound: Option<(Host, SessionId)>,
     ) {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let starts = open.is_none();
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
         let taken = self.take_role_draft(raw_text, starts);
-        let outgoing = Outgoing {
-            line: (home.clone(), open.clone()),
-            said: taken.clone(),
-            branching: chose,
-            optimistic_follow_up: false,
-        };
         let mut text = body;
         if !taken.quotes.is_empty() {
             let mut prefix = String::new();
@@ -1410,6 +1594,51 @@ impl Host {
             }
             text = format!("{prefix}{text}");
         }
+        let (pending_role, pending_sidecar_message) = if let Some((sidecar_host, sidecar_id)) = existing_bound {
+            let busy = match target_computer.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                Some(comp) => SharedString::from(format!("Packing context \u{00b7} {comp}\u{2026}")),
+                None => SharedString::from("Sending\u{2026}"),
+            };
+            let seq = sidecar_host.add_pending_sidecar_message(&sidecar_id, text.clone(), busy);
+            (None, Some((sidecar_host, sidecar_id, seq)))
+        } else {
+            let pending_role = open.as_ref().map(|parent| {
+                let seq = self.pending_role_seq.with(|s| {
+                    *s += 1;
+                    *s
+                });
+                let role_steps_before = self.steps_signal(parent).with_untracked(|steps| {
+                    steps.as_deref().unwrap_or_default().iter().filter(|s| s.by == icebow_client::By::Role).count()
+                });
+                let entry = PendingRole {
+                    seq,
+                    handle: SharedString::from(handle.to_owned()),
+                    agent: SharedString::from(agent_name.to_owned()),
+                    asked: SharedString::from(text.clone()),
+                    read_only: access == SidecarAccess::ReadOnly,
+                    host: target_host.clone(),
+                    computer: target_computer.clone(),
+                    role_steps_before,
+                    sending_since_ms: unix_ms() as u64,
+                };
+                batch(|| {
+                    self.pending_roles.update(|all| {
+                        all.entry(parent.clone()).or_default().push(entry);
+                    });
+                    self.bump_timeline_rev(parent);
+                });
+                seq
+            });
+            (pending_role, None)
+        };
+        let outgoing = Outgoing {
+            line: (home.clone(), open.clone()),
+            said: taken.clone(),
+            branching: chose,
+            optimistic_follow_up: false,
+            pending_role,
+            pending_sidecar_message,
+        };
         let mut local_files = Vec::new();
         let mut host_files = Vec::new();
         for item in taken.attached {
@@ -1455,9 +1684,7 @@ impl Host {
             })
         };
         if !(self.elsewhere && !local_files.is_empty()) {
-            if !self.ask(make_call(where_they_are(&local_files))) {
-                self.put_back(outgoing, "The host did not hear that.");
-            }
+            self.give(make_call(where_they_are(&local_files)), outgoing);
             return;
         }
         self.upload_role_files(local_files, outgoing, make_call);
@@ -1476,11 +1703,7 @@ impl Host {
             let uploaded = off_thread(move || icebow_client::attach(&address, &files)).await;
             drop(sending);
             match uploaded {
-                Some(Ok(files)) => {
-                    if !host.ask(make_call(files)) {
-                        host.put_back(outgoing, "The host did not hear that.");
-                    }
-                }
+                Some(Ok(files)) => host.give(make_call(files), outgoing),
                 Some(Err(why)) => host.put_back(outgoing, why),
                 None => host.put_back(outgoing, "That could not be sent."),
             }
@@ -1598,94 +1821,10 @@ impl Host {
         self.ask(Call::Settings {});
     }
 
-    /// Latest GitHub/GitLab CLI sign-in status from this host, or `None` while its first probe
-    /// is still running. Reading subscribes the caller to updates.
-    pub(crate) fn forge_clis(&self) -> Option<Vec<ForgeCliStatus>> {
-        self.forge_clis.get()
-    }
-
-    /// Whether the GitHub connector (`gh` for github.com) is signed in on this host: `Some(false)`
-    /// only when `gh` is missing or said no one is signed in, and `None` while that is not known,
-    /// including when its check could not finish (a slow or missing network), so GitHub is never
-    /// hidden for that. Reading subscribes the caller to updates.
-    pub(crate) fn github_signed_in(&self) -> Option<bool> {
-        let clis = self.forge_clis()?;
-        let gh = clis.iter().find(|c| c.kind == ForgeKind::GitHub && c.host.eq_ignore_ascii_case("github.com"))?;
-        if gh.authenticated {
-            Some(true)
-        } else if !gh.installed || gh.signed_out {
-            Some(false)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn forge_clis_untracked(&self) -> Option<Vec<ForgeCliStatus>> {
-        self.forge_clis.try_get().flatten()
-    }
-
-    /// Records a probe result obtained outside [`Self::refresh_forge_clis`] (sign-out), superseding
-    /// any probe still in flight so its older answer cannot resurrect the previous state.
-    pub(crate) fn set_forge_clis(&self, statuses: Vec<ForgeCliStatus>) {
-        let changed = self.forge_clis_untracked().is_some_and(|prev| prev != statuses);
-        let _ = self.forge_clis_gen.try_with(|generation| *generation = generation.wrapping_add(1));
-        let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
-        let _ = self.forge_clis.try_set(Some(statuses));
-        if changed {
-            self.invalidate_forge_repos();
-        }
-    }
-
-    /// Asks the host which forge CLIs (`gh`, `glab`) are signed in. Keeps the previous answer
-    /// until a new one arrives and skips overlapping probes. A failed probe keeps the previous
-    /// answer (or stays unloaded, so the next trigger retries) rather than claiming nothing is
-    /// connected.
-    pub(crate) fn refresh_forge_clis(self) {
-        if !self.connected() {
-            return;
-        }
-        let Some(probe_id) = self.forge_clis_gen.try_with(|generation| {
-            *generation = generation.wrapping_add(1);
-            *generation
-        }) else {
-            return;
-        };
-        let claimed = self.forge_clis_probe.try_with(|probe| {
-            if probe.is_some() {
-                false
-            } else {
-                *probe = Some(probe_id);
-                true
-            }
-        });
-        if claimed != Some(true) {
-            return;
-        }
-        let asker = self.asker();
-        self.task(async move {
-            let outcome = off_thread(move || {
-                let raw = asker.ask(Call::ProbeForgeCli {}, Duration::from_secs(6))?;
-                let val = raw.get("clis").cloned().unwrap_or(raw);
-                serde_json::from_value::<Vec<ForgeCliStatus>>(val).map_err(|e| e.to_string())
-            })
-            .await;
-            // Superseded by forget/sign-out (or disposed): leave the slot to its new owner.
-            if self.forge_clis_probe.try_with(|probe| *probe == Some(probe_id)) != Some(true) {
-                return;
-            }
-            let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
-            if let Some(Ok(list)) = outcome {
-                let changed = self.forge_clis_untracked().is_some_and(|prev| prev != list);
-                let _ = self.forge_clis.try_set(Some(list));
-                if changed {
-                    self.invalidate_forge_repos();
-                }
-            }
-        });
-    }
-
     pub(crate) fn set(&self, key: &str, value: &str) {
-        if let Some(option_id) = self.draft_option_for_setting_key(key) {
+        if key == "agent" && self.agent.get_untracked().is_none() {
+            self.drafts.clear_preferred_for(self.place().home());
+        } else if let Some(option_id) = self.draft_option_for_setting_key(key) {
             self.drafts.clear_preferred_option(self.place().home(), option_id);
         }
         if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
@@ -1812,141 +1951,13 @@ impl Host {
         }
     }
 
-    /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
-    /// file), to display, open, or download in Icebow.
-    pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
-        let name = SharedString::from(linked_file_name(path));
-        self.opened_file.set(Some(OpenedFile {
-            session: session.clone(),
-            path: path.to_owned(),
-            name,
-            loaded: None,
-            from: None,
-        }));
-        if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
-            self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
-        } else {
-            self.opened_file.set(None);
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn opened_file(&self) -> Option<OpenedFile> {
-        self.opened_file.get()
-    }
-
-    pub(crate) fn close_file(&self) {
-        self.opened_file.set(None);
-    }
-
-    pub(crate) fn artifacts_of(&self, session: &SessionId) -> Vec<ArtifactFile> {
-        self.artifacts.with(|all| all.get(session).cloned().unwrap_or_default())
-    }
-
-    pub(crate) fn load_artifacts(&self, session: &SessionId) {
-        if self.connected() {
-            let _ = self.ask(Call::ListArtifacts { session: session.clone() });
-        }
-    }
-
-    /// Refreshes `session`'s artifacts and opens the best match for `query` (or the most recently
-    /// updated artifact when `query` is `None`) in Icebow's Right Stage file viewer.
-    pub(crate) fn open_artifact(&self, session: &SessionId, query: Option<String>) {
-        self.pending_artifact_open.replace(Some((session.clone(), query)));
-        if !self.ask(Call::ListArtifacts { session: session.clone() }) {
-            self.pending_artifact_open.replace(None);
-            self.say("The host did not hear that.");
-        }
-    }
-
-    pub(crate) fn saved_linked(&self, session: &SessionId, path: &str) -> Option<Saved> {
-        self.saved_linked.with(|saved| saved.get(&(session.clone(), path.to_owned())).cloned())
-    }
-
-    /// Downloads the currently opened linked file into local downloads (and on mobile shares it,
-    /// or on desktop opens it with the OS default app when `open_after` is true and safe).
-    pub(crate) fn save_opened_file(&self, open_after: bool) {
-        let Some(open) = self.opened_file.get_untracked() else { return };
-        let Some(loaded) = open.loaded else { return };
-        let key = (open.session.clone(), loaded.path.clone());
-        let current = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned());
-        match current {
-            Some(Saved::Saving) => return,
-            Some(Saved::At(place)) => {
-                if cfg!(any(target_os = "ios", target_os = "android")) {
-                    self.task(async move {
-                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
-                    });
-                } else if open_after && is_desktop() && is_safe_os_open(&place) {
-                    drop(open_path(place));
-                } else {
-                    drop(reveal_path(place));
-                }
-                return;
-            }
-            None | Some(Saved::Failed) => {}
-        }
-        let Some(from) = open.from.filter(|_| !loaded.download.is_empty()) else {
-            self.say("This host does not support downloading that file.");
-            return;
-        };
-        let host = *self;
-        let download = loaded.download.clone();
-        let display_name = loaded.name.clone();
-        self.saved_linked.update(|saved| drop(saved.insert(key.clone(), Saved::Saving)));
-        self.task(async move {
-            let fetched = off_thread(move || icebow_client::save(&from, &download, &downloads())).await;
-            let (now, saved_place, says) = Self::saved_outcome(&display_name, fetched);
-            if let Some(place) = &saved_place {
-                if cfg!(any(target_os = "ios", target_os = "android")) {
-                    let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(place)).await;
-                } else if open_after && is_desktop() && is_safe_os_open(place) {
-                    drop(open_path(place));
-                }
-            }
-            host.saved_linked.update(|saved| drop(saved.insert(key, now)));
-            host.say(says);
-        });
-    }
-
-    /// Opens the currently opened linked file with the OS default app (directly on a local host,
-    /// or after downloading on a remote desktop).
-    pub(crate) fn open_opened_file(&self) {
-        let Some(open) = self.opened_file.get_untracked() else { return };
-        let Some(loaded) = open.loaded else { return };
-        if !self.elsewhere() && is_desktop() {
-            let path = PathBuf::from(&loaded.path);
-            if is_safe_os_open(&path) {
-                drop(open_path(path));
-            } else {
-                drop(reveal_path(path));
-            }
-            return;
-        }
-        self.save_opened_file(true);
-    }
-
-    /// Reveals the currently opened linked file in Finder / Explorer: the original file on a local
-    /// host, or the downloaded copy on a remote host.
-    pub(crate) fn reveal_opened_file(&self) {
-        let Some(open) = self.opened_file.get_untracked() else { return };
-        let Some(loaded) = open.loaded else { return };
-        if !self.elsewhere() && is_desktop() {
-            drop(reveal_path(loaded.path));
-            return;
-        }
-        let key = (open.session, loaded.path);
-        if let Some(Saved::At(place)) = self.saved_linked.with_untracked(|saved| saved.get(&key).cloned()) {
-            drop(reveal_path(place));
-        }
-    }
-
     pub(crate) fn attached_from(&self, session: &SessionId) -> Option<String> {
         self.sent_along.with(|all| all.get(session).map(|along| along.from.clone()))
     }
 }
 
 mod cache;
+mod card_inputs;
 mod hear;
 mod managed;
 mod pictures;
@@ -1960,6 +1971,8 @@ mod tree;
 pub(crate) use tree::FileTree;
 mod tunnels;
 mod types;
-use pictures::{card_rgb, linked_file_name, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
+#[cfg(test)]
+use pictures::linked_file_name;
+use pictures::{card_rgb, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
 #[cfg(test)]
 mod tests;

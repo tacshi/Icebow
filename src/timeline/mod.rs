@@ -1,9 +1,12 @@
 pub(crate) mod naming;
 
+use std::collections::BTreeMap;
+
 use icebow_client::{By, Step};
 use icebow_proto::{
-    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardTone,
-    PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState, Todo,
+    CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardBlock,
+    PluginCardTone, PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState,
+    Todo,
 };
 use nsh_core::prelude::SharedString;
 
@@ -61,13 +64,29 @@ pub(crate) struct Back {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Going {
-    Fork { before: Option<u64>, words: Option<SharedString> },
+    Fork {
+        before: Option<u64>,
+        words: Option<SharedString>,
+    },
     Rewind(u64),
     Edit(u64, SharedString),
-    Canvas { producer: SharedString, id: SharedString },
+    Canvas {
+        producer: SharedString,
+        id: SharedString,
+    },
     File(SharedString),
-    PluginCardAction { plugin: SharedString, card_id: SharedString, action_id: SharedString, open_canvas: SharedString },
-    Compact { instructions: Option<SharedString>, mode: CompactMode },
+    PluginCardAction {
+        plugin: SharedString,
+        card_id: SharedString,
+        action_id: SharedString,
+        open_canvas: SharedString,
+        /// What the card's fields hold, `null` for a card that has none.
+        payload: serde_json::Value,
+    },
+    Compact {
+        instructions: Option<SharedString>,
+        mode: CompactMode,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,6 +414,27 @@ pub(crate) struct CanvasCard {
     pub rev: u64,
 }
 
+/// What the person has put into the fields of one session's plugin cards, by plugin, card and
+/// field. Kept apart from the views: a card that updates, or a session left and come back to, loses
+/// none of it.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CardInputs(BTreeMap<String, BTreeMap<String, BTreeMap<String, serde_json::Value>>>);
+
+impl CardInputs {
+    pub(crate) fn typed(&self, plugin: &str, card: &str, field: &str) -> Option<serde_json::Value> {
+        self.0.get(plugin)?.get(card)?.get(field).cloned()
+    }
+
+    pub(crate) fn fill(&mut self, plugin: &str, card: &str, field: &str, value: serde_json::Value) {
+        let card = self.0.entry(plugin.to_owned()).or_default().entry(card.to_owned()).or_default();
+        card.insert(field.to_owned(), value);
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PluginCardData {
     pub plugin: SharedString,
@@ -402,6 +442,7 @@ pub(crate) struct PluginCardData {
     pub title: SharedString,
     pub subtitle: SharedString,
     pub body: SharedString,
+    pub blocks: Vec<PluginCardBlock>,
     pub tone: PluginCardTone,
     pub actions: Vec<PluginCardAction>,
 }
@@ -488,6 +529,12 @@ pub(crate) struct RoleCard {
     pub asked: SharedString,
     pub host: Option<icebow_proto::HostId>,
     pub computer: Option<SharedString>,
+    /// True while `Call::Consult` is in flight and has not yet been acknowledged by the host.
+    pub sending: bool,
+    /// Access level requested while `sending` (once bound, live `RoleCardStatus` supplies access).
+    pub read_only: bool,
+    /// Client wall-clock timestamp (`unix_ms`) when this optimistic card entered transit.
+    pub sending_since_ms: Option<u64>,
 }
 
 /// A child session started from this session via `start_session`.
@@ -1104,15 +1151,34 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
         By::PluginCard => {
             built.close(step.at, Stands::Done);
             if let Some(card) = &step.plugin_card {
-                built.blocks.push(Block::PluginCard(PluginCardData {
+                let next = PluginCardData {
                     plugin: card.plugin.clone().into(),
                     card_id: card.card_id.clone().into(),
                     title: step.text.clone().into(),
                     subtitle: card.subtitle.clone().into(),
                     body: card.body.clone().into(),
+                    blocks: card.blocks.clone(),
                     tone: card.tone,
                     actions: card.actions.clone(),
-                }));
+                };
+                if !card.card_id.is_empty()
+                    && let Some(existing) =
+                        built.blocks.iter_mut().rev().take_while(|block| !matches!(block, Block::Said(_))).find_map(
+                            |block| match block {
+                                Block::PluginCard(existing)
+                                    if existing.plugin.as_ref() == card.plugin
+                                        && existing.card_id.as_ref() == card.card_id =>
+                                {
+                                    Some(existing)
+                                }
+                                _ => None,
+                            },
+                        )
+                {
+                    *existing = next;
+                } else {
+                    built.blocks.push(Block::PluginCard(next));
+                }
             }
             built.mark(step.at);
         }
@@ -1127,6 +1193,9 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                     asked: step.text.clone().into(),
                     host: role.host.clone(),
                     computer: role.computer.clone().map(SharedString::from),
+                    sending: false,
+                    read_only: true,
+                    sending_since_ms: None,
                 }));
             }
             built.mark(step.at);

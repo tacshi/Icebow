@@ -98,14 +98,16 @@ TLS.
 
 ## Notices on a phone
 
-A phone hears of its sessions while Icebow sleeps there through Apple's push service. A host hands
-each notice (a session that needs you, ends its turn, has its CI fail or its pull request offer
-something, and its computer asking to allow something) to Icebow's push service, which alone holds
-Icebow's APNs key and passes the notice on to Apple. It is a Cloudflare Worker in `services/push`,
-reached at `https://push.icebow.dev`. Neither it nor Apple reads what a notice says: the
-host seals that with a key the phone gave it with its push token, and Icebow's notice extension
-(`packaging/ios/notices`, which `scripts/ios-notices.sh` builds into the app) opens it on the phone.
-What goes in the clear is "A session has news." and the host and session a press opens.
+A phone hears of its sessions while Icebow sleeps there through Apple's APNs (iOS) or Google's
+Firebase Cloud Messaging (Android). A host hands each notice (a session that needs you, ends its
+turn, has its CI fail or its pull request offer something, and its computer asking to allow
+something) to Icebow's push service, which alone holds Icebow's APNs and FCM signing credentials
+and passes the notice on to Apple or Google. It is a Cloudflare Worker in `services/push`,
+reached at `https://push.icebow.dev`. Neither it, Apple, nor Google reads what a notice says: the
+host seals that with a per-host key derived from the phone's `notices.key` (`ChaCha20-Poly1305`
+with routing AAD), and Icebow opens it on the phone (`packaging/ios/notices` on iOS;
+`packaging/android/notices` on Android). What goes in the clear is only the host and session a
+press opens (plus `"A session has news."` on iOS).
 `ICEBOW_PUSH=off` keeps a host from pushing, and `ICEBOW_PUSH=<url>` hands its notices to another
 service. A service of your own can take notices only from your hosts: give it a `PUSH_TOKEN`
 secret (`npx cf workers secrets update PUSH_TOKEN --worker icebow-push --type secret_text`) and each host the same as `ICEBOW_PUSH_TOKEN`.
@@ -115,8 +117,17 @@ cd services/push
 node --test .                                                                                # its tests
 npm install                                                                                  # once: cf and @cloudflare/vite-plugin
 npx cf deploy
-npx cf workers secrets update APNS_KEY --worker icebow-push --type secret_text < AuthKey_<id>.p8  # once: the key, from Apple's developer site
+npx cf workers secrets update APNS_KEY --worker icebow-push --type secret_text < AuthKey_<id>.p8             # iOS APNs key
+npx cf workers secrets update FCM_SERVICE_ACCOUNT --worker icebow-push --type secret_text < service-account.json  # Android FCM service account
 ```
+
+To enable Android remote push in an APK build, create an Android app for `dev.icebow.app` in
+Firebase Console, download its `google-services.json` to
+`packaging/android/notices/google-services.json` (gitignored, or point
+`ICEBOW_ANDROID_GOOGLE_SERVICES` at it), upload the Firebase service account JSON to
+`services/push` as `FCM_SERVICE_ACCOUNT`, and rebuild with `scripts/run-apk.sh`. Without
+`google-services.json`, the APK still builds and shows local notifications (including inline
+**Allow once** / **Deny** actions on Android 13+ via `POST_NOTIFICATIONS`).
 
 ## One-click OAuth broker
 

@@ -38,7 +38,7 @@ use nsh_core::{
 fn native(registry: &mut Registry) {
     registry.register::<App>();
     registry.assets(assets!());
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     screens::hear_notices();
 }
 

@@ -122,9 +122,41 @@ impl Host {
 
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let now = self.timeline_now(session);
+        let live = now.live;
         let first = Self::initial_said(session);
-        self.steps_signal(&session.id)
-            .with(|steps| timeline::build(steps.as_deref().unwrap_or_default(), now, Some(first)))
+        let mut blocks = self
+            .steps_signal(&session.id)
+            .with(|steps| timeline::build(steps.as_deref().unwrap_or_default(), now, Some(first)));
+        self.pending_roles.with(|pending| {
+            if let Some(entries) = pending.get(&session.id) {
+                for entry in entries {
+                    blocks.push(Block::Role(entry.to_role_card()));
+                }
+            }
+        });
+        self.pending_sidecar_messages.with(|pending| {
+            if let Some(entries) = pending.get(&session.id) {
+                for entry in entries {
+                    blocks.push(Block::Said(timeline::Said {
+                        text: entry.text.clone(),
+                        at: entry.at_ms,
+                        ..timeline::Said::default()
+                    }));
+                }
+                if !live && let Some(last) = entries.last() {
+                    blocks.push(Block::Work(timeline::Work {
+                        entries: Vec::new(),
+                        from_ms: last.at_ms,
+                        to_ms: 0,
+                        stands: timeline::Stands::Live,
+                        busy: Some(last.busy.clone()),
+                        keep_open: true,
+                        subagents_live: false,
+                    }));
+                }
+            }
+        });
+        blocks
     }
 
     /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.
@@ -172,6 +204,12 @@ impl Host {
         self.steps_signal(session).with(|steps| steps.as_deref().is_some_and(timeline::shows_pictures))
     }
 
+    /// Read-only permission blocks recorded in `session`'s latest turn (since the most recent
+    /// person message), if any.
+    pub(crate) fn read_only_blocks(&self, session: &SessionId) -> Option<ReadOnlyBlocks> {
+        self.steps_signal(session).with(|steps| latest_read_only_blocks(steps.as_deref().unwrap_or_default()))
+    }
+
     /// The stretches of the session's work the person opened to their steps or folded, by their
     /// place in its conversation: kept while other sessions are shown, so that it shows again as
     /// they left it.
@@ -182,5 +220,88 @@ impl Host {
         let made = self.owner.run(|| signal(Folds::default()));
         self.unfolded.with(|all| all.insert(session.clone(), made));
         made
+    }
+}
+
+/// Summary of read-only permission denials recorded in a sidecar session's latest turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReadOnlyBlocks {
+    pub count: usize,
+    pub latest_seq: u64,
+    pub latest_reason: SharedString,
+}
+
+fn latest_read_only_blocks(steps: &[icebow_client::Step]) -> Option<ReadOnlyBlocks> {
+    let mut count = 0usize;
+    let mut latest_seq = 0u64;
+    let mut latest_reason = String::new();
+    for step in steps.iter().rev() {
+        if step.by == icebow_client::By::Person {
+            break;
+        }
+        let Some(rest) = step.text.trim().strip_prefix("Read-only blocked:") else {
+            continue;
+        };
+        if count == 0 {
+            latest_seq = step.seq;
+            let trimmed = rest.trim();
+            let concise = trimmed
+                .strip_prefix("This role runs read-only;")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(trimmed);
+            latest_reason = concise.to_owned();
+        }
+        count += 1;
+    }
+    (count > 0).then(|| ReadOnlyBlocks { count, latest_seq, latest_reason: SharedString::from(latest_reason) })
+}
+
+#[cfg(test)]
+mod read_only_block_tests {
+    use icebow_client::{By, Step};
+
+    use super::*;
+
+    fn step(by: By, text: &str, seq: u64) -> Step {
+        Step {
+            text: text.to_owned(),
+            by,
+            about: Vec::new(),
+            from: None,
+            drawn: None,
+            canvas: None,
+            plugin_card: None,
+            role: None,
+            spawned: None,
+            compacted: None,
+            detail: None,
+            files: Vec::new(),
+            mentions: Vec::new(),
+            todos: Vec::new(),
+            at: 0,
+            seq,
+            point: None,
+        }
+    }
+
+    #[test]
+    fn counts_only_read_only_blocks_from_the_latest_turn() {
+        let steps = vec![
+            step(By::Person, "First prompt", 1),
+            step(By::Agent, "Read-only blocked: old block", 2),
+            step(By::Person, "Retry prompt", 3),
+            step(By::Agent, "Read-only blocked: This role runs read-only; edit is blocked.", 4),
+            step(By::Agent, "Read-only blocked: This role runs read-only; git push is blocked.", 5),
+        ];
+        let found = latest_read_only_blocks(&steps).unwrap();
+        assert_eq!(found.count, 2);
+        assert_eq!(found.latest_seq, 5);
+        assert_eq!(found.latest_reason.as_ref(), "git push is blocked.");
+
+        // A newer person message clears earlier blocked counts.
+        let mut after_reply = steps;
+        after_reply.push(step(By::Person, "Try again", 6));
+        assert_eq!(latest_read_only_blocks(&after_reply), None);
     }
 }

@@ -393,8 +393,48 @@ fn two_providers_collapsed_strip_shows_dual_rings_with_five_hour_and_weekly() {
     let claude_ring = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
     let agy_ring = app.screen().layout("id:quota-meter-agy").unwrap().unwrap().bounds;
     assert!((claude_ring.origin.y.0 - agy_ring.origin.y.0).abs() < 0.5);
-    assert!((claude_ring.size.width.0 - 38.0).abs() < 0.5);
-    assert!((agy_ring.size.width.0 - 38.0).abs() < 0.5);
+    assert!((claude_ring.size.width.0 - RING).abs() < 0.5);
+    assert!((agy_ring.size.width.0 - RING).abs() < 0.5);
+    // Both readings fit within the ring's height, so two providers are as short as three.
+    let strip = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
+    assert!(strip.size.height.0 <= 40.5, "collapsed strip should stay compact: {strip:?}");
+}
+
+#[test]
+fn three_full_quotas_fit_beside_their_rings_in_the_desktop_sidebar() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn FullStripHarness() -> impl IntoElement {
+        let entries = move || {
+            ["claude", "codex", "agy"]
+                .map(|id| QuotaEntry {
+                    id: id.into(),
+                    name: id.into(),
+                    glyph: Icon::Claude,
+                    quota: Some(sample_quota(100, 0, None)),
+                    host: None,
+                })
+                .to_vec()
+        };
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view().flex_1().w(px(320.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<FullStripHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = Size::new(Points(340.0), Points(600.0));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("id:quota-meter-agy").unwrap();
+    assert_eq!(app.screen().count("left").unwrap(), 3);
+
+    let strip = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
+    assert!(strip.size.height.0 <= 40.5, "collapsed strip should stay compact: {strip:?}");
+    let first = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
+    assert!(first.origin.x.0 >= strip.origin.x.0, "cells should not spill out of the strip: {first:?} {strip:?}");
 }
 
 #[test]

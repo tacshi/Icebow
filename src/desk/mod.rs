@@ -25,8 +25,10 @@ use icebow_proto::{
 use nsh_core::prelude::*;
 
 pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) use self::hosts::home_of;
+#[cfg(target_os = "android")]
+pub(crate) use self::hosts::home_of_in;
 #[cfg(test)]
 use self::projects::matching_projects;
 #[cfg(test)]
@@ -557,6 +559,48 @@ impl Desk {
         }
         list.sort_by(|a, b| a.sidecar.handle.cmp(&b.sidecar.handle).then_with(|| a.session.id.0.cmp(&b.session.id.0)));
         list
+    }
+
+    /// Active (non-archived, non-settled) bound sidecar for `(parent_host, parent_id)` matching
+    /// `agent_id` or `handle` (and `target_host` when specified).
+    pub(crate) fn active_sidecar_for(
+        &self,
+        parent_host: Host,
+        parent_id: &SessionId,
+        agent_id: &str,
+        handle: &str,
+        target_host: Option<&HostId>,
+    ) -> Option<BoundSidecar> {
+        self.sidecars_for(parent_host, parent_id).into_iter().find(|entry| {
+            if entry.session.archived || entry.session.settled {
+                return false;
+            }
+            let provider_matches = (!agent_id.is_empty() && entry.sidecar.agent_id.eq_ignore_ascii_case(agent_id))
+                || (!handle.is_empty() && entry.sidecar.handle.eq_ignore_ascii_case(handle));
+            if !provider_matches {
+                return false;
+            }
+            match target_host {
+                Some(target_id) => entry.host.stable_host_id().as_ref() == Some(target_id),
+                None => entry.host == parent_host,
+            }
+        })
+    }
+
+    /// Active (non-archived, non-settled) bound sidecar for `(parent_host, parent_id)` matching
+    /// `agent_id` across local and paired hosts.
+    pub(crate) fn active_sidecar_for_agent(
+        &self,
+        parent_host: Host,
+        parent_id: &SessionId,
+        agent_id: &str,
+    ) -> Option<BoundSidecar> {
+        if agent_id.is_empty() {
+            return None;
+        }
+        self.sidecars_for(parent_host, parent_id).into_iter().find(|entry| {
+            !entry.session.archived && !entry.session.settled && entry.sidecar.agent_id.eq_ignore_ascii_case(agent_id)
+        })
     }
 
     /// Cross-device LWW reconciliation for portable user config (instructions and connection
@@ -1130,6 +1174,16 @@ impl Desk {
         }
     }
 
+    /// Synchronizes `drafts` to the currently active host/session immediately so synchronous
+    /// follow-up mutations (such as `choose_agent` or `prefer`) target the newly selected host
+    /// rather than waiting for the reactive `effect` flush.
+    pub(crate) fn sync_draft_target(&self) {
+        let to = untracked(|| self.current().line_of());
+        if let Some((prev_home, prev_session)) = untracked(|| self.drafts.speak_to(to)) {
+            self.flush_draft_for(&prev_home, &prev_session);
+        }
+    }
+
     /// Switches the active computer to `host` for composing a new session, preserving matching
     /// projects on `host`, else keeping `host`'s last active or most recent project selection
     /// rather than jumping to `No project` (unless `before` was explicitly in `No project`).
@@ -1166,6 +1220,7 @@ impl Desk {
                 }
                 self.show(host);
             });
+            self.sync_draft_target();
         }
     }
 
@@ -1182,6 +1237,7 @@ impl Desk {
             host.work_in_no_folder();
             self.show(host);
         });
+        self.sync_draft_target();
     }
 
     /// Readies the Line for a new session in `project` on `host`, closing whatever was open there.
@@ -1192,6 +1248,7 @@ impl Desk {
             host.work_in(project);
             self.show(host);
         });
+        self.sync_draft_target();
     }
 
     /// Readies the Line for a new session on a connected-forge cloud repository on `host`.

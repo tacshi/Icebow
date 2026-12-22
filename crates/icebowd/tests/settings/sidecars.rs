@@ -136,7 +136,8 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
     assert_ne!(child3, child1, "reset must spawn a fresh sidecar session");
     sessions_when(&updates, |list| list.iter().any(|s| s.id == child3 && s.state == SessionState::Done));
 
-    // Escalating access from ReadOnly to Workspace replaces the read-only sidecar with a fresh Workspace one.
+    // Escalating access from ReadOnly to Workspace updates the existing sidecar in place without
+    // resetting its conversation history.
     assert!(client.does(Call::Consult(ConsultSidecar {
         session: Some(parent.clone()),
         agent: "second".into(),
@@ -148,10 +149,15 @@ fn consult_reuse_reset_list_and_read_sidecar_without_touching_main_session() {
         Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
         _ => None,
     });
-    assert_ne!(child4, child3, "changing access level must spawn a fresh sidecar");
+    assert_eq!(child4, child3, "changing access level must reuse the existing sidecar in place");
     let list = sessions_when(&updates, |list| {
-        list.iter().any(|s| s.id == child3 && s.archived)
-            && list.iter().any(|s| s.id == child4 && s.state == SessionState::Done)
+        list.iter().any(|s| {
+            s.id == child3
+                && !s.archived
+                && s.state == SessionState::Done
+                && s.turns >= 2
+                && s.role.as_ref().map(|r| r.access) == Some(SidecarAccess::Workspace)
+        })
     });
     let child4_sum = list.iter().find(|s| s.id == child4).unwrap();
     assert_eq!(child4_sum.role.as_ref().map(|r| r.access), Some(SidecarAccess::Workspace));
@@ -845,9 +851,7 @@ fn swapping_sidecar_binding_archives_displaced_local_child() {
     .unwrap();
     let child1 = icebow_proto::SessionId(first["child"].as_str().unwrap().to_owned());
 
-    // Simulate a Local -> Remote -> Local swap: overwrite the session_roles row with a Remote
-    // binding (keeping child1 alive as if another path left it), then swap with a new Local
-    // Workspace consult (and also verify Local -> Local access swap archives the displaced child).
+    // Resetting the sidecar binding archives the displaced first child and spawns a fresh child.
     let second = icebow_client::ask_once(
         &home,
         Call::Consult(ConsultSidecar {
@@ -855,6 +859,7 @@ fn swapping_sidecar_binding_archives_displaced_local_child() {
             agent: "second".into(),
             access: SidecarAccess::Workspace,
             text: "Now apply the fix".into(),
+            reset: true,
             wait_seconds: Some(30),
             ..ConsultSidecar::default()
         }),
@@ -866,4 +871,119 @@ fn swapping_sidecar_binding_archives_displaced_local_child() {
     // The displaced first child must be archived, not left alive alongside child2.
     sessions_when(&updates, |list| list.iter().any(|s| s.id == child1 && s.archived));
     sessions_when(&updates, |list| list.iter().any(|s| s.id == child2 && !s.archived && s.state == SessionState::Done));
+}
+
+#[test]
+fn remote_sidecar_followup_updates_access_from_read_only_to_workspace_in_place() {
+    let home = home("sidecars-remote-access-upgrade");
+    let _host = sidecar_host(&home);
+    let (_client, updates) = device(&home);
+    connected(&updates);
+
+    let remote_parent = icebow_proto::SessionId("w-parent-upgrade".into());
+    let remote_parent_host = icebow_proto::HostId("b".repeat(64));
+
+    // Initial remote consult starts in ReadOnly mode.
+    let created = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            agent: "second".into(),
+            access: SidecarAccess::ReadOnly,
+            text: "Inspect first".into(),
+            wait_seconds: Some(30),
+            remote_parent: Some(remote_parent.clone()),
+            remote_parent_host: Some(remote_parent_host.clone()),
+            remote_parent_computer: Some("RockyMac".into()),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    let child = icebow_proto::SessionId(created["sidecar_invoked"]["child"].as_str().unwrap().to_owned());
+    assert_eq!(created["sidecar_invoked"]["access"], "read_only", "{created}");
+    sessions_when(&updates, |list| {
+        list.iter().any(|s| {
+            s.id == child
+                && s.state == SessionState::Done
+                && s.role.as_ref().map(|r| r.access) == Some(SidecarAccess::ReadOnly)
+        })
+    });
+
+    // Follow-up remote consult with Workspace permission must upgrade the existing child in place.
+    let upgraded = icebow_client::ask_once(
+        &home,
+        Call::Consult(ConsultSidecar {
+            agent: "second".into(),
+            access: SidecarAccess::Workspace,
+            text: "Now apply the fix".into(),
+            wait_seconds: Some(30),
+            remote_parent: Some(remote_parent),
+            remote_parent_host: Some(remote_parent_host),
+            remote_parent_computer: Some("RockyMac".into()),
+            remote_child: Some(child.clone()),
+            ..ConsultSidecar::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(upgraded["sidecar_invoked"]["child"].as_str(), Some(child.0.as_str()), "{upgraded}");
+    assert_eq!(upgraded["sidecar_invoked"]["access"], "workspace", "{upgraded}");
+    sessions_when(&updates, |list| {
+        list.iter().any(|s| {
+            s.id == child
+                && !s.archived
+                && s.state == SessionState::Done
+                && s.turns >= 2
+                && s.role.as_ref().map(|r| r.access) == Some(SidecarAccess::Workspace)
+        })
+    });
+}
+
+#[test]
+fn set_sidecar_access_updates_in_place_without_reset_and_can_retry() {
+    let home = home("sidecars-set-access");
+    let _host = sidecar_host(&home);
+    let (client, updates) = device(&home);
+    connected(&updates);
+
+    assert!(client.does(Call::Send(Saying { text: "Main task".into(), ..Saying::default() })));
+    let parent = until(&updates, |u| match u {
+        Update::Sessions(list) => list.iter().find(|s| s.role.is_none()).map(|s| s.id.clone()),
+        _ => None,
+    });
+    sessions_when(&updates, |list| list.iter().any(|s| s.id == parent && s.state == SessionState::Done));
+
+    assert!(client.does(Call::Consult(ConsultSidecar {
+        session: Some(parent.clone()),
+        agent: "second".into(),
+        access: SidecarAccess::ReadOnly,
+        text: "Inspect first".into(),
+        ..ConsultSidecar::default()
+    })));
+    let child = until(&updates, |u| match u {
+        Update::SidecarInvoked { child, handle, .. } if handle == "second" => Some(child.clone()),
+        _ => None,
+    });
+    let before = sessions_when(&updates, |list| {
+        list.iter().any(|s| s.id == child && s.state == SessionState::Done && s.turns >= 1)
+    });
+    let child_before = before.iter().find(|s| s.id == child).unwrap();
+    assert_eq!(child_before.role.as_ref().map(|r| r.access), Some(SidecarAccess::ReadOnly));
+    let turns_before = child_before.turns;
+
+    // Upgrade permission in-place with retry: keeps the same child session and runs a retry turn.
+    assert!(client.does(Call::SetSidecarAccess {
+        session: child.clone(),
+        access: SidecarAccess::Workspace,
+        retry: true,
+    }));
+    let after = sessions_when(&updates, |list| {
+        list.iter().any(|s| {
+            s.id == child
+                && !s.archived
+                && s.state == SessionState::Done
+                && s.turns > turns_before
+                && s.role.as_ref().map(|r| r.access) == Some(SidecarAccess::Workspace)
+        })
+    });
+    let child_after = after.iter().find(|s| s.id == child).unwrap();
+    assert_eq!(child_after.role.as_ref().map(|r| r.access), Some(SidecarAccess::Workspace));
 }

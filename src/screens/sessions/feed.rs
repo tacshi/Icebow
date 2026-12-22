@@ -19,10 +19,10 @@ use crate::{
     stage::SurfaceId,
     timeline::{self, Block, Going},
     ui::{
-        Icon, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size,
-        Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage, history,
-        icon_action_button, note, offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip, unfolded,
-        waiting, waiting_list,
+        Icon, KeptInputs, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus,
+        RoleCards, Size, Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage,
+        history, icon_action_button, note, offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip,
+        unfolded, waiting, waiting_list,
     },
 };
 
@@ -1112,6 +1112,7 @@ fn opened_feed_live(
     let quoting = Quoting::new();
     provide_context(quoting);
     provide_context(Unfolded::dynamic(move || host.unfolded(&id())));
+    provide_context(KeptInputs::new(move || host.card_inputs(&id()), move || host.keep_card_inputs()));
     provide_context(crate::ui::InlineCanvasRenderer {
         render: Rc::new(move |shown, fallback| {
             crate::screens::canvas::render_timeline_canvas_card(desk, host, id, field, shown, fallback)
@@ -1129,6 +1130,7 @@ fn opened_feed_live(
                 says: SharedString::from(summary.says),
                 viewing: desk.stage().is_beside(&target_host, child),
                 read_only: summary.role.as_ref().is_none_or(|role| role.access == SidecarAccess::ReadOnly),
+                blocked: target_host.read_only_blocks(child).is_some(),
             })
         }),
         open: Rc::new(move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>| {
@@ -1143,6 +1145,33 @@ fn opened_feed_live(
             };
             desk.stage().open_beside(untracked(|| desk.current()), &target_host, child);
         }),
+        set_access: Rc::new(
+            move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>, access: SidecarAccess, retry: bool| {
+                let target_host = match remote_host {
+                    Some(id) => {
+                        let Some(target) = untracked(|| desk.host_by_id(id).filter(|h| h.connected())) else {
+                            host.say("That computer is offline right now.");
+                            return;
+                        };
+                        target
+                    }
+                    None => host,
+                };
+                if let Some(agent_id) =
+                    untracked(|| target_host.session(child).and_then(|s| s.role).map(|r| r.agent_id))
+                    && !agent_id.is_empty()
+                {
+                    desk.update_sidecar_draft(&agent_id, |d| d.access = access);
+                }
+                if !target_host.ask(Call::SetSidecarAccess { session: child.clone(), access, retry }) {
+                    target_host.say("The host did not hear that.");
+                    return;
+                }
+                if retry {
+                    desk.stage().open_beside(untracked(|| desk.current()), &target_host, child);
+                }
+            },
+        ),
         reachable: Rc::new(move |id: &icebow_proto::HostId| desk.host_by_id(id).is_some_and(|h| h.connected())),
         has_main: Rc::new(move || of().role.is_some()),
         send_to_main: Rc::new(move |words: &str| {

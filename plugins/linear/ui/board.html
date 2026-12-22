@@ -6,15 +6,24 @@
     [hidden] {
       display: none !important;
     }
+    * {
+      box-sizing: border-box;
+    }
     html, body {
       max-width: 100%;
       overflow-x: hidden;
+      margin: 0;
     }
     body {
-      padding: 16px;
+      padding: 14px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: var(--icebow-fg);
+      background: var(--icebow-bg);
+      font-size: 13px;
+      line-height: 1.45;
     }
     .card {
       background: var(--icebow-card);
@@ -23,7 +32,7 @@
       padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
       min-width: 0;
       max-width: 100%;
     }
@@ -39,13 +48,17 @@
     .row-wrap {
       flex-wrap: wrap;
     }
-    input, select {
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    input, select, textarea {
       background: var(--icebow-bg);
       color: var(--icebow-fg);
       border: 1px solid var(--icebow-border);
       border-radius: 7px;
-      height: 34px;
-      padding: 0 10px;
       font-size: 12.5px;
       font-family: inherit;
       line-height: 1.35;
@@ -53,19 +66,29 @@
       -webkit-appearance: none;
       appearance: none;
     }
+    input, select {
+      height: 32px;
+      padding: 0 10px;
+    }
     input {
       flex: 1 1 150px;
       width: 100%;
     }
-    input:focus, select:focus {
+    textarea {
+      width: 100%;
+      padding: 8px 10px;
+      resize: vertical;
+      min-height: 68px;
+    }
+    input:focus, select:focus, textarea:focus {
       outline: none;
       border-color: var(--icebow-accent);
     }
-    input:focus-visible, select:focus-visible {
+    input:focus-visible, select:focus-visible, textarea:focus-visible {
       outline: 2px solid var(--icebow-accent);
       outline-offset: 1px;
     }
-    input:disabled, select:disabled {
+    input:disabled, select:disabled, textarea:disabled {
       opacity: 0.55;
       cursor: not-allowed;
     }
@@ -78,28 +101,38 @@
       display: inline-flex;
       align-items: center;
       flex-shrink: 0;
+      max-width: 100%;
     }
     .select-wrap select {
-      padding-right: 28px;
+      padding-right: 26px;
       cursor: pointer;
+      max-width: 100%;
+    }
+    .select-wrap.compact select {
+      height: 26px;
+      font-size: 11.5px;
+      padding: 0 22px 0 8px;
+      border-radius: 6px;
     }
     .select-wrap svg {
       position: absolute;
-      right: 9px;
+      right: 8px;
       width: 12px;
       height: 12px;
       color: var(--icebow-muted-fg);
       pointer-events: none;
     }
-    .select-wrap select:disabled + svg {
-      opacity: 0.55;
+    .select-wrap.compact svg {
+      right: 6px;
+      width: 11px;
+      height: 11px;
     }
     button {
       background: var(--icebow-accent);
       color: var(--icebow-accent-fg);
       border: 1px solid transparent;
       border-radius: 7px;
-      height: 34px;
+      height: 32px;
       padding: 0 12px;
       font-size: 12.5px;
       font-weight: 600;
@@ -108,6 +141,7 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      gap: 5px;
       cursor: pointer;
       white-space: nowrap;
       flex-shrink: 0;
@@ -134,10 +168,50 @@
       font-size: 11.5px;
       font-weight: 500;
     }
+    button.subtle {
+      background: transparent;
+      color: var(--icebow-muted-fg);
+      border-color: transparent;
+      height: 26px;
+      padding: 0 7px;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    button.subtle:hover:not(:disabled) {
+      background: var(--icebow-muted);
+      color: var(--icebow-fg);
+      opacity: 1;
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .tab {
+      background: transparent;
+      color: var(--icebow-muted-fg);
+      border: 1px solid transparent;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 500;
+    }
+    .tab:hover:not(:disabled) {
+      background: var(--icebow-muted);
+      color: var(--icebow-fg);
+      opacity: 1;
+    }
+    .tab.active {
+      background: var(--icebow-muted);
+      color: var(--icebow-fg);
+      border-color: var(--icebow-border);
+      font-weight: 600;
+    }
     .list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 7px;
       min-width: 0;
     }
     .issue {
@@ -150,6 +224,10 @@
       gap: 6px;
       min-width: 0;
       max-width: 100%;
+      transition: border-color 120ms ease;
+    }
+    .issue:hover {
+      border-color: var(--icebow-accent);
     }
     .issue-top {
       display: flex;
@@ -170,20 +248,34 @@
     .issue-actions {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       flex-wrap: wrap;
       flex-shrink: 0;
     }
-    .issue-title {
+    .issue-title-btn {
+      background: transparent;
+      color: var(--icebow-fg);
+      border: none;
+      padding: 0;
+      height: auto;
       font-size: 13px;
       font-weight: 600;
       line-height: 1.4;
+      text-align: left;
+      justify-content: flex-start;
+      white-space: normal;
       overflow-wrap: anywhere;
       word-break: break-word;
+      width: 100%;
+    }
+    .issue-title-btn:hover {
+      color: var(--icebow-accent);
+      opacity: 1;
     }
     .badge {
       display: inline-flex;
       align-items: center;
+      gap: 5px;
       font-size: 11px;
       font-weight: 600;
       padding: 2px 7px;
@@ -193,6 +285,30 @@
       border: 1px solid var(--icebow-border);
       white-space: nowrap;
       flex-shrink: 0;
+    }
+    .badge.mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 10.5px;
+    }
+    .badge.prio-urgent {
+      color: var(--icebow-danger, #dc2626);
+      border-color: color-mix(in srgb, var(--icebow-danger, #dc2626) 40%, var(--icebow-border));
+    }
+    .badge.prio-high {
+      color: light-dark(#b45309, #fbbf24);
+      border-color: color-mix(in srgb, light-dark(#b45309, #fbbf24) 40%, var(--icebow-border));
+    }
+    .badge.project {
+      color: var(--icebow-muted-fg);
+      font-weight: 500;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      display: inline-block;
+      flex-shrink: 0;
+      background: var(--icebow-muted-fg);
     }
     .meta {
       font-size: 11.5px;
@@ -209,90 +325,836 @@
       word-break: break-word;
     }
     .notice.error {
-      color: light-dark(#dc2626, #f87171);
+      color: var(--icebow-danger, light-dark(#dc2626, #f87171));
+    }
+    .divider {
+      height: 1px;
+      background: var(--icebow-border);
+      width: 100%;
+    }
+    .detail-title {
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.35;
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    .prose {
+      font-size: 12.5px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      color: var(--icebow-fg);
+      background: var(--icebow-bg);
+      border: 1px solid var(--icebow-border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--icebow-muted-fg);
+    }
+    .comment {
+      background: var(--icebow-bg);
+      border: 1px solid var(--icebow-border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .comment-body {
+      font-size: 12.5px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .sub-issue {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--icebow-bg);
+      border: 1px solid var(--icebow-border);
+      cursor: pointer;
+    }
+    .sub-issue:hover {
+      border-color: var(--icebow-accent);
+    }
+    .empty {
+      text-align: center;
+      padding: 20px 12px;
+      color: var(--icebow-muted-fg);
+      font-size: 12.5px;
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="row row-between">
-      <span id="modeLabel" class="meta">Linear API</span>
-      <button id="refreshBtn" class="ghost" type="button">Refresh</button>
-    </div>
-    <div id="notice" class="notice" hidden></div>
-    <div class="row row-wrap" id="createRow">
-      <input id="titleInput" type="text" placeholder="New Linear issue title…" aria-label="New Linear issue title">
-      <div class="select-wrap">
-        <select id="prioSelect" aria-label="Issue priority">
-          <option value="High">High</option>
-          <option value="Urgent">Urgent</option>
-          <option value="Medium" selected>Medium</option>
-          <option value="Low">Low</option>
-        </select>
-        <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+  <div id="boardView" class="stack" style="gap: 10px;">
+    <div class="card">
+      <div class="row row-between row-wrap">
+        <span id="modeLabel" class="meta">Linear · Loading…</span>
+        <div class="row" style="gap: 6px;">
+          <div id="teamWrap" class="select-wrap compact" hidden>
+            <select id="teamSelect" aria-label="Filter by team"></select>
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <button id="toggleCreateBtn" class="ghost" type="button">+ New</button>
+          <button id="refreshBtn" class="ghost" type="button">Refresh</button>
+        </div>
       </div>
-      <button id="createBtn" type="button">Add</button>
+
+      <div id="notice" class="notice" hidden></div>
+
+      <div id="createForm" class="stack" style="gap: 8px;" hidden>
+        <div class="divider"></div>
+        <input id="titleInput" type="text" placeholder="Issue title…" aria-label="New Linear issue title">
+        <textarea id="descInput" placeholder="Optional Markdown description…" aria-label="Issue description"></textarea>
+        <div class="row row-wrap">
+          <div class="select-wrap">
+            <select id="prioSelect" aria-label="Issue priority">
+              <option value="Urgent">Urgent</option>
+              <option value="High">High</option>
+              <option value="Medium" selected>Medium</option>
+              <option value="Low">Low</option>
+              <option value="No priority">No priority</option>
+            </select>
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="select-wrap" id="createStateWrap" hidden>
+            <select id="createStateSelect" aria-label="Initial workflow state"></select>
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div class="select-wrap" id="createProjectWrap" hidden>
+            <select id="createProjectSelect" aria-label="Project"></select>
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <button id="createBtn" type="button">Create issue</button>
+        </div>
+      </div>
+
+      <div id="filterControls" class="stack" style="gap: 8px;">
+        <div class="row row-wrap">
+          <input id="searchInput" type="search" placeholder="Filter by ID, title, label, assignee…" aria-label="Filter Linear issues">
+          <div id="projectFilterWrap" class="select-wrap" hidden>
+            <select id="projectFilterSelect" aria-label="Filter by project"></select>
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+        </div>
+        <div id="statusTabs" class="tabs" role="tablist" aria-label="Status filter"></div>
+      </div>
+    </div>
+
+    <div id="list" class="list"></div>
+  </div>
+
+  <div id="detailView" class="stack" style="gap: 10px;" hidden>
+    <div class="card">
+      <div class="row row-between row-wrap">
+        <button id="backBtn" class="ghost" type="button">← Board</button>
+        <div class="row row-wrap" style="gap: 5px;">
+          <button id="detailQuoteBtn" class="ghost" type="button">Quote in chat</button>
+          <button id="detailCopyBtn" class="ghost" type="button">Copy @linear:</button>
+          <button id="detailOpenBtn" class="ghost" type="button" hidden>Open in Linear ↗</button>
+        </div>
+      </div>
+      <div id="detailNotice" class="notice" hidden></div>
+      <div id="detailMeta" class="row row-wrap"></div>
+      <h2 id="detailTitle" class="detail-title"></h2>
+      <div class="row row-wrap" style="gap: 8px;">
+        <div class="select-wrap">
+          <select id="detailStateSelect" aria-label="Issue state"></select>
+          <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="select-wrap">
+          <select id="detailPrioSelect" aria-label="Issue priority">
+            <option value="Urgent">Urgent</option>
+            <option value="High">High</option>
+            <option value="Medium">Medium</option>
+            <option value="Low">Low</option>
+            <option value="No priority">No priority</option>
+          </select>
+          <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+      </div>
+      <div id="detailParent" hidden></div>
+      <div class="stack">
+        <span class="section-label">Description</span>
+        <div id="detailDesc" class="prose"></div>
+      </div>
+      <div id="detailChildrenWrap" class="stack" hidden>
+        <span class="section-label">Sub-issues</span>
+        <div id="detailChildren" class="stack"></div>
+      </div>
+      <div class="stack">
+        <span id="detailCommentsLabel" class="section-label">Comments</span>
+        <div id="detailComments" class="stack"></div>
+        <textarea id="commentInput" placeholder="Add a comment…" aria-label="New comment"></textarea>
+        <div class="row" style="justify-content: flex-end;">
+          <button id="commentBtn" type="button">Post comment</button>
+        </div>
+      </div>
     </div>
   </div>
-  <div id="list" class="list"></div>
 
   <script>
+    const boardView = document.getElementById('boardView');
+    const detailView = document.getElementById('detailView');
     const listEl = document.getElementById('list');
     const modeEl = document.getElementById('modeLabel');
     const noticeEl = document.getElementById('notice');
+    const detailNoticeEl = document.getElementById('detailNotice');
+    const teamWrap = document.getElementById('teamWrap');
+    const teamSelect = document.getElementById('teamSelect');
+    const toggleCreateBtn = document.getElementById('toggleCreateBtn');
+    const createForm = document.getElementById('createForm');
     const titleEl = document.getElementById('titleInput');
+    const descEl = document.getElementById('descInput');
     const prioEl = document.getElementById('prioSelect');
+    const createStateWrap = document.getElementById('createStateWrap');
+    const createStateSelect = document.getElementById('createStateSelect');
+    const createProjectWrap = document.getElementById('createProjectWrap');
+    const createProjectSelect = document.getElementById('createProjectSelect');
     const createBtn = document.getElementById('createBtn');
     const refreshBtn = document.getElementById('refreshBtn');
+    const searchInput = document.getElementById('searchInput');
+    const projectFilterWrap = document.getElementById('projectFilterWrap');
+    const projectFilterSelect = document.getElementById('projectFilterSelect');
+    const statusTabsEl = document.getElementById('statusTabs');
 
-    function showNotice(text, isError) {
+    const backBtn = document.getElementById('backBtn');
+    const detailQuoteBtn = document.getElementById('detailQuoteBtn');
+    const detailCopyBtn = document.getElementById('detailCopyBtn');
+    const detailOpenBtn = document.getElementById('detailOpenBtn');
+    const detailMetaEl = document.getElementById('detailMeta');
+    const detailTitleEl = document.getElementById('detailTitle');
+    const detailStateSelect = document.getElementById('detailStateSelect');
+    const detailPrioSelect = document.getElementById('detailPrioSelect');
+    const detailParentEl = document.getElementById('detailParent');
+    const detailDescEl = document.getElementById('detailDesc');
+    const detailChildrenWrap = document.getElementById('detailChildrenWrap');
+    const detailChildrenEl = document.getElementById('detailChildren');
+    const detailCommentsLabel = document.getElementById('detailCommentsLabel');
+    const detailCommentsEl = document.getElementById('detailComments');
+    const commentInput = document.getElementById('commentInput');
+    const commentBtn = document.getElementById('commentBtn');
+
+    let latestState = window.icebow.state || {};
+    let filterText = '';
+    let filterTab = 'active';
+    let filterProject = '';
+    let selectedTeamKey = null;
+    let creating = false;
+    let activeDetailId = '';
+    let activeDetailIssue = null;
+    let lastExternalSelectedId = '';
+
+    function showNotice(el, text, isError) {
       if (!text) {
-        noticeEl.hidden = true;
-        noticeEl.textContent = '';
-        noticeEl.className = 'notice';
+        el.hidden = true;
+        el.textContent = '';
+        el.className = 'notice';
         return;
       }
-      noticeEl.hidden = false;
-      noticeEl.textContent = text;
-      noticeEl.className = isError ? 'notice error' : 'notice';
+      el.hidden = false;
+      el.textContent = text;
+      el.className = isError ? 'notice error' : 'notice';
     }
 
-    refreshBtn.onclick = async () => {
+    function stateDotColor(issue) {
+      if (issue.state_color && /^#[0-9a-f]{3,8}$/i.test(issue.state_color)) return issue.state_color;
+      switch (String(issue.state_type || '').toLowerCase()) {
+        case 'started': return '#f59e0b';
+        case 'completed': return '#10b981';
+        case 'canceled': return '#94a3b8';
+        case 'triage': return '#ec4899';
+        default: return '#64748b';
+      }
+    }
+
+    function availableStates(teamKey) {
+      const byTeam = latestState?.states_by_team;
+      if (teamKey && byTeam && Array.isArray(byTeam[teamKey]) && byTeam[teamKey].length > 0) {
+        return byTeam[teamKey];
+      }
+      const st = Array.isArray(latestState?.states) ? latestState.states : [];
+      if (st.length > 0) return st;
+      return [
+        { name: 'Backlog', type: 'backlog' },
+        { name: 'Todo', type: 'unstarted' },
+        { name: 'In Progress', type: 'started' },
+        { name: 'Done', type: 'completed' },
+      ];
+    }
+
+    function mergeIssuePreservingDetail(prev, next) {
+      if (!prev) return next;
+      if (!next) return prev;
+      const merged = { ...prev, ...next };
+      if (!next.has_detail) {
+        if (prev.description && !next.description) merged.description = prev.description;
+        if (Array.isArray(prev.children) && prev.children.length > 0) merged.children = prev.children;
+        if (Array.isArray(prev.comment_entries) && prev.comment_entries.length > 0) {
+          merged.comment_entries = prev.comment_entries;
+          merged.comments = prev.comments;
+        }
+        merged.has_detail = Boolean(prev.has_detail);
+      }
+      return merged;
+    }
+
+    function populateStateSelect(selectEl, currentName, includeDefault, teamKey) {
+      const states = availableStates(teamKey);
+      selectEl.innerHTML = '';
+      if (includeDefault) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'Default state';
+        selectEl.appendChild(opt);
+      }
+      let matched = false;
+      for (const s of states) {
+        const opt = document.createElement('option');
+        opt.value = s.name;
+        opt.textContent = s.name;
+        if (currentName && s.name.toLowerCase() === String(currentName).toLowerCase()) {
+          opt.selected = true;
+          matched = true;
+        }
+        selectEl.appendChild(opt);
+      }
+      if (currentName && !matched) {
+        const opt = document.createElement('option');
+        opt.value = currentName;
+        opt.textContent = currentName;
+        opt.selected = true;
+        selectEl.appendChild(opt);
+      }
+    }
+
+    function quoteIssueInChat(issue) {
+      const lines = [
+        `[@linear:${issue.id}](plugin://linear/${issue.id}) — ${issue.title} [${issue.state} · ${issue.priority}]`,
+      ];
+      if (issue.project) lines.push(`Project: ${issue.project}`);
+      if (issue.url) lines.push(issue.url);
+      window.icebow.emit('send', lines.join('\n'));
+    }
+
+    async function refreshBoard() {
       refreshBtn.disabled = true;
       try {
-        showNotice('', false);
-        await window.icebow.call('list', {});
+        showNotice(noticeEl, '', false);
+        const params = selectedTeamKey !== null ? { team_key: selectedTeamKey } : {};
+        await window.icebow.call('list', params);
       } catch (err) {
-        showNotice(err?.message || String(err), true);
+        showNotice(noticeEl, err?.message || String(err), true);
       } finally {
         refreshBtn.disabled = false;
       }
+    }
+
+    async function openIssueDetail(issueId) {
+      const clean = String(issueId || '').trim().toUpperCase();
+      if (!clean) return;
+      activeDetailId = clean;
+      const cached = (latestState?.issues || []).find((i) => String(i.id || '').toUpperCase() === clean);
+      activeDetailIssue = cached || { id: clean, title: 'Loading…', state: '', priority: 'No priority', description: '' };
+      renderDetail();
+      boardView.hidden = true;
+      detailView.hidden = false;
+      try {
+        showNotice(detailNoticeEl, '', false);
+        const res = await window.icebow.call('issue_detail', { id: clean });
+        if (activeDetailId === clean && res?.issue) {
+          activeDetailIssue = res.issue;
+          renderDetail();
+        }
+      } catch (err) {
+        if (activeDetailId === clean) {
+          showNotice(detailNoticeEl, err?.message || String(err), true);
+        }
+      }
+    }
+
+    function closeDetail() {
+      activeDetailId = '';
+      activeDetailIssue = null;
+      detailView.hidden = true;
+      boardView.hidden = false;
+      window.icebow.call('select_issue', { id: '' }).catch(() => {});
+    }
+
+    function renderDetail() {
+      const issue = activeDetailIssue;
+      if (!issue) return;
+
+      detailMetaEl.innerHTML = '';
+      const idBadge = document.createElement('span');
+      idBadge.className = 'badge mono';
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      dot.style.background = stateDotColor(issue);
+      idBadge.appendChild(dot);
+      idBadge.appendChild(document.createTextNode(issue.id));
+      detailMetaEl.appendChild(idBadge);
+
+      if (issue.project) {
+        const pBadge = document.createElement('span');
+        pBadge.className = 'badge project';
+        pBadge.textContent = issue.project;
+        detailMetaEl.appendChild(pBadge);
+      }
+      if (issue.assignee) {
+        const aBadge = document.createElement('span');
+        aBadge.className = 'badge project';
+        aBadge.textContent = issue.assignee;
+        detailMetaEl.appendChild(aBadge);
+      }
+      if (Array.isArray(issue.labels)) {
+        for (const l of issue.labels) {
+          const lb = document.createElement('span');
+          lb.className = 'badge';
+          if (l.color && /^#[0-9a-f]{3,8}$/i.test(l.color)) {
+            const ld = document.createElement('span');
+            ld.className = 'dot';
+            ld.style.background = l.color;
+            lb.appendChild(ld);
+          }
+          lb.appendChild(document.createTextNode(l.name));
+          detailMetaEl.appendChild(lb);
+        }
+      }
+
+      detailTitleEl.textContent = issue.title || issue.id;
+      populateStateSelect(detailStateSelect, issue.state, false, issue.team_key);
+      detailPrioSelect.value = ['Urgent', 'High', 'Medium', 'Low', 'No priority'].includes(issue.priority)
+        ? issue.priority
+        : 'No priority';
+
+      detailCopyBtn.textContent = `Copy @linear:${issue.id}`;
+      detailOpenBtn.hidden = !issue.url;
+
+      if (issue.parent?.id) {
+        detailParentEl.hidden = false;
+        detailParentEl.innerHTML = '';
+        const pBtn = document.createElement('button');
+        pBtn.className = 'subtle';
+        pBtn.type = 'button';
+        pBtn.textContent = `↑ Parent: ${issue.parent.id} · ${issue.parent.title}`;
+        pBtn.onclick = () => openIssueDetail(issue.parent.id);
+        detailParentEl.appendChild(pBtn);
+      } else {
+        detailParentEl.hidden = true;
+      }
+
+      detailDescEl.textContent = issue.description ? issue.description : '(No description)';
+
+      const children = Array.isArray(issue.children) ? issue.children : [];
+      if (children.length > 0) {
+        detailChildrenWrap.hidden = false;
+        detailChildrenEl.innerHTML = '';
+        for (const ch of children) {
+          const row = document.createElement('div');
+          row.className = 'sub-issue';
+          row.onclick = () => openIssueDetail(ch.id);
+          const left = document.createElement('div');
+          left.className = 'row';
+          left.style.gap = '6px';
+          const cDot = document.createElement('span');
+          cDot.className = 'dot';
+          cDot.style.background = stateDotColor(ch);
+          const cId = document.createElement('span');
+          cId.className = 'badge mono';
+          cId.textContent = ch.id;
+          const cTitle = document.createElement('span');
+          cTitle.textContent = ch.title;
+          left.append(cDot, cId, cTitle);
+          const cState = document.createElement('span');
+          cState.className = 'meta';
+          cState.textContent = ch.state;
+          row.append(left, cState);
+          detailChildrenEl.appendChild(row);
+        }
+      } else {
+        detailChildrenWrap.hidden = true;
+      }
+
+      const comments = Array.isArray(issue.comment_entries) ? issue.comment_entries : [];
+      detailCommentsLabel.textContent = `Comments (${comments.length})`;
+      detailCommentsEl.innerHTML = '';
+      if (comments.length === 0) {
+        const none = document.createElement('div');
+        none.className = 'meta';
+        none.textContent = 'No comments yet.';
+        detailCommentsEl.appendChild(none);
+      } else {
+        for (const c of comments) {
+          const box = document.createElement('div');
+          box.className = 'comment';
+          const head = document.createElement('div');
+          head.className = 'meta';
+          head.textContent = [c.author || 'Linear user', c.created_at ? new Date(c.created_at).toLocaleString() : '']
+            .filter(Boolean)
+            .join(' · ');
+          const body = document.createElement('div');
+          body.className = 'comment-body';
+          body.textContent = c.body;
+          box.append(head, body);
+          detailCommentsEl.appendChild(box);
+        }
+      }
+    }
+
+    function matchesTab(issue, tab) {
+      const stType = String(issue.state_type || '').toLowerCase();
+      const stName = String(issue.state || '').toLowerCase();
+      if (tab === 'all') return true;
+      if (tab === 'active') return stType !== 'completed' && stType !== 'canceled' && stName !== 'done' && stName !== 'canceled';
+      if (tab === 'backlog') return stType === 'backlog' || stType === 'triage' || stName === 'backlog';
+      if (tab === 'started') return stType === 'started' || stName === 'in progress' || stName === 'in review';
+      if (tab === 'done') return stType === 'completed' || stName === 'done';
+      return true;
+    }
+
+    function matchesSearch(issue, q) {
+      const tokens = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) return true;
+      const hay = [
+        issue.id,
+        issue.title,
+        issue.state,
+        issue.priority,
+        issue.project,
+        issue.assignee,
+        ...(Array.isArray(issue.labels) ? issue.labels.map((l) => l.name) : []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    }
+
+    function render(state) {
+      latestState = state || {};
+      const issues = Array.isArray(latestState.issues) ? latestState.issues : [];
+      const projects = Array.isArray(latestState.projects) ? latestState.projects : [];
+      const teams = Array.isArray(latestState.teams) ? latestState.teams : [];
+      const mode = latestState.mode || 'loading';
+      const unconfigured = mode === 'unconfigured';
+      const loading = mode === 'loading';
+      const teamSuffix = latestState.team_key ? ` · ${latestState.team_key}` : '';
+
+      const controlsDisabled = creating || unconfigured || loading;
+      toggleCreateBtn.disabled = controlsDisabled;
+      createBtn.disabled = controlsDisabled;
+      titleEl.disabled = controlsDisabled;
+      descEl.disabled = controlsDisabled;
+      prioEl.disabled = controlsDisabled;
+
+      // Teams selector (only shown if > 1 team).
+      if (teams.length > 1) {
+        teamWrap.hidden = false;
+        const cur = selectedTeamKey !== null ? selectedTeamKey : latestState.team_key || '';
+        teamSelect.innerHTML = '';
+        const allOpt = document.createElement('option');
+        allOpt.value = '';
+        allOpt.textContent = 'All teams';
+        teamSelect.appendChild(allOpt);
+        for (const t of teams) {
+          const opt = document.createElement('option');
+          opt.value = t.key;
+          opt.textContent = `${t.key} · ${t.name}`;
+          if (t.key === cur) opt.selected = true;
+          teamSelect.appendChild(opt);
+        }
+      } else {
+        teamWrap.hidden = true;
+      }
+
+      // Projects filter + create dropdowns (preserve user selection across re-renders).
+      if (projects.length > 0) {
+        const prevCreateProject = createProjectSelect.value;
+        projectFilterWrap.hidden = false;
+        createProjectWrap.hidden = false;
+        projectFilterSelect.innerHTML = '';
+        const allP = document.createElement('option');
+        allP.value = '';
+        allP.textContent = `All projects (${projects.length})`;
+        projectFilterSelect.appendChild(allP);
+
+        createProjectSelect.innerHTML = '';
+        const noP = document.createElement('option');
+        noP.value = '';
+        noP.textContent = 'No project';
+        createProjectSelect.appendChild(noP);
+
+        for (const p of projects) {
+          const fOpt = document.createElement('option');
+          fOpt.value = p.name;
+          fOpt.textContent = `${p.name} (${p.progress}%)`;
+          if (p.name === filterProject) fOpt.selected = true;
+          projectFilterSelect.appendChild(fOpt);
+
+          const cOpt = document.createElement('option');
+          cOpt.value = p.id;
+          cOpt.textContent = p.name;
+          if (p.id === prevCreateProject) cOpt.selected = true;
+          createProjectSelect.appendChild(cOpt);
+        }
+      } else {
+        projectFilterWrap.hidden = true;
+        createProjectWrap.hidden = true;
+      }
+
+      // Initial state dropdown for Create form.
+      const activeCreateTeam = selectedTeamKey !== null ? selectedTeamKey : latestState.team_key || '';
+      const states = availableStates(activeCreateTeam);
+      if (states.length > 0) {
+        createStateWrap.hidden = false;
+        const prevStateVal = createStateSelect.value;
+        populateStateSelect(createStateSelect, prevStateVal, true, activeCreateTeam);
+      }
+
+      if (loading) {
+        modeEl.textContent = 'Linear · Loading…';
+        showNotice(noticeEl, '', false);
+      } else if (unconfigured) {
+        modeEl.textContent = 'Linear · Not connected';
+        showNotice(noticeEl, latestState.error || 'Connect your Linear account in Settings → Connectors.', false);
+      } else if (mode === 'error') {
+        modeEl.textContent = `Linear${teamSuffix} · Error`;
+        showNotice(noticeEl, latestState.error || 'Failed to reach Linear API.', true);
+      } else {
+        modeEl.textContent = `Linear${teamSuffix} · ${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}`;
+        showNotice(noticeEl, latestState.error || '', Boolean(latestState.error));
+      }
+
+      // Status tabs with live counts (scoped by project filter).
+      const projectScoped = filterProject ? issues.filter((i) => i.project === filterProject) : issues;
+      const tabDefs = [
+        { id: 'active', label: 'Active' },
+        { id: 'started', label: 'In Progress' },
+        { id: 'backlog', label: 'Backlog' },
+        { id: 'done', label: 'Done' },
+        { id: 'all', label: 'All' },
+      ];
+      statusTabsEl.innerHTML = '';
+      for (const td of tabDefs) {
+        const count = projectScoped.filter((i) => matchesTab(i, td.id)).length;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = td.id === filterTab ? 'tab active' : 'tab';
+        btn.textContent = `${td.label} (${count})`;
+        btn.onclick = () => {
+          filterTab = td.id;
+          render(latestState);
+        };
+        statusTabsEl.appendChild(btn);
+      }
+
+      const filtered = projectScoped.filter((i) => matchesTab(i, filterTab) && matchesSearch(i, filterText));
+
+      listEl.innerHTML = '';
+      if (mode === 'linear_api' && filtered.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent =
+          issues.length === 0
+            ? 'No Linear issues found.'
+            : 'No issues match the current filters.';
+        listEl.appendChild(empty);
+      } else {
+        for (const issue of filtered) {
+          const box = document.createElement('div');
+          box.className = 'issue';
+
+          const top = document.createElement('div');
+          top.className = 'issue-top';
+
+          const left = document.createElement('div');
+          left.className = 'issue-meta';
+
+          const idBadge = document.createElement('span');
+          idBadge.className = 'badge mono';
+          const dot = document.createElement('span');
+          dot.className = 'dot';
+          dot.style.background = stateDotColor(issue);
+          idBadge.append(dot, document.createTextNode(issue.id));
+          left.appendChild(idBadge);
+
+          if (issue.priority && issue.priority !== 'No priority') {
+            const pBadge = document.createElement('span');
+            const pClass =
+              issue.priority === 'Urgent' ? 'badge prio-urgent' : issue.priority === 'High' ? 'badge prio-high' : 'badge';
+            pBadge.className = pClass;
+            pBadge.textContent = issue.priority;
+            left.appendChild(pBadge);
+          }
+
+          if (issue.project) {
+            const projBadge = document.createElement('span');
+            projBadge.className = 'badge project';
+            projBadge.textContent = issue.project;
+            left.appendChild(projBadge);
+          }
+
+          const acts = document.createElement('div');
+          acts.className = 'issue-actions';
+
+          const stWrap = document.createElement('div');
+          stWrap.className = 'select-wrap compact';
+          const stSel = document.createElement('select');
+          stSel.setAttribute('aria-label', `Status for ${issue.id}`);
+          populateStateSelect(stSel, issue.state, false, issue.team_key);
+          stSel.onchange = async () => {
+            const nextState = stSel.value;
+            stSel.disabled = true;
+            try {
+              showNotice(noticeEl, '', false);
+              await window.icebow.call('set_state', { id: issue.id, state: nextState });
+            } catch (err) {
+              showNotice(noticeEl, err?.message || String(err), true);
+              stSel.value = issue.state;
+            } finally {
+              stSel.disabled = false;
+            }
+          };
+          const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          chev.setAttribute('viewBox', '0 0 12 12');
+          chev.setAttribute('fill', 'none');
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', 'M3 4.5L6 7.5L9 4.5');
+          path.setAttribute('stroke', 'currentColor');
+          path.setAttribute('stroke-width', '1.5');
+          path.setAttribute('stroke-linecap', 'round');
+          path.setAttribute('stroke-linejoin', 'round');
+          chev.appendChild(path);
+          stWrap.append(stSel, chev);
+          acts.appendChild(stWrap);
+
+          const quoteBtn = document.createElement('button');
+          quoteBtn.className = 'subtle';
+          quoteBtn.type = 'button';
+          quoteBtn.textContent = 'Chat';
+          quoteBtn.title = `Quote ${issue.id} in chat`;
+          quoteBtn.onclick = () => quoteIssueInChat(issue);
+          acts.appendChild(quoteBtn);
+
+          top.append(left, acts);
+
+          const titleBtn = document.createElement('button');
+          titleBtn.className = 'issue-title-btn';
+          titleBtn.type = 'button';
+          titleBtn.textContent = issue.title;
+          titleBtn.onclick = () => openIssueDetail(issue.id);
+
+          box.append(top, titleBtn);
+
+          const bottomParts = [];
+          if (issue.assignee) bottomParts.push(issue.assignee);
+          if (Array.isArray(issue.labels) && issue.labels.length > 0) {
+            bottomParts.push(issue.labels.map((l) => l.name).join(', '));
+          }
+          if (bottomParts.length > 0) {
+            const sub = document.createElement('div');
+            sub.className = 'meta';
+            sub.textContent = bottomParts.join(' · ');
+            box.appendChild(sub);
+          }
+
+          listEl.appendChild(box);
+        }
+      }
+
+      // Sync detail view if an external action (`Open Board` on PluginCard or Results Tray click) selected an issue.
+      const extSelected = String(latestState.selected_id || '').trim().toUpperCase();
+      if (extSelected && extSelected !== lastExternalSelectedId) {
+        lastExternalSelectedId = extSelected;
+        if (activeDetailId !== extSelected) {
+          void openIssueDetail(extSelected);
+        }
+      } else if (!extSelected) {
+        lastExternalSelectedId = '';
+      }
+
+      if (activeDetailId) {
+        const refreshed = issues.find((i) => String(i.id || '').toUpperCase() === activeDetailId);
+        if (refreshed && activeDetailIssue) {
+          activeDetailIssue = mergeIssuePreservingDetail(activeDetailIssue, refreshed);
+          renderDetail();
+        }
+      }
+    }
+
+    toggleCreateBtn.onclick = () => {
+      createForm.hidden = !createForm.hidden;
+      toggleCreateBtn.textContent = createForm.hidden ? '+ New' : 'Cancel';
+      if (!createForm.hidden) titleEl.focus();
     };
 
-    let creating = false;
+    refreshBtn.onclick = () => void refreshBoard();
+
+    teamSelect.onchange = () => {
+      selectedTeamKey = teamSelect.value;
+      void refreshBoard();
+    };
+
+    projectFilterSelect.onchange = () => {
+      filterProject = projectFilterSelect.value;
+      render(latestState);
+    };
+
+    searchInput.addEventListener('input', () => {
+      filterText = searchInput.value;
+      render(latestState);
+    });
 
     createBtn.onclick = async () => {
       if (creating) return;
       const title = titleEl.value.trim();
       if (!title) return;
+      const payload = {
+        title,
+        priority: prioEl.value,
+      };
+      if (descEl.value.trim()) payload.description = descEl.value.trim();
+      if (createStateSelect.value) payload.state = createStateSelect.value;
+      if (createProjectSelect.value) payload.project = createProjectSelect.value;
+      if (selectedTeamKey) payload.team_key = selectedTeamKey;
+
       creating = true;
-      createBtn.disabled = true;
-      titleEl.disabled = true;
-      prioEl.disabled = true;
+      render(latestState);
       try {
-        showNotice('', false);
-        await window.icebow.call('create_issue', { title, priority: prioEl.value });
+        showNotice(noticeEl, '', false);
+        await window.icebow.call('create_issue', payload);
         titleEl.value = '';
+        descEl.value = '';
+        createForm.hidden = true;
+        toggleCreateBtn.textContent = '+ New';
       } catch (err) {
-        showNotice(err?.message || String(err), true);
+        showNotice(noticeEl, err?.message || String(err), true);
       } finally {
         creating = false;
-        const disabled = window.icebow.state?.mode === 'unconfigured' || window.icebow.state?.mode === 'loading';
-        createBtn.disabled = disabled;
-        titleEl.disabled = disabled;
-        prioEl.disabled = disabled;
+        render(latestState);
       }
     };
 
@@ -303,115 +1165,106 @@
       }
     });
 
-    function isSameState(issue, nextState) {
-      const stName = String(issue.state || '').trim().toLowerCase();
-      const stType = String(issue.state_type || '').trim().toLowerCase();
-      const want = nextState.toLowerCase();
-      if (stName === want) return true;
-      if (want === 'todo' && (stType === 'unstarted' || stName === 'to do')) return true;
-      if (want === 'done' && (stType === 'completed' || stName === 'completed')) return true;
-      if (want === 'in progress' && stType === 'started' && stName === 'in progress') return true;
-      return false;
-    }
+    backBtn.onclick = closeDetail;
 
-    function render(state) {
-      const issues = Array.isArray(state?.issues) ? state.issues : [];
-      const mode = state?.mode || 'loading';
-      const unconfigured = mode === 'unconfigured';
-      const loading = mode === 'loading';
-      const teamSuffix = state?.team_key ? ` · ${state.team_key}` : '';
+    detailQuoteBtn.onclick = () => {
+      if (activeDetailIssue) quoteIssueInChat(activeDetailIssue);
+    };
 
-      const controlsDisabled = creating || unconfigured || loading;
-      createBtn.disabled = controlsDisabled;
-      titleEl.disabled = controlsDisabled;
-      prioEl.disabled = controlsDisabled;
-
-      if (loading) {
-        modeEl.textContent = 'Linear API · Loading…';
-        showNotice('', false);
-      } else if (unconfigured) {
-        modeEl.textContent = 'Linear API · Not connected';
-        showNotice(
-          state?.error || 'Connect your Linear account in Settings → Connectors.',
-          false,
-        );
-      } else if (mode === 'error') {
-        modeEl.textContent = `Linear API${teamSuffix} · Error`;
-        showNotice(state?.error || 'Failed to reach Linear API.', true);
-      } else {
-        modeEl.textContent = `Linear API${teamSuffix} · ${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}`;
-        showNotice(state?.error || '', Boolean(state?.error));
+    detailCopyBtn.onclick = async () => {
+      if (!activeDetailIssue?.id) return;
+      try {
+        await window.icebow.copyText(`@linear:${activeDetailIssue.id}`);
+        const prev = detailCopyBtn.textContent;
+        detailCopyBtn.textContent = 'Copied!';
+        setTimeout(() => {
+          detailCopyBtn.textContent = prev;
+        }, 1200);
+      } catch (err) {
+        showNotice(detailNoticeEl, err?.message || String(err), true);
       }
+    };
 
-      listEl.innerHTML = '';
-      if (mode === 'linear_api' && issues.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'meta';
-        empty.textContent = 'No Linear issues found.';
-        listEl.appendChild(empty);
+    detailOpenBtn.onclick = async () => {
+      if (!activeDetailIssue?.url) return;
+      if (typeof window.icebow.openLink === 'function' && window.icebow.openLink(activeDetailIssue.url)) {
         return;
       }
-      for (const issue of issues) {
-        const box = document.createElement('div');
-        box.className = 'issue';
-
-        const top = document.createElement('div');
-        top.className = 'issue-top';
-
-        const left = document.createElement('div');
-        left.className = 'issue-meta';
-        const idBadge = document.createElement('span');
-        idBadge.className = 'badge';
-        idBadge.textContent = issue.id;
-        const stSpan = document.createElement('span');
-        stSpan.className = 'meta';
-        stSpan.textContent = `${issue.state} · ${issue.priority}`;
-        left.appendChild(idBadge);
-        left.appendChild(stSpan);
-
-        const acts = document.createElement('div');
-        acts.className = 'issue-actions';
-        for (const nextState of ['Todo', 'In Progress', 'Done']) {
-          if (isSameState(issue, nextState)) continue;
-          const b = document.createElement('button');
-          b.className = 'ghost';
-          b.type = 'button';
-          b.textContent = nextState;
-          b.onclick = async () => {
-            const buttons = Array.from(acts.querySelectorAll('button'));
-            for (const btn of buttons) btn.disabled = true;
-            try {
-              showNotice('', false);
-              await window.icebow.call('set_state', { id: issue.id, state: nextState });
-            } catch (err) {
-              showNotice(err?.message || String(err), true);
-            } finally {
-              for (const btn of buttons) btn.disabled = false;
-            }
-          };
-          acts.appendChild(b);
-        }
-
-        top.appendChild(left);
-        top.appendChild(acts);
-
-        const titleDiv = document.createElement('div');
-        titleDiv.className = 'issue-title';
-        titleDiv.textContent = issue.title;
-
-        box.appendChild(top);
-        box.appendChild(titleDiv);
-        listEl.appendChild(box);
+      try {
+        await window.icebow.copyText(activeDetailIssue.url);
+        showNotice(detailNoticeEl, 'Copied Linear link to clipboard.', false);
+      } catch (err) {
+        showNotice(detailNoticeEl, err?.message || String(err), true);
       }
-    }
+    };
+
+    detailStateSelect.onchange = async () => {
+      if (!activeDetailIssue?.id) return;
+      const nextState = detailStateSelect.value;
+      detailStateSelect.disabled = true;
+      try {
+        showNotice(detailNoticeEl, '', false);
+        const res = await window.icebow.call('update_issue', { id: activeDetailIssue.id, state: nextState });
+        if (res?.issue) {
+          activeDetailIssue = mergeIssuePreservingDetail(activeDetailIssue, res.issue);
+          renderDetail();
+        }
+      } catch (err) {
+        showNotice(detailNoticeEl, err?.message || String(err), true);
+        detailStateSelect.value = activeDetailIssue.state;
+      } finally {
+        detailStateSelect.disabled = false;
+      }
+    };
+
+    detailPrioSelect.onchange = async () => {
+      if (!activeDetailIssue?.id) return;
+      const nextPrio = detailPrioSelect.value;
+      detailPrioSelect.disabled = true;
+      try {
+        showNotice(detailNoticeEl, '', false);
+        const res = await window.icebow.call('update_issue', { id: activeDetailIssue.id, priority: nextPrio });
+        if (res?.issue) {
+          activeDetailIssue = mergeIssuePreservingDetail(activeDetailIssue, res.issue);
+          renderDetail();
+        }
+      } catch (err) {
+        showNotice(detailNoticeEl, err?.message || String(err), true);
+        detailPrioSelect.value = activeDetailIssue.priority;
+      } finally {
+        detailPrioSelect.disabled = false;
+      }
+    };
+
+    commentBtn.onclick = async () => {
+      if (!activeDetailIssue?.id) return;
+      const body = commentInput.value.trim();
+      if (!body) return;
+      commentBtn.disabled = true;
+      commentInput.disabled = true;
+      try {
+        showNotice(detailNoticeEl, '', false);
+        const res = await window.icebow.call('add_comment', { id: activeDetailIssue.id, body });
+        commentInput.value = '';
+        if (res?.comment) {
+          const existing = Array.isArray(activeDetailIssue.comment_entries) ? activeDetailIssue.comment_entries : [];
+          activeDetailIssue = { ...activeDetailIssue, comment_entries: [...existing, res.comment] };
+          renderDetail();
+        }
+      } catch (err) {
+        showNotice(detailNoticeEl, err?.message || String(err), true);
+      } finally {
+        commentBtn.disabled = false;
+        commentInput.disabled = false;
+      }
+    };
 
     render(window.icebow.state);
     window.icebow.onState(render);
-    if (!window.icebow.state?.issues?.length) {
-      window.icebow.call('list', {}).catch((err) => {
-        showNotice(err?.message || String(err), true);
-      });
-    }
+    // Always refresh on mount so reopened boards reflect latest Linear changes & connector state.
+    window.icebow.call('list', {}).catch((err) => {
+      showNotice(noticeEl, err?.message || String(err), true);
+    });
   </script>
 </body>
 </html>

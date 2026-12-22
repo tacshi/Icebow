@@ -15,9 +15,13 @@ mod wire;
 
 pub use control::checks;
 pub use control::{
-    Answer, Brought, Call, ConsultSidecar, Delivery, Frame, Item, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS,
-    Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer, StepStatus, StepSubagent,
-    Todo, TodoState,
+    Answer, Brought, Call, ConsultSidecar, Delivery, Frame, Item, Mention, Point, PushKind, Quote,
+    STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror, StepDetail, StepFile, StepKind, StepPrompt, StepPromptAnswer,
+    StepStatus, StepSubagent, Todo, TodoState,
+};
+pub use control::{
+    PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
+    parse_card_blocks, submitting_action,
 };
 pub use device::{
     Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,

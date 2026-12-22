@@ -1,9 +1,22 @@
-//! The token Apple's push service reaches this iPhone or iPad by, which it gives each of its hosts
-//! (`Call::Push`) so that they push their news here while Icebow sleeps, with the key they seal what
-//! a notice says with: only Icebow's notice extension (packaging/ios/notices) opens it, here.
+//! The push token APNs (iOS) or FCM (Android) reaches this phone by, which it gives each of its
+//! hosts (`Call::Push`) so that they push their news here while Icebow sleeps, with the key they
+//! seal what a notice says with: only Icebow's notice extension opens it, here.
 
 #[cfg(target_os = "ios")]
-pub(crate) use self::system::{Token, ask, hear, tokens, verify_pushed_answers};
+pub(crate) use self::system::{ask, hear, tokens, verify_pushed_answers};
+#[cfg(target_os = "android")]
+pub(crate) use super::android::{ask_token as ask, tokens};
+
+/// A device push token (APNs hex on iOS, FCM registration string on Android), whether an APNs
+/// token is for Apple's sandbox, the 32-byte master sealing key in hex, and the push transport.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Token {
+    pub value: String,
+    pub sandbox: bool,
+    pub key: Option<String>,
+    pub kind: icebow_proto::PushKind,
+}
 
 #[cfg(target_os = "ios")]
 mod system {
@@ -23,18 +36,10 @@ mod system {
     use objc2_ui_kit::UIApplication;
     use tokio::sync::watch;
 
+    use super::Token;
+
     /// The group whose folder the app shares with its notice extension.
     const GROUP: &str = "group.dev.icebow.app";
-
-    /// A token, in hex, whether it is one of Apple's sandbox, as a development build's is, and the
-    /// key, in hex, hosts seal what this device's notices say with: none where the app has no
-    /// folder to share it with its notice extension in.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) struct Token {
-        pub hex: String,
-        pub sandbox: bool,
-        pub key: Option<String>,
-    }
 
     fn told() -> &'static watch::Sender<Option<Token>> {
         static TOLD: OnceLock<watch::Sender<Option<Token>>> = OnceLock::new();
@@ -51,8 +56,13 @@ mod system {
         HEARING.call_once(|| {
             on_application_event(|event| match event {
                 ApplicationEvent::RegisteredForRemoteNotifications { device_token, .. } => {
-                    let hex = hex(device_token);
-                    told().send_replace(Some(Token { hex, sandbox: sandbox(), key: key() }));
+                    let value = hex(device_token);
+                    told().send_replace(Some(Token {
+                        value,
+                        sandbox: sandbox(),
+                        key: key(),
+                        kind: icebow_proto::PushKind::Apns,
+                    }));
                 }
                 ApplicationEvent::FailedToRegisterForRemoteNotifications { error, .. } => {
                     log::warn!("notices: this device has no push token: {error}");
@@ -170,8 +180,8 @@ mod system {
 /// Reads an existing 32-byte `notices.key` or initializes one via `create_and_write` **only** when
 /// `std::fs::read` fails with [`std::io::ErrorKind::NotFound`], never overwriting an existing key
 /// on transient I/O or Before-First-Unlock permission errors.
-#[cfg(any(target_os = "ios", test))]
-fn read_or_create_master_key(
+#[cfg(any(target_os = "ios", target_os = "android", test))]
+pub(super) fn read_or_create_master_key(
     kept: &std::path::Path,
     create_and_write: impl FnOnce() -> Option<Vec<u8>>,
 ) -> Option<Vec<u8>> {
@@ -191,6 +201,7 @@ fn read_or_create_master_key(
 
 /// Whether a provisioning profile, as signed, grants the development environment of Apple's push
 /// service.
+#[cfg(any(target_os = "ios", test))]
 fn grants_development(profile: &[u8]) -> bool {
     let text = String::from_utf8_lossy(profile);
     let Some(at) = text.find("<key>aps-environment</key>") else { return false };

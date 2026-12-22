@@ -28,7 +28,7 @@ pub use picker::{
     just_chat_row,
 };
 pub use session_picker::{SessionContextPicker, SessionPlace};
-pub use sidecar::{SidecarOptionChoice, SidecarRouteBar};
+pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};
 
 use std::{path::PathBuf, rc::Rc};
 

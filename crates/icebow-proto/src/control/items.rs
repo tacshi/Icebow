@@ -575,6 +575,8 @@ pub enum Item {
         subtitle: String,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         body: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<crate::PluginCardBlock>,
         #[serde(default)]
         tone: crate::PluginCardTone,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

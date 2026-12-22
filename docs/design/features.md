@@ -248,15 +248,17 @@ Merged rows keep a stable `repo:<host>/<repo>` identity key so switching machine
 
 `@provider` autocomplete (`Desk::providers` in `src/desk/composer.rs`) merges enabled providers across all online paired computers—preferring the active host's copy when healthy and surfacing remote-only providers (or healthier remote fallbacks when the local copy is signed out or quota-spent) with a quiet computer name (`Claude Code · ROCKYPC · …`). On a blank **New session** in `No project` or a merged multi-machine project, selecting a remote-only provider from `@` or the `+` agent menu routes directly onto that computer while keeping the matching project selected.
 
-Inside an open session (or a host-exclusive project), invoking a remote `@provider` runs a true cross-host Right Stage sidecar over `icebow/2`: the parent daemon packs conversation history and live git diffs (`build_sidecar_context_pack` / incremental follow-up deltas), forwards `Call::Consult` to the peer in strict `ReadOnly` mode (automatically attaching the peer's matching read-only repo checkout when present), binds the remote child in `session_roles`, and proxies `read_sidecar`, `list_sidecars`, `read_main`, and mid-sentence `@provider` context seamlessly. In the composer, `SidecarRouteBar` names the peer (`ROCKYPC · Right pane`) and locks the Access picker to `Read-only` while keeping all Context packed modes selectable; inline `Item::Role` cards tag `Read-only · <Computer>`, open the remote session directly in Right Stage, and route **Send to Main** back to the parent host.
+Inside an open session (or a host-exclusive project), invoking a remote `@provider` runs a true cross-host Right Stage sidecar over `icebow/2`: the parent daemon packs conversation history and live git diffs (`build_sidecar_context_pack` / incremental follow-up deltas), forwards `Call::Consult` to the peer (automatically attaching the peer's matching repo mirror or checkout when present), binds the remote child in `session_roles`, and proxies `read_sidecar`, `list_sidecars`, `read_main`, and mid-sentence `@provider` context seamlessly. In the composer, `SidecarRouteBar` names the peer (`ROCKYPC · Right pane`) and lets users choose either `Read-only` or `Workspace` (with a scope note that edits stay on the peer computer) while keeping all Context packed modes selectable. Live sidecars (local and remote) expose an interactive `SidecarAccessPicker` permission chip on both the inline `Item::Role` card and the Right Stage Session header, plus a contextual `SidecarBlockedBar` above the sidecar reply bar whenever a Read-only turn hits blocked actions—upgrading permissions in place via `Call::SetSidecarAccess` without resetting history and optionally steering/continuing the sidecar to retry immediately.
 
 ## Motion inventory
 
 | Change | Tool & tokens | Reduced motion |
 | --- | --- | --- |
 | `@provider` autocomplete list with remote computer subtitle | Existing mention popover & `Ink::Selection` highlight | Instant |
-| `SidecarRouteBar` peer label & read-only Access popover | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native system menu on mobile | Instant / platform reduced-motion |
+| `SidecarRouteBar` peer label & Access popover | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native system menu on mobile | Instant / platform reduced-motion |
 | Inline cross-host `Item::Role` card status & Right Stage open | Existing `automated_card` press feedback (`INSTANT`, ease-out) & Right Stage dock/sheet reveal | Instant, no scale |
+| Live `SidecarAccessPicker` chip (Role card & Right Stage header) | `transition_colors` (`INSTANT`), `press_scale` (`INSTANT`, ease-out), in-place icon/label swap, and `animate_popover` (`BASE` enter / `INSTANT` exit) on desktop; native `system_menu` on mobile | Instant, no scale |
+| Contextual `SidecarBlockedBar` above sidecar reply bar | Shared `words_rise()` (`BASE`, ease-out) on enter; blocked count and reason update in place; shared `button` / `small_icon_button` press feedback | Instant, no scale |
 
 # Canvas Send-to-Chat Feedback
 
@@ -294,6 +296,26 @@ Docked, the Team panel is one column: `Members` or `Board`, and a member opened 
 | Side row hover & selection | `transition_colors` (`INSTANT`, ease-out) on `Ink::Selection` | Instant |
 | Choosing a member or the Board | Swaps in place | Instant |
 | Resizing the side list | Follows the pointer | Same |
+
+# Plugin card blocks
+
+A plugin posts data and every client draws it (`ui/session/turn/card_blocks.rs`). Under the card's Markdown, in the plugin's order, above its actions:
+
+- **List:** a title, a quieter line under it, and a detail at the row's end, ruled between rows. A tone other than neutral adds a dot.
+- **Table:** each column as wide as its longest cell (56 to 240pt), scrolled sideways when the card is narrower. Numeric columns line up at the end.
+- **Fields:** a text field under its name; a select and a toggle at the end of their name's row.
+- While a required field is blank it says `Required`, and the submitting action is disabled. Other actions are not.
+- What was typed or chosen stays through card updates, a change of session, a send that failed and the app closing (`<home>/card_inputs.json`, one for each computer).
+- The host refuses a submit that is missing a field, and says why.
+- **TV Remote**, on the active card: up and down light a field, and past the last one scroll on. Left and right turn a select or a toggle, `OK` turns it or gives a text field the keyboard, the mic dictates into a lit text field, holding `OK` submits, and back puts the light out.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Toggle thumb and track | The settings toggle's `transition_transform` / `transition_colors` | Instant |
+| Blocks arriving or updating, `Required` coming and going | Swaps in place | Same |
+| The remote's light moving between fields | Swaps in place | Same |
 
 # Managed Cloud Repositories
 

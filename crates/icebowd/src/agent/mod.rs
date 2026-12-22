@@ -238,6 +238,8 @@ pub(crate) enum Ask {
         added: Vec<(String, PathBuf)>,
         removed: Vec<(String, PathBuf)>,
     },
+    /// Updates whether Icebow enforces deterministic read-only mode at the ACP permission layer.
+    SetReadOnly(bool),
     Answer {
         request: String,
         choice: String,

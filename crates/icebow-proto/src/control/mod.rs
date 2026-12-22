@@ -1,5 +1,11 @@
+mod card;
 pub mod checks;
 mod items;
+
+pub use card::{
+    PluginCardBlock, PluginCardColumn, PluginCardListItem, PluginCardOption, card_payload, check_card_action,
+    parse_card_blocks, submitting_action,
+};
 
 pub use items::{
     Brought, ConsultSidecar, Delivery, Item, Mention, Point, Quote, STEP_PROMPT_INLINE_CHARS, Saying, SidecarMirror,
@@ -154,6 +160,35 @@ pub enum Frame {
     },
 }
 
+/// Which push notification service reaches a mobile device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushKind {
+    #[default]
+    Apns,
+    Fcm,
+}
+
+impl PushKind {
+    pub fn is_apns(&self) -> bool {
+        matches!(self, Self::Apns)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Apns => "apns",
+            Self::Fcm => "fcm",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "fcm" => Self::Fcm,
+            _ => Self::Apns,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params")]
 pub enum Call {
@@ -178,6 +213,15 @@ pub enum Call {
     /// Unbinds and archives the active sidecar for `(session, agent)` so the next invocation starts fresh.
     #[serde(rename = "sessions.resetSidecar")]
     ResetSidecar { session: SessionId, agent: String },
+    /// Updates an active sidecar session's permission level in place without resetting its
+    /// conversation history, optionally steering or continuing it so it retries blocked actions.
+    #[serde(rename = "sessions.setSidecarAccess")]
+    SetSidecarAccess {
+        session: SessionId,
+        access: crate::SidecarAccess,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry: bool,
+    },
     /// Lists bound provider sidecars and their current status for `session`.
     #[serde(rename = "sessions.listSidecars")]
     ListSidecars { session: SessionId },
@@ -600,16 +644,20 @@ pub enum Call {
     NameDevice { device: DeviceId, name: String },
     #[serde(rename = "devices.trust")]
     Trust { device: DeviceId, name: String },
-    /// The token Apple's push service reaches this device by, in hex, and whether it is one of its
-    /// sandbox, for a development build: the host pushes its sessions' news to it. With them the key,
-    /// in hex, the host seals what its notices say with, which only this device opens: without one,
-    /// they say only that a session has news. It answers whether this host pushes.
+    /// The push token Apple's APNs (in hex) or Google's FCM (registration token string) reaches
+    /// this device by, and for APNs whether it is one of Apple's sandbox for a development build:
+    /// the host pushes its sessions' news to it. With them the key, in hex, the host seals what
+    /// its notices say with, which only this device opens: without one, they say only that a
+    /// session has news. It answers whether this host pushes.
     #[serde(rename = "devices.push")]
     Push {
         token: String,
+        #[serde(default)]
         sandbox: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        #[serde(default, skip_serializing_if = "PushKind::is_apns")]
+        kind: PushKind,
     },
     /// Forgets the push token this device gave, so the host pushes nothing to it until it gives
     /// one again. It answers that this host no longer pushes.

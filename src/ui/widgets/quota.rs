@@ -33,6 +33,10 @@ const EXPANDED_MAX_H_DESKTOP: f32 = 440.0;
 /// Maximum visual slots per collapsed row in the sidebar quota strip (dual concentric rings fit
 /// up to four providers cleanly on one line).
 const MAX_ROW_SLOTS: usize = 4;
+/// Diameter of a collapsed strip ring, which with the head's padding sets the strip's height.
+const RING: f32 = 28.0;
+/// Line height of the two stacked readings beside a ring, so that together they are no taller than it.
+const RING_LINE_H: f32 = RING / 2.0;
 /// Color stops (remaining %, (r, g, b)) for the continuous green -> red bar ramp on light themes.
 const RAMP_LIGHT: [(u8, (u8, u8, u8)); 4] = [
     (0, (0xC4, 0x2B, 0x1E)),   // red
@@ -872,31 +876,28 @@ fn svg_ring_layer(cx: f32, r: f32, stroke_width: f32, arc: Option<RingArc>) -> S
 /// Concentric progress ring SVG with the provider glyph centered inside.
 /// - `outer`: 5-hour (or single summary) window; `None` draws a dashed loading/unknown ring.
 /// - `inner`: optional 7-day weekly window drawn concentrically inside `outer`.
-fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, size: f32, meter_id: &str) -> View {
-    let glyph_size = if size <= 34.0 { 11.0 } else { 13.0 };
+fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, meter_id: &str) -> View {
     let drawn = move || {
-        let cx = size / 2.0;
-        let s1 = if size >= 36.0 { 3.2 } else { 2.9 };
-        let s2 = if size >= 36.0 { 2.5 } else { 2.2 };
-        let gap = 2.0;
-        let r1 = (size - s1) / 2.0;
+        let cx = RING / 2.0;
+        let (s1, s2, gap) = (2.6, 2.2, 1.2);
+        let r1 = (RING - s1) / 2.0;
         let r2 = r1 - s1 / 2.0 - gap - s2 / 2.0;
         let mut body = svg_ring_layer(cx, r1, s1, outer);
         if let Some(inner_arc) = inner {
             body.push_str(&svg_ring_layer(cx, r2, s2, Some(inner_arc)));
         }
         let markup =
-            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size:.0} {size:.0}">{body}</svg>"#);
+            format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {RING:.0} {RING:.0}">{body}</svg>"#);
         ImageSrc::from(data_url(&markup))
     };
     view()
         .relative()
-        .size(px(size))
+        .size(px(RING))
         .flex_shrink_0()
         .items_center()
         .justify_center()
         .test_id(meter_id)
-        .child(image(drawn).size(px(size)).flex_shrink_0())
+        .child(image(drawn).size(px(RING)).flex_shrink_0())
         .child(
             view()
                 .absolute()
@@ -904,16 +905,16 @@ fn provider_ring(glyph: Icon, outer: Option<RingArc>, inner: Option<RingArc>, si
                 .items_center()
                 .justify_center()
                 .text_color(|| theme().muted_foreground)
-                .child(icon(glyph, glyph_size)),
+                .child(icon(glyph, 10.0)),
         )
 }
 
 /// Collapsed ring cell for multi-provider (`2+`) quota strips:
 /// - `pair_layout = true` (2 providers): ring beside stacked `5h` and `7d` tabular percentages.
-/// - `pair_layout = false` (3+ providers): ring stacked over its tightest remaining percentage.
-fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View {
+/// - `pair_layout = false` (3+ providers): ring beside its tightest remaining percentage, followed by
+///   `left` when `says_left` (a full row has no room for it).
+fn ring_cell(entry: &QuotaEntry, pair_layout: bool, says_left: bool) -> View {
     let meter_id = format!("quota-meter-{}", entry.id);
-    let ring_size = if compact_ring { 34.0 } else { 38.0 };
 
     let (outer, inner, primary_text, primary_tone, secondary) = match &entry.quota {
         None => (None, None, SharedString::from(UNKNOWN), QuotaTone::Unlimited, None),
@@ -961,7 +962,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
         }
     };
 
-    let ring = provider_ring(entry.glyph, outer, inner, ring_size, &meter_id);
+    let ring = provider_ring(entry.glyph, outer, inner, &meter_id);
 
     if pair_layout {
         let meta = match secondary {
@@ -974,6 +975,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
                     .flex_row()
                     .items_baseline()
                     .gap_1()
+                    .h(px(RING_LINE_H))
                     .child(label("5h", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
                     .child(
                         label(primary_text, Type::Micro)
@@ -987,6 +989,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
                     .flex_row()
                     .items_baseline()
                     .gap_1()
+                    .h(px(RING_LINE_H))
                     .child(label("7d", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground))
                     .child(
                         label(sec_text, Type::Micro)
@@ -996,7 +999,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
                             .text_color(sec_color),
                     )
                     .child(left_word());
-                view().gap_0p5().child(row_5h).child(row_7d)
+                view().child(row_5h).child(row_7d)
             }
             None => view().child(
                 label(primary_text, Type::Micro)
@@ -1017,7 +1020,7 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
             .child(meta);
     }
 
-    let says_left = primary_text.ends_with('%');
+    let says_left = says_left && primary_text.ends_with('%');
     let pct_label = view()
         .flex_row()
         .items_baseline()
@@ -1030,7 +1033,8 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
                 .text_color(move || primary_tone.text_color()),
         )
         .child(says_left.then(left_word));
-    view().flex_1().min_w(px(0.0)).items_center().gap_1().child(ring).child(pct_label)
+    // Sized from its content, so that a longer reading takes room from its neighbours' slack.
+    view().flex_auto().flex_row().items_center().justify_center().gap_1().child(ring).child(pct_label)
 }
 
 /// An agent's name as spoken, with its computer where two rows share the name.
@@ -1253,9 +1257,9 @@ pub fn quota_strip(
         let head = nsh_base::button()
             .flex_row()
             .items_center()
-            .gap_2p5()
+            .gap_1p5()
             .px_2p5()
-            .py_2()
+            .py_1p5()
             .min_h(px(if tokens::fingers() { 44.0 } else { 36.0 }))
             .transition_all()
             .duration(motion::INSTANT)
@@ -1275,22 +1279,22 @@ pub fn quota_strip(
                 let single = list.len() == 1;
                 let pair_layout = list.len() == 2;
                 let packed = pack_strip_rows(list.len());
+                let says_left = packed.iter().all(|row| row.len() < MAX_ROW_SLOTS);
                 untracked(move || {
                     let rows: Vec<View> = packed
                         .into_iter()
                         .map(|indices| {
-                            let compact_ring = indices.len() >= 4;
                             let cells: Vec<View> = indices
                                 .into_iter()
                                 .map(|i| {
                                     if single {
                                         glance_cell(&list[i], true)
                                     } else {
-                                        ring_cell(&list[i], pair_layout, compact_ring)
+                                        ring_cell(&list[i], pair_layout, says_left)
                                     }
                                 })
                                 .collect();
-                            view().w_full().flex_row().items_center().gap_2().child(cells)
+                            view().w_full().flex_row().items_center().gap_1().child(cells)
                         })
                         .collect();
                     view().w_full().gap_2().child(rows)

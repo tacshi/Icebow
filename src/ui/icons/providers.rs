@@ -51,6 +51,27 @@ impl ProviderLogo {
         ProviderLogo::Discord,
     ];
 
+    /// Returns the provider badge matching a built-in plugin or connector slug, if any.
+    pub fn for_plugin(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "github" => Some(Self::GitHub),
+            "gitlab" => Some(Self::GitLab),
+            "codeberg" => Some(Self::Codeberg),
+            "bitbucket" => Some(Self::Bitbucket),
+            "gitea" => Some(Self::Gitea),
+            "forgejo" => Some(Self::Forgejo),
+            "google" => Some(Self::Google),
+            "microsoft" => Some(Self::Microsoft),
+            "linear" => Some(Self::Linear),
+            "slack" => Some(Self::Slack),
+            "notion" => Some(Self::Notion),
+            "atlassian" => Some(Self::Atlassian),
+            "figma" => Some(Self::Figma),
+            "discord" => Some(Self::Discord),
+            _ => None,
+        }
+    }
+
     /// Full-bleed `24x24` app-badge tile SVG `data:` URL for a connection row's leading slot.
     pub fn badge_source(self) -> String {
         let markup = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{}</svg>"##, self.body());

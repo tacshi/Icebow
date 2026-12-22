@@ -669,11 +669,18 @@ fn open(
                 stage.open(SurfaceId::canvas_scoped(scope, producer, id));
             }
         }
-        Kind::PluginLink { plugin, url, canvas, .. } => {
+        Kind::PluginLink { plugin, id, url, canvas, .. } => {
             if !canvas.is_empty() {
                 if let Some(stage) = stage {
                     stage.open(SurfaceId::canvas_scoped(&icebow_proto::CanvasScope::Host, plugin, canvas));
                 }
+                host.ask(icebow_proto::Call::CanvasEvent {
+                    session: None,
+                    producer: plugin.clone(),
+                    id: canvas.clone(),
+                    action: "select_item".to_owned(),
+                    payload: serde_json::json!({ "id": id }),
+                });
             } else if !url.is_empty() {
                 drop(open_url(url));
             }

@@ -768,22 +768,56 @@ impl Drafts {
         });
     }
 
-    /// Lets go of the agent's settings chosen, as when another agent is chosen.
-    pub(crate) fn forget_preferred(&self) {
-        self.preferred.set(Vec::new());
+    /// Chooses `value` for the agent's setting `option` in the new session on `home`, or nothing,
+    /// without touching another computer's draft overrides if `home` is not currently shown.
+    pub(crate) fn prefer_for(&self, home: &Path, option: &str, value: &str) {
+        if self.shown.with(|shown| shown.is_none() || matches!(shown, Some((shown_home, None)) if shown_home == home)) {
+            self.prefer(option, value);
+        } else {
+            self.preferred_aside.with(|all| {
+                let kept = all.entry(home.to_path_buf()).or_default();
+                kept.retain(|entry| entry.id != option);
+                if !value.is_empty() {
+                    kept.push(Chosen { id: option.to_owned(), value: value.to_owned() });
+                }
+                if kept.is_empty() {
+                    all.remove(home);
+                }
+            });
+        }
     }
 
-    /// Drops any new-session option overrides for `home` that are now persisted in `options`.
+    /// Drops every new-session option override for `home`, as when its active agent changes.
+    pub(crate) fn clear_preferred_for(&self, home: &Path) {
+        if self.shown.with(|shown| shown.is_none() || matches!(shown, Some((shown_home, None)) if shown_home == home)) {
+            if self.preferred.with_untracked(|cur| !cur.is_empty()) {
+                self.preferred.set(Vec::new());
+            }
+        } else {
+            self.preferred_aside.with(|all| {
+                all.remove(home);
+            });
+        }
+    }
+
+    /// Drops any new-session option overrides for `home` that are now persisted in `options` or
+    /// incompatible with the agent's offered choices.
     pub(crate) fn clear_preferred_matching(&self, home: &Path, options: &[icebow_proto::AgentOption]) {
-        let confirmed = |chosen: &Chosen| options.iter().any(|opt| opt.id == chosen.id && opt.chosen == chosen.value);
+        let should_drop = |chosen: &Chosen| {
+            options.iter().any(|opt| {
+                opt.id == chosen.id
+                    && (opt.chosen == chosen.value
+                        || (!opt.choices.is_empty() && !opt.choices.iter().any(|choice| choice.value == chosen.value)))
+            })
+        };
         if self.shown.with(|shown| matches!(shown, Some((shown_home, None)) if shown_home == home)) {
-            if self.preferred.with_untracked(|cur| cur.iter().any(confirmed)) {
-                self.preferred.update(|cur| cur.retain(|chosen| !confirmed(chosen)));
+            if self.preferred.with_untracked(|cur| cur.iter().any(should_drop)) {
+                self.preferred.update(|cur| cur.retain(|chosen| !should_drop(chosen)));
             }
         } else {
             self.preferred_aside.with(|all| {
                 if let Some(kept) = all.get_mut(home) {
-                    kept.retain(|chosen| !confirmed(chosen));
+                    kept.retain(|chosen| !should_drop(chosen));
                     if kept.is_empty() {
                         all.remove(home);
                     }
@@ -1156,6 +1190,64 @@ mod tests {
         drafts.clear_preferred_option(&mac, "mode");
         drafts.speak_to((mac, None));
         assert!(drafts.preferred().is_empty());
+    }
+
+    #[test]
+    fn prefer_for_and_clear_preferred_keep_hosts_and_providers_isolated() {
+        let runtime = nsh_core::element::Runtime::default();
+        let _entered = runtime.enter();
+        let drafts = Drafts::new();
+        let mac = PathBuf::from("mac");
+        let pc = PathBuf::from("pc");
+
+        // Writing a preference for `pc` while `mac` is still shown never leaks onto `mac`.
+        drafts.speak_to((mac.clone(), None));
+        drafts.prefer_for(&pc, "model", "sonnet");
+        assert!(drafts.preferred().is_empty());
+        drafts.speak_to((pc.clone(), None));
+        assert_eq!(drafts.preferred(), [Chosen { id: "model".into(), value: "sonnet".into() }]);
+
+        // Switching back to `mac` keeps `mac` clean; clearing `pc` drops its aside overrides too.
+        drafts.speak_to((mac.clone(), None));
+        assert!(drafts.preferred().is_empty());
+        drafts.clear_preferred_for(&pc);
+        drafts.speak_to((pc, None));
+        assert!(drafts.preferred().is_empty());
+
+        // Incompatible overrides (e.g. Claude's `sonnet` after switching to Antigravity) are pruned
+        // while valid pending overrides for the active provider stay intact.
+        drafts.speak_to((mac.clone(), None));
+        drafts.prefer_for(&mac, "model", "sonnet");
+        drafts.prefer_for(&mac, "thought_level", "high");
+        let agy_options = vec![
+            icebow_proto::AgentOption {
+                id: "model".into(),
+                name: "Model".into(),
+                about: String::new(),
+                category: "model".into(),
+                choices: vec![icebow_proto::OptionChoice {
+                    value: "gemini-pro".into(),
+                    name: "Gemini Pro".into(),
+                    about: String::new(),
+                }],
+                current: "gemini-pro".into(),
+                chosen: String::new(),
+            },
+            icebow_proto::AgentOption {
+                id: "thought_level".into(),
+                name: "Thinking".into(),
+                about: String::new(),
+                category: "thought_level".into(),
+                choices: vec![
+                    icebow_proto::OptionChoice { value: "low".into(), name: "Low".into(), about: String::new() },
+                    icebow_proto::OptionChoice { value: "high".into(), name: "High".into(), about: String::new() },
+                ],
+                current: "low".into(),
+                chosen: String::new(),
+            },
+        ];
+        drafts.clear_preferred_matching(&mac, &agy_options);
+        assert_eq!(drafts.preferred(), [Chosen { id: "thought_level".into(), value: "high".into() }]);
     }
 
     #[test]

@@ -5,6 +5,17 @@ edition = "2024"
 publish = false
 description = "Icebow's app: the interface on every device."
 
+[package.metadata.nsh.android]
+libraries = ["packaging/android/notices/icebow-notices.jar"]
+queries = [
+    '<package android:name="com.google.android.gms"/>',
+    '<intent><action android:name="com.google.android.c2dm.intent.REGISTER"/></intent>',
+]
+application = [
+    '<receiver android:name="dev.icebow.app.notices.PushReceiver" android:exported="true" android:permission="com.google.android.c2dm.permission.SEND"><intent-filter><action android:name="com.google.android.c2dm.intent.RECEIVE"/><action android:name="com.google.android.c2dm.intent.REGISTRATION"/><category android:name="${applicationId}"/></intent-filter></receiver>',
+    '<receiver android:name="dev.icebow.app.notices.NoticeActionReceiver" android:exported="false"/>',
+]
+
 [[bin]]
 name = "Icebow"
 path = "src/main.rs"

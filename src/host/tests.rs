@@ -428,6 +428,120 @@ fn pending_follow_up_sends_survive_stale_updates_and_clear_on_active_turn_or_rol
 }
 
 #[test]
+fn pending_role_reconciles_once_matching_role_step_arrives() {
+    let peer = HostId("peer-1".into());
+    let role_step = |handle: &str, host: Option<HostId>| Step {
+        text: "Review diff".into(),
+        at: 100,
+        seq: 1,
+        by: By::Role,
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: Some(icebow_client::RoleRef {
+            handle: handle.into(),
+            label: "Claude Code".into(),
+            agent: "Claude Code".into(),
+            child: SessionId("w20".into()),
+            host,
+            computer: Some("ROCKYPC".into()),
+        }),
+        spawned: None,
+        compacted: None,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        point: None,
+        detail: None,
+    };
+    let mut pending = vec![PendingRole {
+        seq: 1,
+        handle: "claude".into(),
+        agent: "Claude Code".into(),
+        asked: "Review diff".into(),
+        read_only: true,
+        host: Some(peer.clone()),
+        computer: Some("ROCKYPC".into()),
+        role_steps_before: 1,
+        sending_since_ms: 1_000,
+    }];
+
+    // Earlier Role step (before role_steps_before) does not clear the new pending consult.
+    assert!(!reconcile_pending_roles_with_steps(&mut pending, &[role_step("claude", Some(peer.clone()))]));
+    assert_eq!(pending.len(), 1);
+
+    // Different handle or host does not clear it either.
+    assert!(!reconcile_pending_roles_with_steps(&mut pending, &[role_step("codex", None), role_step("claude", None)]));
+    assert_eq!(pending.len(), 1);
+
+    // Matching new Role step at index >= role_steps_before reconciles cleanly.
+    assert!(reconcile_pending_roles_with_steps(
+        &mut pending,
+        &[role_step("codex", None), role_step("Claude", Some(peer))]
+    ));
+    assert!(pending.is_empty());
+}
+
+#[test]
+fn pending_sidecar_messages_reconcile_only_when_follow_up_person_step_lands() {
+    let person_step = |text: &str| Step {
+        text: text.to_owned(),
+        at: 1,
+        seq: 1,
+        by: By::Person,
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: None,
+        spawned: None,
+        compacted: None,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        point: None,
+        detail: None,
+    };
+    let mut pending = vec![PendingSidecarMessage {
+        seq: 1,
+        text: "Apply the patch".into(),
+        at_ms: 1_000,
+        busy: "Sending\u{2026}".into(),
+        person_steps_before: Some(1),
+    }];
+
+    // Only the original person step is present: keep the optimistic follow-up message.
+    assert!(!reconcile_pending_sidecar_messages_with_steps(&mut pending, &[person_step("Initial check")]));
+    assert_eq!(pending.len(), 1);
+
+    // Once the follow-up By::Person step arrives, reconcile cleanly.
+    assert!(reconcile_pending_sidecar_messages_with_steps(
+        &mut pending,
+        &[person_step("Initial check"), person_step("Apply the patch")]
+    ));
+    assert!(pending.is_empty());
+
+    // When steps were not loaded yet (person_steps_before: None), match on trailing person text.
+    let mut unloaded = vec![PendingSidecarMessage {
+        seq: 2,
+        text: "Follow up on ROCKYPC".into(),
+        at_ms: 2_000,
+        busy: "Packing context \u{00b7} ROCKYPC\u{2026}".into(),
+        person_steps_before: None,
+    }];
+    assert!(!reconcile_pending_sidecar_messages_with_steps(&mut unloaded, &[person_step("Earlier question")]));
+    assert_eq!(unloaded.len(), 1);
+    assert!(reconcile_pending_sidecar_messages_with_steps(
+        &mut unloaded,
+        &[person_step("Earlier question"), person_step("Follow up on ROCKYPC")]
+    ));
+    assert!(unloaded.is_empty());
+}
+
+#[test]
 fn hear_steps_keeps_live_saying_across_moments_and_in_place_updates_but_clears_on_commit() {
     let step = |by: By| Step {
         text: String::new(),

@@ -797,7 +797,9 @@ mod tests {
         });
 
         let pushes = Pushes::new(shared.clone(), Some(push_url));
-        assert!(pushes.keep(&phone, &"cd".repeat(32), true, Some(&"3b".repeat(32))).unwrap());
+        assert!(
+            pushes.keep(&phone, &"cd".repeat(32), true, Some(&"3b".repeat(32)), icebow_proto::PushKind::Apns).unwrap()
+        );
 
         let pairing = Pairing::new(shared.clone());
         let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());

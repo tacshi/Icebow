@@ -872,6 +872,12 @@ fn a_read_only_role_takes_the_mode_in_which_the_agent_asks() {
     let codex = offered(&["read-only", "auto", "full-access"], "full-access");
     assert_eq!(asking_mode(&[codex]), Some(("mode".into(), "read-only".into())));
     assert_eq!(asking_mode(&[offered(&["auto", "plan"], "auto")]), None);
+
+    // Upgrading out of strict read-only mode selects a workspace mode, while leaving default alone.
+    let codex_ro = offered(&["read-only", "auto", "full-access"], "read-only");
+    assert_eq!(workspace_mode(&[codex_ro]), Some(("mode".into(), "auto".into())));
+    let claude_default = offered(&["default", "acceptEdits", "plan"], "default");
+    assert_eq!(workspace_mode(&[claude_default]), None);
 }
 
 #[test]

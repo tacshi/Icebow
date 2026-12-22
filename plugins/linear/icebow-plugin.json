@@ -2,7 +2,7 @@
   "id": "linear",
   "name": "Linear Issues & Triage",
   "version": "0.1.0",
-  "description": "Search @linear: issues in the Line, run /linear-triage, post interactive timeline issue cards, and create or update issues using your Linear connector.",
+  "description": "Search @linear: issues in the Line, run /linear-triage, manage projects and issues, post interactive timeline cards, and work from the Linear Board using your Linear connector.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
@@ -27,14 +27,14 @@
     {
       "prefix": "linear",
       "label": "Linear Issues",
-      "placeholder": "Search Linear issues (ENG-412, outbox)…"
+      "placeholder": "Search Linear issues (ICE-12, reconnect)…"
     }
   ],
   "commands": [
     {
       "name": "linear-triage",
       "description": "Post an interactive issue card and start triage in this session",
-      "hint": "[ENG-412]"
+      "hint": "[ICE-12]"
     }
   ],
   "config": [
@@ -61,6 +61,11 @@
       "focus": "passive",
       "state": {
         "issues": [],
+        "projects": [],
+        "teams": [],
+        "states": [],
+        "states_by_team": {},
+        "selected_id": "",
         "mode": "loading",
         "team_key": "",
         "error": ""
@@ -78,20 +83,71 @@
   "tools": [
     {
       "name": "search_issues",
-      "description": "Searches Linear issues via the Linear GraphQL API by identifier, title, or description.",
+      "description": "Searches Linear issues by identifier, keywords, state, project, priority, or team via the Linear GraphQL API.",
       "read_only": true,
       "auto_allow": true,
       "untrusted_output": true,
       "input_schema": {
         "type": "object",
         "properties": {
-          "query": { "type": "string", "description": "Optional issue identifier (e.g. ENG-412) or search text." }
+          "query": { "type": "string", "description": "Optional issue identifier (e.g. ENG-412), team prefix, or search keywords." },
+          "team_key": { "type": "string", "description": "Optional Linear team key filter (e.g. ENG)." },
+          "state": { "type": "string", "description": "Optional workflow state name or type filter (e.g. Todo, In Progress, Done, backlog, started)." },
+          "project": { "type": "string", "description": "Optional project name or ID filter." },
+          "priority": { "type": "string", "enum": ["Urgent", "High", "Medium", "Low", "No priority"], "description": "Optional priority filter." },
+          "include_completed": { "type": "boolean", "description": "Include completed and canceled issues (default true)." },
+          "limit": { "type": "integer", "description": "Maximum issues to return (1-50, default 25)." }
         }
       }
     },
     {
+      "name": "get_issue",
+      "description": "Fetches full details for a Linear issue including description, status, priority, project, labels, assignee, sub-issues, and recent comments.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "Linear issue identifier (e.g. ENG-412) or UUID." }
+        },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "list_projects",
+      "description": "Lists Linear projects with their status, progress, target date, team keys, and URLs.",
+      "read_only": true,
+      "auto_allow": true,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "team_key": { "type": "string", "description": "Optional team key to filter projects." },
+          "query": { "type": "string", "description": "Optional name substring filter." }
+        }
+      }
+    },
+    {
+      "name": "create_project",
+      "description": "Creates a new project in Linear for a team and refreshes the Linear Board canvas.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Project name." },
+          "description": { "type": "string", "description": "Project description or goals." },
+          "state": { "type": "string", "enum": ["planned", "started", "paused", "completed", "canceled", "backlog"], "description": "Initial project status (default planned)." },
+          "target_date": { "type": "string", "description": "Optional target completion date (YYYY-MM-DD)." },
+          "team_key": { "type": "string", "description": "Optional team key (e.g. ENG). Defaults to configured team or workspace's first team." }
+        },
+        "required": ["name"]
+      }
+    },
+    {
       "name": "create_issue",
-      "description": "Creates a new issue in Linear via the GraphQL API and updates the Linear Board canvas.",
+      "description": "Creates a new issue in Linear (with optional project, state, priority, labels, assignee, or parent sub-issue) and updates the Linear Board canvas.",
       "read_only": false,
       "auto_allow": false,
       "input_schema": {
@@ -99,10 +155,50 @@
         "properties": {
           "title": { "type": "string", "description": "Issue title." },
           "description": { "type": "string", "description": "Markdown issue description." },
-          "priority": { "type": "string", "enum": ["Urgent", "High", "Medium", "Low"] },
+          "priority": { "type": "string", "enum": ["Urgent", "High", "Medium", "Low", "No priority"] },
+          "state": { "type": "string", "description": "Optional initial workflow state name (e.g. Backlog, Todo, In Progress, Done)." },
+          "project": { "type": "string", "description": "Optional Linear project name or UUID." },
+          "labels": { "type": "array", "items": { "type": "string" }, "description": "Optional label names (created in the team if missing)." },
+          "assignee": { "type": "string", "description": "Optional assignee ('me', email, or display name)." },
+          "parent_id": { "type": "string", "description": "Optional parent issue identifier (e.g. ENG-10) to create a sub-issue." },
           "team_key": { "type": "string", "description": "Optional team key override (e.g. ENG)." }
         },
         "required": ["title"]
+      }
+    },
+    {
+      "name": "update_issue",
+      "description": "Updates an existing Linear issue's state, priority, title, description, project, labels, or assignee and refreshes the Linear Board canvas.",
+      "read_only": false,
+      "auto_allow": false,
+      "untrusted_output": true,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "Linear issue identifier (e.g. ENG-412) or UUID." },
+          "title": { "type": "string", "description": "New issue title." },
+          "description": { "type": "string", "description": "New Markdown issue description." },
+          "state": { "type": "string", "description": "Target workflow state name or type (e.g. Todo, In Progress, Done, Canceled)." },
+          "priority": { "type": "string", "enum": ["Urgent", "High", "Medium", "Low", "No priority"] },
+          "project": { "type": "string", "description": "Project name or UUID (pass empty string to clear)." },
+          "labels": { "type": "array", "items": { "type": "string" }, "description": "Replace issue labels with these label names." },
+          "assignee": { "type": "string", "description": "Assignee ('me', email, display name, or empty string to unassign)." }
+        },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "add_comment",
+      "description": "Posts a Markdown comment onto a Linear issue.",
+      "read_only": false,
+      "auto_allow": false,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "Linear issue identifier (e.g. ENG-412) or UUID." },
+          "body": { "type": "string", "description": "Markdown comment text." }
+        },
+        "required": ["id", "body"]
       }
     },
     {
@@ -110,6 +206,7 @@
       "description": "Fetches a Linear issue and posts an interactive native PluginCard into the session timeline and Results Tray.",
       "read_only": false,
       "auto_allow": false,
+      "untrusted_output": true,
       "input_schema": {
         "type": "object",
         "properties": {

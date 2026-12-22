@@ -58,7 +58,9 @@ pub(crate) async fn identify_key_at(provider: &str, url: Option<&str>, key: &str
     let client = http::client(OAUTH_HTTP_TIMEOUT)?;
     let target = url.unwrap_or(default_url);
     let req = match provider {
-        "linear" => client.post(target).json(&serde_json::json!({ "query": "{ viewer { email name } }" })),
+        "linear" => client
+            .post(target)
+            .json(&serde_json::json!({ "query": "{ viewer { email name } organization { name urlKey } }" })),
         "slack" => client.post(target),
         "notion" => client.get(target).header("Notion-Version", "2022-06-28"),
         _ => client.get(target),
@@ -76,8 +78,10 @@ pub(crate) async fn identify_key_at(provider: &str, url: Option<&str>, key: &str
     if rejected {
         bail!("{name} did not accept that key. Check that you copied all of it.");
     }
+    if provider == "linear" {
+        return Ok(format_linear_account_label(&json));
+    }
     let fields: &[Option<&str>] = match provider {
-        "linear" => &[json["data"]["viewer"]["email"].as_str(), json["data"]["viewer"]["name"].as_str()],
         "notion" => &[json["person"]["email"].as_str(), json["bot"]["workspace_name"].as_str(), json["name"].as_str()],
         "figma" => &[json["email"].as_str(), json["handle"].as_str()],
         "slack" => &[json["user"].as_str(), json["team"].as_str()],
@@ -85,4 +89,25 @@ pub(crate) async fn identify_key_at(provider: &str, url: Option<&str>, key: &str
         _ => &[],
     };
     Ok(fields.iter().flatten().map(|s| s.trim()).find(|s| !s.is_empty()).map(str::to_owned))
+}
+
+/// Formats a Linear account label with its workspace name/slug so connecting two workspaces under
+/// the same email produces distinct account IDs instead of overwriting the first token.
+pub(super) fn format_linear_account_label(json: &serde_json::Value) -> Option<String> {
+    let who = json["data"]["viewer"]["email"]
+        .as_str()
+        .or_else(|| json["data"]["viewer"]["name"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let org = json["data"]["organization"]["urlKey"]
+        .as_str()
+        .or_else(|| json["data"]["organization"]["name"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (org, who) {
+        (Some(org), Some(who)) => Some(format!("{org} · {who}")),
+        (None, Some(who)) => Some(who.to_owned()),
+        (Some(org), None) => Some(org.to_owned()),
+        (None, None) => None,
+    }
 }

@@ -505,6 +505,12 @@ impl Host {
                 sessions.consult_sidecar_async(&req, screen).await
             }
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
+            Call::SetSidecarAccess { session, access, retry } => {
+                let sessions = Arc::clone(sessions);
+                tokio::task::spawn_blocking(move || sessions.set_sidecar_access(&session, access, retry, screen))
+                    .await?
+                    .map(done)
+            }
             Call::ListSidecars { session } => sessions.list_sidecars_async(&session).await,
             Call::ReadSidecar { session, agent, include_history, child } => {
                 sessions.read_sidecar_async(&session, &agent, include_history, child.as_ref()).await
@@ -765,6 +771,7 @@ impl Host {
                 Ok(json!({ "prefix": prefix, "query": query, "source_items": items }))
             }
             Call::PluginCardAction { session, plugin, card_id, action_id, payload } => {
+                self.shared.store().check_card_action(&session, &plugin, &card_id, &action_id, &payload)?;
                 let result = self.plugins.card_action(&session, &plugin, &card_id, &action_id, payload).await?;
                 Ok(json!({ "result": result }))
             }
@@ -1386,9 +1393,9 @@ impl Host {
                 Ok(json!({ "relays": relays }))
             }
             Call::Devices {} => Ok(json!({ "devices": pairing.devices()? })),
-            Call::Push { token, sandbox, key } => {
+            Call::Push { token, sandbox, key, kind } => {
                 let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };
-                Ok(json!({ "pushes": self.pushes.keep(device, &token, sandbox, key.as_deref())? }))
+                Ok(json!({ "pushes": self.pushes.keep(device, &token, sandbox, key.as_deref(), kind)? }))
             }
             Call::Unpush {} => {
                 let Some(device) = from else { bail!("Only a device elsewhere is pushed to.") };

@@ -376,3 +376,141 @@ test("RATE_LIMITER enforces separate per-IP and per-token keys", async () => {
     assert.equal(res.status, i <= 2 ? 200 : 429);
   }
 });
+
+test("FCM notices mint a Google OAuth2 RS256 access token, sanitize data, and report dead tokens gone", async () => {
+  const rsa = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const rsaPkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", rsa.privateKey)).toString("base64");
+  const fcmEnv = {
+    ...env,
+    FCM_SERVICE_ACCOUNT: JSON.stringify({
+      project_id: "icebow-android-test",
+      client_email: "firebase-adminsdk@icebow-android-test.iam.gserviceaccount.com",
+      private_key: `-----BEGIN PRIVATE KEY-----\n${rsaPkcs8}\n-----END PRIVATE KEY-----\n`,
+    }),
+  };
+  const fcmToken = `cAbCdEf1234567890_-:APA91b${"xY9_z-0".repeat(16)}`;
+  const fcmPayload = {
+    opens: "session",
+    host: "h1",
+    session: "w7",
+    thread: "w7@h1",
+    sealed: "c2VhbGVk",
+    spoofed: "dropped",
+  };
+
+  let oauthCalls = 0;
+  const fcmCalls = [];
+  let nextFcmResponse = { status: 200, body: { name: "projects/icebow-android-test/messages/1" } };
+  globalThis.fetch = async (url, init) => {
+    if (url === "https://oauth2.googleapis.com/token") {
+      oauthCalls += 1;
+      const params = new URLSearchParams(init.body);
+      assert.equal(params.get("grant_type"), "urn:ietf:params:oauth:grant-type:jwt-bearer");
+      const [head, claims, sig] = params.get("assertion").split(".");
+      assert.deepEqual(JSON.parse(Buffer.from(head, "base64url")), { alg: "RS256", typ: "JWT" });
+      const claimObj = JSON.parse(Buffer.from(claims, "base64url"));
+      assert.equal(claimObj.iss, "firebase-adminsdk@icebow-android-test.iam.gserviceaccount.com");
+      assert.equal(claimObj.scope, "https://www.googleapis.com/auth/firebase.messaging");
+      assert.ok(
+        await crypto.subtle.verify(
+          { name: "RSASSA-PKCS1-v1_5" },
+          rsa.publicKey,
+          Buffer.from(sig, "base64url"),
+          new TextEncoder().encode(`${head}.${claims}`),
+        ),
+      );
+      return Response.json({ access_token: `ya29.test-token-${oauthCalls}`, expires_in: 3600 });
+    }
+    fcmCalls.push({ url, init });
+    return Response.json(nextFcmResponse.body, { status: nextFcmResponse.status });
+  };
+
+  // Without FCM_SERVICE_ACCOUNT configured, FCM returns 503 while APNs stays unaffected.
+  const unconfigured = await service.fetch(
+    post({ kind: "fcm", token: fcmToken, payload: fcmPayload, collapse: "w7@h1" }),
+    env,
+  );
+  assert.equal(unconfigured.status, 503);
+
+  // Valid FCM send exchanges OAuth2 token once and sends sanitized data-only HIGH-priority message.
+  const res1 = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.80" },
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload, collapse: "w7@h1" }),
+    }),
+    fcmEnv,
+  );
+  assert.deepEqual(await res1.json(), { status: 200, gone: false });
+  assert.equal(oauthCalls, 1);
+  assert.equal(fcmCalls[0].url, "https://fcm.googleapis.com/v1/projects/icebow-android-test/messages:send");
+  assert.equal(fcmCalls[0].init.headers.authorization, "Bearer ya29.test-token-1");
+  assert.deepEqual(JSON.parse(fcmCalls[0].init.body), {
+    message: {
+      token: fcmToken,
+      data: { opens: "session", host: "h1", session: "w7", thread: "w7@h1", sealed: "c2VhbGVk", collapse: "w7@h1" },
+      android: { priority: "HIGH", collapse_key: "w7@h1" },
+    },
+  });
+
+  // Second FCM send reuses cached OAuth2 access token and reports UNREGISTERED as gone.
+  nextFcmResponse = {
+    status: 404,
+    body: {
+      error: {
+        code: 404,
+        status: "NOT_FOUND",
+        message: "Requested entity was not found.",
+        details: [{ "@type": "type.googleapis.com/google.firebase.fcm.v1.FcmError", errorCode: "UNREGISTERED" }],
+      },
+    },
+  };
+  const res2 = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.80" },
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  assert.equal(oauthCalls, 1, "reuses cached OAuth2 access token");
+  assert.deepEqual(await res2.json(), { status: 404, reason: "UNREGISTERED", gone: true });
+
+  // 401 from FCM invalidates cached OAuth2 access token so the next request mints a fresh one.
+  nextFcmResponse = { status: 401, body: { error: { code: 401, status: "UNAUTHENTICATED" } } };
+  const res3 = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.80" },
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  assert.deepEqual(await res3.json(), { status: 401, reason: "UNAUTHENTICATED", gone: false });
+
+  nextFcmResponse = { status: 200, body: { name: "projects/icebow-android-test/messages/2" } };
+  const res4 = await service.fetch(
+    new Request("https://push.test/v1/push", {
+      method: "POST",
+      headers: { "cf-connecting-ip": "198.51.100.80" },
+      body: JSON.stringify({ kind: "fcm", token: fcmToken, payload: fcmPayload }),
+    }),
+    fcmEnv,
+  );
+  assert.equal(oauthCalls, 2, "refreshes OAuth2 access token after 401");
+  assert.deepEqual(await res4.json(), { status: 200, gone: false });
+
+  // Unsealed interactive actions and bad FCM tokens are rejected before calling FCM.
+  for (const bad of [
+    { kind: "fcm", token: "short", payload: fcmPayload },
+    { kind: "fcm", token: fcmToken, payload: { ...fcmPayload, request: "r1", allow: "yes", deny: "no" } },
+    { kind: "fcm", token: fcmToken, payload: { ...fcmPayload, sealed: "not-base64!" } },
+    { kind: "unknown", token: fcmToken, payload: fcmPayload },
+  ]) {
+    assert.equal((await service.fetch(post(bad), fcmEnv)).status, 400);
+  }
+});

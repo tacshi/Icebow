@@ -22,7 +22,10 @@ pub(crate) use self::requests::ALLOW_WHILE_PLANNING;
 #[cfg(test)]
 use self::requests::KEEP_PLANNING;
 pub(super) use self::{
-    requests::{allow_once, approval, asking_mode, auto_edits_mode, planning, reject_once, request, while_planning},
+    requests::{
+        allow_once, approval, asking_mode, auto_edits_mode, planning, reject_once, request, while_planning,
+        workspace_mode,
+    },
     session::{
         Replay, commands, context_usage, current_mode_update, extract_compaction_summary, is_mode_option,
         is_model_option, legacy_option_kinds, options, point, predicted, prompt_usage, session_name,

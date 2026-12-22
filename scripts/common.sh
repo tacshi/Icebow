@@ -123,10 +123,60 @@ with open(os.path.join(root, "nsh.json"), "r", encoding="utf-8") as fh:
     manifest = json.load(fh)
 
 app_version = str(manifest.get("version", "0.1.0"))
+app_id = str(manifest.get("id", "dev.icebow.app"))
 manifest["rust"] = "."
 for key in ("icon", "theme"):
     if key in manifest:
         manifest[key] = rebase_path(manifest[key])
+
+
+def load_android_fcm_meta() -> dict[str, str]:
+    project_id = os.environ.get("ICEBOW_FCM_PROJECT_ID", "").strip()
+    sender_id = os.environ.get("ICEBOW_FCM_SENDER_ID", "").strip()
+    fcm_app_id = os.environ.get("ICEBOW_FCM_APP_ID", "").strip()
+    api_key = os.environ.get("ICEBOW_FCM_API_KEY", "").strip()
+    gs_path = os.environ.get("ICEBOW_ANDROID_GOOGLE_SERVICES", "").strip() or os.path.join(
+        root, "packaging", "android", "notices", "google-services.json"
+    )
+    if os.path.isfile(gs_path):
+        with open(gs_path, "r", encoding="utf-8") as fh:
+            gs = json.load(fh)
+        info = gs.get("project_info") or {}
+        project_id = project_id or str(info.get("project_id") or "").strip()
+        sender_id = sender_id or str(info.get("project_number") or "").strip()
+        clients = gs.get("client") or []
+        chosen = None
+        for client in clients:
+            pkg = ((client.get("client_info") or {}).get("android_client_info") or {}).get("package_name")
+            if pkg == app_id:
+                chosen = client
+                break
+        if chosen is None and clients:
+            chosen = clients[0]
+        if chosen:
+            fcm_app_id = fcm_app_id or str((chosen.get("client_info") or {}).get("mobilesdk_app_id") or "").strip()
+            keys = chosen.get("api_key") or []
+            if keys and isinstance(keys[0], dict):
+                api_key = api_key or str(keys[0].get("current_key") or "").strip()
+    if project_id and sender_id and fcm_app_id and api_key:
+        return {
+            "dev.icebow.app.fcm.project_id": project_id,
+            "dev.icebow.app.fcm.sender_id": sender_id,
+            "dev.icebow.app.fcm.app_id": fcm_app_id,
+            "dev.icebow.app.fcm.api_key": api_key,
+        }
+    return {}
+
+
+fcm_meta = load_android_fcm_meta()
+if fcm_meta:
+    from xml.sax.saxutils import escape as xml_escape
+
+    android_cfg = manifest.setdefault("android", {})
+    app_tags = list(android_cfg.get("application") or [])
+    for k, v in fcm_meta.items():
+        app_tags.append(f'<meta-data android:name="{xml_escape(k)}" android:value="{xml_escape(v)}" />')
+    android_cfg["application"] = app_tags
 
 write_if_changed(
     os.path.join(stage, "nsh.json"),

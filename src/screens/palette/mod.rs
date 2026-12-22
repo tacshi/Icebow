@@ -12,11 +12,10 @@ use crate::{
     stage::SurfaceId,
     terminal::{Across, Start},
     ui::{
-        Corner, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip, bindable, corner,
-        forge_tile, icon, ink, label, mono, overlay_presence, palette_closes, palette_opens, path_line, project_mark,
-        segmented, small_icon_button,
+        Corner, Heard, Icon, Ink, LineField, NavFocusable, STRONG, SegmentedStyle, Type, action_tooltip, bindable,
+        corner, forge_tile, held_mic, icon, ink, label, mono, overlay_presence, palette_closes, palette_opens,
+        path_line, project_mark, segmented, small_icon_button,
     },
-    voice,
 };
 
 const EMPTY_SESSIONS_CAP: usize = 4;
@@ -1513,70 +1512,12 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
 
         if is_desktop() {
             let kb = actions.desk.keybindings();
-            let palette_mic_holding = signal(false);
-            let palette_voice_id = stored(0_u64);
-            let drive_palette_voice = move |mut events: tokio::sync::mpsc::UnboundedReceiver<voice::Event>,
-                                            run_id: u64| {
-                spawn(async move {
-                    while let Some(ev) = events.recv().await {
-                        if palette_voice_id.with(|cur| *cur != run_id) {
-                            break;
-                        }
-                        match ev {
-                            voice::Event::Partial(spoken) | voice::Event::Final(spoken) => {
-                                let trimmed = spoken.trim().to_owned();
-                                if !trimmed.is_empty() {
-                                    query.set(trimmed);
-                                    selected.set(0);
-                                    list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
-                                }
-                            }
-                            voice::Event::Stopped | voice::Event::Error(_) => break,
-                            voice::Event::Started | voice::Event::Level(_) => {}
-                        }
-                    }
-                });
-            };
-            let on_palette_mic_press = move || -> bool {
-                if !voice::available() {
-                    return true;
-                }
-                if palette_mic_holding.get_untracked() {
-                    return true;
-                }
-                palette_mic_holding.set(true);
-                let run_id = palette_voice_id.with(|id| {
-                    *id = id.wrapping_add(1);
-                    *id
-                });
-                if let Some((ble_rx, _)) = kb.start_external_mic_pcm() {
-                    if let Ok(events) = voice::start_pcm_stream(16_000.0, ble_rx) {
-                        drive_palette_voice(events, run_id);
-                        return true;
-                    }
-                    kb.stop_external_mic_pcm();
-                }
-                if let Ok(events) = voice::start() {
-                    drive_palette_voice(events, run_id);
-                } else {
-                    palette_mic_holding.set(false);
-                }
-                true
-            };
-            let on_palette_mic_release = move || -> bool {
-                if palette_mic_holding.get_untracked() {
-                    palette_mic_holding.set(false);
-                    kb.stop_external_mic_pcm();
-                    voice::finish();
-                }
-                true
-            };
-            cleanup(move || {
-                if untracked(|| palette_mic_holding.try_get()).unwrap_or(false) {
-                    let _ = palette_mic_holding.try_set(false);
-                    kb.stop_external_mic_pcm();
-                    voice::stop();
-                }
+            let (mic_press, mic_release) = held_mic(kb, move || {
+                Some(Box::new(move |spoken: &str| {
+                    query.set(spoken.to_owned());
+                    selected.set(0);
+                    list_scroll.scroll_to(Point::new(px(0.0), px(0.0)), false);
+                }) as Heard)
             });
             kb.nav().register_nav(
                 NavPriority::Overlay,
@@ -1609,8 +1550,8 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                         close();
                         true
                     })),
-                    mic_press: Some(Rc::new(on_palette_mic_press)),
-                    mic_release: Some(Rc::new(on_palette_mic_release)),
+                    mic_press: Some(mic_press),
+                    mic_release: Some(mic_release),
                     ..NavHandlers::default()
                 },
             );
