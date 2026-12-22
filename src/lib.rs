@@ -2,6 +2,7 @@
 #![cfg_attr(all(test, target_os = "macos", debug_assertions), allow(linker_messages))]
 
 mod desk;
+mod diagnostics;
 mod drafts;
 mod host;
 mod prefs;
@@ -19,6 +20,10 @@ mod ui;
 mod voice;
 
 pub(crate) use remote::{looking, simulator, unlock};
+
+pub use diagnostics::enable_fatal_engine_unwind_guard;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub use diagnostics::install_desktop_logging;
 
 /// Enables physical desktop HID TV remote and AppKit beep-suppression hooks for the real desktop
 /// application (skipped during headless test runs so attached hardware cannot interfere with
@@ -57,6 +62,7 @@ fn android_components(components: &nsh::Components) {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    let _engine_guard = stored(diagnostics::EngineUnwindGuard::desktop());
     ui::take_the_systems_colours();
     let shown = signal(true);
     let active = stored(None::<WindowRef>);

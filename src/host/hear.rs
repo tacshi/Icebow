@@ -571,36 +571,28 @@ impl Host {
         sessions.iter().filter(|s| matches!(s.state, SessionState::Done | SessionState::Stopped)).count()
     }
 
-    fn is_session_running(sessions: &[SessionSummary], id: &SessionId) -> bool {
-        sessions.iter().any(|s| s.id == *id && s.state == SessionState::Running)
-    }
-
     fn is_session_known(sessions: &[SessionSummary], id: &SessionId) -> bool {
         sessions.iter().any(|s| s.id == *id)
     }
 
-    fn should_retain_steps(sessions: &[SessionSummary], open_now: Option<&SessionId>, id: &SessionId) -> bool {
-        // Retain steps for every session the host still knows (including archived ones the user
-        // opened) so `Host.steps` stays in lockstep with `icebow-client`'s watched set and reopening
-        // a previously synced session never misses its timeline.
-        open_now == Some(id) || Self::is_session_known(sessions, id)
-    }
-
     fn prune_session_caches(&self, sessions: &[SessionSummary]) {
         let open_now = self.open.get_untracked();
+        let known: std::collections::HashSet<&SessionId> = sessions.iter().map(|s| &s.id).collect();
+        let running: std::collections::HashSet<&SessionId> =
+            sessions.iter().filter(|s| s.state == SessionState::Running).map(|s| &s.id).collect();
         self.fleeting.with(|all| {
             all.retain(|id, sig| {
-                let running = Self::is_session_running(sessions, id);
-                if !running && sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
+                let is_running = running.contains(id);
+                if !is_running && sig.with_untracked(|f| f.saying.is_some() || f.busy.is_some()) {
                     sig.set(Fleeting::default());
                     self.bump_timeline_rev(id);
                 }
-                running || Self::is_session_known(sessions, id) || open_now.as_ref() == Some(id)
+                is_running || known.contains(id) || open_now.as_ref() == Some(id)
             });
         });
         self.steps.with(|all| {
             all.retain(|id, sig| {
-                let keep = Self::should_retain_steps(sessions, open_now.as_ref(), id);
+                let keep = open_now.as_ref() == Some(id) || known.contains(id);
                 if !keep && sig.with_untracked(Option::is_some) {
                     sig.set(None);
                     self.bump_timeline_rev(id);
@@ -608,27 +600,26 @@ impl Host {
                 keep
             });
         });
-        let removed_along: Vec<SessionId> = self
-            .sent_along
-            .with_untracked(|all| all.keys().filter(|id| !Self::is_session_known(sessions, id)).cloned().collect());
+        let removed_along: Vec<SessionId> =
+            self.sent_along.with_untracked(|all| all.keys().filter(|id| !known.contains(*id)).cloned().collect());
         if !removed_along.is_empty() {
-            self.sent_along.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+            self.sent_along.update(|all| all.retain(|id, _| known.contains(id)));
             for id in removed_along {
                 self.bump_timeline_rev(&id);
             }
         }
-        if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !Self::is_session_known(sessions, id))) {
-            self.saved.update(|all| all.retain(|(id, _, _), _| Self::is_session_known(sessions, id)));
+        if self.saved.with_untracked(|all| all.keys().any(|(id, _, _)| !known.contains(id))) {
+            self.saved.update(|all| all.retain(|(id, _, _), _| known.contains(id)));
         }
-        if self.saved_linked.with_untracked(|all| all.keys().any(|(id, _)| !Self::is_session_known(sessions, id))) {
-            self.saved_linked.update(|all| all.retain(|(id, _), _| Self::is_session_known(sessions, id)));
+        if self.saved_linked.with_untracked(|all| all.keys().any(|(id, _)| !known.contains(id))) {
+            self.saved_linked.update(|all| all.retain(|(id, _), _| known.contains(id)));
         }
-        if self.artifacts.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
-            self.artifacts.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+        if self.artifacts.with_untracked(|all| all.keys().any(|id| !known.contains(id))) {
+            self.artifacts.update(|all| all.retain(|id, _| known.contains(id)));
         }
         self.session_by_id.with(|all| {
             all.retain(|id, sig| {
-                let keep = Self::is_session_known(sessions, id) || open_now.as_ref() == Some(id);
+                let keep = known.contains(id) || open_now.as_ref() == Some(id);
                 if !keep && sig.with_untracked(Option::is_some) {
                     sig.set(None);
                 }
@@ -636,35 +627,36 @@ impl Host {
             });
         });
         self.timeline_rev.with(|all| {
-            all.retain(|id, _| Self::is_session_known(sessions, id) || open_now.as_ref() == Some(id));
+            all.retain(|id, _| known.contains(id) || open_now.as_ref() == Some(id));
         });
         let starting_id = self.starting.with_untracked(|s| s.as_ref().map(|p| p.summary.id.clone()));
         let keep_pending = |id: &SessionId| {
-            (starting_id.is_some() && id.0 == STARTING_ID)
-                || starting_id.as_ref() == Some(id)
-                || Self::is_session_known(sessions, id)
+            (starting_id.is_some() && id.0 == STARTING_ID) || starting_id.as_ref() == Some(id) || known.contains(id)
         };
         if self.pending_first_attachments.with_untracked(|all| all.keys().any(|id| !keep_pending(id))) {
             self.pending_first_attachments.update(|all| all.retain(|id, _| keep_pending(id)));
         }
-        if self.pending_roles.with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id))) {
-            self.pending_roles.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+        if self.pending_roles.with_untracked(|all| all.keys().any(|id| !known.contains(id))) {
+            self.pending_roles.update(|all| all.retain(|id, _| known.contains(id)));
         }
-        if self
-            .pending_sidecar_messages
-            .with_untracked(|all| all.keys().any(|id| !Self::is_session_known(sessions, id)))
-        {
-            self.pending_sidecar_messages.update(|all| all.retain(|id, _| Self::is_session_known(sessions, id)));
+        if self.pending_sidecar_messages.with_untracked(|all| all.keys().any(|id| !known.contains(id))) {
+            self.pending_sidecar_messages.update(|all| all.retain(|id, _| known.contains(id)));
         }
         let starting_active = starting_id.is_some();
         self.unfolded.with(|all| {
-            all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || Self::is_session_known(sessions, id))
+            all.retain(|id, _| (starting_active && id.0 == STARTING_ID) || known.contains(id));
         });
-        self.cards.retain(|id| Self::is_session_known(sessions, id));
+        self.cards.retain(|id| known.contains(id));
     }
 
     fn hear_sessions(&self, sessions: Vec<SessionSummary>) {
-        self.now_ms.set(unix_ms());
+        // Relative timestamps in the UI are minute-level and `spawn_clock_loop` ticks every 20s.
+        // Avoid notifying every session row on rapid sub-second session bursts.
+        const NOW_MS_MIN_STEP: f64 = 5_000.0;
+        let now = unix_ms();
+        if self.now_ms.with_untracked(|&prev| (now - prev).abs() >= NOW_MS_MIN_STEP) {
+            self.now_ms.set(now);
+        }
         let more = Self::count_ended_sessions(&sessions)
             > self.sessions.with_untracked(|prev| Self::count_ended_sessions(prev));
         let refresh_artifacts = self.open.get_untracked().filter(|open_id| {

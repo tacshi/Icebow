@@ -250,6 +250,10 @@ pub(crate) fn compute_state_with_limit(
     )
 }
 
+pub(crate) fn is_relevant(session: &SessionSummary) -> bool {
+    !session.archived && !session.settled && (needs_attention(session).is_some() || is_running(session))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_state_with_agents(
     visible: bool,
@@ -269,33 +273,29 @@ pub(crate) fn compute_state_with_agents(
         if session.archived || session.settled {
             continue;
         }
+        let (detail, attention) = if let Some(detail) = needs_attention(session) {
+            (detail, true)
+        } else if is_running(session) {
+            ("Running", false)
+        } else {
+            continue;
+        };
         let title = if session.title.trim().is_empty() {
             "Untitled session".to_owned()
         } else {
             shorten(&session.title, MAX_TITLE_CHARS)
         };
-        if let Some(detail) = needs_attention(session) {
-            attention_items.push((
-                session.updated_ms,
-                TraySession {
-                    host_home: host_home.clone(),
-                    id: session.id.clone(),
-                    title,
-                    detail: detail.to_owned(),
-                    attention: true,
-                },
-            ));
-        } else if is_running(session) {
-            running_items.push((
-                session.updated_ms,
-                TraySession {
-                    host_home: host_home.clone(),
-                    id: session.id.clone(),
-                    title,
-                    detail: "Running".to_owned(),
-                    attention: false,
-                },
-            ));
+        let item = TraySession {
+            host_home: host_home.clone(),
+            id: session.id.clone(),
+            title,
+            detail: detail.to_owned(),
+            attention,
+        };
+        if attention {
+            attention_items.push((session.updated_ms, item));
+        } else {
+            running_items.push((session.updated_ms, item));
         }
     }
 

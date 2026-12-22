@@ -131,9 +131,13 @@ fn gather_tray_state_with_limit(desk: crate::desk::Desk, visible: bool, max_sess
     let mut sessions = Vec::new();
     for host in hosts {
         let home = host.place().home().to_path_buf();
-        for session in host.sessions() {
-            sessions.push((home.clone(), session));
-        }
+        host.with_sessions(|list| {
+            for session in list {
+                if tray::is_relevant(session) {
+                    sessions.push((home.clone(), session.clone()));
+                }
+            }
+        });
     }
     tray::compute_state_with_agents(
         visible,

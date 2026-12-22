@@ -375,11 +375,8 @@ fn build_inbox(
     let nav = RemoteSidebarNav::new(kb);
     let open_row: Signal<Option<String>> = signal(None);
     let fold_overrides = desk.thread_folds();
-    let all_sessions = computed(move || {
-        desk.sessions().into_iter().filter(|listed| listed.session.role.is_none()).collect::<Vec<_>>()
-    });
     let all_threads = computed(move || {
-        let sessions = all_sessions.get();
+        let sessions = desk.inbox_sessions();
         let sidecars = desk.sidecar_activity_map();
         let hosts = desk.hosts();
         let pairs: Vec<(SessionKey, &SessionSummary)> =
@@ -393,13 +390,13 @@ fn build_inbox(
         specs
             .into_iter()
             .filter_map(|spec| {
-                let root = by_key.get(&spec.root)?.clone();
+                let root = by_key.remove(&spec.root)?;
                 let root_sidecars = sidecars.get(&spec.root).cloned().unwrap_or_default();
                 let children = spec
                     .children
                     .into_iter()
                     .filter_map(|(child_key, via)| {
-                        let listed = by_key.get(&child_key)?.clone();
+                        let listed = by_key.remove(&child_key)?;
                         let child_sidecars = sidecars.get(&child_key).cloned().unwrap_or_default();
                         Some(NestedChild { listed, sidecars: child_sidecars, via_parent: via.map(SharedString::from) })
                     })
@@ -636,11 +633,11 @@ fn build_inbox(
             },
         ))
         .child(when(
-            move || all_sessions.with(Vec::is_empty),
+            move || all_threads.with(Vec::is_empty),
             move || label("No sessions yet", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
         ))
         .child(when(
-            move || !all_sessions.with(Vec::is_empty) && active_icebow_total() == 0,
+            move || !all_threads.with(Vec::is_empty) && active_icebow_total() == 0,
             move || label("All caught up", Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground),
         ));
     let rex_groups = view()

@@ -65,8 +65,79 @@ pub(super) fn load(home: &Path, expected_host: Option<&HostId>) -> Option<HostCa
     Some(cache)
 }
 
+/// Zero-allocation writer that counts serialized JSON bytes and aborts as soon as `limit` is exceeded.
+struct BoundedJsonCounter {
+    written: usize,
+    limit: usize,
+}
+
+impl std::io::Write for BoundedJsonCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let next = self.written.saturating_add(buf.len());
+        if next > self.limit {
+            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
+        }
+        self.written = next;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_len_within(steps: &[Step], limit: usize) -> Option<usize> {
+    let mut counter = BoundedJsonCounter { written: 0, limit };
+    serde_json::to_writer(&mut counter, steps).ok()?;
+    Some(counter.written)
+}
+
+pub(super) fn trim_sessions_default(
+    sessions: Vec<SessionSummary>,
+    open_session: Option<&SessionId>,
+) -> Vec<SessionSummary> {
+    trim_sessions(sessions, open_session, MAX_CACHED_SESSIONS)
+}
+
+/// Builds a bounded [`HostCache`] snapshot by moving kept timelines out of `all_steps` and bailing
+/// early if `guard` advances past `expected_gen`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_snapshot_if_current(
+    host_id: Option<HostId>,
+    host_name: Option<String>,
+    sessions: Vec<SessionSummary>,
+    projects: Vec<Project>,
+    open_session: Option<&SessionId>,
+    all_steps: HashMap<SessionId, Vec<Step>>,
+    guard: &AtomicU64,
+    expected_gen: u64,
+) -> Option<HostCache> {
+    if guard.load(Ordering::Acquire) != expected_gen {
+        return None;
+    }
+    let sessions = trim_sessions(sessions, open_session, MAX_CACHED_SESSIONS);
+    let steps = select_timelines_owned(
+        &sessions,
+        open_session,
+        all_steps,
+        MAX_CACHED_TIMELINES,
+        MAX_SINGLE_TIMELINE_BYTES,
+        MAX_CACHED_TIMELINES_BYTES,
+        Some((guard, expected_gen)),
+    )?;
+    Some(HostCache {
+        version: CACHE_VERSION,
+        host_id,
+        host_name: host_name.filter(|name| !name.trim().is_empty()),
+        sessions,
+        projects,
+        steps,
+    })
+}
+
 /// Builds a bounded [`HostCache`] snapshot prioritizing active/non-archived sessions and the most
 /// recently updated timelines within strict count and serialized byte budgets.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_snapshot(
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -90,6 +161,7 @@ pub(super) fn build_snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn build_snapshot_with_limits(
     host_id: Option<HostId>,
     host_name: Option<String>,
@@ -139,6 +211,7 @@ fn trim_sessions(
     sessions.into_iter().enumerate().filter_map(|(idx, session)| keep.contains(&idx).then_some(session)).collect()
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn select_timelines(
     sessions: &[SessionSummary],
     open_session: Option<&SessionId>,
@@ -162,18 +235,51 @@ fn select_timelines(
             break;
         }
         let Some(steps) = all_steps.get(&session.id) else { continue };
-        let Ok(encoded) = serde_json::to_vec(steps) else { continue };
-        let size = encoded.len();
-        if size > max_single_timeline_bytes {
-            continue;
-        }
-        if total_bytes.saturating_add(size) > max_timelines_bytes {
-            continue;
-        }
+        let remaining = max_timelines_bytes.saturating_sub(total_bytes);
+        let cap = max_single_timeline_bytes.min(remaining);
+        let Some(size) = json_len_within(steps, cap) else { continue };
         total_bytes += size;
         kept.insert(session.id.clone(), steps.clone());
     }
     kept
+}
+
+fn select_timelines_owned(
+    sessions: &[SessionSummary],
+    open_session: Option<&SessionId>,
+    mut all_steps: HashMap<SessionId, Vec<Step>>,
+    max_timelines: usize,
+    max_single_timeline_bytes: usize,
+    max_timelines_bytes: usize,
+    cancel: Option<(&AtomicU64, u64)>,
+) -> Option<HashMap<SessionId, Vec<Step>>> {
+    if max_timelines == 0 || max_timelines_bytes == 0 || all_steps.is_empty() {
+        return Some(HashMap::new());
+    }
+    let mut candidates: Vec<&SessionSummary> = sessions.iter().filter(|s| all_steps.contains_key(&s.id)).collect();
+    candidates.sort_by_key(|s| {
+        let is_open = open_session == Some(&s.id);
+        (!is_open, s.archived, std::cmp::Reverse(s.updated_ms))
+    });
+    let mut kept = HashMap::new();
+    let mut total_bytes = 0usize;
+    for session in candidates {
+        if let Some((guard, expected)) = cancel
+            && guard.load(Ordering::Acquire) != expected
+        {
+            return None;
+        }
+        if kept.len() >= max_timelines {
+            break;
+        }
+        let Some(steps) = all_steps.remove(&session.id) else { continue };
+        let remaining = max_timelines_bytes.saturating_sub(total_bytes);
+        let cap = max_single_timeline_bytes.min(remaining);
+        let Some(size) = json_len_within(&steps, cap) else { continue };
+        total_bytes += size;
+        kept.insert(session.id.clone(), steps);
+    }
+    Some(kept)
 }
 
 /// Atomically persists `cache` to `<home>/snapshot_cache.json` unless `guard` has advanced past
@@ -419,5 +525,42 @@ mod tests {
         assert!(snap.steps.contains_key(&SessionId("recent_active".into())));
         assert!(!snap.steps.contains_key(&SessionId("huge_active".into())));
         assert!(!snap.steps.contains_key(&SessionId("orphan".into())));
+    }
+
+    #[test]
+    fn build_snapshot_if_current_bails_when_generation_advances_and_matches_limits() {
+        let host = HostId("a".repeat(64));
+        let mut steps = HashMap::new();
+        steps.insert(SessionId("w1".into()), vec![step("Hello world", 1)]);
+        let guard = AtomicU64::new(5);
+
+        assert_eq!(
+            build_snapshot_if_current(
+                Some(host.clone()),
+                Some("RockyMac".into()),
+                vec![summary("w1", 100, false)],
+                vec![],
+                None,
+                steps.clone(),
+                &guard,
+                4,
+            ),
+            None,
+            "stale generation must skip snapshot building"
+        );
+
+        let snap = build_snapshot_if_current(
+            Some(host.clone()),
+            Some("RockyMac".into()),
+            vec![summary("w1", 100, false)],
+            vec![],
+            None,
+            steps,
+            &guard,
+            5,
+        )
+        .expect("current generation builds snapshot");
+        assert_eq!(snap.steps.len(), 1);
+        assert!(snap.steps.contains_key(&SessionId("w1".into())));
     }
 }
