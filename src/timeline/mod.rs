@@ -1110,7 +1110,7 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
         By::PluginCard => {
             built.close(step.at, Stands::Done);
             if let Some(card) = &step.plugin_card {
-                built.blocks.push(Block::PluginCard(PluginCardData {
+                let next = PluginCardData {
                     plugin: card.plugin.clone().into(),
                     card_id: card.card_id.clone().into(),
                     title: step.text.clone().into(),
@@ -1118,7 +1118,25 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                     body: card.body.clone().into(),
                     tone: card.tone,
                     actions: card.actions.clone(),
-                }));
+                };
+                if !card.card_id.is_empty()
+                    && let Some(existing) =
+                        built.blocks.iter_mut().rev().take_while(|block| !matches!(block, Block::Said(_))).find_map(
+                            |block| match block {
+                                Block::PluginCard(existing)
+                                    if existing.plugin.as_ref() == card.plugin
+                                        && existing.card_id.as_ref() == card.card_id =>
+                                {
+                                    Some(existing)
+                                }
+                                _ => None,
+                            },
+                        )
+                {
+                    *existing = next;
+                } else {
+                    built.blocks.push(Block::PluginCard(next));
+                }
             }
             built.mark(step.at);
         }

@@ -936,3 +936,67 @@ fn duplicate_attachment_across_first_and_second_turn_keeps_one_copy_on_first_tur
     let first_files: Vec<HandedFile> = attached.first(&steps).cloned().collect();
     assert_eq!(first_files, vec![extra, dup]);
 }
+
+#[test]
+fn updated_plugin_card_with_same_plugin_and_card_id_updates_in_place() {
+    let first_card = Step {
+        plugin_card: Some(icebow_client::PluginCardRef {
+            plugin: "linear".into(),
+            card_id: "linear-ICE-2".into(),
+            subtitle: "Todo · High".into(),
+            body: "Original body".into(),
+            tone: icebow_proto::PluginCardTone::Warning,
+            actions: vec![icebow_proto::PluginCardAction {
+                id: "state:In Progress".into(),
+                label: "Start work".into(),
+                primary: true,
+                open_canvas: String::new(),
+            }],
+        }),
+        ..step(By::PluginCard, "ICE-2 · Deduplicate reconnect events", 1_000)
+    };
+    let updated_card = Step {
+        plugin_card: Some(icebow_client::PluginCardRef {
+            plugin: "linear".into(),
+            card_id: "linear-ICE-2".into(),
+            subtitle: "Done · High".into(),
+            body: "Original body".into(),
+            tone: icebow_proto::PluginCardTone::Success,
+            actions: vec![icebow_proto::PluginCardAction {
+                id: "open_board".into(),
+                label: "Open Board".into(),
+                primary: false,
+                open_canvas: "board".into(),
+            }],
+        }),
+        ..step(By::PluginCard, "ICE-2 · Deduplicate reconnect events", 2_000)
+    };
+    let blocks = build(&[first_card.clone(), updated_card.clone()], Now::default(), None);
+    let cards: Vec<&PluginCardData> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::PluginCard(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards.len(), 1, "re-posted card with same (plugin, card_id) in same turn should update in place");
+    assert_eq!(cards[0].subtitle.as_ref(), "Done · High");
+    assert_eq!(cards[0].tone, icebow_proto::PluginCardTone::Success);
+    assert_eq!(cards[0].actions.len(), 1);
+    assert_eq!(cards[0].actions[0].id, "open_board");
+
+    // Re-posting the same card in a later turn must append a new card in that turn rather than
+    // silently mutating the card from an earlier turn.
+    let later_turn = [first_card, step(By::Person, "/linear-triage ICE-2", 2_000), updated_card];
+    let later_blocks = build(&later_turn, Now::default(), None);
+    let later_cards: Vec<&PluginCardData> = later_blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::PluginCard(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(later_cards.len(), 2, "later turn should keep its own fresh card");
+    assert_eq!(later_cards[0].subtitle.as_ref(), "Todo · High");
+    assert_eq!(later_cards[1].subtitle.as_ref(), "Done · High");
+}
