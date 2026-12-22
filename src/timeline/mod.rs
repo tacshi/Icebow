@@ -488,6 +488,12 @@ pub(crate) struct RoleCard {
     pub asked: SharedString,
     pub host: Option<icebow_proto::HostId>,
     pub computer: Option<SharedString>,
+    /// True while `Call::Consult` is in flight and has not yet been acknowledged by the host.
+    pub sending: bool,
+    /// Access level requested while `sending` (once bound, live `RoleCardStatus` supplies access).
+    pub read_only: bool,
+    /// Client wall-clock timestamp (`unix_ms`) when this optimistic card entered transit.
+    pub sending_since_ms: Option<u64>,
 }
 
 /// A child session started from this session via `start_session`.
@@ -1127,6 +1133,9 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
                     asked: step.text.clone().into(),
                     host: role.host.clone(),
                     computer: role.computer.clone().map(SharedString::from),
+                    sending: false,
+                    read_only: true,
+                    sending_since_ms: None,
                 }));
             }
             built.mark(step.at);

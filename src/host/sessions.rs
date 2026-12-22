@@ -123,8 +123,17 @@ impl Host {
     pub(crate) fn timeline(&self, session: &SessionSummary) -> Vec<Block> {
         let now = self.timeline_now(session);
         let first = Self::initial_said(session);
-        self.steps_signal(&session.id)
-            .with(|steps| timeline::build(steps.as_deref().unwrap_or_default(), now, Some(first)))
+        let mut blocks = self
+            .steps_signal(&session.id)
+            .with(|steps| timeline::build(steps.as_deref().unwrap_or_default(), now, Some(first)));
+        self.pending_roles.with(|pending| {
+            if let Some(entries) = pending.get(&session.id) {
+                for entry in entries {
+                    blocks.push(Block::Role(entry.to_role_card()));
+                }
+            }
+        });
+        blocks
     }
 
     /// The to-dos pinned over the Line, as `timeline::pinned_todos` chooses them.

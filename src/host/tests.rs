@@ -427,6 +427,64 @@ fn pending_follow_up_sends_survive_stale_updates_and_clear_on_active_turn_or_rol
 }
 
 #[test]
+fn pending_role_reconciles_once_matching_role_step_arrives() {
+    let peer = HostId("peer-1".into());
+    let role_step = |handle: &str, host: Option<HostId>| Step {
+        text: "Review diff".into(),
+        at: 100,
+        seq: 1,
+        by: By::Role,
+        about: Vec::new(),
+        from: None,
+        drawn: None,
+        canvas: None,
+        plugin_card: None,
+        role: Some(icebow_client::RoleRef {
+            handle: handle.into(),
+            label: "Claude Code".into(),
+            agent: "Claude Code".into(),
+            child: SessionId("w20".into()),
+            host,
+            computer: Some("ROCKYPC".into()),
+        }),
+        spawned: None,
+        compacted: None,
+        files: Vec::new(),
+        mentions: Vec::new(),
+        todos: Vec::new(),
+        point: None,
+        detail: None,
+    };
+    let mut pending = vec![PendingRole {
+        seq: 1,
+        handle: "claude".into(),
+        agent: "Claude Code".into(),
+        asked: "Review diff".into(),
+        read_only: true,
+        host: Some(peer.clone()),
+        computer: Some("ROCKYPC".into()),
+        role_steps_before: 1,
+        sending_since_ms: 1_000,
+        already_bound: false,
+    }];
+
+    // Earlier Role step (before role_steps_before) does not clear the new pending consult.
+    assert!(!reconcile_pending_roles_with_steps(&mut pending, &[role_step("claude", Some(peer.clone()))]));
+    assert_eq!(pending.len(), 1);
+
+    // Different handle or host does not clear it either.
+    assert!(!reconcile_pending_roles_with_steps(&mut pending, &[role_step("codex", None), role_step("claude", None)]));
+    assert_eq!(pending.len(), 1);
+
+    // Matching new Role step at index >= role_steps_before reconciles cleanly.
+    assert!(reconcile_pending_roles_with_steps(
+        &mut pending,
+        &[role_step("codex", None), role_step("Claude", Some(peer))]
+    ));
+    assert!(pending.is_empty());
+}
+
+#[test]
 fn hear_steps_keeps_live_saying_across_moments_and_in_place_updates_but_clears_on_commit() {
     let step = |by: By| Step {
         text: String::new(),

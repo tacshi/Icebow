@@ -1099,6 +1099,7 @@ impl Host {
             said: taken.clone(),
             branching: chose,
             optimistic_follow_up,
+            pending_role: None,
         };
         let Unsent { draft: text, quotes: about, editing, attached, preferred } = taken;
         let mut local_files = Vec::new();
@@ -1183,7 +1184,7 @@ impl Host {
     }
 
     /// Gives the host `call`, which carries what was said, kept until the host takes it.
-    fn give(&self, call: Call, outgoing: Outgoing) {
+    pub(super) fn give(&self, call: Call, outgoing: Outgoing) {
         match self.client.with(|client| client.say(call)) {
             Some(said) => self.outgoing.with(|all| drop(all.insert(said, outgoing))),
             None => self.put_back(outgoing, "The host did not hear that."),
@@ -1204,11 +1205,14 @@ impl Host {
     /// Puts what was said and not sent back in the Line it was said in, with where its new session
     /// was to work, and says why and where it is.
     pub(super) fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
-        let Outgoing { line, said, branching, optimistic_follow_up } = outgoing;
+        let Outgoing { line, said, branching, optimistic_follow_up, pending_role } = outgoing;
         let shown = batch(|| {
             if let Some(session) = &line.1 {
                 if optimistic_follow_up {
                     self.pending_sends.update(|pending| rollback_pending_send(pending, session));
+                }
+                if let Some(seq) = pending_role {
+                    self.remove_pending_role(session, seq);
                 }
             } else {
                 self.starting.set(None);

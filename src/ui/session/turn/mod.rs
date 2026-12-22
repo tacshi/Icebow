@@ -622,25 +622,59 @@ pub fn history(
                             asked: SharedString::default(),
                             host: None,
                             computer: None,
+                            sending: false,
+                            read_only: true,
+                            sending_since_ms: None,
                         },
                     })
                 };
                 let roles = use_context::<RoleCards>();
                 let kept = stored(roles.clone());
+                let slow_sending = signal(false);
+                effect(move || {
+                    const SLOW_THRESHOLD_MS: u64 = 3_000;
+                    let since = shown().sending_since_ms;
+                    let Some(since_ms) = since else {
+                        if slow_sending.get_untracked() {
+                            slow_sending.set(false);
+                        }
+                        return;
+                    };
+                    let now_ms = nsh_core::time::unix_ms() as u64;
+                    let elapsed = now_ms.saturating_sub(since_ms);
+                    if elapsed >= SLOW_THRESHOLD_MS {
+                        slow_sending.set(true);
+                        return;
+                    }
+                    slow_sending.set(false);
+                    let remaining = SLOW_THRESHOLD_MS - elapsed;
+                    spawn(async move {
+                        timer(Duration::from_millis(remaining)).await;
+                        if untracked(|| shown().sending_since_ms == Some(since_ms)) {
+                            let _ = slow_sending.try_set(true);
+                        }
+                    });
+                });
                 let notice = move || {
                     let card = shown();
                     let roles = kept.get();
-                    let status = roles.as_ref().and_then(|roles| (roles.status)(&card.child, card.host.as_ref()));
+                    let status = if card.sending {
+                        None
+                    } else {
+                        roles.as_ref().and_then(|roles| (roles.status)(&card.child, card.host.as_ref()))
+                    };
                     let reachable = match (&roles, card.host.as_ref()) {
                         (Some(roles), Some(host)) => (roles.reachable)(host),
                         _ => true,
                     };
-                    role_notice(&card, status.as_ref(), reachable)
+                    role_notice(&card, status.as_ref(), reachable, slow_sending.get())
                 };
                 let open = roles.map(|roles| {
                     let open: Rc<dyn Fn()> = Rc::new(move || {
                         let card = untracked(shown);
-                        (roles.open)(&card.child, card.host.as_ref());
+                        if !card.sending {
+                            (roles.open)(&card.child, card.host.as_ref());
+                        }
                     });
                     open
                 });

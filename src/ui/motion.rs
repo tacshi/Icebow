@@ -19,6 +19,11 @@ fn reduced() -> bool {
     try_os().is_some() && nsh_core::prelude::reduce_motion()
 }
 
+/// Whether the user enabled Reduce Motion (safe in headless tests where `os()` is unset).
+pub fn is_reduced() -> bool {
+    reduced()
+}
+
 pub fn press_scale(icon: bool) -> f32 {
     if reduced() {
         1.0
@@ -209,6 +214,47 @@ pub fn line_arrives() -> MotionSpec {
         return instant_enter();
     }
     MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT)).values(MotionChannel::Opacity, [0.0, 1.0])
+}
+
+/// Optimistic `@provider` role card rising calmly into the timeline the instant Send is pressed.
+pub fn role_card_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [10.0, 0.0])
+        .values(MotionChannel::Scale, [0.985, 1.0])
+}
+
+/// Calm opacity breath for a role card's left accent rail while its consult is still in flight.
+pub fn sending_rail_breath() -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.45);
+    }
+    let timing = KeyframeTiming::new(1750.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.24, 0.72])
+}
+
+/// Staggered wave pulse for one of the three micro-dots in an in-flight `Sending` badge.
+pub fn sending_dot(delay_ms: f32) -> MotionSpec {
+    if reduced() {
+        return instant_idle(0.65);
+    }
+    let timing = KeyframeTiming::new(1200.0).easing(STEP_SMOOTH).delay(delay_ms).infinite();
+    MotionSpec::new(timing)
+        .values(MotionChannel::TranslateY, [0.0, -1.5, 0.0, 0.0])
+        .values(MotionChannel::Opacity, [0.25, 1.0, 0.25, 0.25])
+}
+
+/// Header action button (`Open >`) gliding gently into place once the host confirms a role card.
+pub fn card_action_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateX, [4.0, 0.0])
 }
 
 pub fn wait_shows() -> MotionSpec {
@@ -914,6 +960,14 @@ mod tests {
         assert!(track_values(&relay_arrow, MotionChannel::TranslateY).into_iter().all(|v| v.abs() <= 2.0));
         let relay_bubble = step_relay_bubble();
         assert_eq!(relay_bubble.timing.direction, PlaybackDirection::Alternate);
+
+        let rail = sending_rail_breath();
+        assert_eq!(rail.timing.direction, PlaybackDirection::Alternate);
+        let sdot = sending_dot(160.0);
+        for (ch, frames) in &sdot.tracks {
+            assert_eq!(frames.first().unwrap().value, frames.last().unwrap().value, "sending dot {ch:?} wraps cleanly");
+        }
+        assert!(track_values(&sdot, MotionChannel::TranslateY).into_iter().all(|v| v.abs() <= 2.0));
     }
 
     #[test]

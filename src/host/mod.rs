@@ -64,6 +64,54 @@ struct Outgoing {
     said: Unsent,
     branching: Option<Branching>,
     optimistic_follow_up: bool,
+    pending_role: Option<u64>,
+}
+
+/// Optimistic `@provider` sidecar card shown in the timeline immediately after sending, while
+/// `Call::Consult` is still on the wire or packing context before the host acknowledges it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingRole {
+    pub seq: u64,
+    pub handle: SharedString,
+    pub agent: SharedString,
+    pub asked: SharedString,
+    pub read_only: bool,
+    pub host: Option<HostId>,
+    pub computer: Option<SharedString>,
+    pub role_steps_before: usize,
+    pub sending_since_ms: u64,
+    pub already_bound: bool,
+}
+
+impl PendingRole {
+    pub(super) fn to_role_card(&self) -> timeline::RoleCard {
+        timeline::RoleCard {
+            handle: self.handle.clone(),
+            label: self.agent.clone(),
+            agent: self.agent.clone(),
+            child: SessionId(String::new()),
+            asked: self.asked.clone(),
+            host: self.host.clone(),
+            computer: self.computer.clone(),
+            sending: true,
+            read_only: self.read_only,
+            sending_since_ms: Some(self.sending_since_ms),
+        }
+    }
+}
+
+pub(super) fn reconcile_pending_roles_with_steps(entries: &mut Vec<PendingRole>, steps: &[Step]) -> bool {
+    let role_steps: Vec<&icebow_client::RoleRef> =
+        steps.iter().filter(|s| s.by == icebow_client::By::Role).filter_map(|s| s.role.as_ref()).collect();
+    let before = entries.len();
+    entries.retain(|pending| {
+        let matched = role_steps
+            .iter()
+            .skip(pending.role_steps_before)
+            .any(|role| role.handle.eq_ignore_ascii_case(&pending.handle) && role.host == pending.host);
+        !matched
+    });
+    entries.len() != before
 }
 
 #[derive(Clone, Copy)]
@@ -443,6 +491,10 @@ pub(crate) struct Host {
     /// Resting existing sessions with a follow-up send in flight, so the composer immediately
     /// drops stale prompt predictions and shows the working placeholder before `Update::Sessions`.
     pending_sends: Signal<HashMap<SessionId, PendingFollowUp>>,
+    /// Optimistic `@provider` role cards awaiting host acknowledgement of `Call::Consult`.
+    pending_roles: Signal<HashMap<SessionId, Vec<PendingRole>>>,
+    /// Monotonic sequence identifying each optimistic `PendingRole`.
+    pending_role_seq: Stored<u64>,
     /// Sessions messaged directly via [`Host::send_to`] (e.g., from the Right Stage) or follow-up
     /// sends to an existing session via [`Host::send`] whose `Update::Started` response must not
     /// hijack the main open session.
@@ -651,6 +703,8 @@ impl Host {
                 sending_count: signal(0),
                 outgoing: stored(HashMap::new()),
                 pending_sends: signal(HashMap::new()),
+                pending_roles: signal(HashMap::new()),
+                pending_role_seq: stored(0),
                 quiet_sends: stored(Vec::new()),
                 starting: signal(None),
                 start_seq: stored(0),
@@ -899,6 +953,7 @@ impl Host {
         self.sending_count.set(0);
         self.outgoing.with(HashMap::clear);
         self.pending_sends.set(HashMap::new());
+        self.pending_roles.set(HashMap::new());
         self.quiet_sends.with(Vec::clear);
         self.drafts.forget_host(self.place().home());
     }
@@ -1341,6 +1396,47 @@ impl Host {
         })
     }
 
+    pub(super) fn remove_pending_role(&self, parent: &SessionId, seq: u64) {
+        let mut changed = false;
+        self.pending_roles.update(|all| {
+            if let Some(entries) = all.get_mut(parent) {
+                let before = entries.len();
+                entries.retain(|entry| entry.seq != seq);
+                if entries.len() != before {
+                    changed = true;
+                }
+                if entries.is_empty() {
+                    all.remove(parent);
+                }
+            }
+        });
+        if changed {
+            self.bump_timeline_rev(parent);
+        }
+    }
+
+    pub(super) fn mark_pending_role_taken(&self, parent: SessionId, seq: u64) {
+        let already_bound = self.pending_roles.with_untracked(|all| {
+            all.get(&parent)
+                .and_then(|entries| entries.iter().find(|entry| entry.seq == seq))
+                .map(|entry| entry.already_bound)
+        });
+        let Some(already_bound) = already_bound else {
+            return;
+        };
+        if already_bound {
+            self.remove_pending_role(&parent, seq);
+            return;
+        }
+        // New sidecar thread: keep the optimistic card briefly so `hear_steps` can morph it into
+        // the real `By::Role` block in place without a 1-frame gap, then clean up as a safety net.
+        let host = *self;
+        self.task(async move {
+            timer(Duration::from_millis(600)).await;
+            host.remove_pending_role(&parent, seq);
+        });
+    }
+
     /// Invokes a `@provider` sidecar bound to the open session, or creates a new draft session
     /// with the sidecar when called from the blank New Session composer.
     #[allow(clippy::too_many_arguments)]
@@ -1348,24 +1444,21 @@ impl Host {
         &self,
         raw_text: String,
         agent: &str,
+        handle: &str,
+        agent_name: &str,
         body: String,
         model: Option<String>,
         effort: Option<String>,
         access: SidecarAccess,
         context_mode: SidecarContextMode,
         target_host: Option<HostId>,
+        target_computer: Option<SharedString>,
     ) {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let starts = open.is_none();
         let branching = untracked(|| self.can_branch().then(|| self.branching()));
         let chose = self.branching.get_untracked();
         let taken = self.take_role_draft(raw_text, starts);
-        let outgoing = Outgoing {
-            line: (home.clone(), open.clone()),
-            said: taken.clone(),
-            branching: chose,
-            optimistic_follow_up: false,
-        };
         let mut text = body;
         if !taken.quotes.is_empty() {
             let mut prefix = String::new();
@@ -1383,6 +1476,55 @@ impl Host {
             }
             text = format!("{prefix}{text}");
         }
+        let pending_role = open.as_ref().map(|parent| {
+            let seq = self.pending_role_seq.with(|s| {
+                *s += 1;
+                *s
+            });
+            let (role_steps_before, already_bound) = self.steps_signal(parent).with_untracked(|steps| {
+                let steps = steps.as_deref().unwrap_or_default();
+                let mut count = 0usize;
+                let mut bound = false;
+                for step in steps {
+                    if step.by == icebow_client::By::Role {
+                        count += 1;
+                        if let Some(role) = step.role.as_ref()
+                            && role.handle.eq_ignore_ascii_case(handle)
+                            && role.host == target_host
+                        {
+                            bound = true;
+                        }
+                    }
+                }
+                (count, bound)
+            });
+            let entry = PendingRole {
+                seq,
+                handle: SharedString::from(handle.to_owned()),
+                agent: SharedString::from(agent_name.to_owned()),
+                asked: SharedString::from(text.clone()),
+                read_only: access == SidecarAccess::ReadOnly || target_host.is_some(),
+                host: target_host.clone(),
+                computer: target_computer.clone(),
+                role_steps_before,
+                sending_since_ms: unix_ms() as u64,
+                already_bound,
+            };
+            batch(|| {
+                self.pending_roles.update(|all| {
+                    all.entry(parent.clone()).or_default().push(entry);
+                });
+                self.bump_timeline_rev(parent);
+            });
+            seq
+        });
+        let outgoing = Outgoing {
+            line: (home.clone(), open.clone()),
+            said: taken.clone(),
+            branching: chose,
+            optimistic_follow_up: false,
+            pending_role,
+        };
         let mut local_files = Vec::new();
         let mut host_files = Vec::new();
         for item in taken.attached {
@@ -1428,9 +1570,7 @@ impl Host {
             })
         };
         if !(self.elsewhere && !local_files.is_empty()) {
-            if !self.ask(make_call(where_they_are(&local_files))) {
-                self.put_back(outgoing, "The host did not hear that.");
-            }
+            self.give(make_call(where_they_are(&local_files)), outgoing);
             return;
         }
         self.upload_role_files(local_files, outgoing, make_call);
@@ -1449,11 +1589,7 @@ impl Host {
             let uploaded = off_thread(move || icebow_client::attach(&address, &files)).await;
             drop(sending);
             match uploaded {
-                Some(Ok(files)) => {
-                    if !host.ask(make_call(files)) {
-                        host.put_back(outgoing, "The host did not hear that.");
-                    }
-                }
+                Some(Ok(files)) => host.give(make_call(files), outgoing),
                 Some(Err(why)) => host.put_back(outgoing, why),
                 None => host.put_back(outgoing, "That could not be sent."),
             }
