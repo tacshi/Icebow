@@ -282,8 +282,9 @@ impl Mentions for Known {
     fn open(&self, id: &str, on: Option<&str>) {
         if let Some((host, ..)) = untracked(|| self.resolve(id, on)) {
             let target = SessionId(id.to_owned());
-            if panes() && untracked(|| self.desk.current().open_session().is_some()) {
-                self.desk.stage().open_beside(untracked(|| self.desk.current()), &host, &target);
+            let is_sidecar = untracked(|| host.session(&target).is_some_and(|s| s.role.is_some()));
+            if is_sidecar || (panes() && untracked(|| self.desk.current().open_session().is_some())) {
+                self.desk.open_sidecar(&host, &target);
             } else {
                 self.desk.open(host.place().home(), &target);
             }
@@ -1143,7 +1144,7 @@ fn opened_feed_live(
                 }
                 None => host,
             };
-            desk.stage().open_beside(untracked(|| desk.current()), &target_host, child);
+            desk.open_sidecar(&target_host, child);
         }),
         set_access: Rc::new(
             move |child: &SessionId, remote_host: Option<&icebow_proto::HostId>, access: SidecarAccess, retry: bool| {
@@ -1168,7 +1169,7 @@ fn opened_feed_live(
                     return;
                 }
                 if retry {
-                    desk.stage().open_beside(untracked(|| desk.current()), &target_host, child);
+                    desk.open_sidecar(&target_host, child);
                 }
             },
         ),

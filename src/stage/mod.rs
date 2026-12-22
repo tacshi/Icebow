@@ -6,7 +6,7 @@
 //! windows so the layout stays at two comfortable columns, expands to full workspace on demand,
 //! and degrades to a full-screen sheet on phones and narrow windows.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use icebow_proto::{GitHubKind, GitHubLink, ProjectId, SessionId, SessionSummary};
 use nsh_core::prelude::*;
@@ -678,6 +678,13 @@ pub(crate) struct Stage {
     registry: Stored<Vec<(SurfaceSpec, Rc<dyn Surface>)>>,
     registry_version: Signal<u64>,
     beside: Signal<Option<(Host, SessionId)>>,
+    /// Owning parent session `(home, id)` when `beside` is a bound `@provider` sidecar.
+    /// `None` when `beside` is empty or is a manually opened regular companion session.
+    beside_parent: Signal<Option<(PathBuf, SessionId)>>,
+    /// Emitted when the user explicitly closes an open sidecar surface (never on programmatic
+    /// session-switch suspension): `(parent_home, parent_id, monotonic_seq)`.
+    closed_sidecar: Signal<Option<(PathBuf, SessionId, u64)>>,
+    closed_sidecar_seq: Stored<u64>,
     file_host: Signal<Option<Host>>,
     github_item: Signal<Option<OpenedGitHubItem>>,
     plan_host: Signal<Option<Host>>,
@@ -709,6 +716,9 @@ impl Stage {
             registry: stored(Vec::new()),
             registry_version: signal(0),
             beside: signal(None),
+            beside_parent: signal(None),
+            closed_sidecar: signal(None),
+            closed_sidecar_seq: stored(0),
             file_host: signal(None),
             github_item: signal(None),
             plan_host: signal(None),
@@ -908,8 +918,30 @@ impl Stage {
         self.bump_focus();
     }
 
+    fn record_sidecar_closed_if_open(&self) {
+        if self.state.with_untracked(|s| s.is_surface_open(&SurfaceId::session()))
+            && let Some(parent) = self.beside_parent.get_untracked()
+        {
+            self.beside_parent.set(None);
+            let seq = self.closed_sidecar_seq.with(|n| {
+                *n = n.wrapping_add(1);
+                *n
+            });
+            self.closed_sidecar.set(Some((parent.0, parent.1, seq)));
+        }
+    }
+
     pub(crate) fn close_surface(&self, id: &SurfaceId) {
         let was_focused = self.focused.get_untracked();
+        if *id == SurfaceId::session() {
+            self.record_sidecar_closed_if_open();
+            if self.beside_parent.with_untracked(Option::is_some) {
+                self.beside_parent.set(None);
+            }
+            if self.beside.with_untracked(Option::is_some) {
+                self.beside.set(None);
+            }
+        }
         self.state.update(|s| s.close_surface(id));
         self.clear_focused_surface(id);
         if !self.state.with_untracked(StageState::is_open) {
@@ -920,6 +952,13 @@ impl Stage {
     }
 
     pub(crate) fn close(&self) {
+        self.record_sidecar_closed_if_open();
+        if self.beside_parent.with_untracked(Option::is_some) {
+            self.beside_parent.set(None);
+        }
+        if self.beside.with_untracked(Option::is_some) {
+            self.beside.set(None);
+        }
         self.state.update(StageState::close);
         self.set_focused(false);
     }
@@ -1115,13 +1154,23 @@ impl Stage {
         self.beside.get()
     }
 
+    /// The owning parent session `(home, id)` when `beside` is a bound `@provider` sidecar.
+    pub(crate) fn beside_parent(&self) -> Option<(PathBuf, SessionId)> {
+        self.beside_parent.get()
+    }
+
+    /// Reactive signal emitted when the user explicitly closes an open sidecar surface.
+    pub(crate) fn closed_sidecar(&self) -> Option<(PathBuf, SessionId, u64)> {
+        self.closed_sidecar.get()
+    }
+
     /// Whether `(host, session)` is currently visible as the companion session in the Right Stage.
     pub(crate) fn is_beside(&self, host: &Host, session: &SessionId) -> bool {
         self.is_surface_open(&SurfaceId::session())
             && self.beside.with(|b| b.as_ref().is_some_and(|(h, id)| h == host && id == session))
     }
 
-    /// Opens `session` on `host` beside the main conversation in the Right Stage.
+    /// Opens regular companion `session` on `host` beside the main conversation in the Right Stage.
     pub(crate) fn open_beside(&self, current: Host, host: &Host, session: &SessionId) {
         batch(|| {
             self.dismiss_glance();
@@ -1129,6 +1178,27 @@ impl Stage {
                 return;
             }
             host.follow(session);
+            self.beside_parent.set(None);
+            self.beside.set(Some((*host, session.clone())));
+            self.open(SurfaceId::session());
+        });
+    }
+
+    /// Opens a bound `@provider` sidecar `session` on `host` for `parent` in the Right Stage.
+    pub(crate) fn open_beside_for_parent(
+        &self,
+        current: Host,
+        host: &Host,
+        session: &SessionId,
+        parent: (PathBuf, SessionId),
+    ) {
+        batch(|| {
+            self.dismiss_glance();
+            if untracked(|| current == *host && host.is_open(session)) {
+                return;
+            }
+            host.follow(session);
+            self.beside_parent.set(Some(parent));
             self.beside.set(Some((*host, session.clone())));
             self.open(SurfaceId::session());
         });
@@ -1137,15 +1207,39 @@ impl Stage {
     /// Clears the companion session target without touching Stage layout (called when Stage closes
     /// the Session surface on its own).
     pub(crate) fn clear_beside(&self) {
+        if self.beside_parent.with_untracked(Option::is_some) {
+            self.beside_parent.set(None);
+        }
         if self.beside.with_untracked(Option::is_some) {
             self.beside.set(None);
         }
     }
 
-    /// Closes the companion session in the Right Stage.
+    /// Programmatically hides the current sidecar/companion session (for example when switching
+    /// to another session) without marking it explicitly closed by the user. Other open Right
+    /// Stage surfaces (such as Terminal or Files) stay open.
+    pub(crate) fn suspend_beside(&self) {
+        batch(|| {
+            if self.beside_parent.with_untracked(Option::is_some) {
+                self.beside_parent.set(None);
+            }
+            if self.beside.with_untracked(Option::is_some) {
+                self.beside.set(None);
+            }
+            self.close_surface(&SurfaceId::session());
+        });
+    }
+
+    /// Closes the companion session in the Right Stage as an explicit user action.
     pub(crate) fn close_beside(&self) {
         batch(|| {
-            self.beside.set(None);
+            self.record_sidecar_closed_if_open();
+            if self.beside_parent.with_untracked(Option::is_some) {
+                self.beside_parent.set(None);
+            }
+            if self.beside.with_untracked(Option::is_some) {
+                self.beside.set(None);
+            }
             self.close_surface(&SurfaceId::session());
         });
     }

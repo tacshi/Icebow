@@ -1605,9 +1605,24 @@ pub(super) fn face(
         };
         let own_state = shown_state(&session);
         let state = sidecars.effective_state(own_state);
-        let when =
-            sidecars.summary(own_state).map(SharedString::from).unwrap_or_else(|| when_line(&session, host.now_ms()));
+        let sidecar_summary = sidecars.summary(own_state);
+        let when = sidecar_summary
+            .as_deref()
+            .map(|text| SharedString::from(text.to_owned()))
+            .unwrap_or_else(|| when_line(&session, host.now_ms()));
         let active_sidecars = sidecars.is_active();
+        let sidecar = (session.role.is_none() && sidecar_summary.is_none())
+            .then(|| {
+                desk.sidecar_row_activity(host, &session.id).map(|(handle, kind, count)| {
+                    let badge_state = match kind {
+                        crate::desk::sidecars::SidecarActivityKind::Attention => crate::ui::SidecarRowState::Attention,
+                        crate::desk::sidecars::SidecarActivityKind::Working => crate::ui::SidecarRowState::Working,
+                        crate::desk::sidecars::SidecarActivityKind::Unread => crate::ui::SidecarRowState::Unread,
+                    };
+                    crate::ui::SidecarRowBadge { handle: handle.into(), state: badge_state, count }
+                })
+            })
+            .flatten();
         Face {
             state,
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
@@ -1626,6 +1641,7 @@ pub(super) fn face(
             pinned: session.pinned,
             beside: desk.stage().is_beside(&host, &session.id),
             quiet: session.active_stall_warning().is_some(),
+            sidecar,
         }
     }
 }

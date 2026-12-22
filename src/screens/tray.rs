@@ -173,6 +173,8 @@ struct SidecarEntry {
     connected: bool,
     computer: Option<String>,
     viewing: bool,
+    unread: bool,
+    focused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +188,7 @@ struct SidecarChipSummary {
     viewing: bool,
 }
 
-pub(super) fn sidecar_status_word(state: SessionState, connected: bool, viewing: bool) -> &'static str {
+pub(super) fn sidecar_status_word(state: SessionState, connected: bool, viewing: bool, unread: bool) -> &'static str {
     if !connected {
         return "Offline";
     }
@@ -195,10 +197,12 @@ pub(super) fn sidecar_status_word(state: SessionState, connected: bool, viewing:
         SessionState::Running => "Working",
         SessionState::Stopped => "Stopped",
         SessionState::Done if viewing => "Viewing",
+        SessionState::Done if unread => "New reply",
         SessionState::Done => "Done",
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sidecar_detail_line(
     handle: &str,
     agent: &str,
@@ -207,9 +211,10 @@ pub(super) fn sidecar_detail_line(
     connected: bool,
     computer: Option<&str>,
     viewing: bool,
+    unread: bool,
 ) -> String {
     let mut parts = Vec::with_capacity(4);
-    parts.push(sidecar_status_word(state, connected, viewing));
+    parts.push(sidecar_status_word(state, connected, viewing, unread));
     let agent = agent.trim();
     if !agent.is_empty() && !agent.eq_ignore_ascii_case(handle.trim()) {
         parts.push(agent);
@@ -221,12 +226,22 @@ pub(super) fn sidecar_detail_line(
     parts.join(" \u{b7} ")
 }
 
-fn sidecar_entry_from_bound(parent_host: Host, stage: Option<Stage>, bound: BoundSidecar) -> SidecarEntry {
+fn sidecar_entry_from_bound(
+    desk: Desk,
+    parent_host: Host,
+    parent_id: &SessionId,
+    stage: Option<Stage>,
+    bound: BoundSidecar,
+) -> SidecarEntry {
     let connected = bound.host.connected();
     let computer = (bound.host != parent_host).then(|| bound.host.computer_name().to_string());
     let agent = if bound.session.agent.is_empty() { bound.sidecar.label.clone() } else { bound.session.agent.clone() };
     let viewing = stage
         .is_some_and(|st| st.is_beside(&bound.host, &bound.session.id) && st.is_surface_visible(&SurfaceId::session()));
+    let unread = desk.is_sidecar_unread(&bound.host, &bound.session.id);
+    let focused = desk
+        .focused_sidecar_for(parent_host, parent_id)
+        .is_some_and(|(h, id)| h == *bound.host.place().home() && id == bound.session.id);
     SidecarEntry {
         host_key: bound.host.key().to_string(),
         session: bound.session.id.clone(),
@@ -238,6 +253,8 @@ fn sidecar_entry_from_bound(parent_host: Host, stage: Option<Stage>, bound: Boun
         connected,
         computer,
         viewing,
+        unread,
+        focused,
     }
 }
 
@@ -253,6 +270,7 @@ fn sidecar_rows(items: &[SidecarEntry]) -> Vec<Row> {
                 item.connected,
                 item.computer.as_deref(),
                 item.viewing,
+                item.unread,
             );
             Row {
                 kind: Kind::Sidecar {
@@ -262,7 +280,7 @@ fn sidecar_rows(items: &[SidecarEntry]) -> Vec<Row> {
                     agent: item.agent.clone(),
                 },
                 says,
-                live: item.connected && item.state == SessionState::Running,
+                live: item.connected && (item.state == SessionState::Running || item.unread),
                 attention: item.connected && item.state == SessionState::Waiting,
                 merged: false,
             }
@@ -277,10 +295,14 @@ fn sidecar_priority(item: &SidecarEntry) -> (u8, std::cmp::Reverse<u64>, &str, &
         1
     } else if item.connected && item.state == SessionState::Running {
         2
-    } else if item.connected {
+    } else if item.connected && item.unread {
         3
-    } else {
+    } else if item.connected && item.focused {
         4
+    } else if item.connected {
+        5
+    } else {
+        6
     };
     (rank, std::cmp::Reverse(item.updated_ms), item.handle.as_str(), item.session.0.as_str())
 }
@@ -292,6 +314,8 @@ fn sidecar_chip_summary(items: &[SidecarEntry]) -> Option<SidecarChipSummary> {
         SidecarChipTone::Attention
     } else if items.iter().any(|item| item.connected && item.state == SessionState::Running) {
         SidecarChipTone::Live
+    } else if items.iter().any(|item| item.connected && item.unread) {
+        SidecarChipTone::Unread
     } else if items.iter().all(|item| !item.connected) {
         SidecarChipTone::Offline
     } else {
@@ -311,12 +335,13 @@ fn sidecar_chip_summary(items: &[SidecarEntry]) -> Option<SidecarChipSummary> {
             primary.connected,
             primary.computer.as_deref(),
             primary.viewing,
+            primary.unread,
         )
     } else {
         let listed: Vec<String> = items
             .iter()
             .map(|item| {
-                let status = sidecar_status_word(item.state, item.connected, item.viewing);
+                let status = sidecar_status_word(item.state, item.connected, item.viewing, item.unread);
                 format!("@{} ({status})", item.handle)
             })
             .collect();
@@ -346,7 +371,7 @@ fn open_sidecar(desk: Option<Desk>, parent_host: Host, host_key: &str, session: 
         }
         return;
     }
-    desk.stage().open_beside(untracked(|| desk.current()), &target, session);
+    desk.open_sidecar(&target, session);
 }
 
 fn ci_status_word(state: CiState) -> Option<&'static str> {
@@ -735,7 +760,7 @@ fn lines(
             let sidecars: Vec<SidecarEntry> = desk
                 .sidecars_for(host, &session.id)
                 .into_iter()
-                .map(|bound| sidecar_entry_from_bound(host, stage, bound))
+                .map(|bound| sidecar_entry_from_bound(desk, host, &session.id, stage, bound))
                 .collect();
             items.extend(sidecar_rows(&sidecars));
         }
@@ -1012,10 +1037,11 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
     let of = move || host.session(&id.get());
     let sidecar_chip_state = computed(move || {
         let desk = desk?;
+        let sid = id.get();
         let entries: Vec<SidecarEntry> = desk
-            .sidecars_for(host, &id.get())
+            .sidecars_for(host, &sid)
             .into_iter()
-            .map(|bound| sidecar_entry_from_bound(host, stage, bound))
+            .map(|bound| sidecar_entry_from_bound(desk, host, &sid, stage, bound))
             .collect();
         sidecar_chip_summary(&entries)
     });
@@ -1038,7 +1064,9 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
             let toggle_sidecar = move || {
                 let Some(summary) = sidecar_chip_state.get_untracked() else { return };
                 if summary.viewing {
-                    if let Some(stage) = stage {
+                    if let Some(desk) = desk {
+                        desk.close_active_sidecar();
+                    } else if let Some(stage) = stage {
                         stage.close_beside();
                     }
                     return;
@@ -1458,6 +1486,8 @@ mod tests {
                 connected,
                 computer: computer.map(str::to_owned),
                 viewing,
+                unread: false,
+                focused: false,
             };
 
         let claude = entry("claude", "Claude Code", SessionState::Running, true, Some("ROCKYPC"), false, 100);
@@ -1499,5 +1529,21 @@ mod tests {
         assert!(!offline_rows[0].live);
         let offline_chip = sidecar_chip_summary(&[offline]).expect("offline chip");
         assert_eq!(offline_chip.tone, SidecarChipTone::Offline);
+
+        // Unread reply while collapsed elevates tone to Unread and prefers unread/focused over idle.
+        let mut unread_claude = entry("claude", "Claude Code", SessionState::Done, true, None, false, 50);
+        unread_claude.unread = true;
+        let idle_codex = entry("codex", "Codex", SessionState::Done, true, None, false, 200);
+        let unread_chip = sidecar_chip_summary(&[idle_codex.clone(), unread_claude.clone()]).expect("unread chip");
+        assert_eq!(unread_chip.says, "@claude +1");
+        assert_eq!(unread_chip.tone, SidecarChipTone::Unread);
+        assert!(unread_chip.detail.contains("@claude (New reply)"));
+
+        // Remembered focused sidecar wins among idle sidecars so reopening restores it.
+        let mut focused_claude = entry("claude", "Claude Code", SessionState::Done, true, None, false, 50);
+        focused_claude.focused = true;
+        let focused_chip = sidecar_chip_summary(&[idle_codex, focused_claude]).expect("focused chip");
+        assert_eq!(focused_chip.says, "@claude +1");
+        assert_eq!(focused_chip.tone, SidecarChipTone::Quiet);
     }
 }

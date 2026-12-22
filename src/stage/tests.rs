@@ -379,3 +379,109 @@ fn github_surface_closes_for_merged_pr_and_settled_owner_but_protects_active_and
         |_| None,
     ));
 }
+
+#[test]
+fn stage_distinguishes_sidecar_suspend_from_user_close_and_keeps_other_surfaces() -> Result<(), String> {
+    use std::sync::{Mutex, OnceLock};
+
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    type BenchOutcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    #[component]
+    fn StageSidecarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root_dir = std::env::temp_dir().join(format!("icebow-stage-sidecar-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root_dir);
+            let _ = std::fs::create_dir_all(&root_dir);
+
+            let shown = signal(root_dir.clone());
+            let shared = crate::host::Shared::new(shown);
+            let host = Host::start_test(crate::host::Place::Here(root_dir.clone()), shared);
+            let prefs = Prefs::start(root_dir.clone());
+            let stage = Stage::new(prefs, signal(false));
+
+            let outcome = (|| -> Result<(), String> {
+                let parent_a = (root_dir.clone(), SessionId("w-parentA".into()));
+                let sidecar_a = SessionId("w-sideA".into());
+
+                // Open sidecar A alongside Terminal; suspending sidecar keeps Terminal open and
+                // does NOT emit closed_sidecar.
+                stage.open(SurfaceId::terminal());
+                stage.open_beside_for_parent(host, &host, &sidecar_a, parent_a.clone());
+                if !stage.is_open()
+                    || stage.beside_parent() != Some(parent_a.clone())
+                    || stage.closed_sidecar().is_some()
+                {
+                    return Err("open_beside_for_parent should bind parent without closing".into());
+                }
+
+                stage.suspend_beside();
+                if !stage.is_open() || !stage.is_surface_open(&SurfaceId::terminal()) {
+                    return Err("Terminal must stay open when sidecar is suspended".into());
+                }
+                if stage.is_surface_open(&SurfaceId::session())
+                    || stage.beside().is_some()
+                    || stage.beside_parent().is_some()
+                    || stage.closed_sidecar().is_some()
+                {
+                    return Err("programmatic suspend must hide sidecar without emitting user-closed".into());
+                }
+
+                // When sidecar is the only open surface, suspending collapses Stage cleanly.
+                stage.close_surface(&SurfaceId::terminal());
+                stage.open_beside_for_parent(host, &host, &sidecar_a, parent_a.clone());
+                stage.suspend_beside();
+                if stage.is_open() || stage.closed_sidecar().is_some() {
+                    return Err("suspending sole sidecar must auto-collapse Stage without user-closed".into());
+                }
+
+                // Explicit user close via close_surface emits closed_sidecar once for parent_a.
+                stage.open_beside_for_parent(host, &host, &sidecar_a, parent_a.clone());
+                stage.close_surface(&SurfaceId::session());
+                let closed1 = stage.closed_sidecar().ok_or("close_surface must record closed_sidecar")?;
+                if (closed1.0, closed1.1) != parent_a || stage.is_open() {
+                    return Err("close_surface recorded wrong parent or left Stage open".into());
+                }
+
+                // Explicit user close via close_beside increments seq once.
+                stage.open_beside_for_parent(host, &host, &sidecar_a, parent_a.clone());
+                stage.close_beside();
+                let closed2 = stage.closed_sidecar().ok_or("close_beside must record closed_sidecar")?;
+                if (closed2.0, closed2.1) != parent_a || closed2.2 <= closed1.2 {
+                    return Err("close_beside must emit fresh closed_sidecar".into());
+                }
+
+                // Explicit close via stage.close() also records closed_sidecar once.
+                stage.open_beside_for_parent(host, &host, &sidecar_a, parent_a.clone());
+                stage.close();
+                let closed3 = stage.closed_sidecar().ok_or("stage.close must record closed_sidecar")?;
+                if (closed3.0, closed3.1) != parent_a || closed3.2 <= closed2.2 {
+                    return Err("stage.close must emit fresh closed_sidecar".into());
+                }
+
+                let dir_to_clean = root_dir.clone();
+                cleanup(move || {
+                    host.end();
+                    let _ = std::fs::remove_dir_all(&dir_to_clean);
+                });
+                Ok(())
+            })();
+
+            *RESULT.get().unwrap().lock().unwrap() = Some(outcome);
+            view().w(px(40.0)).h(px(20.0)).test_id("stage-sidecar-bench-done").child(text("done"))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<StageSidecarBench>());
+    cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:stage-sidecar-bench-done")?;
+    drop(app);
+    result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
+}

@@ -1087,7 +1087,8 @@ impl Surface for TeamSurface {
                 Shown::Member(host, fm) => {
                     let title = stored(fm.title);
                     let feed = opened_feed(desk, host, fm.session.clone(), field, gh, true);
-                    let reply = compact_reply_bar(host, fm.session, move || format!("Message {}\u{2026}", title.get()));
+                    let reply =
+                        compact_reply_bar(desk, host, fm.session, move || format!("Message {}\u{2026}", title.get()));
                     view().flex_1().min_h(px(0.0)).test_id("team-member-feed").child(feed).child(reply).into_element()
                 }
                 Shown::Unpaired(session) => dynamic(move || {

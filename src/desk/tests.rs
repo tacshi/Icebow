@@ -1330,3 +1330,394 @@ fn enabling_local_host_from_first_run_triggers_host_start() -> Result<(), String
     drop(app);
     result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
 }
+
+#[test]
+fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> Result<(), String> {
+    use std::{
+        path::PathBuf,
+        rc::Rc,
+        sync::{Mutex, OnceLock},
+    };
+
+    use icebow_client::Update;
+    use icebow_proto::{SessionId, SessionSidecar, SessionState, SessionSummary, SidecarAccess};
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Points, Root};
+    use nsh_testing::Headless;
+
+    type BenchOutcome = Mutex<Option<Result<(), String>>>;
+    static RESULT: OnceLock<BenchOutcome> = OnceLock::new();
+    let result = RESULT.get_or_init(|| Mutex::new(None));
+    *result.lock().unwrap() = None;
+
+    fn make_session(id: &str, title: &str, state: SessionState, turns: u64, updated_ms: u64) -> SessionSummary {
+        SessionSummary {
+            pinned: false,
+            context_usage: None,
+            draft: None,
+            recovery: None,
+            prepare_failure: None,
+            stall_warning: None,
+            project_paths: Vec::new(),
+            locked_project_paths: Vec::new(),
+            id: SessionId(id.into()),
+            title: title.into(),
+            asked: None,
+            projects: vec!["Icebow".into()],
+            state,
+            says: String::new(),
+            updated_ms,
+            settled: false,
+            next: None,
+            request: None,
+            changes: None,
+            handed: None,
+            attached: None,
+            chosen: Vec::new(),
+            held: Vec::new(),
+            agent: "Antigravity".into(),
+            agents: vec!["Antigravity".into()],
+            since_ms: updated_ms,
+            turns,
+            archived: false,
+            created_ms: updated_ms,
+            tasks: Vec::new(),
+            ci: None,
+            forks: false,
+            worktree_branch: None,
+            claims: Vec::new(),
+            links: Vec::new(),
+            plugin_links: Vec::new(),
+            pr_watch: None,
+            paused: None,
+            from: None,
+            role: None,
+            team: None,
+        }
+    }
+
+    fn make_sidecar(
+        id: &str,
+        parent: &str,
+        handle: &str,
+        label: &str,
+        state: SessionState,
+        updated_ms: u64,
+    ) -> SessionSummary {
+        let mut s = make_session(id, label, state, 1, updated_ms);
+        s.agent = label.into();
+        s.agents = vec![label.into()];
+        s.role = Some(SessionSidecar {
+            parent: SessionId(parent.into()),
+            parent_host: None,
+            agent_id: handle.into(),
+            handle: handle.into(),
+            label: label.into(),
+            access: SidecarAccess::ReadOnly,
+            model: None,
+            effort: None,
+        });
+        s
+    }
+
+    #[component]
+    fn PerSessionSidecarBench() -> impl IntoElement {
+        nsh_core::element::desktop::window().id("main").open(true).content(|| {
+            let root = std::env::temp_dir().join(format!("icebow-sidecar-follow-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let home = root.join("local");
+            let _ = std::fs::create_dir_all(&home);
+
+            let desk = super::Desk::test_with_homes(std::slice::from_ref(&home));
+            let host = untracked(|| desk.hosts()[0]);
+
+            let sess_a = SessionId("w-sessA".into());
+            let sess_b = SessionId("w-sessB".into());
+            let sess_c = SessionId("w-sessC".into());
+            let side_a = SessionId("w-sideA".into());
+            let side_b = SessionId("w-sideB".into());
+
+            let initial_sessions = || {
+                vec![
+                    make_session("w-sessA", "Session A", SessionState::Done, 2, 100),
+                    make_session("w-sessB", "Session B", SessionState::Done, 2, 200),
+                    make_session("w-sessC", "Session C", SessionState::Done, 1, 300),
+                    make_sidecar("w-sideA", "w-sessA", "claude", "Claude Code", SessionState::Running, 150),
+                    make_sidecar("w-sideB", "w-sessB", "codex", "Codex", SessionState::Done, 250),
+                ]
+            };
+
+            let phase_btn = |id: &'static str, run: Box<dyn Fn()>| {
+                nsh_base::button().test_id(id).w(px(30.0)).h(px(20.0)).on_press(run).child(text(id))
+            };
+
+            let failed = Rc::new(std::cell::Cell::new(false));
+            let record_err = {
+                let failed = Rc::clone(&failed);
+                move |res: Result<(), String>| {
+                    if let Err(err) = res
+                        && !failed.replace(true)
+                    {
+                        *RESULT.get().unwrap().lock().unwrap() = Some(Err(err));
+                    }
+                }
+            };
+
+            let home_p1 = home.clone();
+            let sess_a_p1 = sess_a.clone();
+            let sess_b_p1 = sess_b.clone();
+            let sess_c_p1 = sess_c.clone();
+            let side_a_p1 = side_a.clone();
+            let side_b_p1 = side_b.clone();
+            let err_p1 = record_err.clone();
+            let run_p1 = move || {
+                err_p1((|| -> Result<(), String> {
+                    let _ = &home_p1;
+                    host.hear_for_test(Update::Sessions(initial_sessions()));
+                    // Seed baseline activity tracker on initial snapshot.
+                    desk.reconcile_sidecars();
+
+                    // 1. Open Session A and open its @claude sidecar.
+                    desk.open_on(&host, &sess_a_p1);
+                    desk.open_sidecar(&host, &side_a_p1);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_a_p1.clone())) {
+                        return Err("Session A sidecar should be open in Right Stage".into());
+                    }
+
+                    // Scope inline sidecar draft and reply draft to Session A.
+                    desk.update_sidecar_draft("claude", |d| d.access = SidecarAccess::Workspace);
+                    desk.set_sidecar_reply_draft(host, &side_a_p1, "follow up for A".into());
+
+                    // 2. Switch A -> C (no sidecar): Stage auto-collapses cleanly.
+                    desk.open_on(&host, &sess_c_p1);
+                    if untracked(|| desk.stage().is_open() || desk.stage().beside().is_some()) {
+                        return Err("Switching A -> C (no sidecar) must auto-collapse Stage".into());
+                    }
+                    if untracked(|| desk.sidecar_draft_for("claude").access) != SidecarAccess::ReadOnly {
+                        return Err("Session A sidecar draft override leaked into Session C".into());
+                    }
+
+                    // 3. Switch C -> A: Session A's open sidecar restores automatically, along with
+                    //    its scoped drafts.
+                    desk.open_on(&host, &sess_a_p1);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_a_p1.clone())) {
+                        return Err("Switching C -> A must restore Session A's open sidecar".into());
+                    }
+                    if untracked(|| desk.sidecar_draft_for("claude").access) != SidecarAccess::Workspace {
+                        return Err("Session A inline sidecar draft override should be preserved".into());
+                    }
+                    if untracked(|| desk.sidecar_reply_draft(host, &side_a_p1)) != "follow up for A" {
+                        return Err("Session A sidecar reply draft should be preserved".into());
+                    }
+
+                    // 4. Open Terminal alongside A's sidecar, then switch to C: sidecar collapses
+                    //    while Terminal stays open.
+                    desk.stage().open(crate::stage::SurfaceId::terminal());
+                    desk.open_on(&host, &sess_c_p1);
+                    if !untracked(|| {
+                        desk.stage().is_surface_open(&crate::stage::SurfaceId::terminal())
+                            && !desk.stage().is_surface_open(&crate::stage::SurfaceId::session())
+                            && desk.stage().beside().is_none()
+                    }) {
+                        return Err("Suspending sidecar on A -> C must preserve Terminal surface".into());
+                    }
+                    desk.stage().close_surface(&crate::stage::SurfaceId::terminal());
+
+                    // 5. Switch to Session B and open B's @codex sidecar, then verify A <-> B swaps
+                    //    strictly between A's @claude and B's @codex.
+                    desk.open_on(&host, &sess_b_p1);
+                    desk.open_sidecar(&host, &side_b_p1);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_b_p1.clone())) {
+                        return Err("Session B sidecar should be open".into());
+                    }
+                    desk.open_on(&host, &sess_a_p1);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_a_p1.clone())) {
+                        return Err("Switching B -> A must show A's sidecar".into());
+                    }
+                    desk.open_on(&host, &sess_b_p1);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_b_p1.clone())) {
+                        return Err("Switching A -> B must show B's sidecar".into());
+                    }
+
+                    // 6a. While viewing Session B, Session A's @claude finishes Running -> Done.
+                    let mut completed = initial_sessions();
+                    completed[3].state = SessionState::Done;
+                    completed[3].updated_ms = 500;
+                    host.hear_for_test(Update::Sessions(completed));
+                    Ok(())
+                })());
+            };
+
+            let sess_a_p2 = sess_a.clone();
+            let side_a_p2 = side_a.clone();
+            let side_b_p2 = side_b.clone();
+            let err_p2 = record_err.clone();
+            let run_p2 = move || {
+                err_p2((|| -> Result<(), String> {
+                    // 6b. Reactive watch_sidecars marked A's finished sidecar unread.
+                    if !untracked(|| desk.is_sidecar_unread(&host, &side_a_p2)) {
+                        return Err("A's sidecar finishing while viewing B must be marked unread".into());
+                    }
+                    if untracked(|| desk.is_sidecar_unread(&host, &side_b_p2)) {
+                        return Err("B's viewed sidecar must not be marked unread".into());
+                    }
+                    let row_a = untracked(|| desk.sidecar_row_activity(host, &sess_a_p2));
+                    if row_a != Some(("claude".to_owned(), super::sidecars::SidecarActivityKind::Unread, 1)) {
+                        return Err(format!("expected Unread row badge for Session A, got {row_a:?}"));
+                    }
+
+                    // Switching back to A auto-restores @claude and clears its unread badge.
+                    desk.open_on(&host, &sess_a_p2);
+                    if untracked(|| desk.is_sidecar_unread(&host, &side_a_p2)) {
+                        return Err("Viewing A's restored sidecar must clear its unread badge".into());
+                    }
+
+                    // 7a. Explicitly closing A's sidecar via Stage's header X close_surface.
+                    desk.stage().close_surface(&crate::stage::SurfaceId::session());
+                    if untracked(|| desk.stage().is_open()) {
+                        return Err("Closing A's sole sidecar must close Stage".into());
+                    }
+                    Ok(())
+                })());
+            };
+
+            let home_p3 = home.clone();
+            let sess_a_p3 = sess_a.clone();
+            let sess_b_p3 = sess_b.clone();
+            let side_a_p3 = side_a.clone();
+            let side_b_p3 = side_b.clone();
+            let err_p3 = record_err.clone();
+            let run_p3 = move || {
+                err_p3((|| -> Result<(), String> {
+                    // 7b. Verify explicit close persisted collapsed state across B -> A while
+                    //     remembering focused @claude.
+                    desk.open_on(&host, &sess_b_p3);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_b_p3.clone())) {
+                        return Err("Session B's sidecar must still open after closing A's".into());
+                    }
+                    desk.open_on(&host, &sess_a_p3);
+                    if untracked(|| desk.stage().is_open() || desk.stage().beside().is_some()) {
+                        return Err("Explicitly closed A sidecar must stay collapsed on B -> A".into());
+                    }
+                    if untracked(|| desk.focused_sidecar_for(host, &sess_a_p3))
+                        != Some((home_p3.clone(), side_a_p3.clone()))
+                    {
+                        return Err("Closing A's sidecar must still remember focused @claude".into());
+                    }
+
+                    // 8a. Invocation arriving for A while user is viewing B.
+                    desk.open_on(&host, &sess_b_p3);
+                    host.hear_for_test(Update::SidecarInvoked {
+                        parent: sess_a_p3.clone(),
+                        child: side_a_p3.clone(),
+                        host: None,
+                        agent: "claude".into(),
+                        handle: "claude".into(),
+                    });
+                    Ok(())
+                })());
+            };
+
+            let home_p4 = home.clone();
+            let sess_a_p4 = sess_a.clone();
+            let sess_b_p4 = sess_b.clone();
+            let side_a_p4 = side_a.clone();
+            let side_b_p4 = side_b.clone();
+            let err_p4 = record_err.clone();
+            let run_p4 = move || {
+                err_p4((|| -> Result<(), String> {
+                    // 8b. Background SidecarInvoked for A must not yank user off B.
+                    if !untracked(|| desk.is_open(&host, &sess_b_p4)) {
+                        return Err("Background SidecarInvoked for A must not yank user off Session B".into());
+                    }
+                    if untracked(|| desk.stage().beside()) != Some((host, side_b_p4.clone())) {
+                        return Err("Stage must remain on B's sidecar while viewing B".into());
+                    }
+                    desk.open_on(&host, &sess_a_p4);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_a_p4.clone())) {
+                        return Err("Switching back to A must open the newly invoked A sidecar".into());
+                    }
+
+                    // 9. Persistence across restart: a fresh Desk restores B's open sidecar.
+                    let mut completed = initial_sessions();
+                    completed[3].state = SessionState::Done;
+                    completed[3].updated_ms = 500;
+                    let desk2 = super::Desk::test_with_homes(std::slice::from_ref(&home_p4));
+                    let host2 = untracked(|| desk2.hosts()[0]);
+                    host2.hear_for_test(Update::Sessions(completed.clone()));
+                    desk2.open_on(&host2, &sess_b_p4);
+                    if untracked(|| desk2.stage().beside()) != Some((host2, side_b_p4.clone())) {
+                        host2.end();
+                        return Err("Fresh Desk must restore persisted open sidecar for Session B".into());
+                    }
+                    host2.end();
+
+                    // 10. Resetting A's sidecar is strictly scoped to A and leaves B intact.
+                    desk.reset_sidecar(host, &sess_a_p4, "claude", host, &side_a_p4);
+                    if untracked(|| desk.stage().beside().is_some()) {
+                        return Err("Resetting A's active sidecar must hide it".into());
+                    }
+                    if !untracked(|| desk.sidecar_reply_draft(host, &side_a_p4).is_empty()) {
+                        return Err("Resetting A's sidecar must clear its reply draft".into());
+                    }
+                    desk.open_on(&host, &sess_b_p4);
+                    if untracked(|| desk.stage().beside()) != Some((host, side_b_p4.clone())) {
+                        return Err("Resetting A's sidecar must not affect Session B's sidecar".into());
+                    }
+
+                    // 11a. Archive Session B.
+                    let mut archived_b = completed;
+                    archived_b[1].archived = true;
+                    archived_b[4].archived = true;
+                    host.hear_for_test(Update::Sessions(archived_b));
+                    Ok(())
+                })());
+            };
+
+            let home_p5 = home.clone();
+            let err_p5 = record_err.clone();
+            let failed_p5 = Rc::clone(&failed);
+            let run_p5 = move || {
+                err_p5((|| -> Result<(), String> {
+                    // 11b. Archiving Session B pruned B's persisted sidecar pane entry and hid it.
+                    if untracked(|| desk.stage().beside().is_some()) {
+                        return Err("Archiving Session B must hide B's sidecar".into());
+                    }
+                    let saved = crate::prefs::Prefs::start(home_p5.clone()).sidecar_panes();
+                    if saved.contains_key(&(PathBuf::from(&home_p5), "w-sessB".to_owned())) {
+                        return Err("Archiving Session B must prune its persisted sidecar pane state".into());
+                    }
+                    Ok(())
+                })());
+                if !failed_p5.get() {
+                    *RESULT.get().unwrap().lock().unwrap() = Some(Ok(()));
+                }
+            };
+
+            let dir_to_clean = root.clone();
+            cleanup(move || {
+                host.end();
+                let _ = std::fs::remove_dir_all(&dir_to_clean);
+            });
+
+            view()
+                .flex_row()
+                .gap_1()
+                .child(phase_btn("phase-1", Box::new(run_p1)))
+                .child(phase_btn("phase-2", Box::new(run_p2)))
+                .child(phase_btn("phase-3", Box::new(run_p3)))
+                .child(phase_btn("phase-4", Box::new(run_p4)))
+                .child(phase_btn("phase-5", Box::new(run_p5)))
+        })
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PerSessionSidecarBench>());
+    cfg.viewport = nsh_core::Size::new(Points(400.0), Points(200.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    for id in ["id:phase-1", "id:phase-2", "id:phase-3", "id:phase-4", "id:phase-5"] {
+        app.wait_for(id)?;
+        app.press(id)?;
+    }
+    drop(app);
+    result.lock().unwrap().take().ok_or_else(|| "bench did not record a result".to_owned())?
+}

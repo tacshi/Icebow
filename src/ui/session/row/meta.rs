@@ -5,12 +5,15 @@ use icebow_proto::SessionState;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::{Face, FoldSummary, ID_COPIED_FOR, SessionFoldTone, custom_worktree_branch, project_line};
+use super::{
+    Face, FoldSummary, ID_COPIED_FOR, SessionFoldTone, SidecarRowBadge, SidecarRowState, custom_worktree_branch,
+    project_line,
+};
 use crate::ui::{
     button::{focus_ring, hint_on},
     icons::{Icon, icon, icon_of},
     motion,
-    status::session_badge_on,
+    status::{crisp_ring, session_badge_on},
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
 };
@@ -112,6 +115,57 @@ pub(in crate::ui::session) fn top_line(
         move || face.with(|face| face.beside),
         move || view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::SideBySide, 11.0)),
     );
+    let sidecar_mark = when(
+        move || face.with(|face| face.sidecar.is_some()),
+        move || {
+            let state = move || face.with(|f| f.sidecar.as_ref().map(|b| b.state));
+            let tip = move || face.with(|f| f.sidecar.as_ref().map(SidecarRowBadge::spoken).unwrap_or_default());
+            let indicator = dynamic(move || match state() {
+                Some(SidecarRowState::Working) => view()
+                    .size(px(10.0))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .child(crisp_ring(Ink::Live, 10.0))
+                    .into_element(),
+                Some(SidecarRowState::Attention) => view()
+                    .size(px(5.5))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(|| tokens::ink(Ink::Attention))
+                    .into_element(),
+                Some(SidecarRowState::Unread) => {
+                    view().size(px(5.5)).rounded_full().flex_shrink_0().bg(|| tokens::ink(Ink::Live)).into_element()
+                }
+                None => view().hidden().into_element(),
+            });
+            let mut pill = view()
+                .test_id("session-row-sidecar-badge")
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap_0p5()
+                .px_1()
+                .h(px(16.0))
+                .rounded(|| tokens::corner(Corner::Small))
+                .bg(move || match state() {
+                    Some(SidecarRowState::Attention) => tokens::ink(Ink::AttentionWash),
+                    Some(SidecarRowState::Working | SidecarRowState::Unread) => tokens::ink(Ink::LiveWash),
+                    None => theme().background.opacity(0.0),
+                })
+                .text_color(move || match state() {
+                    Some(SidecarRowState::Attention) => tokens::ink(Ink::AttentionText),
+                    Some(SidecarRowState::Working | SidecarRowState::Unread) => tokens::ink(Ink::Live),
+                    None => theme().muted_foreground,
+                })
+                .child(indicator)
+                .child(icon(Icon::SideBySide, 10.0));
+            if is_desktop() {
+                pill = pill.child(hint_on(tip, Placement::Top));
+            }
+            pill
+        },
+    );
     let promoted_check = promoted.clone();
     let promoted_label = promoted.clone();
     let promoted_tone = promoted;
@@ -174,6 +228,7 @@ pub(in crate::ui::session) fn top_line(
         .gap_1p5()
         .style_with(move |s| if settles() { s.group_hover(|s| s.opacity(0.0)) } else { s })
         .child(pinned_icon)
+        .child(sidecar_mark)
         .child(beside_mark)
         .child(muted_icon)
         .child(time);

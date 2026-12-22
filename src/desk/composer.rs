@@ -766,8 +766,11 @@ impl Desk {
             && let Some(offer) = Self::match_provider(matched_token, &providers)
         {
             let body = body.to_owned();
+            let draft_key = untracked(|| host.line_of());
             let draft = untracked(|| self.sidecar_draft_for(&offer.agent.id));
-            self.sidecar_draft.set(None);
+            self.sidecar_drafts.update(|map| {
+                map.remove(&draft_key);
+            });
             if let Some(target_host_id) = offer.remote_host.clone() {
                 // On a blank New Session, route directly onto the peer when it can host this
                 // session natively (`No project` or a matching checkout of every chosen project,
@@ -822,11 +825,12 @@ impl Desk {
                 let existing_bound = untracked(|| {
                     let open = host.open_session()?;
                     self.active_sidecar_for(host, &open.id, &offer.agent.id, &offer.handle, Some(&target_host_id))
-                        .map(|bound| (bound.host, bound.session.id))
+                        .map(|bound| (open.id, bound.host, bound.session.id))
                 });
-                if let Some((bound_host, ref bound_id)) = existing_bound {
-                    self.stage.open_beside(host, &bound_host, bound_id);
+                if let Some((ref parent_id, bound_host, ref bound_id)) = existing_bound {
+                    self.open_sidecar_for_parent(host, parent_id, &bound_host, bound_id);
                 }
+                let existing_bound = existing_bound.map(|(_, h, id)| (h, id));
                 host.consult_sidecar(
                     text,
                     &offer.agent.id,
@@ -846,11 +850,12 @@ impl Desk {
             let existing_bound = untracked(|| {
                 let open = host.open_session()?;
                 self.active_sidecar_for(host, &open.id, &offer.agent.id, &offer.handle, None)
-                    .map(|bound| (bound.host, bound.session.id))
+                    .map(|bound| (open.id, bound.host, bound.session.id))
             });
-            if let Some((bound_host, ref bound_id)) = existing_bound {
-                self.stage.open_beside(host, &bound_host, bound_id);
+            if let Some((ref parent_id, bound_host, ref bound_id)) = existing_bound {
+                self.open_sidecar_for_parent(host, parent_id, &bound_host, bound_id);
             }
+            let existing_bound = existing_bound.map(|(_, h, id)| (h, id));
             host.consult_sidecar(
                 text,
                 &offer.agent.id,
@@ -899,14 +904,18 @@ impl Desk {
         host.send(text, pointed, mentioned_ids);
     }
 
-    /// Current inline sidecar overrides for `agent_id`, seeding `access` from any active bound
-    /// sidecar on the open session when no explicit per-draft override is set.
+    /// Current inline sidecar overrides for `agent_id` scoped to the active composer target,
+    /// seeding `access` from any active bound sidecar on the open session when no explicit
+    /// per-session draft override is set.
     pub(crate) fn sidecar_draft_for(&self, agent_id: &str) -> SidecarDraft {
-        if let Some(draft) = self.sidecar_draft.get().filter(|d| d.agent_id == agent_id) {
+        let host = self.current();
+        let target = host.line_of();
+        if let Some(draft) =
+            self.sidecar_drafts.with(|map| map.get(&target).filter(|d| d.agent_id == agent_id).cloned())
+        {
             return draft;
         }
         let mut draft = SidecarDraft::for_agent(agent_id);
-        let host = self.current();
         if let Some(open) = host.open_session()
             && let Some(bound) = self.active_sidecar_for_agent(host, &open.id, agent_id)
         {
@@ -915,11 +924,15 @@ impl Desk {
         draft
     }
 
-    /// Updates inline sidecar overrides for `agent_id` from the route bar or `@model` completion.
+    /// Updates inline sidecar overrides for `agent_id` scoped to the active composer target from
+    /// the route bar or `@model` completion.
     pub(crate) fn update_sidecar_draft(&self, agent_id: &str, update: impl FnOnce(&mut SidecarDraft)) {
+        let target = untracked(|| self.current().line_of());
         let mut next = untracked(|| self.sidecar_draft_for(agent_id));
         update(&mut next);
-        self.sidecar_draft.set(Some(next));
+        self.sidecar_drafts.update(|map| {
+            map.insert(target, next);
+        });
     }
 
     pub(crate) fn along(&self) -> Vec<Along> {

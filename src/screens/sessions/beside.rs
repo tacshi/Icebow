@@ -4,6 +4,8 @@
 //! opened via "Open beside") alongside the primary conversation, with inline approvals/requests,
 //! a compact reply bar, and a one-click swap to the main pane.
 
+use std::rc::Rc;
+
 use icebow_proto::{Call, SessionId, SessionState, SessionSummary, SidecarAccess};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -20,7 +22,7 @@ use crate::{
     stage::{Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec},
     ui::{
         Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, SidecarAccessPicker, SidecarBlockedBar, Type, corner,
-        fingers, icon_of, ink, label,
+        fingers, hint_with_detail, icon_of, ink, label,
     },
 };
 
@@ -124,7 +126,13 @@ impl Surface for SessionSurface {
                     },
                 )
             }),
-            close_label: computed(|| SharedString::from("Close side session")),
+            close_label: computed(move || {
+                if beside_summary(desk).is_some_and(|(_, s)| s.role.is_some()) {
+                    SharedString::from("Close sidecar")
+                } else {
+                    SharedString::from("Close side session")
+                }
+            }),
             icon: Icon::SideBySide,
             symbol: "session",
             min_width: 360.0,
@@ -142,9 +150,30 @@ impl Surface for SessionSurface {
         }
     }
 
+    fn tab_icon(&self) -> Option<Rc<dyn Fn() -> Icon>> {
+        let desk = self.desk;
+        Some(Rc::new(move || {
+            let Some((_, summary)) = beside_summary(desk) else {
+                return Icon::SideBySide;
+            };
+            let Some(role) = &summary.role else {
+                return Icon::SideBySide;
+            };
+            let agent = if summary.agent.is_empty() { role.label.as_str() } else { summary.agent.as_str() };
+            Icon::of_agent(agent)
+        }))
+    }
+
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
         let state = move || beside_summary(desk).map_or(SessionState::Done, |(_, s)| shown_state(&s));
+        let sidecar_agent = move || {
+            beside_summary(desk).and_then(|(_, s)| {
+                let role = s.role?;
+                let agent = if s.agent.is_empty() { role.label } else { s.agent };
+                Some(SharedString::from(agent))
+            })
+        };
         let title = move || {
             beside_summary(desk).map_or_else(
                 || SharedString::from("Session"),
@@ -159,37 +188,64 @@ impl Surface for SessionSurface {
         };
         let subtitle =
             move || beside_summary(desk).map(|(host, s)| origin_subtitle(desk, host, &s)).unwrap_or_default();
-        Some(
-            view()
-                .flex_row()
-                .flex_1()
-                .min_w(px(0.0))
-                .items_center()
-                .gap_1p5()
-                .pl_1p5()
-                .child(view().size(px(7.0)).rounded(px(999.0)).flex_shrink_0().bg(move || state_dot_color(state())))
-                .child(
-                    label(title, Type::Meta).font_weight(STRONG).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)),
-                )
-                .child(when(
-                    move || !subtitle().is_empty(),
-                    move || {
-                        label(subtitle, Type::Micro)
-                            .number_of_lines(1_u32)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0))
-                            .max_w(px(160.0))
-                            .tabular_nums()
-                            .text_color(|| theme().muted_foreground)
-                    },
-                ))
-                .into_element(),
-        )
+        let owner_detail = move || -> SharedString {
+            let Some((host, s)) = beside_summary(desk) else {
+                return SharedString::default();
+            };
+            let Some(role) = &s.role else {
+                return SharedString::default();
+            };
+            let parent_name = desk
+                .resolve_sidecar_parent_host(host, role)
+                .and_then(|ph| ph.session(&role.parent))
+                .map(|p| {
+                    let t = p.title.trim();
+                    if t.is_empty() { p.id.0 } else { t.to_owned() }
+                })
+                .unwrap_or_else(|| role.parent.0.clone());
+            SharedString::from(format!("Sidecar for {parent_name}"))
+        };
+        let mut header = view()
+            .flex_row()
+            .flex_1()
+            .min_w(px(0.0))
+            .items_center()
+            .gap_1p5()
+            .pl_1p5()
+            .child(when(
+                move || sidecar_agent().is_some(),
+                move || {
+                    view()
+                        .flex_shrink_0()
+                        .text_color(|| theme().foreground)
+                        .child(icon_of(move || Icon::of_agent(&sidecar_agent().unwrap_or_default()), 13.0))
+                },
+            ))
+            .child(view().size(px(7.0)).rounded(px(999.0)).flex_shrink_0().bg(move || state_dot_color(state())))
+            .child(label(title, Type::Meta).font_weight(STRONG).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
+            .child(when(
+                move || !subtitle().is_empty(),
+                move || {
+                    label(subtitle, Type::Micro)
+                        .number_of_lines(1_u32)
+                        .flex_shrink(1.0)
+                        .min_w(px(0.0))
+                        .max_w(px(160.0))
+                        .tabular_nums()
+                        .text_color(|| theme().muted_foreground)
+                },
+            ));
+        if is_desktop() {
+            header = header.child(
+                hint_with_detail(title, owner_detail, Placement::Bottom, Some("stage-sidecar-owner-tooltip"))
+                    .disabled(move || owner_detail().is_empty()),
+            );
+        }
+        Some(header.into_element())
     }
 
-    fn header_tools(&self, ctx: SurfaceContext) -> Option<AnyElement> {
+    fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let desk = self.desk;
-        let stage = ctx.stage;
         let is_role = computed(move || beside_summary(desk).and_then(|(h, s)| s.role.map(|r| (h, s.id, r))));
         Some(
             dynamic(move || {
@@ -199,6 +255,8 @@ impl Surface for SessionSurface {
                         if sidecar.agent_id.is_empty() { sidecar.handle.clone() } else { sidecar.agent_id.clone() };
                     let parent_remote = parent.clone();
                     let agent_remote = agent.clone();
+                    let child_for_reset = child_id.clone();
+                    let child_for_reset_nav = child_id.clone();
                     let sidecar_press = sidecar.clone();
                     let sidecar_nav = sidecar.clone();
                     let child_for_access = stored(child_id.clone());
@@ -259,8 +317,7 @@ impl Surface for SessionSurface {
                                 host.say("Main runs on another computer this device can't reach right now.");
                                 return;
                             };
-                            parent_host.ask(Call::ResetSidecar { session: parent.clone(), agent: agent.clone() });
-                            stage.close_beside();
+                            desk.reset_sidecar(parent_host, &parent, &agent, host, &child_for_reset);
                         })
                         .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                             let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &sidecar_nav))
@@ -268,11 +325,7 @@ impl Surface for SessionSurface {
                                 host.say("Main runs on another computer this device can't reach right now.");
                                 return false;
                             };
-                            parent_host.ask(Call::ResetSidecar {
-                                session: parent_remote.clone(),
-                                agent: agent_remote.clone(),
-                            });
-                            stage.close_beside();
+                            desk.reset_sidecar(parent_host, &parent_remote, &agent_remote, host, &child_for_reset_nav);
                             true
                         })
                         .child(label("Reset", Type::Meta).font_weight(STRONG));
@@ -376,7 +429,7 @@ impl Surface for SessionSurface {
                         .with(|meta| meta.as_ref().map(|sidecar| format!("Reply to @{}\u{2026}", sidecar.handle)))
                         .unwrap_or_else(|| format!("Message {}\u{2026}", id_for_placeholder.with(|sid| sid.0.clone())))
                 });
-                let reply = compact_reply_bar(host, id, move || reply_placeholder.get());
+                let reply = compact_reply_bar(desk, host, id, move || reply_placeholder.get());
                 view()
                     .flex_1()
                     .min_h(px(0.0))
@@ -409,8 +462,9 @@ fn sidecar_switcher(
             .into_iter()
             .map(|entry| {
                 let state = shown_state(&entry.session);
+                let unread = desk.is_sidecar_unread(&entry.host, &entry.session.id);
                 let agent = if entry.session.agent.is_empty() { entry.sidecar.label } else { entry.session.agent };
-                (entry.host, entry.session.id, entry.sidecar.handle, agent, state)
+                (entry.host, entry.session.id, entry.sidecar.handle, agent, state, unread)
             })
             .collect::<Vec<_>>()
     });
@@ -419,19 +473,20 @@ fn sidecar_switcher(
         move || {
             let pills = each(
                 move || siblings.get(),
-                |(sib_host, id, _, _, _): &(Host, SessionId, String, String, SessionState)| {
+                |(sib_host, id, _, _, _, _): &(Host, SessionId, String, String, SessionState, bool)| {
                     (sib_host.key().to_string(), id.0.clone())
                 },
                 move |item, idx: ReadSignal<usize>| {
                     let (sib_host, id, handle, agent) =
-                        item.with_untracked(|(h_ref, id, h, a, _)| (*h_ref, id.clone(), h.clone(), a.clone()));
+                        item.with_untracked(|(h_ref, id, h, a, _, _)| (*h_ref, id.clone(), h.clone(), a.clone()));
                     let order = (10 + idx.get_untracked() * 10).min(u16::MAX as usize) as u16;
                     let is_active = sib_host == active_host && id == active.get();
-                    let state = move || item.with(|(_, _, _, _, st)| *st);
+                    let state = move || item.with(|(_, _, _, _, st, _)| *st);
+                    let unread = move || item.with(|(_, _, _, _, _, u)| *u);
                     let id_press = id.clone();
                     let id_remote = id.clone();
                     let label_text = SharedString::from(format!("@{handle}"));
-                    let spoken = SharedString::from(format!("Switch sidecar to @{handle}"));
+                    let handle_for_a11y = handle.clone();
                     crate::ui::pressable()
                         .flex_row()
                         .items_center()
@@ -450,19 +505,32 @@ fn sidecar_switcher(
                         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
                         .selected(move || is_active)
                         .test_id(&format!("stage-sidecar-tab-{handle}"))
-                        .accessibility_label(move || Some(spoken.clone()))
+                        .accessibility_label(move || {
+                            if unread() && !is_active {
+                                Some(SharedString::from(format!("Switch sidecar to @{handle_for_a11y}, new reply")))
+                            } else {
+                                Some(SharedString::from(format!("Switch sidecar to @{handle_for_a11y}")))
+                            }
+                        })
                         .on_press(move || {
                             if !is_active {
-                                desk.stage().open_beside(untracked(|| desk.current()), &sib_host, &id_press);
+                                desk.open_sidecar(&sib_host, &id_press);
                             }
                         })
                         .nav_focus_scoped(NavZone::Stage, 1, order, is_active, move || {
                             if !is_active {
-                                desk.stage().open_beside(untracked(|| desk.current()), &sib_host, &id_remote);
+                                desk.open_sidecar(&sib_host, &id_remote);
                             }
                             true
                         })
-                        .child(view().size(px(6.0)).rounded_full().flex_shrink_0().bg(move || state_dot_color(state())))
+                        .child(view().size(px(6.0)).rounded_full().flex_shrink_0().bg(move || {
+                            let st = state();
+                            if unread() && matches!(st, SessionState::Done | SessionState::Stopped) {
+                                ink(Ink::Live)
+                            } else {
+                                state_dot_color(st)
+                            }
+                        }))
                         .child(icon_of(move || Icon::of_agent(&agent), 12.0))
                         .child(
                             label(label_text, Type::Micro)
@@ -485,13 +553,15 @@ fn sidecar_switcher(
 
 /// Compact reply bar docked at the bottom of the Right Stage Session surface.
 pub(super) fn compact_reply_bar(
+    desk: Desk,
     host: Host,
     id: SessionId,
     placeholder: impl Fn() -> String + Copy + 'static,
 ) -> impl IntoElement {
+    let initial = untracked(|| desk.sidecar_reply_draft(host, &id));
     let id = stored(id);
     let id_get = move || id.get();
-    let draft = signal(String::new());
+    let draft = signal(initial);
     let input_ref = element_ref();
     let live = move || {
         host.session(&id_get()).is_some_and(|s| matches!(s.state, SessionState::Running | SessionState::Waiting))
@@ -502,15 +572,21 @@ pub(super) fn compact_reply_bar(
         if text.trim().is_empty() {
             return;
         }
-        if host.send_to(&id_get(), text) {
+        let sid = id_get();
+        if host.send_to(&sid, text) {
             draft.set(String::new());
+            desk.set_sidecar_reply_draft(host, &sid, String::new());
         }
     };
     let text_field = input()
         .element_ref(&input_ref)
         .test_id("stage-session-input")
         .value(move || draft.get())
-        .on_change(move |text: &str| draft.set(text.to_owned()))
+        .on_change(move |text: &str| {
+            let owned = text.to_owned();
+            draft.set(owned.clone());
+            desk.set_sidecar_reply_draft(host, &id_get(), owned);
+        })
         .on_submit(move |_: &str| submit())
         .on_key_press(move |key: &str| {
             if key == "Escape" {
