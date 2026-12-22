@@ -460,13 +460,15 @@ impl Call {
         }
     }
 
-    /// Yields pictures newly returned by this call, passing the file path it read from if known.
+    /// Yields pictures newly returned by this call, passing the file path it read from if known,
+    /// the call's id, and whether it is a call that reads.
     pub(super) fn fresh_pictures<T>(
         &mut self,
         pictures: &[&Value],
-        mut make: impl FnMut(&Value, Option<&String>) -> Option<T>,
+        mut make: impl FnMut(&Value, Option<&String>, &str, bool) -> Option<T>,
     ) -> Vec<T> {
-        let fresh = pictures.iter().skip(self.pictured).filter_map(|block| make(block, self.read.as_ref())).collect();
+        let (read, id, opens) = (self.read.as_ref(), self.id.as_str(), self.kind == "read");
+        let fresh = pictures.iter().skip(self.pictured).filter_map(|block| make(block, read, id, opens)).collect();
         self.pictured = self.pictured.max(pictures.len());
         fresh
     }

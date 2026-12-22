@@ -616,8 +616,12 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         asked: String,
     },
+    /// A picture the agent looked at, or a tool gave it, kept as it was then.
     Picture {
         file: HandedFile,
+        /// The step that looked at it, by [`StepDetail::id`]; absent in older conversations.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
     },
     /// The agent's to-do list, as it stands. Its tag stays "plan", the name kept conversations and
     /// older apps know it by.

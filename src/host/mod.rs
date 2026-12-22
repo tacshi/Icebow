@@ -26,14 +26,14 @@ use crate::{
     looking::Looking,
     simulator::Simulators,
     terminal::{Shells, Start},
-    timeline::{self, Block, Folds, Going, Now},
+    timeline::{self, Block, Folds, Going, Now, Viewed},
 };
 
 pub(crate) use types::{
-    Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
-    Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
-    canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact, remote_short_name,
-    this_device,
+    Background, CanvasKey, Files, ForgeReposCacheState, Gallery, GitHubAct, GitHubCache, IncomingPreviewCommand,
+    OpenedFile, Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel,
+    artifact_match_rank, canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact,
+    remote_short_name, this_device,
 };
 use types::{
     folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases, this_computer,

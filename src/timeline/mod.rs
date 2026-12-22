@@ -64,6 +64,11 @@ pub(crate) struct Back {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Going {
+    /// A picture a step looked at, among those of its stretch, opened in the stage.
+    Picture {
+        all: Vec<Viewed>,
+        at: usize,
+    },
     Fork {
         before: Option<u64>,
         words: Option<SharedString>,
@@ -124,6 +129,20 @@ pub(crate) struct Reply {
 pub(crate) struct Picture {
     pub name: SharedString,
     pub address: SharedString,
+    /// The step that looked at it, by its id.
+    pub of: Option<SharedString>,
+    /// The person's own attachment, looked at again: shown on its step, never among the pictures
+    /// the work shows.
+    pub own: bool,
+}
+
+/// A picture a step looked at, as the stage shows it and turns to the others of its stretch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Viewed {
+    pub name: SharedString,
+    pub address: SharedString,
+    /// The file the step named, when it named one.
+    pub file: Option<SharedString>,
 }
 
 /// Loading or upload state of a picture sent with a user message.
@@ -328,6 +347,8 @@ impl Attached {
             .map(|file| Picture {
                 name: file.name.clone().into(),
                 address: icebow_client::address(&self.from, file).into(),
+                of: None,
+                own: !file.at.starts_with("shown"),
             })
             .collect()
     }
@@ -996,6 +1017,19 @@ impl Building {
         }
     }
 
+    /// The step just before, when it looked at a file `picture` is named after: how a conversation
+    /// kept before pictures named their step still pairs the two.
+    fn viewed_by(&self, picture: &str) -> Option<SharedString> {
+        let Some(Entry::Step { detail: Some(detail), .. }) = self.work.last() else { return None };
+        let path = &detail.file.as_ref()?.path;
+        let stem = |name: &str| name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_owned();
+        let file = stem(path.rsplit(['/', '\\']).next()?);
+        let kept = stem(picture);
+        let again = kept.trim_end_matches(|c: char| c.is_ascii_digit()).strip_suffix(' ');
+        (!detail.id.is_empty() && (kept == file || again == Some(file.as_str())))
+            .then(|| SharedString::from(detail.id.clone()))
+    }
+
     fn step(&mut self, text: &str, detail: Option<&StepDetail>) {
         let collapsible = |d: Option<&StepDetail>| {
             d.is_none_or(|d| {
@@ -1240,8 +1274,11 @@ fn record_step(built: &mut Building, step: &Step, attached: Option<&Attached>, i
         By::Mentions => built.mention(&step.mentions),
         By::Todos => built.todos(&step.todos),
         By::Picture => {
-            let shown = attached.map(|a| a.pictures(&step.files)).unwrap_or_default();
-            built.work.extend(shown.into_iter().map(Entry::Picture));
+            let named = step.detail.as_ref().map(|d| SharedString::from(d.id.clone()));
+            for mut picture in attached.map(|a| a.pictures(&step.files)).unwrap_or_default() {
+                picture.of = named.clone().or_else(|| built.viewed_by(&picture.name));
+                built.work.push(Entry::Picture(picture));
+            }
         }
         By::AgentSaid => built.work.push(Entry::Note(shown(&step.text).into())),
         By::Proposal => built.work.push(Entry::Proposal(step.text.clone().into())),

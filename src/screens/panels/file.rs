@@ -75,6 +75,9 @@ fn legacy_kept_image_url(loaded: &ShownFile, from: &str) -> Option<String> {
 
 fn image_preview_url_with(open: &OpenedFile, attached_from: impl FnOnce() -> Option<String>) -> Option<String> {
     let loaded = open.loaded.as_ref()?;
+    if let Some(seen) = &open.seen {
+        return seen.all.get(seen.at).map(|picture| picture.address.to_string());
+    }
     if !is_image_name(&loaded.name) {
         return None;
     }
@@ -393,7 +396,13 @@ fn image_preview_view(
         if let Some((host, open)) = untracked(open)
             && let Some(url) = image_preview_url(&host, &open)
         {
-            host.show_pictures(vec![(open.name, SharedString::from(url))], 0, None);
+            match open.seen {
+                Some(seen) => {
+                    let all = seen.all.into_iter().map(|picture| (picture.name, picture.address)).collect();
+                    host.show_pictures(all, seen.at, Some(open.session));
+                }
+                None => host.show_pictures(vec![(open.name, SharedString::from(url))], 0, None),
+            }
         }
     };
     image_preview_stage(current_url, name, on_zoom, on_failed)
@@ -734,6 +743,72 @@ fn binary_file_view(
         .child(view().w_full().min_h(relative(1.0)).items_center().justify_center().test_id("file-view").child(card))
 }
 
+/// The header tools of a picture a step looked at: the stretch's others to turn to, and the file
+/// it was read from, as that file is now.
+fn seen_tools(desk: Desk, open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static) -> impl IntoElement {
+    let seen = move || open().and_then(|(_, open)| open.seen);
+    let many = move || seen().is_some_and(|seen| seen.all.len() > 1);
+    let turn = move |by: usize| {
+        if let Some((host, open)) = untracked(open)
+            && let Some(seen) = open.seen
+        {
+            let at = (seen.at + by) % seen.all.len().max(1);
+            host.show_seen(&open.session, seen.all, at);
+        }
+    };
+    let back = move || turn(untracked(seen).map_or(0, |seen| seen.all.len().saturating_sub(1)));
+    let on = move || turn(1);
+    let file = move || seen().and_then(|seen| seen.all.get(seen.at).and_then(|picture| picture.file.clone()));
+    let open_file = move || {
+        if let Some((host, open)) = untracked(open)
+            && let Some(path) = untracked(file)
+        {
+            desk.stage().open_file_in_stage(host, &open.session, &path);
+        }
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(when(many, move || {
+            view()
+                .flex_row()
+                .child(
+                    small_icon_button(Icon::ChevronLeft, || "Previous picture".into()).on_press(back).nav_focus_scoped(
+                        NavZone::Stage,
+                        0,
+                        380,
+                        false,
+                        move || {
+                            back();
+                            true
+                        },
+                    ),
+                )
+                .child(small_icon_button(Icon::ChevronRight, || "Next picture".into()).on_press(on).nav_focus_scoped(
+                    NavZone::Stage,
+                    0,
+                    390,
+                    false,
+                    move || {
+                        on();
+                        true
+                    },
+                ))
+        }))
+        .child(when(
+            move || file().is_some(),
+            move || {
+                small_icon_button(Icon::File, || "Open the file as it is now".into())
+                    .on_press(open_file)
+                    .nav_focus_scoped(NavZone::Stage, 0, 395, false, move || {
+                        open_file();
+                        true
+                    })
+            },
+        ))
+}
+
 fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static) -> impl IntoElement {
     let allow_large = signal(false);
     let preview_error = signal(None::<SharedString>);
@@ -850,7 +925,13 @@ impl Surface for FileSurface {
             let Some(loaded) = open.loaded else { return "Opening\u{2026}".into() };
             let place = host.written(&loaded.path);
             let size = is_non_text_file(&loaded).then_some(loaded.bytes).filter(|&bytes| bytes > 0);
-            header_subtitle(&open.name, &place, loaded.lines, size)
+            match &open.seen {
+                Some(seen) => {
+                    format!("As seen at this step \u{00b7} {} of {} \u{00b7} {place}", seen.at + 1, seen.all.len())
+                        .into()
+                }
+                None => header_subtitle(&open.name, &place, loaded.lines, size),
+            }
         };
         Some(
             view()
@@ -910,7 +991,7 @@ impl Surface for FileSurface {
         } else {
             loaded.can_open || (host.elsewhere() && is_desktop())
         };
-        can_run || can_copy || can_download || can_reveal || can_open_editor
+        open.seen.is_some() || can_run || can_copy || can_download || can_reveal || can_open_editor
     }
 
     fn header_tools(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
@@ -962,7 +1043,7 @@ impl Surface for FileSurface {
             move || {
                 open().is_some_and(|(host, open)| {
                     open.loaded.as_ref().is_some_and(|loaded| {
-                        if is_image_name(&loaded.name) {
+                        if is_image_name(&loaded.name) || open.seen.is_some() {
                             !cfg!(target_os = "android") && image_preview_url(&host, &open).is_some()
                         } else {
                             !loaded.binary && !loaded.text.is_empty()
@@ -974,7 +1055,7 @@ impl Surface for FileSurface {
                 let do_copy = move || {
                     let Some((host, open)) = untracked(open) else { return };
                     let Some(loaded) = open.loaded.as_ref() else { return };
-                    if is_image_name(&loaded.name) {
+                    if is_image_name(&loaded.name) || open.seen.is_some() {
                         if let Some(url) = image_preview_url(&host, &open) {
                             host.copy_picture(url.into(), Rc::new(flash_copied));
                         }
@@ -1044,7 +1125,8 @@ impl Surface for FileSurface {
             move || {
                 is_desktop()
                     && open().is_some_and(|(host, open)| {
-                        open.loaded.is_some_and(|loaded| is_non_text_file(&loaded))
+                        open.seen.is_none()
+                            && open.loaded.is_some_and(|loaded| is_non_text_file(&loaded))
                             && (!host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))))
                     })
             },
@@ -1069,15 +1151,16 @@ impl Surface for FileSurface {
         let open_editor = when(
             move || {
                 open().is_some_and(|(host, open)| {
-                    open.loaded.is_some_and(|loaded| {
-                        if is_non_text_file(&loaded) {
-                            is_desktop()
-                                && is_safe_os_open(Path::new(&loaded.path))
-                                && (!host.elsewhere() || (open.from.is_some() && !loaded.download.is_empty()))
-                        } else {
-                            loaded.can_open || (host.elsewhere() && is_desktop())
-                        }
-                    })
+                    open.seen.is_none()
+                        && open.loaded.is_some_and(|loaded| {
+                            if is_non_text_file(&loaded) {
+                                is_desktop()
+                                    && is_safe_os_open(Path::new(&loaded.path))
+                                    && (!host.elsewhere() || (open.from.is_some() && !loaded.download.is_empty()))
+                            } else {
+                                loaded.can_open || (host.elsewhere() && is_desktop())
+                            }
+                        })
                 })
             },
             move || {
@@ -1141,11 +1224,13 @@ impl Surface for FileSurface {
                 )
             },
         );
+        let turns = when(move || open().is_some_and(|(_, open)| open.seen.is_some()), move || seen_tools(desk, open));
         Some(
             view()
                 .flex_row()
                 .items_center()
                 .gap_1()
+                .child(turns)
                 .child(run)
                 .child(copy_btn)
                 .child(download_btn)
@@ -1447,6 +1532,7 @@ mod tests {
             session: icebow_proto::SessionId("w1328".into()),
             path: "/Users/ada/.icebow/handed/w1328/Soflover A5.pdf".into(),
             name: "Soflover A5.pdf".into(),
+            seen: None,
             from: Some("http://127.0.0.1:41234/get/0123456789abcdef/".into()),
             loaded: Some(ShownFile {
                 name: "Soflover A5.pdf".into(),
@@ -1496,6 +1582,7 @@ mod tests {
             session: icebow_proto::SessionId("w-yx00ym".into()),
             path: "/Users/ada/.gemini/antigravity-cli/brain/id/widgets-dark.png".into(),
             name: "widgets-dark.png".into(),
+            seen: None,
             from: Some("http://127.0.0.1:41234/get/0123456789abcdef/".into()),
             loaded: Some(ShownFile {
                 name: "widgets-dark.png".into(),

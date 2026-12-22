@@ -370,7 +370,10 @@ fn inline_picture(block: &Value) -> bool {
     }
 }
 
-fn picture(block: &Value, read: Option<&String>) -> Option<super::Picture> {
+/// The picture `block` of a tool call's result gives: `read` is the file the call named, `of` the
+/// call, and `opens` whether the call is one that reads what it names.
+fn picture(block: &Value, read: Option<&String>, of: &str, opens: bool) -> Option<super::Picture> {
+    let mut confined = false;
     let (kind, bytes, read) = match block["type"].as_str()? {
         "image" => {
             let kind = picture_kind(block["mimeType"].as_str(), None)?;
@@ -398,11 +401,12 @@ fn picture(block: &Value, read: Option<&String>) -> Option<super::Picture> {
             if !crate::attached::looks_like_image(kind, &bytes) {
                 return None;
             }
+            confined = !(opens && read.and_then(|read| crate::attached::path_at(read)).as_ref() == Some(&path));
             (kind.to_owned(), bytes, Some(path.to_string_lossy().into_owned()))
         }
         _ => return None,
     };
-    (!bytes.is_empty()).then_some(super::Picture { kind, bytes, read })
+    (!bytes.is_empty()).then(|| super::Picture { kind, bytes, read, of: Some(of.to_owned()), confined })
 }
 
 /// Tracks a streaming thought line-by-line so only standalone bold heading lines (`**Heading**`)
@@ -1009,7 +1013,7 @@ impl Turn {
             false => block["type"] == "resource_link" && linked_picture(block).is_some(),
         };
         let pictures: Vec<&Value> = blocks.into_iter().filter(shows).collect();
-        call.fresh_pictures(&pictures, |block, read| picture(block, read).map(Shown::Picture))
+        call.fresh_pictures(&pictures, |block, read, of, opens| picture(block, read, of, opens).map(Shown::Picture))
     }
 
     fn steps_for(&mut self, update: &Value) -> (Option<EmittedStep>, Vec<EmittedStep>) {

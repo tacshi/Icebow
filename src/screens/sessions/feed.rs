@@ -1243,6 +1243,10 @@ fn opened_feed_live(
                     desk.stage().open_file_in_stage(host, &id(), path.as_ref());
                     return;
                 }
+                if let Going::Picture { all, at } = going {
+                    desk.stage().open_picture_in_stage(host, &id(), all, at);
+                    return;
+                }
                 if let Going::Canvas { producer, id: canvas_id } = going {
                     let scope = icebow_proto::CanvasScope::Session { session: id() };
                     desk.stage().open(SurfaceId::canvas_scoped(&scope, producer.as_ref(), canvas_id.as_ref()));

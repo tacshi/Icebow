@@ -337,3 +337,18 @@ Repositories from connected code hosts (GitHub, GitLab, Codeberg, Gitea/Forgejo,
 | Timeline `Busy` progress label (`Fetching…` → `Preparing worktree…`) | In-place text update inside existing `Busy` strip (no layout shift) | Same static update |
 | Timeline inline `PrepareFailure` strip actions (`Retry` / `Reconnect`) | In-place conditional mount using shared `ui::button` / `icon_action_button` (`INSTANT`, `press_scale`) | Instant, no scale |
 | `Settings → Projects` managed repo inline `Remove…` ↔ confirm step | In-place action & warning swap inside the same `Managed repos` card | Instant |
+
+# Pictures a step looked at
+
+A step that looked at a picture shows its thumbnail on the row, in place of the file's glyph; a step that names no file (a tool's screenshot) shows it beside the row. The picture is the copy the host kept when the step ran, so a file written over or deleted since changes nothing. While the steps are shown each picture belongs to its row; folded, the work keeps its strip of large pictures. The person's own attachment looked at again shows on its row only.
+
+With a pointer, resting on the thumbnail shows a card above it (`Placement::Top`, `300ms`, at once while another was just open) with the picture, its name and its path; the card flips below where there is no room and stays inside the window. Phones and tablets have no card. Pressing the thumbnail, the chip or the card's picture opens the picture in the stage, headed `As seen at this step · 2 of 3`, with the stretch's others to turn to and `Open the file as it is now`; pressing it there opens the full-screen picture viewer.
+
+A step that looked at a picture none was kept of says `no copy kept`, and pressing it opens the file as before.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Preview card opening and closing | None: it appears and goes at once after its delay | Same |
+| Thumbnail and stage picture loading | Image view's own load over the `muted` tile (stage: `fade_duration(180.0)`) | Instant |

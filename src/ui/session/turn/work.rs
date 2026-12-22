@@ -10,14 +10,14 @@ use super::{
     drawing::WIDE,
     fallback_agent_error, note,
     step::{
-        DOT_SLOT, StepGlyphKind, classify_step, command_summary, computer_chip, diff_badges, split_step_changes,
-        step_drawer, step_glyph, step_key, step_row, step_status,
+        DOT_SLOT, StepGlyphKind, classify_step, command_summary, computer_chip, diff_badges, seen_step_row,
+        split_step_changes, step_drawer, step_glyph, step_key, step_status,
     },
     subagents::{SubagentRun, extract_subagent_run, subagents_card},
     todos,
 };
 use crate::{
-    timeline::{Entry, Folds, Going, Picture, Stands, StepKey, Work, lasted},
+    timeline::{Entry, Folds, Going, Picture, Stands, StepKey, Viewed, Work, lasted},
     ui::{
         button::{NavFocusable, focus_ring},
         icons::{Icon, icon_of},
@@ -75,9 +75,43 @@ impl Line {
     }
 }
 
+/// The pictures among `shown`, each with the step that looked at it and the file that step named.
+fn viewed(shown: &[(usize, Entry)]) -> Vec<(Option<SharedString>, Viewed)> {
+    let file_of = |of: &str| {
+        shown.iter().find_map(|(_, entry)| match entry {
+            Entry::Step { detail: Some(detail), .. } if detail.id == of => {
+                detail.file.as_ref().map(|file| SharedString::from(file.target()))
+            }
+            _ => None,
+        })
+    };
+    shown
+        .iter()
+        .filter_map(|(_, entry)| match entry {
+            Entry::Picture(Picture { name, address, of, .. }) => {
+                let file = of.as_deref().and_then(file_of);
+                Some((of.clone(), Viewed { name: name.clone(), address: address.clone(), file }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// `shown` in lines, grouping consecutive pictures or consecutive subagent launches together,
-/// keyed by where each run starts.
+/// keyed by where each run starts. A picture whose step has a row shows on that row instead.
 fn gathered(work_at: usize, shown: Vec<(usize, Entry)>, live: bool) -> Vec<(usize, Line)> {
+    let rows: Vec<String> = shown
+        .iter()
+        .filter_map(|(at, entry)| match entry {
+            Entry::Step { text, detail: Some(detail), .. }
+                if !detail.id.is_empty() && extract_subagent_run(work_at, *at, text, Some(detail), live).is_none() =>
+            {
+                Some(detail.id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let on_a_row = |picture: &Picture| picture.of.as_deref().is_some_and(|of| rows.iter().any(|id| id == of));
     let mut lines: Vec<(usize, Line)> = Vec::with_capacity(shown.len());
     for (at, entry) in shown {
         if let Entry::Step { ref text, ref detail, .. } = entry
@@ -87,6 +121,11 @@ fn gathered(work_at: usize, shown: Vec<(usize, Entry)>, live: bool) -> Vec<(usiz
                 Some((_, Line::Subagents(cluster))) => cluster.push(run),
                 _ => lines.push((at, Line::Subagents(vec![run]))),
             }
+            continue;
+        }
+        if let Entry::Picture(picture) = &entry
+            && (picture.own || on_a_row(picture))
+        {
             continue;
         }
         match (entry, lines.last_mut()) {
@@ -118,6 +157,14 @@ where
             .map(|(at, line)| ((at, line.look()), line))
             .collect::<Vec<_>>()
     });
+    let seen = computed(move || viewed(&all()));
+    let warm = signal(0_u32);
+    let on_look = move |address: SharedString| {
+        let pictures: Vec<Viewed> = seen.get_untracked().into_iter().map(|(_, picture)| picture).collect();
+        if let Some(at) = pictures.iter().position(|picture| picture.address == address) {
+            (acts.go)(Going::Picture { all: pictures, at });
+        }
+    };
     let line = move |line: ReadSignal<((usize, Look), Line)>, _| {
         let arrives = motion().entering(motion::line_arrives());
         let words = move || line.with(|(_, line)| line.words());
@@ -205,7 +252,14 @@ where
         let key = move || step_key(work_at, entry_at, detail().as_ref());
         let expanded = move || unfolded.step_open(&key());
         let on_toggle = move || unfolded.fold_step(untracked(key));
-        on_rail(step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go)).into_element()
+        let pictures = move || {
+            let Some(id) = detail().map(|detail| detail.id).filter(|id| !id.is_empty()) else { return Vec::new() };
+            seen.with(|all| {
+                all.iter().filter(|(of, _)| of.as_deref() == Some(id.as_str())).map(|(_, p)| p.clone()).collect()
+            })
+        };
+        on_rail(seen_step_row(words, detail, times, is_moment, expanded, on_toggle, acts.go, pictures, on_look, warm))
+            .into_element()
     };
     view().child(each(move || keyed.get(), |keyed: &((usize, Look), Line)| keyed.0, line))
 }
@@ -610,8 +664,39 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_picture_shows_on_its_steps_row_while_the_steps_are_shown() {
+        let looked = |name: &str, of: &str, own: bool| Picture {
+            name: name.to_owned().into(),
+            address: format!("http://h/{name}").into(),
+            of: Some(of.to_owned().into()),
+            own,
+        };
+        let detail = icebow_proto::StepDetail { id: "a".into(), ..Default::default() };
+        let step = Entry::Step { text: "View shot.png".into(), times: 1, detail: Some(detail) };
+        let shot = looked("shot.png", "a", false);
+        let entries = vec![step.clone(), Entry::Picture(shot.clone()), Entry::Picture(looked("own.png", "a", true))];
+        let work = Work {
+            entries,
+            from_ms: 0,
+            to_ms: 0,
+            stands: Stands::Done,
+            busy: None,
+            keep_open: false,
+            subagents_live: false,
+        };
+        assert_eq!(gathered(0, work.shown(true), false), [(0, Line::Entry(step))]);
+        assert_eq!(gathered(0, work.shown(false), false), [(1, Line::Pictures(vec![shot]))], "not the person's own");
+        assert_eq!(viewed(&work.shown(true)).len(), 2);
+    }
+
+    #[test]
     fn pictures_one_after_another_go_on_one_line_where_the_first_began() {
-        let picture = |name: &str| Picture { name: name.to_owned().into(), address: format!("http://h/{name}").into() };
+        let picture = |name: &str| Picture {
+            name: name.to_owned().into(),
+            address: format!("http://h/{name}").into(),
+            of: None,
+            own: false,
+        };
         let step = |text: &str| Entry::Step { text: text.to_owned().into(), times: 1, detail: None };
         let note = Entry::Note("Checking the phone.".into());
         let entries = vec![

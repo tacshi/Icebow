@@ -3,12 +3,14 @@
 
 mod command;
 mod icon;
+mod seen;
 pub(super) use command::command_summary;
+use seen::Sight;
 
 use std::time::Duration;
 
 use icebow_proto::{StepDetail, StepFile, StepKind, StepPromptAnswer, StepStatus};
-use nsh_base::theme;
+use nsh_base::{ButtonElement, theme};
 use nsh_core::prelude::*;
 
 use self::icon::is_blocked_guardian;
@@ -16,7 +18,7 @@ pub(in crate::ui::session) use self::icon::{
     STEP_ICON_SLOT, StepGlyphKind, classify_doing, classify_step, compacting_glyph, running_glyph, step_glyph,
 };
 use crate::{
-    timeline::{Going, StepKey},
+    timeline::{Going, StepKey, Viewed, is_picture},
     ui::{
         button::{NavFocusable, focus_ring, hint_on},
         icons::{Icon, icon_of},
@@ -40,6 +42,8 @@ const FILE_VERBS: &[&str] =
 
 const GENERIC_FILENAMES: &[&str] =
     &["mod.rs", "lib.rs", "main.rs", "index.ts", "index.tsx", "index.js", "index.jsx", "__init__.py", "SKILL.md"];
+
+const LOOKING_VERBS: &[&str] = &["Read", "View", "Analyzed", "Analyze"];
 
 const EXTENSIONLESS_FILES: &[&str] =
     &["Makefile", "Dockerfile", "Containerfile", "Justfile", "Rakefile", "Gemfile", "Podfile", "LICENSE", "README"];
@@ -336,20 +340,33 @@ fn failure_badge(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> im
     )
 }
 
+/// The chip of a row's file: pressed, it opens the picture its step saw, or else the file.
 fn file_chip_button(
     parts: impl Fn() -> Option<StepFileParts> + Copy + 'static,
+    sight: impl Fn() -> Sight + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
-) -> impl IntoElement {
+    on_look: impl Fn(SharedString) + Copy + 'static,
+) -> ButtonElement {
     let display = move || parts().map(|p| p.display).unwrap_or_default();
     let lines = move || parts().and_then(|p| p.lines);
     let full_path = move || parts().map(|p| p.full_path).unwrap_or_default();
     let spoken = move || -> Option<SharedString> {
         let p = parts()?;
+        let does = if matches!(sight(), Sight::Seen(..)) { "Look at" } else { "Open" };
         Some(match p.lines {
-            Some(lines) => SharedString::from(format!("Open {} {}", p.display, lines)),
-            None => SharedString::from(format!("Open {}", p.display)),
+            Some(lines) => SharedString::from(format!("{does} {} {}", p.display, lines)),
+            None => SharedString::from(format!("{does} {}", p.display)),
         })
     };
+    let go = move || match untracked(sight).picture() {
+        Some(picture) => on_look(picture.address),
+        None => {
+            if let Some(p) = untracked(parts) {
+                on_go(Going::File(p.target));
+            }
+        }
+    };
+    let address = move || sight().picture().map(|picture| picture.address).unwrap_or_default();
     nsh_base::button()
         .flex_row()
         .items_center()
@@ -366,24 +383,19 @@ fn file_chip_button(
         .active(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
         .accessibility_label(spoken)
-        .child(hint_on(full_path, Placement::Top))
-        .on_press(move || {
-            if let Some(p) = untracked(parts) {
-                on_go(Going::File(p.target));
-            }
-        })
+        .on_press(go)
         .nav_focus_in_scope(10, 20, false, move || {
-            if let Some(p) = untracked(parts) {
-                on_go(Going::File(p.target));
-            }
+            go();
             true
         })
-        .child(
-            view()
-                .flex_shrink_0()
-                .text_color(|| theme().muted_foreground)
-                .child(icon_of(move || Icon::of_file(&full_path()), 13.0)),
-        )
+        .child(when(move || matches!(sight(), Sight::Seen(..)), move || seen::thumbnail(address)).otherwise(
+            move || {
+                view()
+                    .flex_shrink_0()
+                    .text_color(|| theme().muted_foreground)
+                    .child(icon_of(move || Icon::of_file(&full_path()), 13.0))
+            },
+        ))
         .child(
             label(display, Type::Step)
                 .font_weight(STRONG)
@@ -737,9 +749,8 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
     )
 }
 
-/// Renders one timeline step (or moment): clickable file chip when referencing a file, expandable
-/// drawer when carrying command/output/diff details, or a quiet plain row otherwise.
-pub(super) fn step_row(
+#[cfg(test)]
+fn step_row(
     words: impl Fn() -> SharedString + Copy + 'static,
     detail: impl Fn() -> Option<StepDetail> + Copy + 'static,
     times: impl Fn() -> SharedString + Copy + 'static,
@@ -747,6 +758,25 @@ pub(super) fn step_row(
     expanded: impl Fn() -> bool + Copy + 'static,
     on_toggle: impl Fn() + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
+) -> View {
+    seen_step_row(words, detail, times, is_moment, expanded, on_toggle, on_go, Vec::new, |_| {}, signal(0))
+}
+
+/// Renders one timeline step (or moment): clickable file chip when referencing a file, expandable
+/// drawer when carrying command/output/diff details, or a quiet plain row otherwise. `pictures` are
+/// those it looked at, opened by `on_look`; `warm` is shared by the rows' preview cards.
+#[expect(clippy::too_many_arguments, reason = "each is a signal of its own that the row follows")]
+pub(super) fn seen_step_row(
+    words: impl Fn() -> SharedString + Copy + 'static,
+    detail: impl Fn() -> Option<StepDetail> + Copy + 'static,
+    times: impl Fn() -> SharedString + Copy + 'static,
+    is_moment: bool,
+    expanded: impl Fn() -> bool + Copy + 'static,
+    on_toggle: impl Fn() + Copy + 'static,
+    on_go: impl Fn(Going) + Copy + 'static,
+    pictures: impl Fn() -> Vec<Viewed> + Copy + 'static,
+    on_look: impl Fn(SharedString) + Copy + 'static,
+    warm: Signal<u32>,
 ) -> View {
     let arrives = motion().entering(motion::line_arrives());
     let file_parts = computed(move || {
@@ -760,6 +790,22 @@ pub(super) fn step_row(
     let has_file = move || file_parts.with(Option::is_some);
     let expandable = move || detail().is_some_and(|d| d.is_expandable());
     let status = move || step_status(&words(), detail().as_ref());
+    let sight = computed(move || {
+        let mut all = pictures().into_iter();
+        if let Some(first) = all.next() {
+            return Sight::Seen(first, all.count());
+        }
+        let looked = file_parts.with(|parts| {
+            parts.as_ref().is_some_and(|p| {
+                let verb = p.verb.rsplit(": ").next().unwrap_or_default();
+                LOOKING_VERBS.contains(&verb) && is_picture(&p.full_path)
+            })
+        });
+        if looked && status() == StepStatus::Done { Sight::Missing } else { Sight::Nothing }
+    });
+    let sight = move || sight.get();
+    let previews = move || sight() != Sight::Nothing;
+    let full_path = move || file_parts.get().map(|p| p.full_path).unwrap_or_default();
     let summary = computed(move || if is_moment { None } else { command_summary(&words(), detail().as_ref()) });
     let kind = move || {
         if let Some((kind, _)) = summary.get() {
@@ -827,7 +873,20 @@ pub(super) fn step_row(
                             .flex_shrink_0()
                             .child(label(verb, Type::Step).text_color(|| theme().muted_foreground)),
                     )
-                    .child(file_chip_button(move || file_parts.get(), on_go))
+                    .child(
+                        when(previews, move || {
+                            let chip = file_chip_button(move || file_parts.get(), sight, on_go, on_look);
+                            seen::previewed(chip, sight, full_path, on_look, warm)
+                        })
+                        .otherwise(move || {
+                            file_chip_button(move || file_parts.get(), sight, on_go, on_look)
+                                .child(hint_on(full_path, Placement::Top))
+                        }),
+                    )
+                    .child(when(
+                        move || sight() == Sight::Missing,
+                        || label("no copy kept", Type::Meta).text_color(|| theme().muted_foreground),
+                    ))
                     .child(diff_badges(words))
                     .child(failure_badge(detail))
                     .child(toggle_diff),
@@ -950,7 +1009,16 @@ pub(super) fn step_row(
         })
     });
 
-    view().bind_motion(&arrives).w_full().child(row_body).child(when(
+    let plain_sight = move || !has_file() && matches!(sight(), Sight::Seen(..));
+    let row = view().flex_row().items_start().child(view().flex_1().min_w(px(0.0)).child(row_body)).child(when(
+        plain_sight,
+        move || {
+            let thumb = seen::thumbnail_button(sight, on_look);
+            seen::previewed(thumb, sight, SharedString::default, on_look, warm)
+        },
+    ));
+
+    view().bind_motion(&arrives).w_full().child(row).child(when(
         move || expandable() && expanded(),
         move || {
             when(move || detail().is_some_and(|d| d.prompt.is_some()), move || prompt_drawer(detail))

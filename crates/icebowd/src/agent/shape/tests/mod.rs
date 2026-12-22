@@ -228,6 +228,8 @@ fn a_picture_a_tool_gives_back_is_shown_once_with_the_file_it_was_read_from() {
         kind: "image/png".to_owned(),
         bytes: vec![0x89, b'P', b'N', b'G'],
         read: Some("/code/out/shot.png".to_owned()),
+        of: Some("t1".to_owned()),
+        confined: false,
     };
     assert_eq!(turn.shown(&done), [Shown::Picture(picture)]);
     assert_eq!(turn.shown(&done), [], "a picture is not shown again");
@@ -247,16 +249,26 @@ fn a_picture_codex_views_by_its_path_is_taken_from_the_file_at_once_and_a_link_t
         json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": format!("View Image {uri}"), "kind": "read",
             "status": "completed", "rawInput": { "path": uri }, "content": [link] })
     };
-    let picture = super::super::Picture {
+    let picture = |of: &str| super::super::Picture {
         kind: "image/png".to_owned(),
         bytes: vec![0x89, b'P', b'N', b'G'],
         read: Some(path.clone()),
+        of: Some(of.to_owned()),
+        confined: false,
     };
     let mut turn = Turn::default();
     let shown = turn.shown(&viewed("v1", &path));
-    assert_eq!(shown.last(), Some(&Shown::Picture(picture.clone())), "{shown:?}");
+    assert_eq!(shown.last(), Some(&Shown::Picture(picture("v1"))), "{shown:?}");
     let address = crate::attached::address(&shot);
-    assert!(turn.shown(&viewed("v2", &address)).contains(&Shown::Picture(picture)));
+    assert!(turn.shown(&viewed("v2", &address)).contains(&Shown::Picture(picture("v2"))));
+    let unasked = json!({ "sessionUpdate": "tool_call", "toolCallId": "u1", "title": "Fetch", "kind": "other",
+        "status": "completed", "rawInput": {}, "content": [{ "type": "content",
+            "content": { "type": "resource_link", "name": "shot", "uri": path } }] });
+    let linked = turn.shown(&unasked);
+    assert!(
+        linked.iter().any(|shown| matches!(shown, Shown::Picture(picture) if picture.confined)),
+        "a link the call did not open is held to the session's folders: {linked:?}"
+    );
     let other = turn.shown(&viewed("v3", &notes.to_string_lossy()));
     assert!(!other.iter().any(|shown| matches!(shown, Shown::Picture(_))), "{other:?}");
     let gone = turn.shown(&viewed("v4", &folder.join("gone.png").to_string_lossy()));

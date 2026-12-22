@@ -292,7 +292,7 @@ pub(crate) fn inherited(
         Ok(())
     };
     match item {
-        Item::Picture { file } => inherit(file)?,
+        Item::Picture { file, .. } => inherit(file)?,
         Item::Message { text, .. } | Item::Note { text } => {
             *text = icebow_proto::change_pictures(text, |address| {
                 let mut file = HandedFile::from_words(address)?;

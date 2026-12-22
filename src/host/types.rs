@@ -281,6 +281,16 @@ pub(crate) struct OpenedFile {
     pub name: SharedString,
     pub loaded: Option<ShownFile>,
     pub from: Option<String>,
+    /// Set when this is a picture a step looked at, shown as it was kept rather than read from its
+    /// file.
+    pub seen: Option<Gallery>,
+}
+
+/// The pictures of a stretch of work, and which of them the stage shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Gallery {
+    pub all: Vec<crate::timeline::Viewed>,
+    pub at: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

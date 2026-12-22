@@ -283,6 +283,11 @@ pub(crate) struct Picture {
     pub kind: String,
     pub bytes: Vec<u8>,
     pub read: Option<String>,
+    /// The tool call that gave it.
+    pub of: Option<String>,
+    /// The host read it from a linked file the call did not open itself, so it is kept only when
+    /// that file is in one of the session's folders.
+    pub confined: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

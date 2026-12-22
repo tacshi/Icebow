@@ -282,6 +282,7 @@ impl Host {
             name,
             loaded: None,
             from: None,
+            seen: None,
         }));
         if self.ask(Call::ReadFile { session: session.clone(), path: path.to_owned() }) {
             self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
@@ -289,6 +290,33 @@ impl Host {
             self.opened_file.set(None);
             self.say("The host did not hear that.");
         }
+    }
+
+    /// Shows picture `at` of `all` where files open: the copy kept when its step looked at it, so
+    /// nothing is asked of the host.
+    pub(crate) fn show_seen(&self, session: &SessionId, all: Vec<Viewed>, at: usize) {
+        let Some(picture) = all.get(at).cloned() else { return };
+        let path = picture.file.as_ref().map_or_else(|| picture.name.to_string(), ToString::to_string);
+        self.opened_file.set(Some(OpenedFile {
+            session: session.clone(),
+            path: picture.address.to_string(),
+            name: picture.name.clone(),
+            loaded: Some(ShownFile {
+                name: picture.name.to_string(),
+                path,
+                text: String::new(),
+                markdown: false,
+                language: String::new(),
+                cut: false,
+                lines: None,
+                can_open: false,
+                bytes: 0,
+                binary: true,
+                download: String::new(),
+            }),
+            from: None,
+            seen: Some(Gallery { all, at }),
+        }));
     }
 
     pub(crate) fn opened_file(&self) -> Option<OpenedFile> {
