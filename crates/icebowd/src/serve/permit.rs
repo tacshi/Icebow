@@ -26,7 +26,10 @@ fn asked(permission: &Permission, why: &str) -> Request {
     let seq = NEXT_PERMIT.fetch_add(1, Ordering::Relaxed);
     Request {
         id: format!("permission-{}-{seq}", permission.id),
-        title: format!("Let this computer\u{2019}s agents use {}?", permission.name),
+        title: match permission.title.split_at_checked(1) {
+            Some((first, rest)) => format!("Let this computer\u{2019}s agents {}{rest}?", first.to_lowercase()),
+            None => format!("Let this computer\u{2019}s agents use {}?", permission.name),
+        },
         what: Some(if why.is_empty() { permission.about.clone() } else { why.to_owned() }),
         choices: vec![
             choice(ALLOW, "Allow\u{2026}", ChoiceKind::AllowOnce),
@@ -130,6 +133,7 @@ mod tests {
             allowed: Some(false),
             how: String::new(),
             askable: true,
+            ..Permission::default()
         };
         let request = asked(&screen, "  To take a screenshot of the simulator  ");
         assert_eq!(request.title, "Let this computer\u{2019}s agents use Screen Recording?");

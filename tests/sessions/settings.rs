@@ -170,9 +170,9 @@ fn settings_say_what_this_computers_system_allows_its_agents() -> Result<(), Str
         let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
         assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else if cfg!(target_os = "macos") {
-        app.wait_for("text:/^Full Disk Access$/")?;
+        app.wait_for("text:/^Open all your files$/")?;
         app.wait_for("text:/^These apply to every agent on this computer/")?;
-        let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Allow /")?);
+        let (allowed, asked) = (app.screen().count("text:/^Allowed$/")?, app.screen().count("label:/^Set up /")?);
         assert_eq!(allowed + asked, 3, "{allowed} allowed, {asked} to ask for");
     } else {
         app.wait_for("Nothing to allow on this computer.")?;

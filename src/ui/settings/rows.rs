@@ -263,6 +263,8 @@ pub struct Allowance {
     pub key: SharedString,
     pub name: SharedString,
     pub about: SharedString,
+    /// The system's own name for it, where `name` says it in plain words.
+    pub known_as: SharedString,
     pub allowed: Option<bool>,
     pub how: SharedString,
     pub act: SharedString,
@@ -303,6 +305,15 @@ pub fn allowances(
             })
         });
         let words = move || one.with(|one| (one.name.clone(), one.about.clone()));
+        let known_as = when(
+            move || one.with(|one| !one.known_as.is_empty()),
+            move || {
+                view().pb_1p5().child(
+                    label(move || one.with(|one| one.known_as.clone()), Type::Meta)
+                        .text_color(|| theme().muted_foreground),
+                )
+            },
+        );
         let how = when(
             move || one.with(|one| one.allowed != Some(true) && !one.how.is_empty()),
             move || view().pb_1p5().child(note(move || one.with(|one| one.how.clone()))),
@@ -310,6 +321,7 @@ pub fn allowances(
         view()
             .child(when(move || at.get() > 0, rule))
             .child(setting(move || words().0, move || words().1, end, false))
+            .child(known_as)
             .child(how)
     };
     view().accessible(true).label(name).child(each(all, |one: &Allowance| one.key.clone(), row))

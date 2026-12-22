@@ -2,6 +2,7 @@ mod agents;
 mod archived;
 mod connectors;
 mod general;
+mod guide;
 mod network;
 mod own_relay;
 mod paired;
