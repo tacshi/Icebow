@@ -353,14 +353,22 @@ pub(crate) fn welcome(desk: Desk, step: &'static str, open: Open) -> AnyElement 
     match step {
         AGENTS => agents(host, open, counted, done).into_element(),
         HISTORY => history(host, counted, done).into_element(),
-        PERMISSIONS => page(
-            counted,
-            "Let agents do more",
-            "All of this is optional: an agent asks you, here or on your phone, the first time it needs one.",
-            permissions(host),
-            Some(foot("Continue", done, None)),
-        )
-        .into_element(),
+        PERMISSIONS => {
+            let any = move || {
+                host.permissions()
+                    .is_some_and(|stand| stand.needed.iter().any(|one| one.askable && one.allowed == Some(true)))
+            };
+            let go = move || SharedString::from(if any() { "Continue" } else { "Skip for now" });
+            page(
+                counted,
+                "Let agents use this computer",
+                "All optional: agents can already write code and run commands. If you pass these by, an agent asks \
+                 you, here or on your phone, the first time it needs one.",
+                permissions(host),
+                Some(foot(go, done, None)),
+            )
+            .into_element()
+        }
         _ => phone(host, counted, done).into_element(),
     }
 }

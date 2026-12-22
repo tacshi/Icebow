@@ -2,7 +2,7 @@ mod permission;
 mod screen;
 mod simulator;
 
-pub use permission::{Permission, Permissions};
+pub use permission::{Permission, PermissionStep, Permissions};
 pub use screen::{
     Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Picture, PointerPhase, Prompt,
 };

@@ -60,6 +60,7 @@ mod system {
             allowed: Some(true),
             how: String::new(),
             askable: false,
+            ..Permission::default()
         };
         let uac_allowed = crate::machine::screen::helper_ready();
         let needed = vec![
@@ -76,6 +77,7 @@ mod system {
                     "This installs a background service. Windows asks you to confirm once.".to_owned()
                 },
                 askable: true,
+                ..Permission::default()
             },
         ];
         Permissions { program: String::new(), needed }

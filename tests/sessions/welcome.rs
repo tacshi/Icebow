@@ -60,7 +60,7 @@ fn welcome_walks_through_all_steps_and_imports_sessions() -> Result<(), String> 
     app.wait_for("Pick up where you left off")?;
     app.wait_for("text:/^Bring in 1 session$/")?;
     app.press("id:welcome-go")?;
-    app.wait_for("Let agents do more")?;
+    app.wait_for("Let agents use this computer")?;
     app.press("id:welcome-go")?;
     app.wait_for("Take it with you")?;
     app.press("id:welcome-go")?;

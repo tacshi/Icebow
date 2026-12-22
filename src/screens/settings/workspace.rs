@@ -7,7 +7,10 @@ use icebow_proto::{Call, Permissions, Project, ProjectId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::sync;
+use super::{
+    guide::{Guiding, guide},
+    sync,
+};
 use crate::{
     desk::Desk,
     host::Host,
@@ -148,17 +151,27 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance> {
-    let row = |permission: &icebow_proto::Permission| Allowance {
-        key: permission.id.clone().into(),
-        name: permission.name.clone().into(),
-        about: permission.about.clone().into(),
-        allowed: permission.allowed,
-        how: permission.how.clone().into(),
-        act: if changes && permission.askable && permission.allowed != Some(true) {
-            "Allow\u{2026}".into()
-        } else {
-            SharedString::default()
-        },
+    let row = |permission: &icebow_proto::Permission| {
+        // With steps the guide says how, and the row only offers to start it.
+        let guided = !permission.steps.is_empty();
+        let plain = !permission.title.is_empty();
+        Allowance {
+            key: permission.id.clone().into(),
+            name: if plain { &permission.title } else { &permission.name }.clone().into(),
+            about: permission.about.clone().into(),
+            known_as: if plain {
+                format!("macOS calls this \u{201c}{}\u{201d}", permission.name).into()
+            } else {
+                SharedString::default()
+            },
+            allowed: permission.allowed,
+            how: if guided { SharedString::default() } else { permission.how.clone().into() },
+            act: if changes && permission.askable && permission.allowed != Some(true) {
+                if guided { "Set up\u{2026}".into() } else { "Allow\u{2026}".into() }
+            } else {
+                SharedString::default()
+            },
+        }
     };
     stand.needed.iter().map(row).collect()
 }
@@ -185,14 +198,17 @@ pub(super) fn permissions(host: Host) -> impl IntoElement {
     let elsewhere =
         move || !changes && host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| one.askable));
     let whose = SharedString::from(format!("These are allowed on the screen of {}.", called(host)));
-    view().child(group_of(
+    let guiding = Guiding::new();
+    let guided = move || host.permissions().is_some_and(|stand| stand.needed.iter().any(|one| !one.steps.is_empty()));
+    view().child(guide(host, guiding)).child(group_of(
         "What agents may do",
         spaced(
             view()
                 .gap_2()
                 .child(note(says))
-                .child(allowances("Permissions", all, move |key: &SharedString| {
-                    host.command(Call::Allow { permission: key.to_string() })
+                .child(allowances("Permissions", all, move |key: &SharedString| guiding.start(host, key)))
+                .child(when(guided, || {
+                    note("You can turn any of these off later in System Settings \u{203a} Privacy & Security.")
                 }))
                 .child(when(elsewhere, move || note(whose.clone()))),
         ),

@@ -20,6 +20,23 @@ pub struct Permission {
     pub how: String,
     #[serde(default)]
     pub askable: bool,
+    /// What it lets an agent do, for someone who does not know the system's name for it.
+    #[serde(default)]
+    pub title: String,
+    /// What to weigh before allowing it.
+    #[serde(default)]
+    pub warning: String,
+    /// What to click in the system's settings, in order.
+    #[serde(default)]
+    pub steps: Vec<PermissionStep>,
+}
+
+/// One click of the way to allow something. `**` stands around the names as the screen shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PermissionStep {
+    pub says: String,
+    #[serde(default)]
+    pub tip: String,
 }
 
 #[cfg(test)]

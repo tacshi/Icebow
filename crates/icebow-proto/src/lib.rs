@@ -20,8 +20,9 @@ pub use control::{
     Todo, TodoState,
 };
 pub use device::{
-    Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, Permissions, Picture,
-    PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot, System, Touch,
+    Area, ClipboardContent, Display, HostActivity, Key, KeyModifiers, MouseButton, Permission, PermissionStep,
+    Permissions, Picture, PointerPhase, Prompt, Simulator, SimulatorButton, SimulatorId, SimulatorPicture, Spot,
+    System, Touch,
 };
 pub use errand::{
     Computer, Described, DescribedAgent, DescribedConfig, Errand, ErrandState, GpuUtilization, JobId, JobShell,
