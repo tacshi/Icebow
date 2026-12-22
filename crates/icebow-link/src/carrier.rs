@@ -32,12 +32,15 @@ const ENDPOINT_NUDGE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
+        let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("icebow-link")
             .enable_all()
             .build()
-            .expect("a runtime for the link")
+            .expect("a runtime for the link");
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        tailscale::ensure_sigchld_on_altstack(rt.handle());
+        rt
     })
 }
 

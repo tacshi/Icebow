@@ -197,8 +197,11 @@ impl TsnetSupervisor {
     pub(crate) fn new_with_runtime(
         root_home: PathBuf,
         _proxy_env: ProxyEnvProvider,
-        _runtime: Option<tokio::runtime::Handle>,
+        runtime: Option<tokio::runtime::Handle>,
     ) -> Arc<Self> {
+        if let Some(handle) = runtime.as_ref() {
+            crate::tailscale::ensure_sigchld_on_altstack(handle);
+        }
         let initial = EmbeddedTailscaleStatus { available: is_embedded_linked(), ..EmbeddedTailscaleStatus::default() };
         let (status_tx, status_rx) = watch::channel(initial);
         #[cfg(icebow_tsnet_ffi)]

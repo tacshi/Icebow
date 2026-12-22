@@ -3,6 +3,7 @@
 package main
 
 /*
+#include <signal.h>
 #include <stdlib.h>
 
 typedef void (*icebow_tsnet_status_cb)(const char *status_json, void *ctx);
@@ -10,6 +11,24 @@ typedef void (*icebow_tsnet_status_cb)(const char *status_json, void *ctx);
 static void invoke_status_cb(icebow_tsnet_status_cb cb, const char *json, void *ctx) {
 	if (cb != NULL) {
 		cb(json, ctx);
+	}
+}
+
+// Go goroutines execute on small 2-8 KiB stacks and require all non-Go signal
+// handlers in the same process to set SA_ONSTACK so the kernel delivers signals
+// onto Go's 32 KiB gsignal stack instead of overflowing a live goroutine stack.
+static void ensure_sigchld_onstack(void) {
+	struct sigaction sa;
+	if (sigaction(SIGCHLD, NULL, &sa) != 0) {
+		return;
+	}
+	void *fn = (sa.sa_flags & SA_SIGINFO) ? (void *)sa.sa_sigaction : (void *)sa.sa_handler;
+	if (fn == (void *)SIG_DFL || fn == (void *)SIG_IGN) {
+		return;
+	}
+	if ((sa.sa_flags & SA_ONSTACK) == 0) {
+		sa.sa_flags |= SA_ONSTACK;
+		(void)sigaction(SIGCHLD, &sa, NULL);
 	}
 }
 */
@@ -85,6 +104,7 @@ func icebow_tsnet_set_status_callback(cb C.icebow_tsnet_status_cb, ctx unsafe.Po
 
 //export icebow_tsnet_start
 func icebow_tsnet_start(configJSON *C.char, errOut **C.char) C.int {
+	C.ensure_sigchld_onstack()
 	if configJSON == nil {
 		return setErr(errOut, errMissingConfig)
 	}
@@ -160,6 +180,7 @@ func icebow_tsnet_dial_fd(addr *C.char, clientFD C.int, timeoutMs C.int, errOut 
 
 //export icebow_tsnet_network_change
 func icebow_tsnet_network_change() C.int {
+	C.ensure_sigchld_onstack()
 	mu.Lock()
 	n := node
 	mu.Unlock()
