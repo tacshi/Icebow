@@ -23,8 +23,9 @@ use crate::{
     desk::{
         Desk, Listed, begun as session_begun,
         order::{
-            InboxBucket, SessionKey, ended, group_session_threads, in_done, in_pinned, in_settled, in_working,
-            is_team_root, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary, thread_begun,
+            InboxBucket, SessionKey, SidecarActivity, ended, group_session_threads, in_done, in_pinned, in_settled,
+            in_working, is_team_root, pick_from_ordered, resolve_asker_parent, resting, team_inbox_summary,
+            thread_begun,
         },
     },
     host::Host,
@@ -51,6 +52,7 @@ const SEARCH_SYNC_DEBOUNCE: Duration = Duration::from_millis(200);
 #[derive(Clone, PartialEq)]
 struct NestedChild {
     listed: Listed,
+    sidecars: SidecarActivity,
     via_parent: Option<SharedString>,
 }
 
@@ -58,6 +60,7 @@ struct NestedChild {
 struct SessionThread {
     root: Listed,
     bucket: InboxBucket,
+    sidecars: SidecarActivity,
     children: Vec<NestedChild>,
 }
 
@@ -86,9 +89,9 @@ impl SessionThread {
                 return SessionFoldTone::Live;
             }
         }
-        if self.children.iter().any(|c| needs_you(&c.listed.session)) {
+        if self.children.iter().any(|c| needs_you(&c.listed.session) || c.sidecars.has_waiting()) {
             SessionFoldTone::Attention
-        } else if self.children.iter().any(|c| at_work(&c.listed.session)) {
+        } else if self.children.iter().any(|c| at_work(&c.listed.session) || c.sidecars.has_working()) {
             SessionFoldTone::Live
         } else {
             SessionFoldTone::Neutral
@@ -96,35 +99,42 @@ impl SessionThread {
     }
 
     fn promoted_summary(&self) -> Option<(SharedString, SessionFoldTone)> {
-        if let Some(team) = self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0)
-            && let Some((text, has_needs, has_working)) = team_inbox_summary(team)
-        {
-            let tone = if has_needs {
-                SessionFoldTone::Attention
-            } else if has_working {
-                SessionFoldTone::Live
-            } else {
-                SessionFoldTone::Neutral
-            };
-            return Some((SharedString::from(text), tone));
+        let team_summary =
+            self.root.session.team.as_ref().filter(|t| t.is_root && t.total_members > 0).and_then(team_inbox_summary);
+        if let Some((text, true, _)) = team_summary {
+            return Some((SharedString::from(text), SessionFoldTone::Attention));
         }
-        if !resting(&self.root.session) {
+        if !needs_you(&self.root.session) && self.sidecars.has_waiting() {
             return None;
         }
-        let waiting = self.children.iter().filter(|c| needs_you(&c.listed.session)).count();
-        if waiting > 0 {
-            return Some((SharedString::from(format!("{waiting} waiting")), SessionFoldTone::Attention));
+        if let Some((text, _, true)) = team_summary {
+            return Some((SharedString::from(text), SessionFoldTone::Live));
         }
-        let working = self.children.iter().filter(|c| at_work(&c.listed.session)).count();
-        if working > 0 {
-            return Some((SharedString::from(format!("{working} working")), SessionFoldTone::Live));
+        if resting(&self.root.session) {
+            let waiting =
+                self.children.iter().filter(|c| needs_you(&c.listed.session) || c.sidecars.has_waiting()).count();
+            if waiting > 0 {
+                return Some((SharedString::from(format!("{waiting} waiting")), SessionFoldTone::Attention));
+            }
+            if self.sidecars.has_working() {
+                return None;
+            }
+            let working =
+                self.children.iter().filter(|c| at_work(&c.listed.session) || c.sidecars.has_working()).count();
+            if working > 0 {
+                return Some((SharedString::from(format!("{working} working")), SessionFoldTone::Live));
+            }
+        }
+        if let Some((text, _, _)) = team_summary {
+            return Some((SharedString::from(text), SessionFoldTone::Neutral));
         }
         None
     }
 
     fn has_active_or_unsettled_child(&self) -> bool {
-        self.root.session.team.as_ref().is_some_and(|t| t.is_root && (t.working > 0 || t.needs_you > 0))
-            || self.children.iter().any(|c| !in_settled(&c.listed.session))
+        self.sidecars.is_active()
+            || self.root.session.team.as_ref().is_some_and(|t| t.is_root && (t.working > 0 || t.needs_you > 0))
+            || self.children.iter().any(|c| !in_settled(&c.listed.session) || c.sidecars.is_active())
     }
 
     fn default_expanded(&self, desk: Desk) -> bool {
@@ -134,6 +144,7 @@ impl SessionThread {
         self.children.iter().any(|c| {
             needs_you(&c.listed.session)
                 || at_work(&c.listed.session)
+                || c.sidecars.is_active()
                 || desk.is_open(&c.listed.host, &c.listed.session.id)
                 || desk.stage().is_beside(&c.listed.host, &c.listed.session.id)
         })
@@ -145,7 +156,9 @@ impl SessionThread {
     }
 
     fn begun(&self) -> u64 {
-        thread_begun(&self.root.session, self.children.iter().map(|c| &c.listed.session))
+        let sidecar_begun =
+            self.children.iter().map(|c| c.sidecars.working_begun).fold(self.sidecars.working_begun, u64::max);
+        thread_begun(&self.root.session, self.children.iter().map(|c| &c.listed.session), sidecar_begun)
     }
 }
 
@@ -367,10 +380,12 @@ fn build_inbox(
     });
     let all_threads = computed(move || {
         let sessions = all_sessions.get();
+        let sidecars = desk.sidecar_activity_map();
         let hosts = desk.hosts();
         let pairs: Vec<(SessionKey, &SessionSummary)> =
             sessions.iter().map(|listed| (listed.key(), &listed.session)).collect();
-        let specs = group_session_threads(&pairs, |child_key, asker| resolve_asker_parent(child_key, asker, &hosts));
+        let specs =
+            group_session_threads(&pairs, &sidecars, |child_key, asker| resolve_asker_parent(child_key, asker, &hosts));
         let mut by_key: HashMap<SessionKey, Listed> = HashMap::with_capacity(sessions.len());
         for listed in sessions {
             by_key.entry(listed.key()).or_insert(listed);
@@ -379,15 +394,17 @@ fn build_inbox(
             .into_iter()
             .filter_map(|spec| {
                 let root = by_key.get(&spec.root)?.clone();
+                let root_sidecars = sidecars.get(&spec.root).cloned().unwrap_or_default();
                 let children = spec
                     .children
                     .into_iter()
                     .filter_map(|(child_key, via)| {
                         let listed = by_key.get(&child_key)?.clone();
-                        Some(NestedChild { listed, via_parent: via.map(SharedString::from) })
+                        let child_sidecars = sidecars.get(&child_key).cloned().unwrap_or_default();
+                        Some(NestedChild { listed, sidecars: child_sidecars, via_parent: via.map(SharedString::from) })
                     })
                     .collect();
-                Some(SessionThread { root, bucket: spec.bucket, children })
+                Some(SessionThread { root, bucket: spec.bucket, sidecars: root_sidecars, children })
             })
             .collect::<Vec<_>>()
     });
@@ -790,8 +807,10 @@ fn build_inbox(
         }
         let pairs: Vec<(PathBuf, &SessionSummary)> =
             all.iter().map(|listed| (listed.host.place().home().clone(), &listed.session)).collect();
+        let sidecars = desk.sidecar_activity_map();
         visible_sessions_to_sync(
             &pairs,
+            &sidecars,
             &open_ids,
             settled_visible,
             show_all_done.get(),
@@ -1001,7 +1020,11 @@ fn build_inbox(
                     let Some(session) = untracked(|| host.session(&id)) else {
                         return false;
                     };
-                    if ended(&session) && !session.settled && !session.archived {
+                    if ended(&session)
+                        && !untracked(|| desk.has_active_sidecars(host, &id))
+                        && !session.settled
+                        && !session.archived
+                    {
                         host.command(Call::Settle { session: id });
                     } else if !session.archived {
                         host.command(Call::Pin { session: id, pinned: !session.pinned });
@@ -1100,8 +1123,10 @@ fn build_inbox(
 /// 5. Search results (when searching, up to `SEARCH_SYNC_CAP` per host)
 /// 6. Visible Done sessions
 /// 7. Visible Settled sessions (only when the Settled fold is expanded and not searching)
+#[allow(clippy::too_many_arguments)]
 fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
     sessions: &[(K, &SessionSummary)],
+    sidecars: &HashMap<(K, SessionId), SidecarActivity>,
     open_ids: &[(K, SessionId)],
     settled_visible: bool,
     show_all_done: bool,
@@ -1140,19 +1165,51 @@ fn visible_sessions_to_sync<K: Clone + Eq + Hash>(
         }
     }
 
-    // 2. Needs you.
+    // 2. Needs you (including parents promoted by waiting sidecars, plus those waiting sidecars).
     for (host, session) in sessions {
-        if session.role.is_none() && needs_you(session) {
+        if session.role.is_none()
+            && !session.archived
+            && (needs_you(session)
+                || sidecars.get(&(host.clone(), session.id.clone())).is_some_and(SidecarActivity::has_waiting))
+        {
+            push(host, &session.id);
+        }
+    }
+    for (host, session) in sessions {
+        if session.role.is_some() && !session.archived && needs_you(session) {
             push(host, &session.id);
         }
     }
 
-    // 3. Working (newest begun first).
-    let mut working: Vec<&(K, &SessionSummary)> =
-        sessions.iter().filter(|(_, session)| session.role.is_none() && in_working(session)).collect();
-    working.sort_by_key(|(_, session)| std::cmp::Reverse(session_begun(session)));
-    for (host, session) in working {
+    // 3. Working (newest begun first, including parents promoted by working sidecars, plus active sidecars).
+    let mut working: Vec<(&(K, &SessionSummary), u64)> = sessions
+        .iter()
+        .filter_map(|entry @ (host, session)| {
+            if session.role.is_some() || session.archived || session.pinned {
+                return None;
+            }
+            let sc = sidecars.get(&(host.clone(), session.id.clone()));
+            let promoted_working = sc.is_some_and(SidecarActivity::has_working);
+            if in_working(session) || promoted_working {
+                let begun_ms = if in_working(session) {
+                    session_begun(session).max(sc.map_or(0, |s| s.working_begun))
+                } else {
+                    sc.map_or(0, |s| s.working_begun).max(session_begun(session))
+                };
+                Some((entry, begun_ms))
+            } else {
+                None
+            }
+        })
+        .collect();
+    working.sort_by_key(|(_, begun_ms)| std::cmp::Reverse(*begun_ms));
+    for ((host, session), _) in working {
         push(host, &session.id);
+    }
+    for (host, session) in sessions {
+        if session.role.is_some() && !session.archived && at_work(session) {
+            push(host, &session.id);
+        }
     }
 
     // 4. Pinned.
@@ -1246,7 +1303,7 @@ fn listed_with_fold(
                     tone: SwipeTone::Success,
                     on_press: Rc::new(move || host.command(Call::Archive { session: id(), archived: false })),
                 })
-            } else if ended(&session) && !session.settled {
+            } else if ended(&session) && !desk.has_active_sidecars(host, &session.id) && !session.settled {
                 Some(SwipeAct {
                     key: SETTLE,
                     label: "Settle",
@@ -1283,7 +1340,7 @@ fn listed_with_fold(
                 tone: SwipeTone::Attention,
                 on_press: Rc::new(move || desk.toggle_mute(&host, &id())),
             });
-            if ended(&session) {
+            if ended(&session) && !desk.has_active_sidecars(host, &session.id) {
                 items.push(SwipeAct {
                     key: ARCHIVE,
                     label: "Archive",
@@ -1444,7 +1501,8 @@ pub(super) fn acted_on(
             let muted = desk.is_muted(&host, &session.id);
             let can_beside =
                 crate::ui::panes() && !desk.is_open(&host, &session.id) && !desk.stage().is_beside(&host, &session.id);
-            acts(&session, muted, can_beside)
+            let has_active_sidecars = session.role.is_none() && desk.has_active_sidecars(host, &session.id);
+            acts(&session, muted, can_beside, has_active_sidecars)
         },
         act,
     )
@@ -1471,7 +1529,7 @@ const MUTE: &str = "mute";
 const UNMUTE: &str = "unmute";
 const COPY_ID: &str = "copy-id";
 
-fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
+fn acts(session: &SessionSummary, muted: bool, can_beside: bool, has_active_sidecars: bool) -> Vec<Act> {
     let act = Act::new;
     let archive = act(ARCHIVE, "Archive", "archivebox");
     let mut items = Vec::new();
@@ -1481,7 +1539,7 @@ fn acts(session: &SessionSummary, muted: bool, can_beside: bool) -> Vec<Act> {
     if !session.archived && session.role.is_none() {
         items.push(if session.pinned { act(UNPIN, "Unpin", "pin.slash") } else { act(PIN, "Pin", "pin") });
     }
-    match (session.archived, ended(session), session.settled) {
+    match (session.archived, ended(session) && !has_active_sidecars, session.settled) {
         (true, ..) => items.push(act(RESTORE, "Bring back", "arrow.uturn.backward")),
         (false, true, false) => items.extend([act(SETTLE, "Settle", "checkmark.circle"), archive]),
         (false, true, true) => items.push(archive),
@@ -1540,8 +1598,18 @@ pub(super) fn face(
         let muted = desk.is_muted(&host, &session.id);
         let computer = host.computer_name();
         let from = session.from.as_ref().map(|asker| session_origin(asker, &computer));
+        let sidecars = if session.role.is_none() {
+            desk.sidecar_activity_for(host, &session.id)
+        } else {
+            SidecarActivity::default()
+        };
+        let own_state = shown_state(&session);
+        let state = sidecars.effective_state(own_state);
+        let when =
+            sidecars.summary(own_state).map(SharedString::from).unwrap_or_else(|| when_line(&session, host.now_ms()));
+        let active_sidecars = sidecars.is_active();
         Face {
-            state: shown_state(&session),
+            state,
             folders: session.projects.iter().cloned().map(SharedString::from).collect(),
             id: session.id.0.clone().into(),
             worktree_branch: session.worktree_branch.clone().filter(|b| !b.is_empty()).map(SharedString::from),
@@ -1550,9 +1618,9 @@ pub(super) fn face(
             computer,
             remote: desk.several() && host.elsewhere(),
             agents: session_agents(&session),
-            when: when_line(&session, host.now_ms()),
-            settles: acts(&session, muted, false).iter().any(|act| act.key == SETTLE),
-            recedes: !session.pinned && resting(&session) && (session.settled || session.archived),
+            when,
+            settles: acts(&session, muted, false, active_sidecars).iter().any(|act| act.key == SETTLE),
+            recedes: !session.pinned && !active_sidecars && resting(&session) && (session.settled || session.archived),
             holds: session.claims.iter().map(|claim| claim.what.as_str()).collect::<Vec<_>>().join(", ").into(),
             muted,
             pinned: session.pinned,

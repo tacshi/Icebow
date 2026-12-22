@@ -40,7 +40,7 @@ fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {
         ..of(SessionState::Stopped, since(1.0), since(0.1))
     };
     assert!(!ended(&retrying));
-    let keys: Vec<&str> = acts(&retrying, false, false).into_iter().map(|a| a.key).collect();
+    let keys: Vec<&str> = acts(&retrying, false, false, false).into_iter().map(|a| a.key).collect();
     assert!(
         !keys.contains(&SETTLE) && !keys.contains(&ARCHIVE),
         "retrying row must not offer Settle/Archive: {keys:?}"
@@ -114,13 +114,20 @@ fn a_clock_that_runs_behind_the_hosts_still_says_now() {
 #[test]
 fn non_archived_sessions_offer_pin_and_mute_actions() {
     let done = SessionSummary { state: SessionState::Done, settled: false, ..gone(&SessionId("w1".into())) };
-    let keys = |muted, can_beside| acts(&done, muted, can_beside).into_iter().map(|act| act.key).collect::<Vec<_>>();
+    let keys =
+        |muted, can_beside| acts(&done, muted, can_beside, false).into_iter().map(|act| act.key).collect::<Vec<_>>();
     assert_eq!(keys(false, false), vec![PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
     assert_eq!(keys(true, false), vec![PIN, SETTLE, ARCHIVE, UNMUTE, COPY_ID]);
     assert_eq!(keys(false, true), vec![BESIDE, PIN, SETTLE, ARCHIVE, MUTE, COPY_ID]);
+    let active_sidecar_keys: Vec<_> = acts(&done, false, false, true).into_iter().map(|act| act.key).collect();
+    assert_eq!(
+        active_sidecar_keys,
+        vec![PIN, MUTE, COPY_ID],
+        "a resting parent with an active sidecar must not offer Settle or Archive"
+    );
     let pinned = SessionSummary { pinned: true, ..done.clone() };
     assert_eq!(
-        acts(&pinned, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>(),
+        acts(&pinned, false, false, false).into_iter().map(|act| act.key).collect::<Vec<_>>(),
         vec![UNPIN, SETTLE, ARCHIVE, MUTE, COPY_ID]
     );
     let sidecar = SessionSummary {
@@ -136,13 +143,16 @@ fn non_archived_sessions_offer_pin_and_mute_actions() {
         }),
         ..done.clone()
     };
-    assert!(!acts(&sidecar, false, false).iter().any(|act| act.key == PIN), "a sidecar cannot be pinned");
-    assert!(acts(&sidecar, false, false).iter().any(|act| act.key == COPY_ID), "a sidecar can still copy its ID");
+    assert!(!acts(&sidecar, false, false, false).iter().any(|act| act.key == PIN), "a sidecar cannot be pinned");
+    assert!(
+        acts(&sidecar, false, false, false).iter().any(|act| act.key == COPY_ID),
+        "a sidecar can still copy its ID"
+    );
     let archived = SessionSummary { archived: true, ..done.clone() };
-    let archived_keys: Vec<_> = acts(&archived, false, true).into_iter().map(|act| act.key).collect();
+    let archived_keys: Vec<_> = acts(&archived, false, true, false).into_iter().map(|act| act.key).collect();
     assert_eq!(archived_keys, vec![RESTORE, COPY_ID]);
     let nameless = SessionSummary { id: SessionId(String::new()), ..done };
-    assert!(!acts(&nameless, false, false).iter().any(|act| act.key == COPY_ID), "empty id omits Copy ID");
+    assert!(!acts(&nameless, false, false, false).iter().any(|act| act.key == COPY_ID), "empty id omits Copy ID");
 }
 
 #[test]
@@ -211,7 +221,8 @@ fn visible_sessions_to_sync_skips_collapsed_settled_prioritizes_active_and_caps_
     let open = vec![("mac", SessionId("w-work-new".into()))];
 
     // Settled collapsed: synced in strict priority order, settled skipped, remote pc done included.
-    let collapsed = visible_sessions_to_sync(&sessions, &open, false, false, false, None, 48);
+    let no_sidecars = HashMap::new();
+    let collapsed = visible_sessions_to_sync(&sessions, &no_sidecars, &open, false, false, false, None, 48);
     let ids: Vec<(&str, &str)> = collapsed.iter().map(|(h, id)| (*h, id.0.as_str())).collect();
     assert_eq!(
         ids,
@@ -227,16 +238,41 @@ fn visible_sessions_to_sync_skips_collapsed_settled_prioritizes_active_and_caps_
     );
 
     // Settled expanded: settled session is now included.
-    let expanded = visible_sessions_to_sync(&sessions, &open, true, false, false, None, 48);
+    let expanded = visible_sessions_to_sync(&sessions, &no_sidecars, &open, true, false, false, None, 48);
     assert!(expanded.iter().any(|(h, id)| *h == "pc" && id.0 == "w-settled"));
 
     // Search results take priority over Done even when Done is crowded and Settled is collapsed.
     let found = vec![("pc", SessionId("w-settled".into()))];
-    let searched = visible_sessions_to_sync(&sessions, &open, false, false, false, Some(&found), 2);
+    let searched = visible_sessions_to_sync(&sessions, &no_sidecars, &open, false, false, false, Some(&found), 2);
     let pc_ids: Vec<&str> = searched.iter().filter(|(h, _)| *h == "pc").map(|(_, id)| id.0.as_str()).collect();
     assert_eq!(pc_ids, vec!["w-settled", "w199"]);
     let mac_count = searched.iter().filter(|(h, _)| *h == "mac").count();
     assert_eq!(mac_count, 2, "per-host cap must bound each host independently");
+
+    // A settled parent promoted by a waiting sidecar is synced in Needs you priority even when Settled is collapsed.
+    let mut sidecar_map = HashMap::new();
+    sidecar_map.insert(
+        ("pc", SessionId("w-settled".into())),
+        SidecarActivity { waiting: vec!["codex".into()], working: Vec::new(), working_begun: 0 },
+    );
+    let waiting_sidecar = SessionSummary {
+        role: Some(icebow_proto::SessionSidecar {
+            agent_id: "codex-acp".into(),
+            handle: "codex".into(),
+            label: "Codex".into(),
+            parent: SessionId("w-settled".into()),
+            parent_host: None,
+            access: icebow_proto::SidecarAccess::ReadOnly,
+            model: None,
+            effort: None,
+        }),
+        ..mk("w-sc-wait", SessionState::Waiting, false, false, 60)
+    };
+    let mut with_waiting_sc = sessions.clone();
+    with_waiting_sc.push(("pc", &waiting_sidecar));
+    let promoted = visible_sessions_to_sync(&with_waiting_sc, &sidecar_map, &open, false, false, false, None, 48);
+    let pc_promoted: Vec<&str> = promoted.iter().filter(|(h, _)| *h == "pc").map(|(_, id)| id.0.as_str()).collect();
+    assert_eq!(pc_promoted, vec!["w-settled", "w-sc-wait", "w199"]);
 }
 
 #[test]
@@ -369,7 +405,8 @@ fn group_session_threads_promotes_parent_flattens_chains_resolves_cross_host_and
         (("RockyMac", "w801"), &cyc_b),
     ];
 
-    let threads = group_session_threads(&items, |(child_host, _), asker| {
+    let no_sidecars = HashMap::new();
+    let threads = group_session_threads(&items, &no_sidecars, |(child_host, _), asker| {
         let on = asker.on.trim();
         let target_host = if on.is_empty() {
             *child_host
@@ -446,4 +483,149 @@ fn team_root_promotes_bucket_and_formats_single_row_summary() {
     root.team.as_mut().unwrap().working = 0;
     assert_eq!(own_bucket(&root), Some(InboxBucket::Done));
     assert_eq!(team_inbox_summary(root.team.as_ref().unwrap()), Some(("3 in team".into(), false, false)));
+}
+
+#[test]
+fn sidecar_working_and_needs_you_propagate_to_parent_bucket_state_and_summary() {
+    use crate::desk::order::collect_sidecar_activity;
+
+    let mk = |id: &str, state: SessionState, settled: bool, pinned: bool, created_ms: u64| SessionSummary {
+        state,
+        settled,
+        pinned,
+        created_ms,
+        ..gone(&SessionId(id.into()))
+    };
+    let mk_sidecar =
+        |id: &str, parent: &str, handle: &str, state: SessionState, archived: bool, created_ms: u64| SessionSummary {
+            archived,
+            role: Some(icebow_proto::SessionSidecar {
+                agent_id: format!("{handle}-acp"),
+                handle: handle.into(),
+                label: handle.into(),
+                parent: SessionId(parent.into()),
+                parent_host: None,
+                access: icebow_proto::SidecarAccess::ReadOnly,
+                model: None,
+                effort: None,
+            }),
+            ..mk(id, state, false, false, created_ms)
+        };
+
+    // 1. Done parent + Working sidecar -> promotes to Working.
+    let done_parent = mk("w-done", SessionState::Done, false, false, 10);
+    let working_sc = mk_sidecar("w-sc-work", "w-done", "codex", SessionState::Running, false, 100);
+
+    // 2. Done parent + Waiting sidecar -> promotes to NeedsYou.
+    let done_for_wait = mk("w-done-wait", SessionState::Done, false, false, 20);
+    let waiting_sc = mk_sidecar("w-sc-wait", "w-done-wait", "claude", SessionState::Waiting, false, 110);
+
+    // 3. Running parent + Waiting sidecar -> promotes to NeedsYou.
+    let running_parent = mk("w-run", SessionState::Running, false, false, 30);
+    let waiting_on_run = mk_sidecar("w-sc-run-wait", "w-run", "codex", SessionState::Waiting, false, 120);
+
+    // 4. Pinned Done parent + Working sidecar -> stays Pinned; Pinned + Waiting -> promotes to NeedsYou.
+    let pinned_work = mk("w-pin-work", SessionState::Done, false, true, 40);
+    let sc_pin_work = mk_sidecar("w-sc-pin-work", "w-pin-work", "codex", SessionState::Running, false, 130);
+    let pinned_wait = mk("w-pin-wait", SessionState::Done, false, true, 45);
+    let sc_pin_wait = mk_sidecar("w-sc-pin-wait", "w-pin-wait", "claude", SessionState::Waiting, false, 135);
+
+    // 5. Settled parent + Working sidecar -> promotes out of Settled to Working.
+    let settled_parent = mk("w-settled", SessionState::Done, true, false, 50);
+    let sc_settled = mk_sidecar("w-sc-settled", "w-settled", "codex", SessionState::Running, false, 140);
+
+    // 6. Done parent + Done or Archived sidecar -> stays Done.
+    let resting_parent = mk("w-rest", SessionState::Done, false, false, 60);
+    let sc_done = mk_sidecar("w-sc-done", "w-rest", "codex", SessionState::Done, false, 150);
+    let sc_archived = mk_sidecar("w-sc-arch", "w-rest", "claude", SessionState::Running, true, 160);
+
+    // 7. Nested start_session child whose sidecar is Waiting -> promotes whole thread to NeedsYou.
+    let thread_root = mk("w-root", SessionState::Done, false, false, 70);
+    let mut thread_child = mk("w-child", SessionState::Done, false, false, 75);
+    thread_child.from = Some(icebow_proto::Asker {
+        session: SessionId("w-root".into()),
+        title: String::new(),
+        on: String::new(),
+        hops: 1,
+        team_root: None,
+        team_host: None,
+        team_computer: None,
+        report: true,
+    });
+    let sc_child_wait = mk_sidecar("w-sc-child", "w-child", "codex", SessionState::Waiting, false, 170);
+
+    // 8. Cross-host sidecar (runs on ROCKYPC, parent lives on RockyMac).
+    let mac_parent = mk("w-mac", SessionState::Done, false, false, 80);
+    let mut remote_sc = mk_sidecar("w-pc-sc", "w-mac", "opencode", SessionState::Running, false, 180);
+    remote_sc.role.as_mut().unwrap().parent_host = Some(icebow_proto::HostId("mac-id".into()));
+
+    let items: Vec<((&str, &str), &SessionSummary)> = vec![
+        (("RockyMac", "w-done"), &done_parent),
+        (("RockyMac", "w-sc-work"), &working_sc),
+        (("RockyMac", "w-done-wait"), &done_for_wait),
+        (("RockyMac", "w-sc-wait"), &waiting_sc),
+        (("RockyMac", "w-run"), &running_parent),
+        (("RockyMac", "w-sc-run-wait"), &waiting_on_run),
+        (("RockyMac", "w-pin-work"), &pinned_work),
+        (("RockyMac", "w-sc-pin-work"), &sc_pin_work),
+        (("RockyMac", "w-pin-wait"), &pinned_wait),
+        (("RockyMac", "w-sc-pin-wait"), &sc_pin_wait),
+        (("RockyMac", "w-settled"), &settled_parent),
+        (("RockyMac", "w-sc-settled"), &sc_settled),
+        (("RockyMac", "w-rest"), &resting_parent),
+        (("RockyMac", "w-sc-done"), &sc_done),
+        (("RockyMac", "w-sc-arch"), &sc_archived),
+        (("RockyMac", "w-root"), &thread_root),
+        (("RockyMac", "w-child"), &thread_child),
+        (("RockyMac", "w-sc-child"), &sc_child_wait),
+        (("RockyMac", "w-mac"), &mac_parent),
+        (("ROCKYPC", "w-pc-sc"), &remote_sc),
+    ];
+
+    let sidecars = collect_sidecar_activity(&items, |(child_host, _), role| {
+        let parent_host = match role.parent_host.as_ref().map(|h| h.0.as_str()) {
+            Some("mac-id") => "RockyMac",
+            Some(_) => return None,
+            None => *child_host,
+        };
+        let parent_id = items.iter().find(|((h, id), _)| *h == parent_host && *id == role.parent.0.as_str())?.0.1;
+        Some((parent_host, parent_id))
+    });
+
+    let threads = group_session_threads(&items, &sidecars, |(child_host, _), asker| {
+        let parent_id = items.iter().find(|((h, id), _)| h == child_host && *id == asker.session.0.as_str())?.0.1;
+        Some((*child_host, parent_id))
+    });
+    let bucket_of = |id: &str| threads.iter().find(|t| t.root.1 == id).map(|t| t.bucket);
+
+    assert_eq!(bucket_of("w-done"), Some(InboxBucket::Working));
+    assert_eq!(bucket_of("w-done-wait"), Some(InboxBucket::NeedsYou));
+    assert_eq!(bucket_of("w-run"), Some(InboxBucket::NeedsYou));
+    assert_eq!(bucket_of("w-pin-work"), Some(InboxBucket::Pinned));
+    assert_eq!(bucket_of("w-pin-wait"), Some(InboxBucket::NeedsYou));
+    assert_eq!(bucket_of("w-settled"), Some(InboxBucket::Working));
+    assert_eq!(bucket_of("w-rest"), Some(InboxBucket::Done));
+    assert_eq!(bucket_of("w-root"), Some(InboxBucket::NeedsYou));
+    assert_eq!(bucket_of("w-mac"), Some(InboxBucket::Working));
+    assert!(bucket_of("w-sc-work").is_none(), "sidecars never appear as standalone rows");
+
+    let sc_done_parent = sidecars.get(&("RockyMac", "w-done")).unwrap();
+    assert_eq!(sc_done_parent.effective_state(SessionState::Done), SessionState::Running);
+    assert_eq!(sc_done_parent.summary(SessionState::Done).as_deref(), Some("@codex working"));
+    assert_eq!(sc_done_parent.working_begun, 100);
+
+    let sc_run_wait = sidecars.get(&("RockyMac", "w-run")).unwrap();
+    assert_eq!(sc_run_wait.effective_state(SessionState::Running), SessionState::Waiting);
+    assert_eq!(sc_run_wait.summary(SessionState::Running).as_deref(), Some("@codex needs you"));
+    assert_eq!(sc_run_wait.summary(SessionState::Waiting), None, "parent's own Needs you wins when both wait");
+
+    let multi_wait =
+        SidecarActivity { waiting: vec!["claude".into(), "codex".into()], working: Vec::new(), working_begun: 0 };
+    assert_eq!(multi_wait.summary(SessionState::Done).as_deref(), Some("2 need you"));
+    let multi_work =
+        SidecarActivity { waiting: Vec::new(), working: vec!["claude".into(), "codex".into()], working_begun: 200 };
+    assert_eq!(multi_work.summary(SessionState::Done).as_deref(), Some("2 working"));
+    let long_handle =
+        SidecarActivity { waiting: vec!["very-long-custom-provider".into()], working: Vec::new(), working_begun: 0 };
+    assert_eq!(long_handle.summary(SessionState::Done).as_deref(), Some("Sidecar needs you"));
 }

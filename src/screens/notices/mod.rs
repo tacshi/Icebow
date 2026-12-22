@@ -415,7 +415,7 @@ type SessionKey = (PathBuf, SessionId);
 
 fn parent_key(listed: &Listed, hosts: &[Host]) -> Option<SessionKey> {
     if let Some(role) = &listed.session.role {
-        return Some((listed.host.place().home().clone(), role.parent.clone()));
+        return crate::desk::order::resolve_sidecar_parent(&listed.key(), role, hosts);
     }
     let asker = listed.session.from.as_ref()?;
     let on = asker.on.trim();
