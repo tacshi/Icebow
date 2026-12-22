@@ -1,8 +1,8 @@
 use icebow_proto::{
     Canvas, CanvasScope, CompactionStatus, CompactionTrigger, Computer, Device, DeviceId, HandedFile, HostActivity,
     HostId, HostSettings, JobId, JobStatus, Opener, Permissions, PluginCardAction, PluginCardTone, PluginHapticCommand,
-    PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, SessionId, SessionSummary,
-    Shell, Simulator, SimulatorPicture, TerminalId,
+    PluginSourceItem, PluginSummary, PluginUpdatePreview, Point, PreviewCommand, Project, ProjectId, SessionId,
+    SessionSummary, Shell, Simulator, SimulatorPicture, TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -352,6 +352,23 @@ pub enum Update {
         session_id: String,
     },
     SupportsBoard(bool),
+    SupportsManagedRepos(bool),
+    ForgeRepos {
+        search_remote: bool,
+        response: Box<icebow_proto::ForgeReposResponse>,
+    },
+    ForgeReposFailed {
+        search_remote: bool,
+        why: String,
+    },
+    ManagedProjectStatus {
+        project: ProjectId,
+        status: icebow_proto::ManagedProjectStatus,
+    },
+    ManagedProjectFailed {
+        project: ProjectId,
+        why: String,
+    },
     Team(Box<icebow_proto::TeamSnapshot>),
     BoardPost {
         root: SessionId,

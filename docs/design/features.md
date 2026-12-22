@@ -294,3 +294,24 @@ Docked, the Team panel is one column: `Members` or `Board`, and a member opened 
 | Side row hover & selection | `transition_colors` (`INSTANT`, ease-out) on `Ink::Selection` | Instant |
 | Choosing a member or the Board | Swaps in place | Instant |
 | Resizing the side list | Follows the pointer | Same |
+
+# Managed Cloud Repositories
+
+Repositories from connected code hosts (GitHub, GitLab, Codeberg, Gitea/Forgejo, Bitbucket) can be selected directly in `WherePicker` (`src/ui/line/picker.rs`) and the Command Palette (`src/screens/palette/mod.rs`) without cloning them into a user folder first, gated on the target host advertising `Feature::ManagedRepos` in `Hello`.
+
+- **Discovery without badges:** Uncloned repositories appear under a quiet `Code hosts` section below local projects, deduplicated against local and managed projects by canonical `repo:<host>/<repo>`, leading with `forge_tile` (full-color `ProviderLogo` for unambiguous hosts, `Icon::Code` for Gitea/Forgejo or unknown hosts) and a single muted `owner · host` subtitle. No `CLOUD` pill is shown. A host-side cache (~200 recent repos per host) makes typing instant, with a 300ms debounced remote fallback (`forge.repos` with `search_remote: true`) when the cache misses.
+- **Non-blocking fetch & durable retry:** Selecting a cloud repo sets the draft target immediately so the person can type and send right away. `icebowd` lazily fetches a partial clone (`git clone --filter=blob:none --no-checkout`) under `<ICEBOW_HOME>/repos/<host>/<leaf>-<hash8>` with a `!`-prefixed repo-local `icebowd git-credential` helper, detaches `HEAD` at `origin/HEAD` while removing the locked local default branch, registers the repo as a `managed` `Project`, and always creates a linked session worktree (reporting a quiet moment if `icebow.json` setup hooks were skipped). Any failure or daemon restart mid-fetch persists `PrepareFailure` and shows inline `Retry` (`sessions.retryPrepare`) and, on auth errors, `Reconnect <Forge>` in the stopped session strip without duplicating turn 1's message.
+- **Cross-machine switching & honest location:** Switching `MachinePicker` resolves a cloud-repo target to a matching checkout on the target computer when present, preserves the cloud target when the target advertises `Feature::ManagedRepos` and has that forge connected (`Will fetch <name>`), and never sends `Saying.repos` to older hosts. Open-session place chips label managed copies as `Managed copy on <Computer>`.
+- **Safe manual cleanup:** `Settings → Projects` separates user `Folders` from `Managed repos`, showing disk usage and an in-place two-step `Remove…` → `Cancel` / `Delete local copy` confirmation that blocks while active sessions run and warns explicitly about linked worktrees, uncommitted edits, unpushed commits (including detached HEADs), and stashes.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| `WherePicker` / `MachinePicker` open & close | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native `PageSheet` on mobile | Instant / platform reduced motion |
+| Cloud repo row hover, press & selection (`tile_row`) | Existing `tile_row` hover wash, `Ink::Selection` fill & `press_scale` (`INSTANT`, ease-out) | Instant state swap, no scale |
+| `Code hosts` list populating from cache / remote search & filtering | In-place mount/update below local folders without shifting above-the-fold rows | Instant |
+| `Refresh` icon button press | Shared `small_icon_button` (`INSTANT`, ease-out, `press_scale`) | Instant, no scale |
+| Timeline `Busy` progress label (`Fetching…` → `Preparing worktree…`) | In-place text update inside existing `Busy` strip (no layout shift) | Same static update |
+| Timeline inline `PrepareFailure` strip actions (`Retry` / `Reconnect`) | In-place conditional mount using shared `ui::button` / `icon_action_button` (`INSTANT`, `press_scale`) | Instant, no scale |
+| `Settings → Projects` managed repo inline `Remove…` ↔ confirm step | In-place action & warning swap inside the same `Managed repos` card | Instant |

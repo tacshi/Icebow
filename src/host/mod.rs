@@ -14,10 +14,10 @@ use icebow_link::{Given, Invitation};
 use icebow_proto::{
     AgentCommand, AgentOffer, AgentOption, ArtifactFile, Base, BoardPost, Branches, Branching, Brought, BrowseSort,
     Call, Canvas, CanvasFocus, CanvasScope, Chosen, Computer, ConsultSidecar, Device, DeviceId, FileListing,
-    FolderListing, ForgeCliStatus, ForgeKind, Found, FoundFile, GitHubDetail, GitHubList, HandedFile, HostActivity,
-    HostId, HostSettings, KeptFolder, Opener, Patched, Permissions, PluginSourceItem, PluginSummary, Project,
-    ProjectId, Quote, Request, Saying, SessionId, SessionState, SessionSummary, SharedConfig, ShownFile, SidecarAccess,
-    SidecarContextMode, TeamSnapshot,
+    FolderListing, ForgeCliStatus, ForgeKind, ForgeRemote, Found, FoundFile, GitHubDetail, GitHubList, HandedFile,
+    HostActivity, HostId, HostSettings, KeptFolder, ManagedProjectStatus, Opener, Patched, Permissions,
+    PluginSourceItem, PluginSummary, Project, ProjectId, Quote, Request, Saying, SessionId, SessionState,
+    SessionSummary, SharedConfig, ShownFile, SidecarAccess, SidecarContextMode, TeamSnapshot,
 };
 use nsh_core::{element::create_root, file_dialog::OpenDialog, platform::Lifecycle, prelude::*, time::unix_ms};
 
@@ -30,9 +30,10 @@ use crate::{
 };
 
 pub(crate) use types::{
-    Background, CanvasKey, Files, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile, Pictures, Place,
-    PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank, device_name, downloads,
-    is_safe_os_open, off_thread, pick_artifact, this_device,
+    Background, CanvasKey, Files, ForgeReposCacheState, GitHubAct, GitHubCache, IncomingPreviewCommand, OpenedFile,
+    Pictures, Place, PluginAnswerEntry, Pointed, Reviewed, RexCache, Saved, Shown, Tunnel, artifact_match_rank,
+    canonical_remote_key, device_name, downloads, is_safe_os_open, off_thread, pick_artifact, remote_short_name,
+    this_device,
 };
 use types::{
     folder_name, from_home, queue_pending_canvas, remove_pending_canvas_key, take_ready_canvases, this_computer,
@@ -383,12 +384,17 @@ pub(crate) struct Host {
     flush_drafts_after_snapshot: Stored<bool>,
     projects: Signal<Vec<Project>>,
     chosen: Signal<Vec<ProjectId>>,
+    chosen_cloud_repo: Signal<Option<ForgeRemote>>,
     chose_none_explicit: Signal<bool>,
     agent: Signal<Option<String>>,
     branching: Signal<Option<Branching>>,
     branches: Signal<Option<Branches>>,
     chooses_branches: Signal<bool>,
     supports_board: Signal<bool>,
+    supports_managed_repos: Signal<bool>,
+    forge_repos: Signal<ForgeReposCacheState>,
+    managed_statuses: Signal<HashMap<ProjectId, ManagedProjectStatus>>,
+    managed_errors: Signal<HashMap<ProjectId, SharedString>>,
     teams: Signal<HashMap<SessionId, TeamSnapshot>>,
     github: Signal<GitHubCache>,
     adding: Signal<bool>,
@@ -608,12 +614,17 @@ impl Host {
                 flush_drafts_after_snapshot: stored(false),
                 projects: signal(initial_projects),
                 chosen: signal(initial_chosen),
+                chosen_cloud_repo: signal(None),
                 chose_none_explicit: signal(false),
                 agent: signal(None),
                 branching: signal(None),
                 branches: signal(None),
                 chooses_branches: signal(false),
                 supports_board: signal(false),
+                supports_managed_repos: signal(false),
+                forge_repos: signal(ForgeReposCacheState::default()),
+                managed_statuses: signal(HashMap::new()),
+                managed_errors: signal(HashMap::new()),
                 teams: signal(HashMap::new()),
                 github: signal(GitHubCache::default()),
                 adding: signal(false),
@@ -984,13 +995,29 @@ impl Host {
             let new = projects.iter().find(|project| !known.iter().any(|known| known.id == project.id));
             if let Some(new) = new {
                 batch(|| {
+                    self.chosen_cloud_repo.set(None);
                     self.chosen.update(|chosen| chosen.push(new.id.clone()));
                     self.chose_none_explicit.set(false);
                     self.adding.set(false);
                 });
             }
         }
+        if let Some(cloud) = self.chosen_cloud_repo.get_untracked() {
+            let key = canonical_remote_key(&cloud.host, &cloud.repo);
+            if let Some(materialized) =
+                projects.iter().find(|project| project.canonical_repo_key().as_deref() == Some(key.as_str()))
+            {
+                let id = materialized.id.clone();
+                batch(|| {
+                    self.chosen_cloud_repo.set(None);
+                    self.chosen.set(vec![id]);
+                    self.chose_none_explicit.set(false);
+                });
+            }
+        }
         self.chosen.update(|chosen| chosen.retain(|id| projects.iter().any(|project| project.id == *id)));
+        self.managed_statuses.update(|map| map.retain(|id, _| projects.iter().any(|p| p.id == *id)));
+        self.managed_errors.update(|map| map.retain(|id, _| projects.iter().any(|p| p.id == *id)));
         self.projects.set(projects);
         self.mark_cache_dirty();
     }
@@ -1600,9 +1627,13 @@ impl Host {
     /// Records a probe result obtained outside [`Self::refresh_forge_clis`] (sign-out), superseding
     /// any probe still in flight so its older answer cannot resurrect the previous state.
     pub(crate) fn set_forge_clis(&self, statuses: Vec<ForgeCliStatus>) {
+        let changed = self.forge_clis_untracked().is_some_and(|prev| prev != statuses);
         let _ = self.forge_clis_gen.try_with(|generation| *generation = generation.wrapping_add(1));
         let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
         let _ = self.forge_clis.try_set(Some(statuses));
+        if changed {
+            self.invalidate_forge_repos();
+        }
     }
 
     /// Asks the host which forge CLIs (`gh`, `glab`) are signed in. Keeps the previous answer
@@ -1644,7 +1675,11 @@ impl Host {
             }
             let _ = self.forge_clis_probe.try_with(|probe| *probe = None);
             if let Some(Ok(list)) = outcome {
+                let changed = self.forge_clis_untracked().is_some_and(|prev| prev != list);
                 let _ = self.forge_clis.try_set(Some(list));
+                if changed {
+                    self.invalidate_forge_repos();
+                }
             }
         });
     }
@@ -1913,6 +1948,7 @@ impl Host {
 
 mod cache;
 mod hear;
+mod managed;
 mod pictures;
 mod rex;
 pub(crate) use rex::layout_resize_split;

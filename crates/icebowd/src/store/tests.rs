@@ -541,6 +541,7 @@ fn made_places_does_not_touch_disk_and_resolve_skips_git_slug_when_unneeded() {
         forge_repo: None,
         added_ms: 0,
         logo: None,
+        managed: false,
     };
     let Event::Session { session, .. } =
         store.start("Ship it", "Starting", &[project], Taken { agent: "a", choice: "auto", hops: 0 }, None).unwrap()
@@ -953,6 +954,7 @@ fn worktree_branches_switched_preserves_made_through_trunk_and_recovers_on_new_b
         forge_repo: None,
         added_ms: 0,
         logo: None,
+        managed: false,
     };
     let Event::Session { session, .. } =
         store.start("Multi-PR work", "Running", &[project], Taken { agent: "a", choice: "", hops: 0 }, None).unwrap()
@@ -1470,6 +1472,71 @@ fn rewind_prunes_attachments_added_on_later_turns() {
 
     store.rewind(&session, turn2_timed.seq.0).unwrap();
     assert_eq!(store.attached(&session).unwrap(), vec![first_file]);
+
+    drop(store);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn managed_projects_and_pending_prepare_persist_and_migrate_from_v1() {
+    let (folder, mut store) = fresh("managed-v2");
+    let remote = icebow_proto::ForgeRemote {
+        kind: icebow_proto::ForgeKind::GitLab,
+        host: "gitlab.com".into(),
+        repo: "acme/platform/api".into(),
+    };
+    let repo_path = folder.join("repos/gitlab.com/api-12345678");
+    let (project, event) = store.add_managed_project("api", &repo_path, &remote, Some("develop".into())).unwrap();
+    assert!(event.is_some());
+    assert!(project.managed);
+    assert_eq!(project.forge, Some(icebow_proto::ForgeKind::GitLab));
+    assert_eq!(project.forge_host.as_deref(), Some("gitlab.com"));
+    assert_eq!(project.forge_repo.as_deref(), Some("acme/platform/api"));
+    assert_eq!(project.canonical_repo(), Some(("gitlab.com".into(), "acme/platform/api".into())));
+
+    // Persists across Store::open even before a git branch scan populates `self.branches`.
+    let db_path = folder.join("state.sqlite");
+    drop(store);
+    let mut store = Store::open(&db_path).unwrap();
+    let loaded = store.projects().unwrap().into_iter().find(|p| p.id == project.id).unwrap();
+    assert!(loaded.managed);
+    assert_eq!(loaded.canonical_repo(), Some(("gitlab.com".into(), "acme/platform/api".into())));
+
+    // Pending prepare metadata and prepare_failure survive reopen.
+    let session = begun(&mut store, "Investigate CI").id;
+    let pending = PendingPrepare {
+        repos: vec![remote.clone()],
+        branching: icebow_proto::Branching::Existing { branch: "release".into() },
+        preferred_base: Some("develop".into()),
+        prompt: "Investigate CI".into(),
+        files: vec!["/tmp/a.png".into()],
+        turn: Some(1),
+    };
+    store.set_pending_prepare(&session, &pending).unwrap();
+    let failure = icebow_proto::PrepareFailure {
+        message: "Auth expired".into(),
+        kind: icebow_proto::PrepareFailureKind::Auth,
+        forge: Some(icebow_proto::ForgeKind::GitLab),
+        forge_host: Some("gitlab.com".into()),
+        retryable: true,
+    };
+    store.set_prepare_failure(&session, Some(&failure)).unwrap();
+    drop(store);
+
+    let mut store = Store::open(&db_path).unwrap();
+    assert_eq!(store.pending_prepare(&session).unwrap(), Some(pending));
+    assert_eq!(store.summary(&session).unwrap().unwrap().prepare_failure, Some(failure));
+
+    store.attach_materialized_project(&session, &loaded).unwrap();
+    assert_eq!(store.session_counts_for_path(&repo_path).unwrap(), (1, 0));
+    store.settle(&session, SessionState::Done, "Done").unwrap();
+    store.archive(&session, true).unwrap();
+    assert_eq!(store.session_counts_for_path(&repo_path).unwrap(), (0, 1));
+
+    store.clear_pending_prepare(&session).unwrap();
+    store.set_prepare_failure(&session, None).unwrap();
+    assert_eq!(store.pending_prepare(&session).unwrap(), None);
+    assert_eq!(store.summary(&session).unwrap().unwrap().prepare_failure, None);
 
     drop(store);
     let _ = std::fs::remove_dir_all(&folder);

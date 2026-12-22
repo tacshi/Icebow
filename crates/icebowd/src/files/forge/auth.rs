@@ -759,6 +759,11 @@ impl ForgeConnectors {
 }
 
 fn find_cli_binary(name: &str) -> OsString {
+    if name == "gh"
+        && let Some(explicit) = std::env::var_os("ICEBOW_GH").filter(|v| !v.is_empty())
+    {
+        return explicit;
+    }
     #[cfg(unix)]
     {
         for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {

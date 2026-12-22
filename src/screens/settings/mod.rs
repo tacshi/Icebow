@@ -230,6 +230,12 @@ impl Opener {
         self.connect.set(Some(provider.to_owned()));
         self.open.set(Some(CONNECTORS));
     }
+
+    /// Opens Settings → Connectors without pre-selecting a specific provider dialog.
+    pub(crate) fn open_connectors(self) {
+        self.connect.set(None);
+        self.open.set(Some(CONNECTORS));
+    }
 }
 
 pub(crate) fn settings(desk: Desk, opener: Opener) -> AnyElement {

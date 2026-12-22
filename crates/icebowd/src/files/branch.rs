@@ -264,7 +264,20 @@ pub(super) fn succeeds(git: &mut Command) -> bool {
     git.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|done| done.success())
 }
 
+/// True only for a host-managed `--no-checkout` origin directory (where `.git` is a directory, not
+/// a linked worktree's `.git` file) marked with `icebow.managed = true`.
+pub(crate) fn is_managed_origin(folder: &Path) -> bool {
+    if !folder.join(".git").is_dir() {
+        return false;
+    }
+    word(git(folder).args(["config", "--local", "--bool", "--get", "icebow.managed"]))
+        .is_ok_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
 pub(super) fn is_clean(folder: &Path) -> bool {
+    if is_managed_origin(folder) {
+        return true;
+    }
     out(git(folder).args(["status", "--porcelain", "--untracked-files=no"])).is_ok_and(|s| s.trim_ascii().is_empty())
 }
 
@@ -358,6 +371,9 @@ pub(crate) fn branch_created_since(folder: &Path, branch: &str, session_key: &st
 }
 
 pub(crate) fn is_dirty(folder: &Path) -> bool {
+    if is_managed_origin(folder) {
+        return false;
+    }
     out(git(folder).args(["status", "--porcelain"])).is_ok_and(|s| !s.trim_ascii().is_empty())
 }
 

@@ -1464,6 +1464,17 @@ async fn async_main(arguments: Vec<String>) -> std::process::ExitCode {
         icebowd::serve_tools(std::path::Path::new(folder), id);
         return std::process::ExitCode::SUCCESS;
     }
+    if let [command, home, folder, op] = arguments.as_slice()
+        && (command.as_str(), home.as_str()) == ("git-credential", "--home")
+    {
+        return match icebowd::run_git_credential(std::path::Path::new(folder), op).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("icebowd git-credential: {why:#}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let told = match arguments.as_slice() {
         [command, rest @ ..] if command == "agents" => Some(agents_cmd(rest)),
         [command, rest @ ..] if command == "ls" => Some(ls_cmd(rest)),

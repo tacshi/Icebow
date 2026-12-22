@@ -5,10 +5,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    Asker, Ci, Event, Handed, HandedFile, Held, Item, Project, ProjectId, Request, Seq, SessionId, SessionSidecar,
-    SessionState, SessionSummary,
+    Asker, Branching, Ci, Event, ForgeKind, ForgeRemote, Handed, HandedFile, Held, Item, PrepareFailure, Project,
+    ProjectId, Request, Seq, SessionId, SessionSidecar, SessionState, SessionSummary,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{files::Worktree, projects::Folder};
@@ -58,6 +59,20 @@ struct Opening<'a> {
     asked: bool,
     asked_by: Option<String>,
     role: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PendingPrepare {
+    #[serde(default)]
+    pub repos: Vec<ForgeRemote>,
+    pub branching: Branching,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_base: Option<String>,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
 }
 
 /// The places of chosen projects: a session makes its own worktree of a repository not on trunk.
@@ -413,7 +428,7 @@ pub(super) const SUMMARY: &str = "SELECT COALESCE(public_id, 'w' || id), title, 
     context_usage, draft, recovery,
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id AND (position = 0 OR origin IS NOT NULL) ORDER BY position)),
-    stall_warning, team_meta
+    stall_warning, team_meta, prepare_failure
     FROM sessions";
 
 fn agents_from(kept: Option<String>) -> Vec<String> {
@@ -506,6 +521,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         recovery: row.get::<_, Option<String>>(35)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         stall_warning: row.get::<_, Option<String>>(38)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         team: row.get::<_, Option<String>>(39)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        prepare_failure: row.get::<_, Option<String>>(40)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -555,7 +571,19 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let path: String = row.get(2)?;
     let repository: bool = row.get(3)?;
     let stored_gh: bool = row.get(4)?;
-    let github = stored_gh;
+    let managed: bool = row.get(6)?;
+    let stored_forge: String = row.get(7)?;
+    let stored_forge_host: String = row.get(8)?;
+    let stored_forge_repo: String = row.get(9)?;
+    let forge = if !stored_forge.is_empty() {
+        Some(ForgeKind::from_db(&stored_forge))
+    } else {
+        stored_gh.then_some(ForgeKind::GitHub)
+    };
+    let forge_host = (!stored_forge_host.is_empty()).then_some(stored_forge_host);
+    let forge_repo = (!stored_forge_repo.is_empty()).then_some(stored_forge_repo);
+    let github_repo = if forge.is_none_or(|k| k.is_github()) { forge_repo.clone() } else { None };
+    let github = stored_gh || github_repo.is_some();
     Ok(Project {
         id: ProjectId(format!("p{}", row.get::<_, i64>(0)?)),
         name: row.get(1)?,
@@ -563,12 +591,13 @@ fn project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         repository,
         branch: None,
         github,
-        github_repo: None,
-        forge: github.then_some(icebow_proto::ForgeKind::GitHub),
-        forge_host: None,
-        forge_repo: None,
+        github_repo,
+        forge,
+        forge_host,
+        forge_repo,
         added_ms: row.get::<_, i64>(5)? as u64,
         logo: None,
+        managed,
     })
 }
 
@@ -577,18 +606,23 @@ fn projects(
     branches: &HashMap<String, Repository>,
     logos: &HashMap<String, String>,
 ) -> rusqlite::Result<Vec<Project>> {
-    let mut all = db.prepare("SELECT id, name, path, repository, github, added_ms FROM projects ORDER BY id")?;
+    let mut all = db.prepare(
+        "SELECT id, name, path, repository, github, added_ms, managed, forge, forge_host, forge_repo
+         FROM projects ORDER BY id",
+    )?;
     let all = all.query_map([], project)?.collect::<rusqlite::Result<Vec<_>>>()?;
     let seen = |mut project: Project| {
         project.logo = logos.get(&project.path).cloned();
         if let Some(repository) = branches.get(&project.path) {
             project.branch.clone_from(&repository.branch);
-            project.github_repo.clone_from(&repository.slug);
-            project.github = repository.slug.is_some();
-            project.forge =
-                repository.forge.or_else(|| repository.slug.as_ref().map(|_| icebow_proto::ForgeKind::GitHub));
-            project.forge_host.clone_from(&repository.forge_host);
-            project.forge_repo.clone_from(&repository.slug);
+            if repository.slug.is_some() {
+                project.github_repo.clone_from(&repository.slug);
+                project.github = true;
+                project.forge =
+                    repository.forge.or_else(|| repository.slug.as_ref().map(|_| icebow_proto::ForgeKind::GitHub));
+                project.forge_host.clone_from(&repository.forge_host);
+                project.forge_repo.clone_from(&repository.slug);
+            }
         }
         project
     };
@@ -613,12 +647,14 @@ pub(super) fn changed(tx: &Transaction<'_>, id: i64) -> Result<Event> {
     Ok(Event::Session { seq: bump(tx)?, session: Box::new(session) })
 }
 
-const CURRENT_SCHEMA_VERSION: i64 = 1;
+const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 fn table_has_column(tx: &Transaction<'_>, table: &str, column: &str) -> rusqlite::Result<bool> {
     let pragma = match table {
         "session_github_links" => "PRAGMA table_info(session_github_links)",
         "pr_reviews" => "PRAGMA table_info(pr_reviews)",
+        "projects" => "PRAGMA table_info(projects)",
+        "sessions" => "PRAGMA table_info(sessions)",
         _ => return Ok(false),
     };
     let mut stmt = tx.prepare(pragma)?;
@@ -686,6 +722,36 @@ fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             )?;
         }
 
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [1_i64],
+        )?;
+    }
+
+    if version < 2 {
+        for (column, alter) in [
+            ("managed", "ALTER TABLE projects ADD COLUMN managed INTEGER NOT NULL DEFAULT 0"),
+            ("forge", "ALTER TABLE projects ADD COLUMN forge TEXT NOT NULL DEFAULT ''"),
+            ("forge_host", "ALTER TABLE projects ADD COLUMN forge_host TEXT NOT NULL DEFAULT ''"),
+            ("forge_repo", "ALTER TABLE projects ADD COLUMN forge_repo TEXT NOT NULL DEFAULT ''"),
+        ] {
+            if !table_has_column(tx, "projects", column)? {
+                tx.execute(alter, [])?;
+            }
+        }
+        if !table_has_column(tx, "sessions", "prepare_failure")? {
+            tx.execute("ALTER TABLE sessions ADD COLUMN prepare_failure TEXT", [])?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_pending_prepare (
+                session_id INTEGER PRIMARY KEY,
+                repos_json TEXT NOT NULL DEFAULT '[]',
+                branching_json TEXT NOT NULL,
+                preferred_base TEXT,
+                prompt_json TEXT NOT NULL
+            );",
+        )?;
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -790,9 +856,19 @@ impl Store {
         let path = folder.path.to_string_lossy();
         let tx = immediate_tx(&mut self.db)?;
         let added = tx.execute(
-            "INSERT INTO projects (name, path, repository, github, added_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO projects (name, path, repository, github, added_ms, managed, forge, forge_host, forge_repo)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8)
              ON CONFLICT (path) DO NOTHING",
-            params![name, path, folder.repository, folder.slug.is_some(), now_ms()],
+            params![
+                name,
+                path,
+                folder.repository,
+                folder.slug.is_some(),
+                now_ms(),
+                folder.forge.map(ForgeKind::as_str).unwrap_or(""),
+                folder.forge_host.as_deref().unwrap_or(""),
+                folder.slug.as_deref().unwrap_or(""),
+            ],
         )?;
         if added == 0 {
             return Ok(None);
@@ -809,6 +885,196 @@ impl Store {
         let event = Event::Projects { projects: projects(&tx, &self.branches, &self.logos)?, seq: bump(&tx)? };
         tx.commit()?;
         Ok(Some(event))
+    }
+
+    /// Registers (or returns an existing) host-managed repository clone under `<ICEBOW_HOME>/repos/`.
+    pub(crate) fn add_managed_project(
+        &mut self,
+        name: &str,
+        path: &Path,
+        remote: &ForgeRemote,
+        branch: Option<String>,
+    ) -> Result<(Project, Option<Event>)> {
+        let path_str = path.to_string_lossy().into_owned();
+        let tx = immediate_tx(&mut self.db)?;
+        let forge_db = remote.kind.as_str();
+        let github = remote.kind.is_github();
+        let added = tx.execute(
+            "INSERT INTO projects (name, path, repository, github, added_ms, managed, forge, forge_host, forge_repo)
+             VALUES (?1, ?2, 1, ?3, ?4, 1, ?5, ?6, ?7)
+             ON CONFLICT (path) DO UPDATE SET
+                 managed = 1,
+                 repository = 1,
+                 github = excluded.github,
+                 forge = excluded.forge,
+                 forge_host = excluded.forge_host,
+                 forge_repo = excluded.forge_repo
+             WHERE projects.managed = 1",
+            params![name, path_str, github, now_ms(), forge_db, remote.host, remote.repo],
+        )?;
+        self.branches.insert(
+            path_str.clone(),
+            Repository {
+                branch,
+                slug: Some(remote.repo.clone()),
+                forge: Some(remote.kind),
+                forge_host: Some(remote.host.clone()),
+            },
+        );
+        let all = projects(&tx, &self.branches, &self.logos)?;
+        let found = all
+            .iter()
+            .find(|project| project.path == path_str)
+            .cloned()
+            .with_context(|| format!("managed project at {path_str} missing after insert"))?;
+        let event = (added > 0)
+            .then(|| -> Result<Event> { Ok(Event::Projects { projects: all, seq: bump(&tx)? }) })
+            .transpose()?;
+        tx.commit()?;
+        Ok((found, event))
+    }
+
+    /// Persists pending preparation metadata (repos, branching, preferred base, prompt) so retries
+    /// survive network failures and daemon restarts.
+    pub(crate) fn set_pending_prepare(&mut self, session: &SessionId, pending: &PendingPrepare) -> Result<()> {
+        let tx = immediate_tx(&mut self.db)?;
+        let id = row_in(&tx, session)?;
+        let repos_json = serde_json::to_string(&pending.repos)?;
+        let branching_json = serde_json::to_string(&pending.branching)?;
+        let prompt_json = serde_json::to_string(&json!({
+            "prompt": pending.prompt,
+            "files": pending.files,
+            "turn": pending.turn,
+        }))?;
+        tx.execute(
+            "INSERT INTO session_pending_prepare (session_id, repos_json, branching_json, preferred_base, prompt_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (session_id) DO UPDATE SET
+                 repos_json = excluded.repos_json,
+                 branching_json = excluded.branching_json,
+                 preferred_base = excluded.preferred_base,
+                 prompt_json = excluded.prompt_json",
+            params![id, repos_json, branching_json, pending.preferred_base, prompt_json],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn pending_prepare(&self, session: &SessionId) -> Result<Option<PendingPrepare>> {
+        let Some(id) = lookup_row(&self.db, session)? else { return Ok(None) };
+        let row: Option<(String, String, Option<String>, String)> = self
+            .db
+            .query_row(
+                "SELECT repos_json, branching_json, preferred_base, prompt_json
+                 FROM session_pending_prepare WHERE session_id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((repos_json, branching_json, preferred_base, prompt_json)) = row else {
+            return Ok(None);
+        };
+        let repos: Vec<ForgeRemote> = serde_json::from_str(&repos_json)?;
+        let branching: Branching = serde_json::from_str(&branching_json)?;
+        let prompt_val: Value = serde_json::from_str(&prompt_json)?;
+        let prompt = prompt_val["prompt"].as_str().unwrap_or_default().to_owned();
+        let files = prompt_val["files"]
+            .as_array()
+            .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let turn = prompt_val["turn"].as_u64();
+        Ok(Some(PendingPrepare { repos, branching, preferred_base, prompt, files, turn }))
+    }
+
+    pub(crate) fn clear_pending_prepare(&mut self, session: &SessionId) -> Result<()> {
+        let tx = immediate_tx(&mut self.db)?;
+        let Some(id) = lookup_row(&tx, session)? else { return Ok(()) };
+        tx.execute("DELETE FROM session_pending_prepare WHERE session_id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn set_prepare_failure(
+        &mut self,
+        session: &SessionId,
+        failure: Option<&PrepareFailure>,
+    ) -> Result<Event> {
+        let tx = immediate_tx(&mut self.db)?;
+        let id = row_in(&tx, session)?;
+        let encoded = failure.map(serde_json::to_string).transpose()?;
+        tx.execute("UPDATE sessions SET prepare_failure = ?2 WHERE id = ?1", params![id, encoded])?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Re-opens a stopped session back to `Running` for `sessions.retryPrepare`, clearing
+    /// `prepare_failure` without duplicating turn 1's user message.
+    pub(crate) fn reopen_for_prepare(&mut self, session: &SessionId, says: &str) -> Result<Event> {
+        let tx = immediate_tx(&mut self.db)?;
+        let id = row_in(&tx, session)?;
+        let state: String = tx.query_row("SELECT state FROM sessions WHERE id = ?1", [id], |r| r.get(0))?;
+        if state != "stopped" {
+            bail!("This session is not stopped and cannot retry preparation.");
+        }
+        let now = now_ms();
+        tx.execute(
+            "UPDATE sessions
+             SET state = 'running', says = ?2, prepare_failure = NULL, updated_ms = ?3, since_ms = ?3
+             WHERE id = ?1",
+            params![id, says, now],
+        )?;
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Appends a freshly materialized managed repository into `session_projects` (if not already
+    /// attached) so `work_apart` can create its linked worktree.
+    pub(crate) fn attach_materialized_project(&mut self, session: &SessionId, project: &Project) -> Result<Event> {
+        let tx = immediate_tx(&mut self.db)?;
+        let id = row_in(&tx, session)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_projects WHERE session_id = ?1 AND COALESCE(origin, path) = ?2)",
+            params![id, project.path],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            let next_pos: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(position) + 1, 0) FROM session_projects WHERE session_id = ?1",
+                [id],
+                |r| r.get(0),
+            )?;
+            tx.execute(
+                "INSERT INTO session_projects (session_id, position, name, path, made) VALUES (?1, ?2, ?3, ?4, 1)",
+                params![id, next_pos, project.name, project.path],
+            )?;
+        }
+        let event = changed(&tx, id)?;
+        tx.commit()?;
+        Ok(event)
+    }
+
+    /// Counts `(active_sessions, archived_sessions)` referencing a repository root `path`.
+    pub(crate) fn session_counts_for_path(&self, path: &Path) -> Result<(u32, u32)> {
+        let path_str = path.to_string_lossy();
+        let mut stmt = self.db.prepare(
+            "SELECT DISTINCT s.id, s.state, s.archived
+             FROM sessions s
+             JOIN session_projects sp ON sp.session_id = s.id
+             WHERE COALESCE(sp.origin, sp.path) = ?1",
+        )?;
+        let mut active = 0_u32;
+        let mut archived = 0_u32;
+        for row in stmt.query_map([path_str.as_ref()], |r| Ok((r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))? {
+            let (state, is_archived) = row?;
+            if matches!(state.as_str(), "running" | "waiting") && !is_archived {
+                active += 1;
+            } else if is_archived {
+                archived += 1;
+            }
+        }
+        Ok((active, archived))
     }
 
     /// Keeps the branch each repository was seen on, by its path, and tells the projects again

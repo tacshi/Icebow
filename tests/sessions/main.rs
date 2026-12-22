@@ -73,6 +73,7 @@ impl Bench {
         std::fs::write(home.join("prefs"), "welcomed=role,agents,history,permissions,phone\n").unwrap();
         unsafe { std::env::set_var("ICEBOW_HOME", &home) };
         unsafe { std::env::set_var("ICEBOW_DAEMON", home.join("no-such-program")) };
+        unsafe { std::env::set_var("ICEBOW_GH", home.join("no-such-gh")) };
         Self { home, _turn: turn }
     }
 

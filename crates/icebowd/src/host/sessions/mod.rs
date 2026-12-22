@@ -34,8 +34,9 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    AGENT_AUTO, Base, Branching, Call, Event, HandedFile, Item, OptionKind, Point, Project, ProjectId, Quote, Saying,
-    Seq, SessionId, SessionState, SessionSummary, StepDetail, Task, active_option_name,
+    AGENT_AUTO, Base, Branching, Call, Event, ForgeRemote, HandedFile, Item, OptionKind, Point, PrepareFailure,
+    PrepareFailureKind, Project, ProjectId, Quote, Saying, Seq, SessionId, SessionState, SessionSummary, StepDetail,
+    Task, active_option_name,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -61,13 +62,30 @@ use crate::{
         terminals::{Terminals, run},
     },
     projects,
-    store::{Begun, Store, Taken, Timed},
+    store::{Begun, PendingPrepare, Store, Taken, Timed},
 };
 
 const REWINDING: Duration = Duration::from_secs(120);
 
 /// What a new session says while its worktree is made, before its agent starts.
 const PREPARING: &str = "Preparing worktree\u{2026}";
+
+#[derive(Debug, Clone)]
+pub(super) struct PrepareSpec {
+    pub(super) repos: Vec<ForgeRemote>,
+    pub(super) branching: Branching,
+    pub(super) preferred_base: Option<String>,
+}
+
+impl PrepareSpec {
+    pub(super) fn initial_busy(&self) -> String {
+        if let Some(first) = self.repos.first() {
+            format!("Fetching {} from {}\u{2026}", first.repo, first.host)
+        } else {
+            PREPARING.to_owned()
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Sent {
@@ -249,6 +267,10 @@ pub(super) struct Sessions {
     team_remote_sync_seq: AtomicU64,
     /// Host-managed background watches (GitHub Actions runs or workspace commands) per session.
     watches: watches::SessionWatches,
+    /// Per-repository locks serializing concurrent managed clones/fetches.
+    managed_locks: files::ManagedRepoLocks,
+    /// Per-session cancellation triggers for in-flight managed repository clones/fetches.
+    preparing_cancels: Mutex<HashMap<SessionId, oneshot::Sender<()>>>,
 }
 
 impl Sessions {
@@ -296,8 +318,11 @@ impl Sessions {
             team_auto_posted_turn: Mutex::new(HashMap::new()),
             team_remote_sync_seq: AtomicU64::new(sync_seed),
             watches: watches::SessionWatches::default(),
+            managed_locks: files::ManagedRepoLocks::default(),
+            preparing_cancels: Mutex::new(HashMap::new()),
         });
         sessions.sweep_empty_session_dirs();
+        sessions.refresh_managed_configs();
         sessions.recover_interrupted(interrupted);
         sessions.start_health_monitor();
         sessions.start_team_listener();
@@ -541,7 +566,7 @@ impl Sessions {
                  goes no further. Say what is needed in your own answer instead."
             )
         }
-        if said.session.is_some() && !said.folders.is_empty() {
+        if said.session.is_some() && (!said.folders.is_empty() || !said.repos.is_empty()) {
             bail!("A session goes on in the folders it began in: other folders need a new session.")
         }
         let (choice, route_note) = match (&said.session, &said.agent) {
@@ -645,7 +670,19 @@ impl Sessions {
                         }
                         (session.clone(), None, None)
                     }
-                    None => (session.clone(), Some(self.again(session, said, hops, release_claim)?), None),
+                    None => {
+                        let pending_spec = self.store().pending_prepare(session)?.map(|pending| PrepareSpec {
+                            repos: pending.repos,
+                            branching: pending.branching,
+                            preferred_base: pending.preferred_base,
+                        });
+                        if pending_spec.is_some()
+                            && let Ok(event) = self.store().set_prepare_failure(session, None)
+                        {
+                            self.tell(Change::Shell(event));
+                        }
+                        (session.clone(), Some(self.again(session, said, hops, release_claim)?), pending_spec)
+                    }
                 }
             }
             (None, choice) => {
@@ -664,6 +701,22 @@ impl Sessions {
                         projects.push((self.project_at(folder)?, None));
                     }
                 }
+                let mut pending_repos: Vec<ForgeRemote> = Vec::new();
+                if !said.repos.is_empty() {
+                    let known = self.store().projects()?;
+                    for remote in &said.repos {
+                        let key = files::managed::canonical_key(remote);
+                        if let Some(existing) =
+                            known.iter().find(|project| project.canonical_repo_key().as_deref() == Some(key.as_str()))
+                        {
+                            if !projects.iter().any(|(id, _)| *id == existing.id) {
+                                projects.push((existing.id.clone(), None));
+                            }
+                        } else if !pending_repos.iter().any(|seen| files::managed::canonical_key(seen) == key) {
+                            pending_repos.push(remote.clone());
+                        }
+                    }
+                }
                 let choice = choice.as_deref().unwrap_or(AGENT_AUTO);
                 let fallback = if !names.is_empty() {
                     attached::listed(&names)
@@ -680,16 +733,27 @@ impl Sessions {
                 };
                 let session = self.begin(text, &fallback, &projects, choice, hops, said)?;
                 let carried_branching = matches!(branching, Branching::Existing { .. } | Branching::PullRequest { .. });
-                let prepare = match branching {
-                    Branching::Here => None,
-                    Branching::New { .. } | Branching::PullRequest { .. } => {
-                        let has_repo =
-                            self.store().places(&session)?.into_iter().any(|place| files::is_repository(&place.path));
-                        has_repo.then(|| (branching, said.preferred_base_branch.clone()))
-                    }
-                    Branching::Existing { .. } => {
-                        self.work_apart(&session, &branching)?;
-                        None
+                let places = self.store().places(&session)?;
+                let has_repo = places.iter().any(|place| files::is_repository(&place.path));
+                let has_managed = places.iter().any(|place| files::is_managed_origin(&place.path));
+                let prepare = if !pending_repos.is_empty() || has_managed {
+                    Some(PrepareSpec {
+                        repos: pending_repos,
+                        branching,
+                        preferred_base: said.preferred_base_branch.clone(),
+                    })
+                } else {
+                    match branching {
+                        Branching::Here => None,
+                        Branching::New { .. } | Branching::PullRequest { .. } => has_repo.then(|| PrepareSpec {
+                            repos: Vec::new(),
+                            branching,
+                            preferred_base: said.preferred_base_branch.clone(),
+                        }),
+                        Branching::Existing { .. } => {
+                            self.work_apart(&session, &branching)?;
+                            None
+                        }
                     }
                 };
                 if carried_branching || said.links.iter().any(|link| link.kind == icebow_proto::GitHubKind::PullRequest)
@@ -808,6 +872,17 @@ impl Sessions {
         }
         let turn = self.store().turn(&session);
         let turn = turn.map_err(fail_back)?;
+        if let Some(ref spec) = prepare {
+            let pending = PendingPrepare {
+                repos: spec.repos.clone(),
+                branching: spec.branching.clone(),
+                preferred_base: spec.preferred_base.clone(),
+                prompt: asked.clone(),
+                files: files.iter().map(|path| path.to_string_lossy().into_owned()).collect(),
+                turn: Some(turn),
+            };
+            self.store().set_pending_prepare(&session, &pending).map_err(fail_back)?;
+        }
         let (turn_of, ask) = self.turn_ask(&session, &asked, files, of, origin_plugin).map_err(fail_back)?;
         self.hand(&session, turn_of, ask, prepare).map_err(fail_back)?;
         if let Some(ref sync) = sidecar_sync {
@@ -1102,13 +1177,7 @@ impl Sessions {
         Ok((turn, Ask::Turn { turn, of, text: text.to_owned(), files, chosen, origin_plugin }))
     }
 
-    fn hand(
-        self: &Arc<Self>,
-        session: &SessionId,
-        turn: u64,
-        ask: Ask,
-        prepare: Option<(Branching, Option<String>)>,
-    ) -> Result<()> {
+    fn hand(self: &Arc<Self>, session: &SessionId, turn: u64, ask: Ask, prepare: Option<PrepareSpec>) -> Result<()> {
         self.busy(session, |busy| *busy = Busy::default());
         let taking = self.setup.taking_for(session);
         let agent = taking.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
@@ -1213,8 +1282,9 @@ impl Sessions {
         let id = self.starts.fetch_add(1, Ordering::Relaxed);
         let _ = asks.send(ask);
         let command = taking.map(|(_, command)| command);
-        let busy = match prepare {
-            Some(_) => Busy { told: Some(PREPARING.into()), ..Busy::default() },
+        let initial_busy = prepare.as_ref().map(PrepareSpec::initial_busy);
+        let busy = match &initial_busy {
+            Some(text) => Busy { told: Some(text.clone()), ..Busy::default() },
             None => Busy::default(),
         };
         let agent_name = agent.clone();
@@ -1237,8 +1307,8 @@ impl Sessions {
             },
         );
         drop(live);
-        if prepare.is_some() {
-            self.tell(Change::Busy { session: session.clone(), text: Some(PREPARING.into()) });
+        if let Some(text) = initial_busy {
+            self.tell(Change::Busy { session: session.clone(), text: Some(text) });
         }
         let (host, session) = (self.clone(), session.clone());
         tokio::spawn(async move {
@@ -1251,9 +1321,7 @@ impl Sessions {
             };
             let mut start = start;
             let ready = match prepare {
-                Some((branching, preferred_base)) => {
-                    host.prepare_apart(&session, branching, preferred_base, &mut start).await
-                }
+                Some(spec) => host.prepare_apart(&session, spec, &mut start).await,
                 None => true,
             };
             if ready {
@@ -1266,44 +1334,16 @@ impl Sessions {
         Ok(())
     }
 
-    /// Makes the worktrees a new session works in, after its first message was answered, and points
-    /// `start` at them. `false` when the session is not to start after all: it was stopped or
-    /// archived meanwhile, or making them failed, which stops it with why.
-    async fn prepare_apart(
-        self: &Arc<Self>,
-        session: &SessionId,
-        branching: Branching,
-        preferred_base: Option<String>,
-        start: &mut Start,
-    ) -> bool {
-        let (host, apart) = (self.clone(), session.clone());
-        let made = tokio::task::spawn_blocking(move || {
-            host.work_apart_with_preferred(&apart, &branching, preferred_base.as_deref())
-        })
-        .await;
-        let folders = match made {
-            Ok(Ok(())) => self.folders(session),
-            Ok(Err(why)) => Err(why),
-            Err(why) => Err(anyhow::anyhow!("{why}")),
-        };
-        let folders = match folders {
-            Ok(folders) => folders,
-            Err(why) => {
-                let _ =
-                    self.asking.end(session, SessionState::Stopped, &format!("Could not make its worktree: {why:#}"));
-                return false;
-            }
-        };
-        let summary = self.store().summary(session).ok().flatten();
-        if !summary.as_ref().is_some_and(|now| now.state == SessionState::Running) {
+    async fn prepare_apart(self: &Arc<Self>, session: &SessionId, spec: PrepareSpec, start: &mut Start) -> bool {
+        let Some((summary, folders)) = self.prepare_managed_and_worktrees(session, spec).await else {
             return false;
-        }
+        };
         let git = folders.iter().any(|folder| files::is_repository(folder));
         let github = self.setup.github() && folders.iter().any(|folder| self.forge.repo_slug(folder).is_some());
         let has = Has { tools: start.tool.is_some(), git, handed: &start.outbox, received: &start.inbox };
         start.told = self.setup.told(&has);
         let mut disabled_tools = self.setup.profile_for(session).map(|p| p.disabled_tools).unwrap_or_default();
-        if let Some(sidecar) = summary.as_ref().and_then(|s| s.role.as_ref()) {
+        if let Some(sidecar) = summary.role.as_ref() {
             let (sidecar_extra, sidecar_disabled) = self.sidecar_system_prompt(sidecar);
             start.told.push_str(&sidecar_extra);
             for name in sidecar_disabled {
@@ -1780,6 +1820,22 @@ impl Sessions {
         self.busy(session, |busy| *busy = Busy::default());
         self.forget_recovery(session);
         self.results.look_handed(session);
+        if let Some(cancel_tx) = self.preparing_cancels.lock().unwrap_or_else(|p| p.into_inner()).remove(session) {
+            let _ = cancel_tx.send(());
+        }
+        if let Ok(Some(pending)) = self.store().pending_prepare(session) {
+            let first = pending.repos.first();
+            let failure = PrepareFailure {
+                message: "Stopped while preparing the repository.".into(),
+                kind: PrepareFailureKind::Interrupted,
+                forge: first.map(|r| r.kind),
+                forge_host: first.map(|r| r.host.clone()),
+                retryable: true,
+            };
+            if let Ok(event) = self.store().set_prepare_failure(session, Some(&failure)) {
+                self.tell(Change::Shell(event));
+            }
+        }
         if let Some(agent) = self.live().get(session) {
             let _ = agent.asks.send(Ask::Stop);
         }

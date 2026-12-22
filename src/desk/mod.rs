@@ -29,14 +29,18 @@ pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, Sidec
 pub(crate) use self::hosts::home_of;
 #[cfg(test)]
 use self::projects::matching_projects;
-pub(crate) use self::projects::{MergedProject, matching_project_note, merged_subtitle, other_computers_label};
+#[cfg(test)]
+use self::projects::resolve_switched_projects;
+pub(crate) use self::projects::{
+    MergedProject, SwitchedTarget, matching_target_note, merged_subtitle, other_computers_label,
+};
 pub(crate) use self::quota::FleetQuotaAgent;
 pub(crate) use self::routing::FleetAgent;
 use self::{
     composer::{PASTED, clear_pasted},
     hosts::{KEPT, LOOKS, MeetTracker, Starting, keeps, pick_failover_host_index},
     plugins::DesktopPlugins,
-    projects::resolve_switched_projects,
+    projects::resolve_switched_target,
 };
 use crate::{
     drafts::Drafts,
@@ -1137,21 +1141,28 @@ impl Desk {
         }
         let before = untracked(|| self.current());
         if before != *host {
-            let (was_explicit_none, next_projects) = untracked(|| {
+            let next = untracked(|| {
                 let chosen = before.chosen_projects();
-                let explicit_none = chosen.is_empty() && before.chose_none_explicit();
+                let cloud = before.chosen_cloud_repo();
+                let explicit_none = chosen.is_empty() && cloud.is_none() && before.chose_none_explicit();
                 let target: Vec<Project> = host.projects_by_recent().into_iter().map(|(project, _)| project).collect();
                 let existing = host.chosen_ids();
-                let next =
-                    if explicit_none { Vec::new() } else { resolve_switched_projects(&chosen, &existing, &target) };
-                (explicit_none, next)
+                resolve_switched_target(
+                    explicit_none,
+                    &chosen,
+                    cloud.as_ref(),
+                    &existing,
+                    &target,
+                    host.supports_managed_repos(),
+                    |forge_host| host.has_forge_host(forge_host),
+                )
             });
             batch(|| {
                 host.close_session();
-                if was_explicit_none {
-                    host.work_in_no_folder();
-                } else {
-                    host.work_in_projects(next_projects);
+                match next {
+                    SwitchedTarget::NoFolder => host.work_in_no_folder(),
+                    SwitchedTarget::Projects(projects) => host.work_in_projects(projects),
+                    SwitchedTarget::CloudRepo(remote) => host.pick_cloud_repo(remote),
                 }
                 self.show(host);
             });
@@ -1179,6 +1190,16 @@ impl Desk {
         batch(|| {
             host.close_session();
             host.work_in(project);
+            self.show(host);
+        });
+    }
+
+    /// Readies the Line for a new session on a connected-forge cloud repository on `host`.
+    pub(crate) fn start_in_cloud_repo(&self, host: &Host, remote: icebow_proto::ForgeRemote) {
+        self.pinned_machine.set(None);
+        batch(|| {
+            host.close_session();
+            host.pick_cloud_repo(remote);
             self.show(host);
         });
     }

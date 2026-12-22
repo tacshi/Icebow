@@ -15,7 +15,7 @@ mod widgets;
 
 pub(crate) use button::{
     NavFocusable, Size, TILE, Updates, Updating, Variant, action_badge, action_button, action_tooltip, away_glyph,
-    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, glyph_tile, hint_on,
+    bindable, button, corner_icon_button_of, foot_dock_button, foot_icon_button, forge_tile, glyph_tile, hint_on,
     icon_action_button, icon_button, icon_text_button, picked_tile_row, picker_button, pressable, provider_tile,
     sidebar_icon_button, sized_icon_button, small_icon_button, small_icon_button_of, small_icon_button_sized,
     system_menu, tile_row, tool_button, update_button, waiting_icon_button, way_button,
@@ -50,11 +50,12 @@ pub(crate) use layout::{
     side_search_with, sidebar_tabs, stack, stacked, toast, waiting,
 };
 pub(crate) use line::{
-    AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, Computer,
-    ContextMeter, ContextNudgeBar, ContextSnapshot, Given, Line, LineField, MachinePicker, Offer, PhoneComposerMenu,
-    PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker, SessionPlace, Shown, SidecarOptionChoice,
-    SidecarRouteBar, Stop, Taker, WherePicker, add_menu, afloat, afloat_surface, along_row, context_nudge_reason,
-    file_size, just_chat_row, offer_list, quotes_going, this_device_label,
+    AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
+    CloudReposPicker, CloudReposView, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot, Given, Line, LineField,
+    MachinePicker, Offer, PhoneComposerMenu, PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker,
+    SessionPlace, Shown, SidecarOptionChoice, SidecarRouteBar, Stop, Taker, WherePicker, add_menu, afloat,
+    afloat_surface, along_row, context_nudge_reason, file_size, just_chat_row, offer_list, quotes_going,
+    this_device_label,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{

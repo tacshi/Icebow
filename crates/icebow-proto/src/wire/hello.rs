@@ -37,6 +37,8 @@ pub enum Feature {
     SaidOnce,
     /// The host supports Team boards, automatic host reports, and cross-computer board sync (`board`).
     Board,
+    /// The host supports managed forge repositories (`forge.repos`, `Saying.repos`, `sessions.retryPrepare`).
+    ManagedRepos,
 }
 
 impl Feature {
@@ -52,13 +54,15 @@ impl Feature {
             Feature::LightErrand => "light_errand",
             Feature::SaidOnce => "said_once",
             Feature::Board => "board",
+            Feature::ManagedRepos => "managed_repos",
         }
     }
 }
 
 impl Hello {
     pub fn ours(build: impl Into<String>) -> Self {
-        let features = [Feature::EventParts, Feature::ResponseParts, Feature::Branches, Feature::Deflate];
+        let features =
+            [Feature::EventParts, Feature::ResponseParts, Feature::Branches, Feature::Deflate, Feature::ManagedRepos];
         let features = features.iter().map(|feature| feature.word().to_owned()).collect();
         Self { lowest: 2, highest: 2, build: build.into(), features, name: None, home: None }
     }
@@ -139,6 +143,14 @@ mod tests {
         assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::Branches));
         let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
         assert!(!older.has(Feature::Branches));
+    }
+
+    #[test]
+    fn a_host_that_supports_managed_repos_says_so_and_an_older_one_reads_as_not_supporting_it() {
+        let wire = serde_json::to_value(Hello::ours("0.1.0")).unwrap();
+        assert!(serde_json::from_value::<Hello>(wire).unwrap().has(Feature::ManagedRepos));
+        let older: Hello = serde_json::from_str(r#"{"lowest":2,"highest":2,"build":"0.1.0"}"#).unwrap();
+        assert!(!older.has(Feature::ManagedRepos));
     }
 
     #[test]

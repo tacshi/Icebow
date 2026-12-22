@@ -577,6 +577,9 @@ impl Host {
     }
 
     pub(crate) fn chosen_names(&self) -> Vec<SharedString> {
+        if let Some(cloud) = self.chosen_cloud_repo.get() {
+            return vec![remote_short_name(&cloud.repo).into()];
+        }
         let chosen = self.chosen.get();
         self.projects.with(|all| {
             let name = |id: &ProjectId| {
@@ -638,6 +641,7 @@ impl Host {
     pub(crate) fn work_in_projects(&self, projects: Vec<ProjectId>) {
         batch(|| {
             let empty = projects.is_empty();
+            self.chosen_cloud_repo.set(None);
             self.chosen.set(projects);
             if !empty {
                 self.chose_none_explicit.set(false);
@@ -654,9 +658,9 @@ impl Host {
         self.chosen.with(|chosen| chosen.contains(project))
     }
 
-    /// Whether no folder is chosen for the next session's work.
+    /// Whether no folder or cloud repository is chosen for the next session's work.
     pub(crate) fn chose_none(&self) -> bool {
-        self.chosen.with(Vec::is_empty)
+        self.chosen.with(Vec::is_empty) && self.chosen_cloud_repo.with(Option::is_none)
     }
 
     /// Whether the person explicitly selected `No project` on this host.
@@ -667,6 +671,7 @@ impl Host {
     pub(crate) fn work_in_no_folder(&self) {
         batch(|| {
             self.chosen.set(Vec::new());
+            self.chosen_cloud_repo.set(None);
             self.chose_none_explicit.set(true);
         });
     }
@@ -702,6 +707,7 @@ impl Host {
     pub(crate) fn toggle_project(&self, project: &ProjectId) {
         batch(|| {
             let mut became_empty = false;
+            self.chosen_cloud_repo.set(None);
             self.chosen.update(|chosen| {
                 match chosen.iter().position(|id| id == project) {
                     Some(at) => drop(chosen.remove(at)),
@@ -930,6 +936,7 @@ impl Host {
             draft: None,
             recovery: None,
             stall_warning: None,
+            prepare_failure: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),
             id: SessionId(STARTING_ID.to_owned()),
@@ -1121,6 +1128,11 @@ impl Host {
             }
         }
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
+        let repos = if starts && self.supports_managed_repos.get_untracked() {
+            self.chosen_cloud_repo.get_untracked().into_iter().collect()
+        } else {
+            Vec::new()
+        };
         let preferred = if starts { preferred } else { Vec::new() };
         let agent = if starts { self.agent.get_untracked() } else { None };
         let (mentions, there) = Self::partition_pointed(pointed, &home);
@@ -1128,6 +1140,7 @@ impl Host {
             let saying = Saying {
                 text,
                 projects,
+                repos,
                 session: open.clone(),
                 about,
                 files,
@@ -1616,6 +1629,7 @@ mod tests {
             draft: None,
             recovery: None,
             stall_warning: None,
+            prepare_failure: None,
             project_paths: Vec::new(),
             locked_project_paths: Vec::new(),
         }

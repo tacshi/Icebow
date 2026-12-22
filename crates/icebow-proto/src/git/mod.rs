@@ -3,7 +3,7 @@ mod forge;
 mod github;
 
 pub use branch::{Base, Branches, Branching, KnownBranch, OpenPull};
-pub use forge::{ForgeAnswer, ForgeQuery, ForgeRepo, ForgeRepos};
+pub use forge::{ForgeAnswer, ForgeQuery, ForgeRepo, ForgeRepos, ForgeReposResponse};
 pub use github::{
     BranchLeft, CheckItem, CheckRollup, ForgeCapabilities, ForgeCliStatus, ForgeConnectionSummary, ForgeKind,
     ForgeRemote, GitHubApproval, GitHubComment, GitHubDetail, GitHubKind, GitHubLink, GitHubList, IssueDetail,

@@ -236,9 +236,14 @@ fn main() {
             println!("Reviewed PR #{num}");
             return;
         }
+        ["auth", "status", ..] => {
+            println!("github.com\n  Logged in to github.com account ada (keyring)");
+            return;
+        }
         _ => {}
     }
     let told = match asked.as_slice() {
+        ["api", p, ..] if p.starts_with("user/repos") => json!([]),
         ["api", "--paginate", "--slurp", "repos/ada/storefront/pulls/12/files?per_page=100"] => {
             let files: Vec<_> =
                 (0..101).map(|i| json!({"filename":format!("file-{i}"), "patch":"x".repeat(11000)})).collect();
