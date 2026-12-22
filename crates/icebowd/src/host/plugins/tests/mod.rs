@@ -902,6 +902,32 @@ async fn linear_and_release_checklist_plugins_exercise_spells_sources_cards_link
     assert_eq!(acted["state"], "Done");
     assert_eq!(bridge.cards.lock().unwrap().len(), 2);
 
+    // The card's status list and comment box go back with `update`; the card posted after it shows
+    // the comment and asks under a new field id, so the box starts empty.
+    let posted = |at: usize| match &bridge.cards.lock().unwrap()[at].1 {
+        icebow_proto::Item::PluginCard { blocks, actions, .. } => (blocks.clone(), actions.clone()),
+        other => panic!("expected PluginCard, got {other:?}"),
+    };
+    let comment_field = |blocks: &[icebow_proto::PluginCardBlock]| {
+        blocks.iter().filter_map(|b| b.field_id()).find(|id| id.starts_with("comment-")).unwrap().to_owned()
+    };
+    let (blocks, actions) = posted(1);
+    let payload = icebow_proto::card_payload(&blocks, |id| {
+        Some(json!(if id.starts_with("status-") { "Todo" } else { "Reopening to add a test." }))
+    });
+    icebow_proto::check_card_action(&blocks, &actions, "update", &payload).unwrap();
+    mgr.card_action(&w1, "linear", "linear-ENG-418", "update", payload).await.unwrap();
+    let (after, _) = posted(2);
+    assert_ne!(comment_field(&after), comment_field(&blocks));
+    assert!(matches!(
+        &after[0],
+        icebow_proto::PluginCardBlock::List { items } if items[0].title == "Reopening to add a test."
+    ));
+    let reopened = mgr.call_tool(&w1, "linear", "get_issue", json!({ "id": "ENG-418" })).await.unwrap();
+    assert_eq!(reopened["issue"]["state"], "Todo");
+    let nothing = mgr.card_action(&w1, "linear", "linear-ENG-418", "update", json!({})).await.unwrap_err();
+    assert!(nothing.to_string().contains("Choose a status"), "{nothing}");
+
     // `/linear-triage` resolves `@linear:` mention chip syntax and frames external issue text as untrusted.
     let triage_chip = mgr
         .prepare_turn_prompt(&w1, 4, "/linear-triage [@linear:ENG-412](plugin://linear/ENG-412)".into(), &[], None)
