@@ -374,6 +374,11 @@ fn is_automated(said: &Said) -> bool {
         && parse_automated(&said.text).is_some()
 }
 
+/// Whether the person wrote `said` here, rather than another agent or Icebow itself.
+pub fn said_by_person(said: &Said) -> bool {
+    said.from.is_none() && !is_automated(said)
+}
+
 fn shape(block: &Block) -> Shape {
     match block {
         Block::Said(said) if is_automated(said) => Shape::Automated,
@@ -747,6 +752,24 @@ fn parts() -> TextViewParts {
         .part(TextViewPart::Link, |s| {
             s.text_color(|| tokens::ink(Ink::Link)).text_decoration_color(|| tokens::ink(Ink::Link).opacity(0.45))
         })
+}
+
+/// A brief, report or post set small inside a card, read as Markdown with the line breaks its
+/// writer made.
+pub fn brief_text(words: impl Fn() -> SharedString + 'static, step: Type) -> TextViewElement {
+    provide_context(parts());
+    prose::numbered_code_blocks(words::reading(
+        text_view(),
+        words,
+        MarkdownOptions { preserve_line_breaks: true, ..MarkdownOptions::default() },
+        Vec::new(),
+        Fill::Page,
+    ))
+    .selectable(true)
+    .gap_1p5()
+    .text_size(px(step.size()))
+    .line_height(px((step.size() * 1.5).round()))
+    .text_color(|| theme().foreground)
 }
 
 /// The agent's words to read on their own, as the plan it asks to carry out: drawn as its answers

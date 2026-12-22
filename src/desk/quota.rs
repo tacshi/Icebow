@@ -1,10 +1,10 @@
 //! Fleet-wide provider quota aggregation and deduplication across paired computers.
 //!
 //! Combines available agents from all connected computers (falling back to cached peers only when
-//! every computer is offline) and deduplicates by provider `id`, picking the freshest live quota
+//! every computer is offline) and deduplicates by provider and account, picking the freshest live quota
 //! reading so the sidebar strip, phone quota sheet, desktop tray, and iOS widgets stay consistent.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use icebow_proto::AgentOffer;
 use nsh_core::prelude::SharedString;
@@ -27,6 +27,17 @@ pub(crate) struct FleetQuotaAgent {
     pub(crate) source_host: SharedString,
     /// True when the current computer also has this provider signed in or reporting quota.
     pub(crate) on_current_host: bool,
+    /// True when the computers are signed in to this provider as different people, each with a
+    /// quota of its own.
+    pub(crate) several_accounts: bool,
+}
+
+/// Who `offer` is signed in as, the same however its plan is written beside it (an email and a
+/// plan). Empty when it does not say.
+fn who(offer: &AgentOffer) -> String {
+    let account = offer.account.trim().to_lowercase();
+    let email = account.split_whitespace().find(|word| word.contains('@')).map(str::to_owned);
+    email.unwrap_or(account)
 }
 
 fn is_available(agent: &AgentOffer) -> bool {
@@ -58,7 +69,7 @@ fn has_quota_content(offer: &AgentOffer) -> bool {
     offer.quota.as_ref().is_some_and(|q| !q.windows.is_empty() || q.credits.is_some() || q.spent)
 }
 
-/// Higher rank wins when deduplicating the same provider `id` across computers.
+/// Higher rank wins when deduplicating the same provider and account across computers.
 fn candidate_rank(
     host: &QuotaHost,
     host_idx: usize,
@@ -77,7 +88,8 @@ fn candidate_rank(
 }
 
 /// Merges available providers across connected computers (falling back to cached hosts when none
-/// are connected), deduplicating by provider `id` with the freshest `checked_ms` winning.
+/// are connected), deduplicating by provider and account with the freshest `checked_ms` winning. One
+/// that does not say its account is taken for the others' where any does.
 ///
 /// Results are ordered canonically (`Claude Code`, `Codex`, `Antigravity`, …, custom/plugin
 /// providers alphabetically) so slots never jump when switching computers or reconnecting peers.
@@ -86,19 +98,37 @@ pub(crate) fn merge_fleet_quota_agents(hosts: &[QuotaHost]) -> Vec<FleetQuotaAge
     let active_hosts: Vec<(usize, &QuotaHost)> =
         hosts.iter().enumerate().filter(|(_, h)| !any_connected || h.connected).collect();
 
-    let mut on_current: HashMap<&str, bool> = HashMap::new();
+    let mut accounts: HashMap<&str, BTreeSet<String>> = HashMap::new();
+    for (_, host) in &active_hosts {
+        for agent in host.agents.iter().filter(|agent| is_available(agent)) {
+            accounts.entry(&agent.id).or_default().insert(who(agent));
+        }
+    }
+    for known in accounts.values_mut().filter(|known| known.len() > 1) {
+        known.remove("");
+    }
+    let of = |agent: &AgentOffer| {
+        let said = who(agent);
+        let first = || accounts.get(agent.id.as_str()).and_then(|known| known.first().cloned());
+        let account = if said.is_empty() { first().unwrap_or_default() } else { said };
+        (agent.id.clone(), account)
+    };
+
+    let mut on_current: HashSet<(String, String)> = HashSet::new();
     for (_, host) in &active_hosts {
         if host.is_current {
             for agent in &host.agents {
                 if has_live_presence(agent) {
-                    on_current.insert(agent.id.as_str(), true);
+                    on_current.insert(of(agent));
                 }
             }
         }
     }
 
-    let mut winners: HashMap<String, ((bool, u64, bool, bool, bool, bool, bool, usize), usize, usize, &AgentOffer)> =
-        HashMap::new();
+    let mut winners: HashMap<
+        (String, String),
+        ((bool, u64, bool, bool, bool, bool, bool, usize), usize, usize, &AgentOffer),
+    > = HashMap::new();
 
     for &(host_idx, host) in &active_hosts {
         for (agent_idx, agent) in host.agents.iter().enumerate() {
@@ -106,28 +136,29 @@ pub(crate) fn merge_fleet_quota_agents(hosts: &[QuotaHost]) -> Vec<FleetQuotaAge
                 continue;
             }
             let rank = candidate_rank(host, host_idx, agent);
-            match winners.get(&agent.id) {
+            let key = of(agent);
+            match winners.get(&key) {
                 Some(&(best_rank, _, _, _)) if best_rank >= rank => {}
                 _ => {
-                    winners.insert(agent.id.clone(), (rank, host_idx, agent_idx, agent));
+                    winners.insert(key, (rank, host_idx, agent_idx, agent));
                 }
             }
         }
     }
 
-    let mut entries: Vec<(usize, String, String, FleetQuotaAgent)> = winners
-        .into_values()
-        .map(|(_, host_idx, _, offer)| {
+    let mut entries: Vec<(usize, String, (String, String), FleetQuotaAgent)> = winners
+        .into_iter()
+        .map(|(key, (_, host_idx, _, offer))| {
             let host = &hosts[host_idx];
             let order = canonical_order(&offer.id);
             let name_key = offer.name.to_ascii_lowercase();
-            let id_key = offer.id.clone();
             let entry = FleetQuotaAgent {
                 offer: offer.clone(),
                 source_host: host.name.clone(),
-                on_current_host: on_current.contains_key(offer.id.as_str()),
+                on_current_host: on_current.contains(&key),
+                several_accounts: accounts.get(offer.id.as_str()).is_some_and(|known| known.len() > 1),
             };
-            (order, name_key, id_key, entry)
+            (order, name_key, key, entry)
         })
         .collect();
 
@@ -295,6 +326,41 @@ mod tests {
         assert_eq!(all_offline[0].offer.id, "claude-agent-acp");
         assert_eq!(all_offline[1].offer.id, "agy");
         assert_eq!(all_offline[1].offer.quota.as_ref().unwrap().windows[0].remaining_pct, 10);
+    }
+
+    #[test]
+    fn two_accounts_of_one_provider_keep_a_quota_each() {
+        let signed_in = |account: &str, pct: u8, checked: u64| AgentOffer {
+            account: account.into(),
+            ..offer("codex-acp", "Codex", true, false, Some(true), true, Some(quota(pct, checked)))
+        };
+        let host = |name: &'static str, is_current: bool, agent: AgentOffer| QuotaHost {
+            name: name.into(),
+            is_current,
+            is_own: is_current,
+            connected: true,
+            agents: vec![agent],
+        };
+        let merged = merge_fleet_quota_agents(&[
+            host("Mac", true, signed_in("a@x.dev \u{b7} Pro", 40, 1_000)),
+            host("PC", false, signed_in("b@x.dev \u{b7} Plus", 90, 3_000)),
+            host("Mini", false, signed_in("A@x.dev", 38, 2_000)),
+        ]);
+        let seen: Vec<_> = merged
+            .iter()
+            .map(|e| {
+                (e.offer.quota.as_ref().unwrap().windows[0].remaining_pct, e.source_host.as_ref(), e.on_current_host)
+            })
+            .collect();
+        assert_eq!(seen, [(38, "Mini", true), (90, "PC", false)]);
+        assert!(merged.iter().all(|e| e.several_accounts));
+
+        let one = merge_fleet_quota_agents(&[
+            host("Mac", true, signed_in("", 40, 1_000)),
+            host("PC", false, signed_in("b@x.dev", 90, 3_000)),
+        ]);
+        assert_eq!(one.len(), 1);
+        assert!(!one[0].several_accounts);
     }
 
     #[test]

@@ -216,12 +216,12 @@ fn a_session_sent_for_shows_what_was_said_while_its_folder_is_still_being_made()
     app.wait_for("text:Carry on tide-fix")?;
     say(&mut app, "Look around")?;
     app.wait_for("text:Look around")?;
-    app.wait_for_gone("text:/^Say what you want$/", GONE)?;
+    app.wait_for_gone("text:What should we work on?", GONE)?;
     assert_eq!(app.screen().count("label:Work in tide-tables")?, 0, "the start page is gone at once");
     assert!(!gate.exists(), "the host has not answered yet");
 
     std::fs::write(&gate, "").unwrap();
     app.wait_for("text:Works on tide-fix in a folder of its own")?;
-    assert_eq!(app.screen().count("text:/^Say what you want$/")?, 0, "it never went back to the start page");
+    assert_eq!(app.screen().count("text:What should we work on?")?, 0, "it never went back to the start page");
     Ok(())
 }

@@ -478,6 +478,9 @@ pub(super) fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key
     first
 }
 
+/// The start page's heading. The Line beneath says how to answer it.
+const HOME_ASKS: &str = "What should we work on?";
+
 fn shortcut_hint() -> &'static str {
     if os() == nsh_core::platform::Os::MacOs {
         "\u{2318}0 for no project \u{00b7} \u{2318}1 to \u{2318}5 picks a project"
@@ -662,11 +665,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         view().gap_3().child(listed).child(hint)
     };
     let listed = view().child(when(move || !recent.with(Vec::is_empty), listed));
-    if panes() {
-        home_around_line("Say what you want", listed).into_element()
-    } else {
-        home("Say what you want", listed).into_element()
-    }
+    if panes() { home_around_line(HOME_ASKS, listed).into_element() } else { home(HOME_ASKS, listed).into_element() }
 }
 
 /// Maximum number of recently opened session feeds kept mounted (hidden) for instant tab switches.

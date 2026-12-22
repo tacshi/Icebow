@@ -197,7 +197,7 @@ pub fn rex_label_is_default_for_local_machine(label: &str, raw_host: &str, machi
 }
 
 fn strip_scheme_ci<'a>(s: &'a str, scheme: &str) -> Option<&'a str> {
-    (s.len() >= scheme.len() && s[..scheme.len()].eq_ignore_ascii_case(scheme)).then(|| &s[scheme.len()..])
+    s.get(..scheme.len())?.eq_ignore_ascii_case(scheme).then(|| &s[scheme.len()..])
 }
 
 fn split_authority_host(authority: &str) -> &str {
@@ -833,4 +833,17 @@ pub fn is_rex_safe_reply_back_pane(
     program_kind: Option<&str>,
 ) -> bool {
     rex_pane_looks_like_agent(title, None, program_state, program_kind, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_of_other_scripts_is_read_without_breaking() {
+        for host in ["r\u{e9}seau-\u{e9}t\u{e9}", "\u{4e3b}\u{673a}\u{4e3b}\u{673a}", "ssh:/\u{e9}x"] {
+            assert!(!rex_endpoint_is_local(host), "{host}");
+        }
+        assert!(rex_endpoint_is_local("HTTP://127.0.0.1:80"));
+    }
 }

@@ -103,6 +103,7 @@ fn valid_job_id(id: &JobId) -> bool {
 
 impl Jobs {
     pub(crate) fn new(shared: Arc<Shared>) -> Arc<Self> {
+        clear_left_over(&shared.home().join("jobs"));
         Arc::new(Self {
             shared,
             entries: Mutex::new(HashMap::new()),
@@ -340,6 +341,21 @@ impl Jobs {
     }
 }
 
+/// Clears the folders of jobs an earlier run of this host kept: nothing can ask for them any more.
+/// The warm worktrees beside them stay.
+fn clear_left_over(jobs: &Path) {
+    let Ok(all) = std::fs::read_dir(jobs) else { return };
+    let left: Vec<PathBuf> = all
+        .flatten()
+        .filter(|entry| valid_job_id(&JobId(entry.file_name().to_string_lossy().into_owned())))
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path())
+        .collect();
+    if !left.is_empty() {
+        std::thread::spawn(move || left.iter().for_each(|dir| drop(std::fs::remove_dir_all(dir))));
+    }
+}
+
 fn prepare_workdir(home: &Path, job_id: &str, folder: Option<&str>, sync: &JobSync) -> Result<PathBuf> {
     match sync {
         JobSync::None => match folder {
@@ -404,6 +420,11 @@ fn shell_command(shell: JobShell, command: &str) -> Command {
         }
         JobShell::Cmd => {
             let mut c = Command::new("cmd");
+            // `cmd` reads its line as written: quotes escaped the usual way would reach the command
+            // as part of its words. `/S` strips the outer pair alone.
+            #[cfg(windows)]
+            c.raw_arg(format!("/D /S /C \"{command}\""));
+            #[cfg(not(windows))]
             c.args(["/C", command]);
             c
         }
@@ -510,6 +531,7 @@ async fn run_job(
                 s.state = JobState::Failed;
                 s.error = Some(format!("Could not start command: {why}"));
             });
+            clear_own_work(&workdir, &job_dir);
             return;
         }
     };
@@ -652,6 +674,16 @@ async fn run_job(
             }
         }
     });
+    clear_own_work(&workdir, &job_dir);
+}
+
+/// Clears the empty folder made for a job that named none, once what it built is collected. A
+/// folder the person chose, or a warm worktree, is never this one.
+fn clear_own_work(workdir: &Path, job_dir: &Path) {
+    if workdir == job_dir.join("work") {
+        let work = workdir.to_path_buf();
+        tokio::task::spawn_blocking(move || drop(std::fs::remove_dir_all(work)));
+    }
 }
 
 fn append_tail(buf: &mut Vec<u8>, chunk: &[u8], cut: &mut bool) {
@@ -917,7 +949,43 @@ mod tests {
             .unwrap();
         assert!(std::fs::read_to_string(saved).unwrap().contains("hello-artifact"));
 
+        let work = dir.join("jobs").join(&id.0).join("work");
+        for _ in 0..100 {
+            if !work.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!work.exists(), "the folder made for the job goes once its files are collected");
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cmd_hears_quotes_as_they_were_written() {
+        let out = shell_command(JobShell::Cmd, r#"echo "two words" & echo done"#).output().await.unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+        assert_eq!(said.lines().map(str::trim_end).collect::<Vec<_>>(), [r#""two words""#, "done"]);
+    }
+
+    #[test]
+    fn jobs_of_an_earlier_run_are_cleared_and_warm_worktrees_stay() {
+        let jobs = std::env::temp_dir().join(format!("icebow-jobs-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&jobs);
+        for kept in ["j1-0a0b0c0d", "worktrees"] {
+            std::fs::create_dir_all(jobs.join(kept).join("work")).unwrap();
+        }
+        clear_left_over(&jobs);
+        for _ in 0..100 {
+            if !jobs.join("j1-0a0b0c0d").exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!jobs.join("j1-0a0b0c0d").exists());
+        assert!(jobs.join("worktrees").join("work").exists());
+        let _ = std::fs::remove_dir_all(&jobs);
     }
 
     #[tokio::test]

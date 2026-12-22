@@ -260,8 +260,9 @@
       <div class="select-wrap">
         <select id="provider" aria-label="Tunnel provider">
           <option value="auto">Auto</option>
-          <option value="cloudflared">Cloudflare</option>
-          <option value="tailscale">Tailscale</option>
+          <option value="tailscale-private">Tailscale (private)</option>
+          <option value="tailscale">Tailscale (public)</option>
+          <option value="cloudflared">Cloudflare (public)</option>
         </select>
         <svg viewBox="0 0 12 12" fill="none" aria-hidden="true">
           <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -396,7 +397,11 @@
         strong.textContent = t.label || ('Port ' + t.port);
         const meta = document.createElement('span');
         meta.className = 'meta';
-        meta.textContent = `127.0.0.1:${t.port} · ${t.provider} · ${t.status}`;
+        const reach = { 'tailscale-private': 'Tailscale, private', tailscale: 'Tailscale, public', cloudflared: 'Cloudflare, public' }[t.provider] || t.provider;
+        const closes = t.expiresAt
+          ? ` · closes at ${new Date(t.expiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+          : '';
+        meta.textContent = `127.0.0.1:${t.port} · ${reach} · ${t.status}${closes}`;
         left.appendChild(strong);
         left.appendChild(meta);
         const stopBtn = document.createElement('button');

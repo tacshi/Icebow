@@ -480,7 +480,7 @@ impl SessionResults {
             .changes
             .as_ref()
             .map(|c| if c.files == 1 { "1 changed file".to_owned() } else { format!("{} changed files", c.files) });
-        let pull_request = super::tray::primary_pull_request(session).map(|link| {
+        let pull_request = super::github::primary_pull_request(session).map(|link| {
             if link.title.is_empty() {
                 format!("PR #{}", link.number)
             } else {
@@ -853,7 +853,7 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
             CommandId::OpenPullRequest => {
                 let host = desk.current();
                 if let Some(session) = host.open_session()
-                    && let Some(link) = super::tray::primary_pull_request(&session)
+                    && let Some(link) = super::github::primary_pull_request(&session)
                 {
                     github::open_link(host, gh, &link, &session);
                 }

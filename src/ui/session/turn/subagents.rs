@@ -8,7 +8,7 @@ use icebow_proto::{StepDetail, StepStatus};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use super::step::step_key;
+use super::{brief_text, step::step_key};
 use crate::{
     timeline::StepKey,
     ui::{
@@ -436,12 +436,10 @@ fn subagent_row(
                         .gap_1()
                         .child(label("BRIEF", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground))
                         .child(
-                            scroll().max_h(px(BRIEF_MAX_H)).w_full().child(
-                                label(move || brief().unwrap_or_default(), Type::Meta)
-                                    .selectable(true)
-                                    .text_pretty()
-                                    .text_color(|| theme().foreground),
-                            ),
+                            scroll()
+                                .max_h(px(BRIEF_MAX_H))
+                                .w_full()
+                                .child(brief_text(move || brief().unwrap_or_default().into(), Type::Meta)),
                         )
                 },
             );
@@ -481,12 +479,10 @@ fn subagent_row(
                                 .child(copy_result_button(move || result().unwrap_or_default())),
                         )
                         .child(
-                            scroll().max_h(px(RESULT_MAX_H)).w_full().child(
-                                label(move || result().unwrap_or_default(), Type::Meta)
-                                    .selectable(true)
-                                    .text_pretty()
-                                    .text_color(|| theme().foreground),
-                            ),
+                            scroll()
+                                .max_h(px(RESULT_MAX_H))
+                                .w_full()
+                                .child(brief_text(move || result().unwrap_or_default().into(), Type::Meta)),
                         )
                 },
             );

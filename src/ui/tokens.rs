@@ -7,8 +7,8 @@ use nsh_core::{
 
 /// On an iPhone or an iPad Icebow takes iOS's own colours: its whites, blacks
 /// and greys, controls in the colour of the text, orange only for what
-/// waits for the person, green for what succeeded or was added, and red for
-/// what failed or destroys; and iOS's own font. The Mac keeps Icebow's theme,
+/// waits for the person, green for what succeeded or was added, red for
+/// what failed or destroys, and blue for links and what is live, all deep enough to read as text; and iOS's own font. The Mac keeps Icebow's theme,
 /// and a project's mark wears the same hue on every device. Values as iOS
 /// draws them, light then dark.
 const IOS: [(&str, u32, u32); 40] = [
@@ -31,7 +31,7 @@ const IOS: [(&str, u32, u32); 40] = [
     ("segment-active", 0xFFFFFF, 0x3A3A3C),
     ("accent", 0xEEEEF0, 0x2C2C2E),
     ("accent-foreground", 0x000000, 0xFFFFFF),
-    ("destructive", 0xFF3B30, 0xFF453A),
+    ("destructive", 0xD70015, 0xFF453A),
     ("del-wash", 0xFDECEC, 0x3D1C1C),
     ("border", 0xE5E5EA, 0x38383A),
     ("input", 0xE5E5EA, 0x38383A),
@@ -40,9 +40,9 @@ const IOS: [(&str, u32, u32); 40] = [
     ("attention-foreground", 0x1D1A05, 0x1D1A05),
     ("attention-wash", 0xFFF3E0, 0x3A2A12),
     ("attention-ink", 0x994800, 0xFFB340),
-    ("live", 0x000000, 0xFFFFFF),
-    ("live-wash", 0xEEEEF0, 0x2C2C2E),
-    ("link", 0x000000, 0xFFFFFF),
+    ("live", 0x0055D4, 0x409CFF),
+    ("live-wash", 0xE5EEFB, 0x12243A),
+    ("link", 0x0055D4, 0x409CFF),
     ("success", 0x1B7131, 0x30D158),
     ("sidebar", 0xF9F9FB, 0x000000),
     ("sidebar-accent", 0xEEEEF0, 0x2C2C2E),
@@ -66,11 +66,31 @@ fn base_theme_for(is_ios: bool) -> Theme {
     theme
 }
 
+/// The contrast words need against what is behind them (WCAG AA).
+const READABLE: f32 = 4.5;
+
+/// `accent` as words can wear it: the same hue, taken towards the text's colour only as far as it
+/// takes to be read on the page and on a card. The system lets a person choose yellow.
+fn readable(accent: AdaptiveColor, theme: &Theme) -> AdaptiveColor {
+    let deepen = |accent: Hsla, text: Hsla, behind: [Hsla; 2]| {
+        (0..=20)
+            .map(|step| accent.mix(text, 1.0 - step as f32 / 20.0))
+            .find(|color| behind.iter().all(|behind| color.contrast_ratio(*behind) >= READABLE))
+            .unwrap_or(text)
+    };
+    let (page, card, text) = (theme.background, theme.card, theme.foreground);
+    AdaptiveColor {
+        light: deepen(accent.light, text.light, [page.light, card.light]),
+        dark: deepen(accent.dark, text.dark, [page.dark, card.dark]),
+    }
+}
+
 fn themed_with_accent(mut theme: Theme, accent: Option<AdaptiveColor>) -> Theme {
     if let Some(accent) = accent {
+        let words = readable(accent, &theme);
         theme.set_color("ring", accent);
-        theme.set_color("live", accent);
-        theme.set_color("link", accent);
+        theme.set_color("live", words);
+        theme.set_color("link", words);
         theme.set_color("live-wash", accent.opacity(0.14));
         theme.set_color("selection", accent.opacity(0.20));
     }
@@ -300,5 +320,21 @@ mod tests {
 
         let restored = themed_with_accent(base.clone(), None);
         assert_eq!(restored, base);
+    }
+
+    #[test]
+    fn colours_of_words_can_be_read() {
+        let yellow = AdaptiveColor::new(rgb(0xFFCC00), rgb(0x3A2A00));
+        let accented = themed_with_accent(base_theme_for(false), Some(yellow));
+        assert_ne!(accented.color("link"), Some(accented.foreground), "it keeps some of its hue");
+        for theme in [base_theme_for(true), accented] {
+            for name in ["live", "link", "destructive"] {
+                let color = theme.color(name).unwrap_or(theme.destructive);
+                for behind in [theme.background, theme.card] {
+                    assert!(color.light.contrast_ratio(behind.light) >= READABLE, "{name} in light");
+                    assert!(color.dark.contrast_ratio(behind.dark) >= READABLE, "{name} in dark");
+                }
+            }
+        }
     }
 }

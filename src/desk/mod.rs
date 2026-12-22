@@ -2,6 +2,7 @@ mod composer;
 mod hosts;
 #[cfg(target_os = "ios")]
 mod ios;
+mod kept_draft;
 pub(crate) mod order;
 pub(crate) mod plugins;
 pub(crate) mod projects;
@@ -370,6 +371,7 @@ impl Desk {
             client_tsnet,
             owner: Owner::current(),
         };
+        kept_draft::keep(desk.drafts, home.clone(), desk.owner);
         effect(move || {
             let to = desk.current().line_of();
             if let Some((prev_home, prev_session)) = untracked(|| desk.drafts.speak_to(to)) {
@@ -1283,9 +1285,18 @@ impl Desk {
         quota::merge_fleet_quota_agents(&hosts)
     }
 
-    /// Deduplicated `AgentOffer`s across the fleet for presence surfaces (tray, iOS widgets).
+    /// One `AgentOffer` per provider for presence surfaces (tray, iOS widgets), which key them by
+    /// provider: the current computer's account where there are several.
     pub(crate) fn fleet_quota_offers(&self) -> Vec<icebow_proto::AgentOffer> {
-        self.fleet_quota_agents().into_iter().map(|entry| entry.offer).collect()
+        let mut offers: Vec<icebow_proto::AgentOffer> = Vec::new();
+        for entry in self.fleet_quota_agents() {
+            match offers.iter_mut().find(|offer| offer.id == entry.offer.id) {
+                Some(offer) if entry.on_current_host => *offer = entry.offer,
+                Some(_) => {}
+                None => offers.push(entry.offer),
+            }
+        }
+        offers
     }
 
     /// True while any connected computer (or `current` when all are offline) is refreshing agents.

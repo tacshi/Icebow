@@ -265,6 +265,10 @@ pub enum Call {
         child: Option<SessionId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         repos: Vec<String>,
+        /// The `SidecarMirror::name` each of `repos` is sent under, in the same order. Older hosts
+        /// leave it empty, and no existing mirror is reported to them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        names: Vec<String>,
     },
     /// Merges portable cross-device config (instructions) into this host using LWW timestamps.
     #[serde(rename = "config.sync")]

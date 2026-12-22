@@ -2,7 +2,8 @@
 //! projects, and No project, plus a draft per open session. Agent option overrides for a new session
 //! stay scoped to the host they were chosen for. The draft of the place shown is in signals the
 //! Line reads and writes; the others wait aside until their place is shown again. What is sent is
-//! taken out of its draft, and what the host does not take is put back in it.
+//! taken out of its draft, and what the host does not take is put back in it. The desk
+//! also keeps the new-session draft on disk, for closing the app not to lose it.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -146,6 +147,8 @@ pub(crate) struct Drafts {
     origin: Stored<String>,
     sync: Stored<HashMap<(PathBuf, SessionId), SyncSlot>>,
     composing: Stored<bool>,
+    /// Counts what changes the new-session draft while it is not the one shown.
+    new_aside: Signal<u64>,
 }
 
 impl Drafts {
@@ -168,6 +171,7 @@ impl Drafts {
             origin: stored(origin.into()),
             sync: stored(HashMap::new()),
             composing: stored(false),
+            new_aside: signal(0),
         }
     }
 
@@ -319,6 +323,9 @@ impl Drafts {
                     let since = all.remove(&slot).unwrap_or_default();
                     all.insert(slot, message.before(since));
                 });
+                if line.1.is_none() {
+                    self.new_aside.update(|changes| *changes += 1);
+                }
             }
             if line.1.is_none() && !preferred.is_empty() {
                 if preferred_shown {
@@ -658,6 +665,25 @@ impl Drafts {
                     .unwrap_or_default()
             })
         }
+    }
+
+    /// The new-session draft wherever it is, for the effect that reads it to run again as it changes.
+    pub(crate) fn new_session(&self) -> Unsent {
+        self.new_aside.with(|_| ());
+        let shown = Unsent {
+            draft: self.draft.get(),
+            quotes: self.quotes.get(),
+            editing: None,
+            attached: self.attached.get(),
+            preferred: Vec::new(),
+        };
+        let is_shown = self.shown.with(|line| matches!(line, Some((_, None))));
+        if is_shown { shown } else { self.aside.with(|all| all.get(&Slot::New).cloned()).unwrap_or_default() }
+    }
+
+    /// Sets the new-session draft aside until its Line is first shown.
+    pub(crate) fn restore_new_session(&self, unsent: Unsent) {
+        self.aside.with(|all| all.insert(Slot::New, unsent));
     }
 
     pub(crate) fn hold_for_fork(&self, words: Option<String>) {

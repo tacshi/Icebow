@@ -21,8 +21,8 @@ use crate::{
     ui::{
         Icon, LineField, Mentions, Named, NavFocusable, OpenLink, QuotaTone, Quoting, RoleCardStatus, RoleCards, Size,
         Unfolded, Variant, Waiting, action_button, bindable, button, following, following_in_stage, history,
-        icon_action_button, note, offer_card, panes, row, stall_warning_strip, stopped_strip, unfolded, waiting,
-        waiting_list,
+        icon_action_button, note, offer_card, panes, row, said_by_person, stall_warning_strip, stopped_strip, unfolded,
+        waiting, waiting_list,
     },
 };
 
@@ -402,7 +402,10 @@ fn opened_feed_live(
             });
         }
     });
-    let sent = move || blocks.with(|blocks| blocks.0.iter().filter(|block| matches!(block, Block::Said(_))).count());
+    let sent = move || {
+        let own = |block: &&Block| matches!(block, Block::Said(said) if said_by_person(said));
+        (!syncing.get()).then(|| blocks.with(|blocks| blocks.0.iter().filter(own).count()))
+    };
     let request = move || {
         let asked = computed(move || of().request.into_iter().collect::<Vec<_>>());
         each(

@@ -2,7 +2,7 @@
   "id": "preview-tunnel",
   "name": "Preview Tunnel",
   "version": "0.1.0",
-  "description": "Exposes local dev servers over public HTTPS tunnels (Cloudflare Quick Tunnel or Tailscale Funnel) with a live Right Stage control surface.",
+  "description": "Opens local dev servers over HTTPS, privately to your tailnet (Tailscale Serve) or publicly (Cloudflare Quick Tunnel or Tailscale Funnel), with a live Right Stage control surface.",
   "icebow": ">=0.1.0",
   "tier": "subprocess",
   "runtime": {
@@ -39,7 +39,7 @@
   "tools": [
     {
       "name": "open",
-      "description": "Opens a public HTTPS preview tunnel for a local loopback port (1024..=65535) and updates the Preview Tunnel Stage Canvas.",
+      "description": "Opens an HTTPS preview tunnel for a local loopback port (1024..=65535) and updates the Preview Tunnel Stage Canvas. It closes by itself after `minutes`.",
       "read_only": false,
       "auto_allow": false,
       "input_schema": {
@@ -53,12 +53,18 @@
           },
           "provider": {
             "type": "string",
-            "enum": ["auto", "cloudflared", "tailscale", "loopback"],
-            "description": "Tunnel provider (default: auto)."
+            "enum": ["auto", "tailscale-private", "cloudflared", "tailscale", "loopback"],
+            "description": "Tunnel provider (default: auto). `tailscale-private` reaches only devices on the person's tailnet; `cloudflared` and `tailscale` (Funnel) are public to anyone with the address. `auto` takes the private one when Tailscale is connected, else `cloudflared`."
           },
           "label": {
             "type": "string",
             "description": "Optional short label (e.g. 'web' or 'api')."
+          },
+          "minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "description": "How long the tunnel stays open, in minutes (default: 60)."
           }
         },
         "required": ["port"]

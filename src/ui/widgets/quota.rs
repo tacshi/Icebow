@@ -114,7 +114,7 @@ pub struct QuotaEntry {
     pub glyph: Icon,
     pub quota: Option<AgentQuota>,
     /// Optional source computer label shown quietly in expanded views when a provider comes only
-    /// from another paired computer.
+    /// from another paired computer, or is signed in there as someone else.
     pub host: Option<SharedString>,
 }
 
@@ -308,7 +308,8 @@ fn window_row(window: &QuotaWindow, now_ms: f64) -> View {
                 .tabular_nums()
                 .number_of_lines(1)
                 .text_color(move || tone.text_color()),
-        );
+        )
+        .child(left_word());
     view()
         .gap_1()
         .accessible(true)
@@ -980,7 +981,8 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
                             .tabular_nums()
                             .number_of_lines(1)
                             .text_color(move || primary_tone.text_color()),
-                    );
+                    )
+                    .child(left_word());
                 let row_7d = view()
                     .flex_row()
                     .items_baseline()
@@ -992,7 +994,8 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
                             .tabular_nums()
                             .number_of_lines(1)
                             .text_color(sec_color),
-                    );
+                    )
+                    .child(left_word());
                 view().gap_0p5().child(row_5h).child(row_7d)
             }
             None => view().child(
@@ -1014,12 +1017,35 @@ fn ring_cell(entry: &QuotaEntry, pair_layout: bool, compact_ring: bool) -> View 
             .child(meta);
     }
 
-    let pct_label = label(primary_text, Type::Micro)
-        .font_weight(STRONG)
-        .tabular_nums()
-        .number_of_lines(1)
-        .text_color(move || primary_tone.text_color());
+    let says_left = primary_text.ends_with('%');
+    let pct_label = view()
+        .flex_row()
+        .items_baseline()
+        .gap(px(3.0))
+        .child(
+            label(primary_text, Type::Micro)
+                .font_weight(STRONG)
+                .tabular_nums()
+                .number_of_lines(1)
+                .text_color(move || primary_tone.text_color()),
+        )
+        .child(says_left.then(left_word));
     view().flex_1().min_w(px(0.0)).items_center().gap_1().child(ring).child(pct_label)
+}
+
+/// An agent's name as spoken, with its computer where two rows share the name.
+fn spoken_name(entry: &QuotaEntry, among: &[QuotaEntry]) -> String {
+    match &entry.host {
+        Some(host) if among.iter().filter(|other| other.name == entry.name).count() > 1 => {
+            format!("{} on {host}", entry.name)
+        }
+        _ => entry.name.to_string(),
+    }
+}
+
+/// `left` beside a percentage, for it not to read as how much was used.
+fn left_word() -> impl IntoElement {
+    label("left", Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)
 }
 
 fn entries_summary(entries: &[QuotaEntry]) -> String {
@@ -1032,16 +1058,13 @@ fn entries_summary(entries: &[QuotaEntry]) -> String {
     entries
         .iter()
         .map(|entry| {
-            let Some(quota) = &entry.quota else { return format!("{} unavailable", entry.name) };
+            let name = spoken_name(entry, entries);
+            let Some(quota) = &entry.quota else { return format!("{name} unavailable") };
             if let Some(window) = quota.summary_window() {
-                return format!("{} {}% left", entry.name, window.remaining_pct);
+                return format!("{name} {}% left", window.remaining_pct);
             }
             let text = glance_text(quota);
-            if text.ends_with('%') {
-                format!("{} {} left", entry.name, text)
-            } else {
-                format!("{} {}", entry.name, text)
-            }
+            if text.ends_with('%') { format!("{name} {text} left") } else { format!("{name} {text}") }
         })
         .collect::<Vec<_>>()
         .join(", ")

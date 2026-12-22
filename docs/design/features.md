@@ -1,0 +1,296 @@
+# Completion review
+
+Keep review details inline under the answer. Use shared press feedback and the existing command drawer entrance for evidence. Acceptance updates in place without navigating away or moving the session.
+
+# Recovery of turns that stop by themselves
+
+Show a waiting retry in the existing stopped strip under the conversation, with Retry now as the primary action and Don't retry beside it, both with shared press feedback. The retry starting replaces the strip with the live working row, and giving up turns the strip back into Resume with the failover card below it. State changes happen in place, without extra movement, also in reduced motion.
+
+# Quiet-turn stall monitor
+
+When a running turn goes quiet past its warning threshold (5 min for silent tools/idle turns, 45 s after an unacknowledged user steer), show a left-accented attention card (`stall_warning_strip`) under the live feed naming the quiet step, elapsed quiet duration, and auto-recovery countdown, with `Keep waiting` (primary), `Ask agent` (when a status check-in is available), `Restart`, and `Stop` beside it. Tint the session row's live indicator and `Quiet Xm` status label to `Ink::Attention` / `Ink::AttentionText` so quiet turns stand out in the Working list on desktop and mobile.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Quiet-turn warning banner appear / clear | Appears and clears in place without shifting conversation history | Instant |
+| `Keep waiting`, `Ask agent`, `Restart` & `Stop` button hover & press | Shared `action_button` / `button` wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
+| Sidebar row dot & `Quiet Xm` status tint (`Live` ↔ `Attention`) | Updates in place (`Ink::Live` ↔ `Ink::Attention` / `Ink::AttentionText`) | Instant |
+
+# TV Remote hint strip
+
+Keep the docked hint strip in place behind modal overlays (`cover_layer`) so opening or closing palettes, sheets, or the TV Remote Guide never shifts the workspace beneath the scrim. When the strip itself expands or collapses across remote modes, glide its clipped slot height with a scoped `LayoutAnimation` (`SINK` ease-out opening, `INSTANT` ease-in closing) while fading its content over `INSTANT`; update zone and shortcut copy in place while open. In reduced motion, height and visibility update at once without fade or layout motion.
+
+# Sidebar Sessions | Rex tabs
+
+When a Rex server is configured, a two-segment `Sessions | Rex` tab switcher separates task-scoped Icebow sessions from persistent server-grouped Rex sessions (replacing the top-bar `New Rex session` button). On desktop it sits at the top of the sidebar above Search; on phones and tablets it sits inside the system navigation bar's title slot (`nav_bar_tabs`, a compact 216×34pt pill centered inside a 44pt/48dp touch band) so the bar does not repeat `"Sessions"` / `"Rex"` above the switcher, falling back to a plain/status title (`nav_bar_title`) when no Rex server is configured or hosts are offline.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Tab hover & active press | Color transition (`INSTANT`, ease-out) | Instant |
+| Active tab selection background (`Sessions` ↔ `Rex`) | Single sliding `SegmentActive` pill via `AnimatedValue::timing` (`SINK`, ease-in-out) across the measured track | Jumps immediately |
+| Rex tab badge count / tone (`Blocked` / `Working` / total) | No motion (updates in place) | Instant |
+| Sidebar list swap (`Sessions` ↔ `Rex`) | No motion (immediate list swap without layout jump) | Instant |
+| Server header `+` button hover & press | Shared `small_icon_button` hover wash and press scale (`INSTANT`, ease-out) | No scale, instant wash |
+| Compact Rex session row hover, selection & press | Background wash & idle opacity transition (`INSTANT`, ease-out) matching `SessionRow` | Instant |
+| Mobile/tablet bottom-right FAB swap (`New session` ↔ `New Rex`) | Instant swap in place matching active tab | Instant |
+
+# iPad Rex split panes, swipe tabs, and touch targets
+
+On multi-pane tablet layouts (`!is_desktop() && panes()`), splitting or zooming hides the top context strip just like desktop, moving tab switching and `+` into the 52pt frosted bottom dock (`terminal_tab_dock`) while enlarging split pane header targets to 36pt visual / 44pt hit slop inside a 44pt header. Swiping horizontally across the Rex terminal workspace pages between session windows with the transient spatial minimap HUD, and hardware keyboards support `Cmd+T` and `Cmd+D`.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Horizontal tab swipe drag on touch Rex & Terminal pagers | Direct 1:1 GPU translation via `AnimatedValue` (`bind_translate_x`) driven by `pan_values`, with immediate prev/next panes laid out side by side across `PAGER_PAGE_GAP` (`12pt`) | 1:1 follow, instant commit |
+| Swipe commit settle / snap-back | `AnimatedValue::spring` (`pager_spring`, critically damped `BASE`) on commit; `AnimatedValue::spring` (`swipe_spring`) on cancel | Jumps immediately |
+| Transient top-right spatial minimap HUD | `Motion` (`minimap_enters` / `minimap_leaves`) + active tile color transition (`INSTANT`, ease-out) | Instant show/hide |
+| Touch pane header & dock button press | Color transition & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
+
+# Remote Screen Control
+
+The Screen viewer puts the live remote screen front and center. On desktop, it supports direct click, double-click, right-click, middle-click, live dragging, smooth scrolling, touchpad pinch-to-zoom (with sharp host-side cropping), and full hardware keyboard/shortcut forwarding (with global Icebow shortcut suspension while capturing) alongside a quiet bottom control strip for inline text typing, sticky modifiers, quick keys, and clipboard sharing. On mobile, it defaults to Virtual Trackpad mode (switchable with Direct Touch) with a crisp virtual cursor, pinch-to-zoom + auto-pan, a collapsible floating thumb-zone HUD (mode toggle, Drag-Lock, Right-Click, Live Keyboard, Shortcuts, Clipboard), a live-streaming keyboard bar with CJK/IME support, and subtle haptic feedback.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Tap / click feedback ring on remote screen | Opacity & scale transition (`INSTANT`, ease-out) fading out after tap; primary tint for right-click | Opacity-only flash, no scale |
+| Drag origin dot & live pointer ring | Opacity & scale transition (`INSTANT`, ease-out) following pointer in real time | Instant appear/disappear, no scale |
+| Touch long-press (right-click) hold ring | Opacity & scale transition (`INSTANT`, ease-out) | Instant appear/disappear, no scale |
+| Virtual trackpad cursor & drag-lock halo | Instant 1:1 pointer tracking with primary halo fade (`INSTANT`, ease-out) while drag-locked | Instant halo show/hide |
+| Pinch-to-zoom viewport & zoom reset pill | Direct 1:1 gesture-driven framing with instant host-side sharp crop swap; reset pill hover/press (`INSTANT`, ease-out) | No extra zoom bounce; instant pill state |
+| Mobile thumb-zone HUD & live keyboard bar | Collapsible floating labeled pill & keyboard-docked bar using shared `pressable` / `small_icon_button` / `corner_icon_button_of` / `button` (`INSTANT`, ease-out) | Instant show/hide, no scale |
+| Controls guide (`How to control`) | Desktop: shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit); Mobile: centered card over subtle scrim | Instant open/close |
+| Clipboard & Shortcuts popover menus | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit from trigger) | Instant open/close |
+| Sticky modifier & one-shot right-click keycaps | Shared `key_toggle_button` primary fill & press scale (`INSTANT`, ease-out) | Instant fill, no scale |
+| Clipboard status feedback pill | Opacity transition (`INSTANT`, ease-out) in place | Instant show/hide |
+| Toolbar & control-strip buttons | Shared `button` / `small_icon_button` / `key_button` hover wash & press scale (`INSTANT`, ease-out) | No scale, instant wash |
+
+# Phone capsule composer
+
+On single-pane phones (`!is_desktop() && !panes()`), the bottom composer collapses into a floating capsule matching the bottom tools dock height (`52pt` on iOS / `58dp` on Android, `26pt`/`29dp` radius, concentric with the `38pt`/`42dp` inline Talk/Stop/Send circles) paired with a matching `52pt`/`58dp` external circular `+` button (`44pt`/`48dp` touch targets via `hit_slop` on inline actions). Attachments, agent/model options, and the context compaction sheet combine into one native platform menu on `+` (with a quiet top-right status dot when context reaches 70%+), while open-session host/project/branch context moves into a single-line subtitle beneath the system navigation bar title and new-session folder/branch chips appear compactly above the capsule only while composing.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| External `+` button & inline capsule Talk/Stop/Send press | Background wash & `press_scale(true)` (`INSTANT`, ease-out) | No scale, instant wash |
+| Capsule focus border & listening destructive border tint | Border color transition (`INSTANT`, ease-out) | Instant |
+| Voice dictation waveform bars inside inline `Done` pill | Height transition (`INSTANT`, ease-out) driven by `voice_level` | Static idle bar heights |
+| `+` native menu & Context `FormSheet` presentation | Native system menu & `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
+| Context warning dot on `+` (>= 70% / >= 88%) | Updates in place alongside accessible label | Instant |
+
+# Zero-shift attachment placeholders
+
+Attachments sent above a user bubble reserve their exact `64×64` thumbnail (`THUMBNAIL`, `Corner::Medium`, `1px` `border` on `muted`) or `56pt`/`64pt` file-card slot immediately from submit through host metadata and remote image load so the bubble and working steps below never shift downward. On the sending device, local image previews appear immediately under a subtle `background`-tinted scrim with `muted_ring` while uploading to a remote host, and file cards show `muted_ring` + `"Uploading…"` until confirmed. On other devices or cold opens before `Update::Attached` returns, known picture slots and Turn 1 attachments render bordered `muted` placeholders with `Icon::Photo` or skeleton bars in place.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Uploading attachment ring (image scrim & file card well) | Shared `muted_ring` (`MotionPreset::Spin`) | Static arc |
+| Pending placeholder tile & skeleton bars (awaiting URL / decode) | `motion::glows()` opacity breath (`1100ms` alternate) | Static muted surface & glyph |
+| Upload scrim clearing once upload finishes | Opacity transition (`INSTANT`, ease-out) | Instant |
+| Placeholder / local preview → loaded remote thumbnail | Image `fade_duration(180.0)` over stable `(index, name)` frame | Instant (`0ms`) |
+| Uploading / pending file card → confirmed file card | In-place icon & subtitle swap without layout shift | Instant |
+
+# Mobile pull-down Command Palette
+
+On phones and touch tablets (`!is_desktop()`), the pinned top `Search` bar above the sessions list is replaced by a Spotlight-style pull-down gesture on the sessions scroll view (`column_list_with_pull` on phones, `side_list_with_pull` on tablets). Pulling past the top of the list reveals a centered `64×32pt` rounded-full `⌘` pill inside the exposed gap; crossing the `56pt` threshold shifts the pill into the `primary` accent fill (`primary_foreground` glyph) and releasing triggers a light haptic impact (`HapticImpact::Light`) and opens the Command Palette (`palette::Mode::All`). The palette adapts to touch viewports: it sits cleanly below the top safe area and shrinks dynamically above `keyboard_height()`, places an explicit `×` close button on the `50pt` search row, moves the `All | Repos | Commands` segmented control onto its own row beneath the search input, omits the desktop keyboard-shortcut footer and shortcut keycaps, uses `44pt` touch-friendly rows (two-line repo rows so narrow phones never squish paths), and hides desktop-only commands (`OpenShortcuts`, and split/zoom/glance on single-pane phones).
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Pull-down `⌘` pill reveal & vertical tracking (`pull` `0..120pt`) | Direct 1:1 GPU `AnimatedValue` bound to `Scroll::pull_value` (`bind_opacity`, `bind_translate_y`, `bind_scale`) | 1:1 opacity & translate tracking, no scale (`1.0`) |
+| Pull-down pill arming past `56pt` threshold (`muted` → `primary`) | Direct 1:1 GPU `AnimatedValue` crossfade (`bind_opacity` over `[46..56pt]`) | Same 1:1 threshold fill swap |
+| Scroll release settle after opening palette | Native `Scroll::refreshing` reset (`32ms` handoff → UIKit/Android spring return to `0`) | Instant / platform reduced-motion return |
+| Command Palette card & scrim enter / exit | Existing `overlay_presence` (`palette_opens` `SINK` ease-out, `palette_closes` `INSTANT` ease-in; scrim `BASE`/`SINK`) | Instant show/hide |
+| Palette `All | Repos | Commands` scope switch | Shared `segmented` sliding indicator (`SINK`, ease-in-out) | Jumps immediately |
+| Palette close (`×`) & result row press | Shared `small_icon_button` / `pressable` wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
+
+# Open-session context folders
+
+In an active non-archived session, the bottom-left place chip (`session_place_chip`) becomes an interactive trigger for `SessionContextPicker` (an anchored popover on desktop, a `FormSheet` on touch tablets, and a `"Session folders…"` entry in the phone `+` menu opening the same `FormSheet`). The session's primary folder (`position = 0`) and any worktree-backed folders stay locked (`Icon::Lock`, disabled row) while other host projects toggle in-place without closing the picker. While a turn is running, a muted caption notes that search and permissions update immediately and the agent's workspace refreshes via `session/resume` / `session/load` once the turn finishes.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| `session_place_chip` hover wash, selected fill & press | Background/foreground transition & `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant wash |
+| `SessionContextPicker` popover enter / exit (desktop) | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit from trigger) | Instant open/close |
+| `SessionContextPicker` sheet presentation (tablet & phone) | Native `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
+| Folder row hover, active tint & selected pill remove press | Background transition & `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant tint |
+
+# Computer File Picker
+
+When composing toward a remote computer (`host.elsewhere()`, including all phones/tablets and desktop sessions targeting another paired host), the `Attach` menu adds a direct **`From <Host>…`** row (`Icon::Computer` / `desktopcomputer`) alongside the device-local file picker (`On this iPhone` / `On this iPad` / `On this Mac`) and `Photos and videos`. Selecting it opens `RemoteFilePicker`—a native `ModalPresentation::FormSheet` on mobile/tablet and a centered modal dialog (`540pt` max width) on desktop—landing on quick places (current session folders, Desktop, Downloads, Documents, Home, Projects) with live filtering, `Recent` / `A–Z` sorting, a `Hidden` dotfiles toggle, and cross-folder multi-select for both files and folders. Pictured files (PNG/JPEG/GIF/WebP/HEIC) preview before anything is confirmed: the host registers each pictured entry behind the open session's file door when it lists the folder (`FileEntry.preview` under the listing's `from`), the row shows the picture itself in its tile in place of the generic glyph, and pressing the thumbnail (`Look at …`) opens the existing full-screen picture viewer over the folder's pictures without choosing or unchoosing the row, whose own press still toggles selection. The folder toolbar's path is shortened from the host's home (`~/Downloads`) and ellipsizes in the room its `Places`/`Recent`/`Hidden` pills leave it, never running under them at a phone width. Chosen items attach to the composer with a host subtitle (`EXT · Size · Host`) and stage directly on the host via `Saying.host_files` with zero network upload.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| `RemoteFilePicker` sheet presentation (mobile & tablet) | Native `ModalPresentation::FormSheet` sheet physics | Platform reduced-motion presentation |
+| `RemoteFilePicker` modal dialog & scrim (desktop) | `ModalAnimation::Fade` over `Ink::Scrim` (`0.45`) backdrop | Instant open/close |
+| File/folder row hover, selected tint & check circle fill | Background, border & foreground transition + `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant tint |
+| Pictured row thumbnail (`Look at …`) hover & press, thumbnail loading | Quiet `muted` wash (`INSTANT`, ease-out); picture `fade_duration(180.0)` over the muted tile | Instant wash; instant picture swap |
+| Sort (`Recent` ↔ `A–Z`), `Hidden`, `Places` & selected chip press | Background/foreground transition & `press_scale(false)` (`INSTANT`, ease-out) | No scale, instant wash |
+| Attached remote cards entering `along_row` | Existing `motion::along_arrives()` & layout glide (`BASE`) on removal | Instant appear/remove |
+
+# Mobile Terminal Direction Wheel
+
+The circular Direction Wheel beside the mobile terminal soft-key pill (`key_direction_wheel` / `terminal-direction-wheel`) keeps its layout hit box fixed at the platform touch target (`44pt` iOS / `48dp` Android, expanded with vertical `hit_slop` for thumb reach) and stays statically layered (`z_index(10)`) above sibling pills so touch tracking never reorders native views mid-gesture. Drag sampling applies Rex-like calm deadzone hysteresis (`10pt` engage / `6pt` release), diagonal axis stickiness (`1.55×`), and same-direction re-engage cooldown (`180ms`) so slight thumb tremor never triggers stray arrows or accidental history jumps, paired with a gentle quadratic pull-to-speed curve (`280ms` precision → `120ms` max pull across `64pt`) and a comfortable single-flick initial repeat delay (`420ms`→`340ms` from neutral, `360ms`→`290ms` on direction switch). Every emitted arrow maps 1:1 to a haptic cue (`HapticImpact::Light` on directional lock, axis switch, or quadrant tap; `Haptic::Selection` on sustained auto-repeat ticks).
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Wheel dial engagement bloom (`idle` ↔ `engaged`) | Inner frosted dial scales `1.0` → `1.22` (`INSTANT`, ease-out) with primary inner wash/border transition | Instant tint & border, no scale (`1.0`) |
+| Center puck tracking during drag | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`, circularly clamped to `10.5pt`) with `transition_colors` (`INSTANT`) + soft primary halo ring | Same 1:1 position tracking, instant color |
+| Center puck snap-back on release / terminate | Snappy thumbstick `AnimatedValue::spring` (`stiffness: 380`, `damping: 28`) back to `(0, 0)` | Jumps immediately to `(0, 0)` |
+| Quadrant tap directional nudge & chevron flash | Brief `5.5pt` puck kick springing immediately home + `130ms` active chevron accent flash (`INSTANT`, ease-out) | `130ms` active chevron tint only, no puck kick |
+| Active vs. inactive cardinal rim chevrons | Active chevron shifts to `primary` (`1.0`) and scales `1.22`; siblings dim to `muted_foreground` (`0.28`) (`INSTANT`, ease-out) | Instant color emphasis, no scale |
+| Above-thumb floating directional indicator (`engaged && active_dir`) | Persistent non-interactive `30×30pt` `primary` circular badge (`opacity`, `scale`, `translate_y` over `INSTANT`, ease-out; chevron swaps in place without re-entering; subtle `1.12` turbo scale at high pull) | Instant show/hide and in-place chevron swap, no scale/slide |
+
+# Terminal Tab-to-Pane Drag
+
+On desktop, dragging an inactive, unpinned terminal tab from the Stage header tab bar (`terminal-tab-<id>`) down over the active terminal pane stage splits the hovered tiled pane along its nearest directional edge (`Split left`, `Split right`, `Split top`, or `Split bottom`) and moves the dragged tab's pane tree into that split without unmounting any native terminal view. While dragging, the source tab dims (`opacity(0.55)`), the shared GPU-translated drag ghost pill (`terminal-drag-ghost`) tracks the pointer 1:1 inside the pane stage, the shared drop-preview overlay (`terminal-drop-preview`) highlights the target half, and `Escape` or releasing outside the stage cancels cleanly. A desktop context menu on inactive unpinned tabs (`Move to split right`, `Move to split down`) provides an equivalent non-drag path for keyboard and pointer users.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Source tab dimming on drag start & end | Opacity (`1.0` ↔ `0.55`) via `transition_colors` (`INSTANT`, ease-out) | Instant opacity change |
+| Drag ghost pill tracking pointer (`terminal-drag-ghost`) | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`) clamped inside stage bounds | Same 1:1 pointer tracking |
+| Directional split preview overlay (`terminal-drop-preview`) | Immediate target half rect & label update on zone boundary crossing using `theme().ring` border/wash | Same immediate zone switch |
+
+# Terminal Cursor Blink
+
+Both built-in Terminal and Rex panes share `nsh_base::Terminal`'s native cursor blink controller (`TerminalCursorBlink`), driven by a single per-terminal `AnimatedValue` (`bind_opacity`) and `Animation::keyframes` step loop (`530ms` half-period, `500ms` solid hold after typing or cursor movement). Blinking runs only while the terminal is focused, visible, active (`Lifecycle::Active`), not composing IME text, and allowed by both the user's `Blink terminal cursor` preference (`Settings → Appearance`, on by default) and terminal escape sequences (`CSI ? 12 h/l`, DECSCUSR `CSI 0..=6 SP q`, `ESC c`). Unfocused panes, hidden hardware cursors (`DECTCEM` off), and disabled settings stop the animation and leave visible cursors steady at full opacity.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Active terminal cursor blink (`terminal-cursor`) | Native `AnimatedValue` (`bind_opacity`) driven by `Animation::sequence([delay(500ms / 530ms), keyframes(1060ms, Steps(1, JumpEnd), infinite)])`; snaps solid (`1.0`) on input or cursor move and stops at `1.0` on blur/background/steady mode | Steady at `opacity(1.0)`, no animation |
+| `Blink terminal cursor` toggle in Settings → Appearance | Shared `ui::toggle` switch motion (`INSTANT`, ease-out) | Instant toggle state |
+
+# Rex Stacked Tool Icons
+
+Rex tab rows in the sidebar and mobile list mirror the Rex client's stacked app-badge deck: each pane resolves its running foreground tool (Homebrew, Claude, Codex, Cargo, Docker, Git, Neovim, Node.js, Python, Go, Ruby, Swift, SSH, Kubernetes, Database, etc.) from `com.superlogical.terminal.process` (with ancestor inspection for wrappers like `brew` → `ruby`/`curl` or `claude` → `node`) and renders up to three vertically stacked rounded-square badges inside a fixed leading slot (`26×26pt` desktop, `36×36pt` touch) with the active/primary pane in front and sibling panes peeking above behind a row-surface cutout ring. Split pane headers and desktop top-bar window tabs show the running tool's crisp monochrome glyph beside its clean name when the terminal title is generic.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Front/back badge stack swap on process or pane-focus change | Updates in place inside the fixed `26×26pt` / `36×36pt` leading slot without shifting row text | Instant |
+| Cutout ring border tint on row selection | Follows row surface color via `transition_colors` (`INSTANT`, ease-out) | Instant |
+| Pane header tool glyph ↔ drag handle (`Icon::Move`) | Shared `pane_lead_icon` opacity cross-fade (`INSTANT`, ease-out) on hover / drag | Instant swap |
+
+# Settings → Connectors
+
+`Settings → Connectors` (`src/screens/settings/connectors/mod.rs`) presents one account list that syncs across all paired computers—no per-computer switcher, no token jargon, no permanently exposed forms. Non-secret connection metadata and deletion tombstones sync via `SharedConfig` LWW rules while credentials stay strictly inside each host's OS Keychain (`SecretVault`) and relay in memory over encrypted `icebow/2` when paired hosts are both online.
+
+- **Page.** A single `Connected` `group_of` card (with an empty-state note when nothing is connected) lists every connection as a whole-row `tile_row` (`provider_tile`, name, one detail line, chevron) that opens its manage dialog, followed by an `Add connection…` `tile_row` (`glyph_tile(Icon::Plus)`). An optional `Suggested` card offers sign-ins Icebow already found (GitLab CLI). There is no catalog wall on the page and no service appears twice.
+- **Badges are exceptions only.** Healthy rows carry no badge. Rows show `Reconnect` / `Needs key` (attention), or `Off` (muted, GitHub turned off). `ConnectorStatus::Unknown` never claims "Connected". Syncing rows name the offline computer ("Waiting for RockyPC to come online").
+- **Add connection picker.** A `dialog_frame` with a search field and sections: `Code hosts` (GitHub, GitLab, Codeberg, Bitbucket, GitLab on your own server, Gitea, Forgejo — public hosts already connected are hidden), `Apps` (one-click ready), `Apps that need a one-time setup` (no built-in sign-in app yet; the dialog explains it), then a last `Another service` row for any browser sign-in.
+- **Sign-in paths.** Apps and public code hosts use browser sign-in when a sign-in app is available (built in, or registered once and synced). Otherwise apps show a one-time setup: a link to the provider's developer site, the copyable callback address `http://127.0.0.1`, and `Client ID` / `Client secret`. Code hosts without browser sign-in fall back to pasting a key from the host, with a guided `Open …` link. GitHub signs in inside Icebow through GitHub CLI's browser flow: a large copyable one-time code, the GitHub page opened automatically, and the dialog updating by itself when sign-in completes.
+- **Dialogs.** The title is the service or the action; the line under it is only the account or host, and is left out otherwise. The body never repeats either. Exactly one `Variant::Primary` per decision surface, or none when there is no decision; the dialog close button replaces `Done`/`Close`/`Cancel`, and `Cancel` only steps back inside a dialog. Disconnect is a two-step inline confirm (`Disconnect…` → `Disconnect everywhere`) that states it removes the connection from all paired computers. Every action is keyboard reachable (`nav_focus_in_trap` in dialogs, `nav_focus_in_scope` on the page). Permission labels say in full what they allow ("Send email as you"), with no separate warning.
+- **Logos.** Connection, picker, and Suggested rows lead with full-color `ProviderLogo` badges on the shared muted `provider_tile` surface instead of generic line icons: GitHub (white octocat on dark), GitLab (multicolor tanuki), Codeberg (white mark on blue), Bitbucket (white bucket on blue), Gitea (white cup on green) and Forgejo (white mark on orange) as separate picker rows, Google (multicolor G), Microsoft (four-color squares), Linear (white mark on indigo), Slack (multicolor hash), Notion (black N on its own white tile, so it reads in dark themes), Atlassian (blue gradient mark), Figma (multicolor mark on dark), Discord (white Clyde on blurple). Connected Gitea/Forgejo servers fall back to `glyph_tile(Icon::Code)` because one `ForgeKind` covers both and neither logo would be honest, unknown services fall back to `glyph_tile(Icon::Globe)`, and `Add connection…` keeps `Icon::Plus`.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Connect / Manage modal or sheet enter & dismiss | Shared `dialog_frame` (`ModalAnimation::Fade` on desktop, native `PageSheet` detents on mobile/tablet) | Instant show/hide |
+| Connection rows, picker rows & primary CTAs | Shared `tile_row` hover/press wash and `ui::button` (`INSTANT`, ease-out, `press_scale`) | Instant state change, no scale |
+| Picker search filtering | Rows mount/unmount in place as the query changes | Instant |
+| Disconnect confirm step & GitHub one-time code | In-place swap inside the same `dialog_frame` body | Instant |
+| GitHub integration toggle & disclosure chevron | Shared `ui::toggle` (`INSTANT`, ease-out) and in-place chevron swap (`Icon::ChevronRight` ↔ `Icon::ChevronDown`) | Instant |
+| Pending sign-in banner & inline verification/error feedback | In-place conditional mount inside `dialog_frame` / card using semantic tokens (`Ink::LiveWash`, `Ink::AttentionWash`, `theme().destructive`) | Instant |
+
+# Unified Stage Header & Results Handed/Attached
+
+When multiple Right Stage surfaces are open, surfaces that do not carry an interactive leading bar of their own (`Files`, `Handed`, `File`, `Canvas`, `Plan`, `GitHub`, `Session`) collapse into the single `stage-switcher` row (`34pt` desktop / `44pt` touch) instead of mounting a redundant sub-header below it. Active surface tools hoist to the right side of the switcher bar separated from Stage window controls (`Split`, `Fill/Dock`, `Close`) by a `1px` vertical hairline (`theme().border` at `0.6` opacity), while surfaces with dedicated toolbars (`Terminal` shell strip, `Preview` URL bar, `Simulator` device picker) opt into a sub-bar via `Surface::needs_sub_header()`.
+
+`Handed` and `Attached` files move out of the `Files` surface into the session `Results` tray (opening a dedicated `HandedSurface` tab), leaving `Files` focused strictly on workspace code (`Folder` and `Changes`). When `Files` has only `Folder`, its active switcher tab shows `Files`; when changes exist, its active `Ink::Selection` pill expands inline into a concentric `Folder | Changes N` segmented control (`5pt` inner radius inside the `Corner::Small` outer pill with `Ink::SegmentActive` selection fill), collapsing back to `Files` with a count badge when inactive. In narrow/docked multi-tabbed mode, opening a file from `Folder` renders its local back/path/actions bar directly above the file body so Row 2 remains stable.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Stage switcher tab selection & hover | `transition_colors` (`INSTANT`, ease-out) on `Ink::Selection` pill & text | Instant |
+| Active `Files` inline scope segment (`Folder` ↔ `Changes`) | `transition_colors` (`INSTANT`, ease-out) on `Ink::SegmentActive` fill & text | Instant |
+| Hoisted surface tools & hairline divider swap on tab switch | In-place swap inside `stage-switcher` without vertical layout shift | Instant |
+| Switcher horizontal overflow fade | Native `Scroll::fading_edge_length` (`12pt` both edges) | Same static edge fade |
+
+# Cross-Machine Merged Projects
+
+Repositories checked out on multiple paired computers merge into a single project row in **Where to run** (`src/screens/sessions/pages.rs`) and the Command Palette (`src/screens/palette/mod.rs`) whenever their canonical git forge remote (`forge_host` + `forge_repo` or `github_repo`) matches across distinct hosts. Non-git local folders and secondary checkouts on the same computer stay separate, and **All projects** (`WherePicker`) remains the per-machine escape hatch for choosing an exact local path or adding a folder.
+
+Merged rows keep a stable `repo:<host>/<repo>` identity key so switching machines in the composer's `MachinePicker` updates the active target in place (`RockyMac · +1 computer` ↔ `ROCKYPC · +1 computer`) without reordering or unmounting the row, while `MachinePicker` labels computers holding a matching checkout (`Has <Project>` / `Offline · Has <Project>`). Within a merged group, the default target prefers the currently picked copy, then an online computer (graceful offline fallback), then an explicitly pinned computer, then the most recently used copy. In the Command Palette, empty and repo-name queries collapse duplicates into one merged row while explicit computer or path queries (`icebow rockypc`, `E:\projects`) resolve directly to that machine's copy.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Merged project row hover, press & selection (`picked_tile_row`) | Existing `Ink::Selection` fill, live check opacity, hover wash & `press_scale` (`INSTANT`, ease-out) | Instant state swap, no scale |
+| Target machine update when switching `MachinePicker` | In-place subtitle & mark update over stable `repo:<host>/<repo>` key without list jump | Instant |
+| `MachinePicker` open/close with `Has <Project>` subtitles | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native `FormSheet` on mobile/tablet | Instant / platform reduced-motion |
+| Command Palette merged repo filtering & explicit-host resolution | Existing `Ink::Selection` highlight and in-place row updates as query changes | Instant |
+
+# Cross-Host Provider Mentions & Sidecars
+
+`@provider` autocomplete (`Desk::providers` in `src/desk/composer.rs`) merges enabled providers across all online paired computers—preferring the active host's copy when healthy and surfacing remote-only providers (or healthier remote fallbacks when the local copy is signed out or quota-spent) with a quiet computer name (`Claude Code · ROCKYPC · …`). On a blank **New session** in `No project` or a merged multi-machine project, selecting a remote-only provider from `@` or the `+` agent menu routes directly onto that computer while keeping the matching project selected.
+
+Inside an open session (or a host-exclusive project), invoking a remote `@provider` runs a true cross-host Right Stage sidecar over `icebow/2`: the parent daemon packs conversation history and live git diffs (`build_sidecar_context_pack` / incremental follow-up deltas), forwards `Call::Consult` to the peer in strict `ReadOnly` mode (automatically attaching the peer's matching read-only repo checkout when present), binds the remote child in `session_roles`, and proxies `read_sidecar`, `list_sidecars`, `read_main`, and mid-sentence `@provider` context seamlessly. In the composer, `SidecarRouteBar` names the peer (`ROCKYPC · Right pane`) and locks the Access picker to `Read-only` while keeping all Context packed modes selectable; inline `Item::Role` cards tag `Read-only · <Computer>`, open the remote session directly in Right Stage, and route **Send to Main** back to the parent host.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| `@provider` autocomplete list with remote computer subtitle | Existing mention popover & `Ink::Selection` highlight | Instant |
+| `SidecarRouteBar` peer label & read-only Access popover | Existing `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) on desktop; native system menu on mobile | Instant / platform reduced-motion |
+| Inline cross-host `Item::Role` card status & Right Stage open | Existing `automated_card` press feedback (`INSTANT`, ease-out) & Right Stage dock/sheet reveal | Instant, no scale |
+
+# Canvas Send-to-Chat Feedback
+
+A send (`window.icebow.emit("send", ...)`) is confirmed once the host says it is in the chat, not when it leaves, and never by changing the author's own words.
+
+- **At the click:** the control clicked pulses with a `2px` outline (`window.__icebowNotifySent`), green for sent and red for not sent.
+- **Beneath the Canvas (`canvas-sent-strip`):** where the chat is hidden (`Presentation::Full` or `Presentation::Sheet`) the strip follows the send (`Sending…`, then `Sent to chat` with a `×N` count for sends in a row) and offers `Back to chat`. Beside the chat the message itself is the confirmation, so nothing more is shown.
+- **What did not arrive** always shows, beside the chat too: `Not sent`, why, and `Retry`. It stays until it is retried or dismissed.
+- **A Canvas of no session** writes into the message of the open one. With none open it says so instead of doing nothing.
+- **Toasts over a Fullscreen or Sheet Stage:** `toast_in_cover` puts `host.say(...)` toasts in the top cover layer.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Clicked Canvas control pulse (`[data-icebow-sent]`) | CSS keyframe (`520ms`, `cubic-bezier(0.2, 0.8, 0.2, 1)`) scale `0.97` → `1.0` + `2px` ring | Static `2px` outline |
+| Confirmation strip (`canvas-sent-strip`) enter | Shared `words_rise()` (`BASE`, ease-out); words and `×N` update in place | Instant |
+| `Retry`, `Back to chat` & `Dismiss` | Shared button hover wash & `press_scale` (`INSTANT`, ease-out) | No scale, instant wash |
+
+# Team Panel
+
+Docked, the Team panel is one column: `Members` or `Board`, and a member opened over them. Filling the window (`Presentation::Full`) it is a list beside what is chosen, so the team stays in view while one member is read.
+
+- **The side list** holds the Board with its newest line and an `N new` count, then the members under what they need: `Needs you`, `Working`, `Failed`, `Done`. Empty groups are left out. It is 300pt wide, drags between 240 and 420, and goes back with a double click.
+- **Something is always chosen:** at first the member that most needs the person, or the Board for a team with none.
+- **The heading** names what is chosen, its state, and `Stop` while it works on this computer. Posts and their field stay 660pt wide at most, for lines to be easy to read.
+- A member's feed, the Board and a half-written post stay as they are while the team's state updates.
+- **Pull requests** a member made show as chips in its row and in the heading. The unfinished ones also show under the Line of the session that leads the team, after its own; more than three there are one `N team PRs` chip that opens the panel. They come from the member's own session, so one on a computer this device is not paired with shows none.
+- The panel's icon is `Icon::People`. `Icon::Fork` is for forking a session and for subagents.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Side row hover & selection | `transition_colors` (`INSTANT`, ease-out) on `Ink::Selection` | Instant |
+| Choosing a member or the Board | Swaps in place | Instant |
+| Resizing the side list | Follows the pointer | Same |

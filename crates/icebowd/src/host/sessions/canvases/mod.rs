@@ -215,6 +215,7 @@ impl Sessions {
         let producer = producer.trim();
         let id = id.trim();
         let event = self.stage.heard(&scope, producer, id, action, &payload)?;
+        let mut sent = Ok(());
         if action == "send"
             && let Some(session) = session
         {
@@ -222,11 +223,12 @@ impl Sessions {
                 Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
                 other => format!("[Canvas `{id}`]: {}", serde_json::to_string(other)?),
             };
-            let _ = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen);
+            sent = self.send(&Saying { text, session: Some(session.clone()), ..Saying::default() }, screen).map(drop);
         }
         if producer != icebow_proto::CANVAS_PRODUCER_AGENT {
             self.plugins.on_canvas_event(producer, scope, id.to_owned(), action.to_owned(), payload);
         }
+        sent?;
         Ok(json!({ "event": event }))
     }
 
