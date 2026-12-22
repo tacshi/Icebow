@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use icebow_proto::{Call, ConsultSidecar, HostId, Item, SessionId, SidecarAccess, SidecarContextMode, SidecarMirror};
+use icebow_proto::{Call, ConsultSidecar, HostId, Item, SessionId, SidecarContextMode, SidecarMirror};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
@@ -609,7 +609,7 @@ impl Sessions {
             agent: req.agent.clone(),
             model: req.model.clone(),
             effort: req.effort.clone(),
-            access: SidecarAccess::ReadOnly,
+            access: req.access,
             context_mode: req.context_mode,
             text: prompt.clone(),
             files: Vec::new(),

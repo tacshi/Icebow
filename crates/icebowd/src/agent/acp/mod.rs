@@ -290,6 +290,17 @@ async fn heard(session: &mut Option<Session>) -> Result<Heard> {
     }
 }
 
+fn take_runtime_notice(deltas: &mut FolderDeltas, access_notice: &mut Option<&'static str>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(folders) = deltas.take_notice() {
+        parts.push(folders);
+    }
+    if let Some(access) = access_notice.take() {
+        parts.push(access.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
 fn wire(session: &mut Option<Session>) -> Result<&mut Wire> {
     session.as_mut().map(|session| &mut session.wire).context("the agent is not open")
 }
@@ -400,6 +411,8 @@ struct Runner<F> {
     needs_folder_reconnect: bool,
     /// Net folder additions/removals not yet communicated to the agent in a prompt or steer.
     folder_deltas: FolderDeltas,
+    /// One-shot permission change notice prepended to the next prompt or steer sent to the agent.
+    access_notice: Option<&'static str>,
 }
 
 impl<F: Fn(u64, Did)> Runner<F> {
@@ -738,7 +751,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     fn prepend_folder_notice(&mut self, said: &mut Said) {
-        if let Some(notice) = self.folder_deltas.take_notice() {
+        if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
             said.text = if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
         }
     }
@@ -821,7 +834,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return Ok(());
         };
         if let Some(mut said) = self.follow.pop_front() {
-            if let Some(notice) = self.folder_deltas.take_notice() {
+            if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
                 said.text = if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
             }
             let session = self.session.as_mut().context("a turn goes on in an open agent")?;
@@ -1329,7 +1342,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     (Doing::Prompted { .. } | Doing::OnItsOwn { .. }, Some(Steering::Request))
                         if !stopping && self.pending.is_empty() =>
                     {
-                        if let Some(notice) = self.folder_deltas.take_notice() {
+                        if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
                             said.text =
                                 if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
                         }
@@ -1348,7 +1361,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                         if wait.is_active() && !stopping && self.pending.is_empty() =>
                     {
                         speaking.interrupted(*turn, &self.did);
-                        if let Some(notice) = self.folder_deltas.take_notice() {
+                        if let Some(notice) = take_runtime_notice(&mut self.folder_deltas, &mut self.access_notice) {
                             said.text =
                                 if said.text.is_empty() { notice } else { format!("{notice}\n\n{}", said.text) };
                         }
@@ -1401,6 +1414,23 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     self.needs_folder_reconnect = true;
                     if self.can_reconnect_for_folders_now() {
                         self.reconnect_for_folders().await;
+                    }
+                }
+                Ok(())
+            }
+            Ask::SetReadOnly(read_only) => {
+                if self.start.read_only != read_only {
+                    self.start.read_only = read_only;
+                    if !read_only {
+                        self.read_only_denied = None;
+                        self.read_only_continuations = 0;
+                        self.access_notice = Some(
+                            "[Icebow] Sidecar permissions changed to Workspace: you may now edit files and run commands.",
+                        );
+                    } else {
+                        self.access_notice = Some(
+                            "[Icebow] Sidecar permissions changed to Read-only: inspect files and diffs only; do not edit files or run mutating commands.",
+                        );
                     }
                 }
                 Ok(())
@@ -1538,6 +1568,7 @@ pub(super) async fn run(
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
     if let Err(why) = runner.go(&mut asks).await {
         if matches!(runner.doing, Doing::Prompted { .. } | Doing::OnItsOwn { .. })

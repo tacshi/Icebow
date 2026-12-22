@@ -501,6 +501,12 @@ impl Host {
                 sessions.consult_sidecar_async(&req, screen).await
             }
             Call::ResetSidecar { session, agent } => sessions.reset_sidecar(&session, &agent).map(done),
+            Call::SetSidecarAccess { session, access, retry } => {
+                let sessions = Arc::clone(sessions);
+                tokio::task::spawn_blocking(move || sessions.set_sidecar_access(&session, access, retry, screen))
+                    .await?
+                    .map(done)
+            }
             Call::ListSidecars { session } => sessions.list_sidecars_async(&session).await,
             Call::ReadSidecar { session, agent, include_history, child } => {
                 sessions.read_sidecar_async(&session, &agent, include_history, child.as_ref()).await

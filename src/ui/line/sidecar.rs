@@ -12,11 +12,15 @@ use super::menu::{card, heading, row, tick};
 use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
-        button::{NavFocusable, hint_with_detail, system_menu},
+        button::{
+            NavFocusable, Size as ButtonSize, Variant, button, hint_with_detail, pressable, small_icon_button,
+            system_menu,
+        },
         chip::sidecar_option_chip,
         icons::{Icon, icon, icon_of},
+        motion::{INSTANT, press_scale, words_rise},
         text::{STRONG, Type, label},
-        tokens::{self, Ink},
+        tokens::{self, Corner, Ink, corner},
     },
 };
 
@@ -34,10 +38,22 @@ pub struct SidecarOptionChoice {
     pub chosen: bool,
 }
 
-const ACCESS_ITEMS: [(SidecarAccess, &str, &str); 2] = [
-    (SidecarAccess::ReadOnly, "Read-only", "Inspect files and diffs only"),
-    (SidecarAccess::Workspace, "Workspace", "Can edit files and run commands"),
-];
+fn access_item_about(mode: SidecarAccess, remote_mirror_computer: Option<&str>) -> String {
+    match mode {
+        SidecarAccess::ReadOnly => "Inspect files, diffs, and web search only".to_owned(),
+        SidecarAccess::Workspace => match remote_mirror_computer.map(str::trim).filter(|c| !c.is_empty()) {
+            Some(comp) => format!("Runs on {comp} \u{2014} edits stay on {comp}"),
+            None => "Can edit files and run commands".to_owned(),
+        },
+    }
+}
+
+fn access_choices(remote_mirror_computer: Option<&str>) -> Vec<(SidecarAccess, &'static str, String)> {
+    [SidecarAccess::ReadOnly, SidecarAccess::Workspace]
+        .into_iter()
+        .map(|mode| (mode, mode.label(), access_item_about(mode, remote_mirror_computer)))
+        .collect()
+}
 
 const CONTEXT_ITEMS: [(SidecarContextMode, &str, &str); 4] = [
     (SidecarContextMode::Auto, "Auto", "Diff when dirty, repo when clean"),
@@ -162,9 +178,10 @@ where
             move || build_model_picker(handle, model_label, models, efforts, on_pick_model, on_pick_effort),
         );
 
-        let read_only_locked = move || remote().is_some_and(|(_, locked)| locked);
+        let remote_mirror_computer =
+            move || remote().and_then(|(comp, mirrored)| (mirrored && !comp.is_empty()).then_some(comp));
         let access_picker =
-            build_access_picker(handle, access, context_mode, read_only_locked, on_pick_access, on_pick_context);
+            build_access_picker(handle, access, context_mode, remote_mirror_computer, on_pick_access, on_pick_context);
 
         let dest_text = move || match remote() {
             Some((computer, _)) if !computer.is_empty() => {
@@ -391,27 +408,25 @@ fn build_access_picker(
     handle: impl Fn() -> SharedString + Copy + 'static,
     access: impl Fn() -> SidecarAccess + Copy + 'static,
     context_mode: impl Fn() -> SidecarContextMode + Copy + 'static,
-    read_only_locked: impl Fn() -> bool + Copy + 'static,
+    remote_mirror_computer: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_pick_access: impl Fn(SidecarAccess) + Copy + 'static,
     on_pick_context: impl Fn(SidecarContextMode) + Copy + 'static,
 ) -> AnyElement {
-    let effective_access = move || if read_only_locked() { SidecarAccess::ReadOnly } else { access() };
-    let text = move || access_chip_text(effective_access(), context_mode());
+    let text = move || access_chip_text(access(), context_mode());
     let spoken = move || {
         SharedString::from(format!(
             "Permissions and context for @{}: {}, {}",
             handle(),
-            effective_access().label(),
+            access().label(),
             context_mode().label()
         ))
     };
     if !is_desktop() {
         let chip = sidecar_option_chip(text, spoken, || false);
-        let items = move || access_menu_items(effective_access(), context_mode(), read_only_locked());
+        let items = move || access_menu_items(access(), context_mode(), remote_mirror_computer().as_deref());
         let take = move |id: &str| {
             if let Some(raw) = id.strip_prefix("access:")
                 && let Some(parsed) = SidecarAccess::parse(raw)
-                && (!read_only_locked() || parsed == SidecarAccess::ReadOnly)
             {
                 on_pick_access(parsed);
             } else if let Some(raw) = id.strip_prefix("context:")
@@ -439,14 +454,10 @@ fn build_access_picker(
         },
     );
     let list = move || {
-        let locked = read_only_locked();
-        let access_choices: Vec<(SidecarAccess, &str, &str)> = if locked {
-            vec![(SidecarAccess::ReadOnly, "Read-only", "Cross-computer sidecar (read-only)")]
-        } else {
-            ACCESS_ITEMS.to_vec()
-        };
-        let access_rows = access_choices.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
-            let chosen = move || effective_access() == mode;
+        let remote_comp = remote_mirror_computer();
+        let choices = access_choices(remote_comp.as_deref());
+        let access_rows = choices.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
+            let chosen = move || access() == mode;
             let initial_chosen = untracked(chosen);
             let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
             row()
@@ -485,7 +496,7 @@ fn build_access_picker(
                                 s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
                             }
                         }))
-                        .child(label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground)),
+                        .child(label(about, Type::Micro).number_of_lines(2).text_color(|| theme().muted_foreground)),
                 )
                 .child(tick(15.0, chosen))
         });
@@ -598,17 +609,13 @@ fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoi
 fn access_menu_items(
     access: SidecarAccess,
     context: SidecarContextMode,
-    read_only_locked: bool,
+    remote_mirror_computer: Option<&str>,
 ) -> Vec<MenuButtonItem> {
-    let access_choices: Vec<(SidecarAccess, &str, &str)> = if read_only_locked {
-        vec![(SidecarAccess::ReadOnly, "Read-only", "Cross-computer sidecar (read-only)")]
-    } else {
-        ACCESS_ITEMS.to_vec()
-    };
+    let choices = access_choices(remote_mirror_computer);
     vec![
         MenuButtonItem::section(
             "Access",
-            access_choices.into_iter().map(|(mode, title, about)| {
+            choices.into_iter().map(|(mode, title, about)| {
                 MenuButtonItem::new(format!("access:{}", mode.as_str()), title).subtitle(about).checked(access == mode)
             }),
         )
@@ -623,6 +630,315 @@ fn access_menu_items(
         )
         .single_selection(true),
     ]
+}
+
+fn live_access_menu_items(
+    access: SidecarAccess,
+    remote_computer: Option<&str>,
+    can_retry: bool,
+) -> Vec<MenuButtonItem> {
+    let choices = access_choices(remote_computer);
+    let mut sections = vec![
+        MenuButtonItem::section(
+            "Permissions",
+            choices.into_iter().map(|(mode, title, about)| {
+                MenuButtonItem::new(format!("access:{}", mode.as_str()), title).subtitle(about).checked(access == mode)
+            }),
+        )
+        .single_selection(true),
+    ];
+    if can_retry {
+        sections.push(MenuButtonItem::section(
+            "Recovery",
+            [MenuButtonItem::new("retry:workspace", "Switch to Workspace & retry")
+                .subtitle("Allow edits and commands in place, then retry blocked actions")],
+        ));
+    }
+    sections
+}
+
+/// Interactive permission switcher chip (`Read-only` / `Workspace`) for a live sidecar, used on
+/// inline Role cards in the main timeline and in the Right Stage Session header.
+pub struct SidecarAccessPicker<Handle, Access, Computer, CanRetry, Pick> {
+    pub handle: Handle,
+    pub access: Access,
+    pub computer: Computer,
+    pub can_retry: CanRetry,
+    pub align: Align,
+    pub zone: NavZone,
+    pub test_id: SharedString,
+    pub on_pick: Pick,
+}
+
+impl<Handle, Access, Computer, CanRetry, Pick> SidecarAccessPicker<Handle, Access, Computer, CanRetry, Pick>
+where
+    Handle: Fn() -> SharedString + Copy + 'static,
+    Access: Fn() -> SidecarAccess + Copy + 'static,
+    Computer: Fn() -> Option<SharedString> + Copy + 'static,
+    CanRetry: Fn() -> bool + Copy + 'static,
+    Pick: Fn(SidecarAccess, bool) + Copy + 'static,
+{
+    pub fn build(self) -> AnyElement {
+        let Self { handle, access, computer, can_retry, align, zone, test_id, on_pick } = self;
+        let spoken = move || {
+            let who = handle();
+            let who = who.trim_start_matches('@');
+            SharedString::from(format!("Permissions for @{who}: {}", access().label()))
+        };
+        let scale = press_scale(false);
+        let trigger_id = test_id.clone();
+        let trigger = move |open: Signal<bool>| {
+            let tid = trigger_id.clone();
+            let mut chip = pressable()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .h(px(22.0))
+                .px_1p5()
+                .flex_shrink_0()
+                .rounded(|| corner(Corner::Small))
+                .transition_all()
+                .duration(INSTANT)
+                .style_when(move || open.get(), |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                .style_when(
+                    move || !open.get(),
+                    |s| s.bg(|| theme().muted.opacity(0.45)).text_color(|| theme().muted_foreground),
+                )
+                .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+                .active(move |s| s.scale(scale))
+                .accessibility_label(move || Some(spoken()))
+                .child(icon_of(move || if access() == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit }, 11.0))
+                .child(
+                    label(move || SharedString::from(access().label()), Type::Micro)
+                        .font_weight(FontWeight::MEDIUM)
+                        .number_of_lines(1),
+                )
+                .child(icon(Icon::ChevronDown, 10.0));
+            if !tid.is_empty() {
+                chip = chip.test_id(&tid);
+            }
+            chip
+        };
+
+        if !is_desktop() {
+            let dummy = signal(false);
+            let chip = trigger(dummy);
+            let items = move || live_access_menu_items(access(), computer().as_deref(), can_retry());
+            let take = move |id: &str| {
+                if id == "retry:workspace" {
+                    on_pick(SidecarAccess::Workspace, true);
+                } else if let Some(raw) = id.strip_prefix("access:")
+                    && let Some(parsed) = SidecarAccess::parse(raw)
+                {
+                    on_pick(parsed, false);
+                }
+            };
+            return system_menu(spoken, items, take, chip).flex_shrink_0().into_element();
+        }
+
+        let listed = signal(false);
+        let chip = trigger(listed).nav_focus_scoped(zone, 0, 490, false, move || {
+            listed.update(|open| *open = !*open);
+            true
+        });
+        let popover_id = if test_id.is_empty() {
+            SharedString::from("sidecar-live-access-picker")
+        } else {
+            SharedString::from(format!("{test_id}-popover"))
+        };
+        let list = move || {
+            let remote_comp = computer();
+            let choices = access_choices(remote_comp.as_deref());
+            let access_rows = choices.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
+                let chosen = move || access() == mode;
+                let initial_chosen = untracked(chosen);
+                let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
+                row()
+                    .selected(chosen)
+                    .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
+                    .active(|s| s.bg(|| theme().border.opacity(0.45)))
+                    .accessibility_label(move || {
+                        Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))
+                    })
+                    .on_press(move || {
+                        listed.set(false);
+                        on_pick(mode, false);
+                    })
+                    .nav_focus_scoped(zone, idx as u8, 0, initial_chosen, move || {
+                        listed.set(false);
+                        on_pick(mode, false);
+                        true
+                    })
+                    .child(
+                        view()
+                            .size(px(16.0))
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .text_color(|| theme().muted_foreground)
+                            .child(icon(glyph, 13.0)),
+                    )
+                    .child(
+                        view()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(label(title, Type::Step).number_of_lines(1).style_with(move |s| {
+                                if chosen() {
+                                    s.font_weight(STRONG).text_color(|| theme().foreground)
+                                } else {
+                                    s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
+                                }
+                            }))
+                            .child(
+                                label(about, Type::Micro).number_of_lines(2).text_color(|| theme().muted_foreground),
+                            ),
+                    )
+                    .child(tick(15.0, chosen))
+            });
+
+            let retry_block = when(can_retry, move || {
+                view().gap_0p5().child(section_rule()).child(
+                    row()
+                        .test_id("sidecar-access-retry")
+                        .active(|s| s.bg(|| theme().border.opacity(0.45)))
+                        .accessibility_label(|| Some(SharedString::from("Switch to Workspace and retry")))
+                        .on_press(move || {
+                            listed.set(false);
+                            on_pick(SidecarAccess::Workspace, true);
+                        })
+                        .nav_focus_scoped(zone, 10, 0, false, move || {
+                            listed.set(false);
+                            on_pick(SidecarAccess::Workspace, true);
+                            true
+                        })
+                        .child(
+                            view()
+                                .size(px(16.0))
+                                .flex_shrink_0()
+                                .items_center()
+                                .justify_center()
+                                .text_color(|| theme().foreground)
+                                .child(icon(Icon::Refresh, 13.0)),
+                        )
+                        .child(
+                            view()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .child(
+                                    label("Workspace & retry", Type::Step)
+                                        .font_weight(STRONG)
+                                        .number_of_lines(1)
+                                        .text_color(|| theme().foreground),
+                                )
+                                .child(
+                                    label("Allow edits & commands, then retry", Type::Micro)
+                                        .number_of_lines(1)
+                                        .text_color(|| theme().muted_foreground),
+                                ),
+                        ),
+                )
+            });
+
+            let body = view().gap_0p5().child(heading("Permissions")).children(access_rows).child(retry_block);
+            card(CARD_W).test_id(&popover_id).child(body)
+        };
+
+        super::motion::animate_popover(
+            popover()
+                .open(move || Some(listed.get()))
+                .on_open_change(move |event: &PopoverEvent| {
+                    if let PopoverEvent::OpenChange(open, _) = event {
+                        listed.set(*open);
+                    }
+                })
+                .placement(Placement::Bottom)
+                .align(align)
+                .offset(px(6.0))
+                .margin(px(tokens::MARGIN))
+                .trigger(chip)
+                .child(focus_scope(
+                    zone,
+                    move || listed.get(),
+                    true,
+                    Some(Rc::new(move || {
+                        listed.set(false);
+                        true
+                    })),
+                    list,
+                )),
+            Placement::Bottom,
+            align,
+        )
+        .into_element()
+    }
+}
+
+/// Contextual recovery strip docked above the Right Stage sidecar reply bar whenever the latest
+/// turn hit one or more read-only permission blocks.
+pub struct SidecarBlockedBar<Count, Reason, AllowRetry, Dismiss> {
+    pub count: Count,
+    pub reason: Reason,
+    pub on_allow_retry: AllowRetry,
+    pub on_dismiss: Dismiss,
+}
+
+impl<Count, Reason, AllowRetry, Dismiss> SidecarBlockedBar<Count, Reason, AllowRetry, Dismiss>
+where
+    Count: Fn() -> usize + Copy + 'static,
+    Reason: Fn() -> SharedString + Copy + 'static,
+    AllowRetry: Fn() + Copy + 'static,
+    Dismiss: Fn() + Copy + 'static,
+{
+    pub fn build(self) -> AnyElement {
+        let Self { count, reason, on_allow_retry, on_dismiss } = self;
+        let summary = move || {
+            let n = count();
+            if n <= 1 {
+                SharedString::from("Blocked in Read-only")
+            } else {
+                SharedString::from(format!("Blocked {n} actions in Read-only"))
+            }
+        };
+        let detail = move || {
+            let why = reason();
+            if why.is_empty() { summary() } else { SharedString::from(format!("{} \u{00b7} {why}", summary())) }
+        };
+        let strip = view()
+            .test_id("sidecar-blocked-bar")
+            .w_full()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1p5()
+            .border_t_1()
+            .border_color(|| theme().border.opacity(0.65))
+            .bg(|| theme().muted.opacity(0.4))
+            .child(view().flex_shrink_0().text_color(|| theme().destructive).child(icon(Icon::ShieldBlocked, 13.0)))
+            .child(
+                label(detail, Type::Micro).flex_1().min_w(px(0.0)).number_of_lines(1).text_color(|| theme().foreground),
+            )
+            .child(
+                button(Variant::Default, ButtonSize::Sm, || SharedString::from("Allow & retry"))
+                    .test_id("sidecar-blocked-allow-retry")
+                    .on_press(on_allow_retry)
+                    .nav_focus_scoped(NavZone::Stage, 1, 70, false, move || {
+                        on_allow_retry();
+                        true
+                    }),
+            )
+            .child(
+                small_icon_button(Icon::Close, || "Dismiss read-only notice".into())
+                    .test_id("sidecar-blocked-dismiss")
+                    .on_press(on_dismiss)
+                    .nav_focus_scoped(NavZone::Stage, 1, 72, false, move || {
+                        on_dismiss();
+                        true
+                    }),
+            );
+        let rises = motion().entering(words_rise());
+        strip.bind_motion(&rises).into_element()
+    }
 }
 
 #[cfg(test)]
@@ -747,14 +1063,14 @@ mod tests {
     }
 
     #[test]
-    fn remote_sidecar_route_bar_locks_read_only_and_names_peer_computer() {
+    fn remote_sidecar_route_bar_allows_workspace_with_scope_note_and_names_peer_computer() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
 
         #[component]
         fn RemoteRouteBarHarness() -> impl IntoElement {
-            let access = signal(SidecarAccess::Workspace);
+            let access = signal(SidecarAccess::ReadOnly);
             let context_mode = signal(SidecarContextMode::Auto);
             let content = move || {
                 view().size_full().justify_end().p_4().child(
@@ -787,9 +1103,99 @@ mod tests {
 
         app.press("id:sidecar-access-chip").unwrap();
         app.wait_for("id:sidecar-access-picker").unwrap();
-        app.wait_for("text:Cross-computer sidecar (read-only)").unwrap();
-        assert_eq!(app.screen().count("id:sidecar-access-picker >> label:Workspace").unwrap(), 0);
+        app.wait_for("text:Runs on ROCKYPC \u{2014} edits stay on ROCKYPC").unwrap();
+        app.press("id:sidecar-access-picker >> label:Workspace").unwrap();
+        app.wait_for("id:sidecar-access-chip >> text:/Workspace/").unwrap();
+
+        app.press("id:sidecar-access-chip").unwrap();
+        app.wait_for("id:sidecar-access-picker").unwrap();
         app.press("id:sidecar-access-picker >> label:Diff + Goal").unwrap();
-        app.wait_for("id:sidecar-access-chip >> text:/Read-only \u{00b7} Diff/").unwrap();
+        app.wait_for("id:sidecar-access-chip >> text:/Workspace \u{00b7} Diff/").unwrap();
+    }
+
+    #[test]
+    fn live_access_picker_and_blocked_bar_upgrade_and_retry_in_place() {
+        use nsh_core::platform::Os;
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn LiveSidecarAccessHarness() -> impl IntoElement {
+            let access = signal(SidecarAccess::ReadOnly);
+            let retries = signal(0_u32);
+            let dismissed = signal(false);
+            let content = move || {
+                view()
+                    .size_full()
+                    .justify_between()
+                    .p_4()
+                    .child(
+                        view().flex_row().justify_end().child(
+                            SidecarAccessPicker {
+                                handle: || "claude".into(),
+                                access: move || access.get(),
+                                computer: || Some(SharedString::from("ROCKYPC")),
+                                can_retry: move || access.get() == SidecarAccess::ReadOnly,
+                                align: Align::End,
+                                zone: NavZone::Stage,
+                                test_id: SharedString::from("stage-role-access"),
+                                on_pick: move |next, retry| {
+                                    access.set(next);
+                                    if retry {
+                                        retries.update(|n| *n += 1);
+                                    }
+                                },
+                            }
+                            .build(),
+                        ),
+                    )
+                    .child(when(
+                        move || access.get() == SidecarAccess::ReadOnly && !dismissed.get(),
+                        move || {
+                            SidecarBlockedBar {
+                                count: || 3,
+                                reason: || SharedString::from("edit is blocked."),
+                                on_allow_retry: move || {
+                                    access.set(SidecarAccess::Workspace);
+                                    retries.update(|n| *n += 1);
+                                },
+                                on_dismiss: move || dismissed.set(true),
+                            }
+                            .build()
+                        },
+                    ))
+                    .child(
+                        label(move || SharedString::from(format!("retries={}", retries.get())), Type::Micro)
+                            .test_id("retry-count"),
+                    )
+            };
+            nsh_core::element::desktop::window().id("main").open(true).content(content)
+        }
+
+        let mut config = EngineConfig::new(Root::of::<LiveSidecarAccessHarness>());
+        config.environment.os = Os::MacOs;
+        config.viewport = Size::new(Points(800.0), Points(600.0));
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for("id:stage-role-access >> text:/Read-only/").unwrap();
+        app.wait_for("id:sidecar-blocked-bar >> text:/Blocked 3 actions in Read-only/").unwrap();
+
+        // Open the live permission popover and verify remote scope note + Workspace & retry action.
+        app.press("id:stage-role-access").unwrap();
+        app.wait_for("id:stage-role-access-popover").unwrap();
+        app.wait_for("text:Runs on ROCKYPC \u{2014} edits stay on ROCKYPC").unwrap();
+        app.wait_for("id:sidecar-access-retry").unwrap();
+        app.press("id:sidecar-access-retry").unwrap();
+        app.wait_for("id:stage-role-access >> text:/Workspace/").unwrap();
+        app.wait_for("text:/retries=1/").unwrap();
+        app.wait_for_gone("id:sidecar-blocked-bar", std::time::Duration::from_secs(2)).unwrap();
+
+        // Switch back to Read-only and test Allow & retry from the contextual blocked bar.
+        app.press("id:stage-role-access").unwrap();
+        app.wait_for("id:stage-role-access-popover").unwrap();
+        app.press("id:stage-role-access-popover >> label:Read-only").unwrap();
+        app.wait_for("id:sidecar-blocked-bar").unwrap();
+        app.press("id:sidecar-blocked-allow-retry").unwrap();
+        app.wait_for("id:stage-role-access >> text:/Workspace/").unwrap();
+        app.wait_for("text:/retries=2/").unwrap();
     }
 }

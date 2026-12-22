@@ -370,6 +370,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
     runner.finish_stop(false);
 
@@ -460,6 +461,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
 
     // `$/cancel_request` prunes matching pending permission request.
@@ -608,6 +610,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
 
     // A stale `idle` from the preceding cycle arriving before the steered prompt's `{ messageId }`
@@ -750,6 +753,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
 
     // Launch two Antigravity subagents whose ACP completion omits rawOutput (no conversationId).
@@ -973,6 +977,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
 
     runner
@@ -1130,6 +1135,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
 
     // Cold-start omitted tier-gated `auto`: defer it rather than dropping it.
@@ -1258,6 +1264,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
         last_model_error: None,
         needs_folder_reconnect: false,
         folder_deltas: FolderDeltas::default(),
+        access_notice: None,
     };
 
     // While `session/cancel` is unwinding, a stale `config_option_update` updates `options`
