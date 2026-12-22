@@ -615,7 +615,7 @@ func (n *Node) networkChange(ctx context.Context, explicit bool) {
 		func(resetCtx context.Context) {
 			inMapPoll := false
 			if sys != nil {
-				if ht := sys.HealthTracker(); ht != nil {
+				if ht := sys.HealthTracker.Get(); ht != nil {
 					inMapPoll = ht.GetInPollNetMap()
 				}
 			}
@@ -772,7 +772,7 @@ func (n *Node) watchLoop(ctx context.Context, gen uint64, lc ipnClient, cfg Conf
 		if ctx.Err() != nil {
 			return
 		}
-		watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialNetMap)
+		watcher, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState|ipn.NotifyInitialStatus)
 		if err != nil {
 			if !sleepBackoff() {
 				return
@@ -801,7 +801,7 @@ func (n *Node) watchLoop(ctx context.Context, gen uint64, lc ipnClient, cfg Conf
 				lastErr = ""
 				loginKicked = false
 			}
-			if notify.State != nil || notify.BrowseToURL != nil || notify.NetMap != nil || notify.ErrMessage != nil {
+			if notify.State != nil || notify.BrowseToURL != nil || notify.InitialStatus != nil || notify.SelfChange != nil || notify.ErrMessage != nil {
 				snap, updated := n.refreshStatus(ctx, gen, lc, cfg, notify.State, lastAuthURL, lastErr)
 				if updated && snap.State == "running" {
 					lastAuthURL = ""
