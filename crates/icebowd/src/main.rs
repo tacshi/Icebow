@@ -555,7 +555,9 @@ fn rex_cmd(args: &[String]) -> Result<String, String> {
             from_session: None,
             wait_seconds: 0,
         },
-        RexCliAction::Add { host, label, port } => Call::RexAddHost { label, host, port },
+        RexCliAction::Add { host, label, port } => {
+            Call::RexAddHost { label, host, port, endpoints: Vec::new(), icon: None }
+        }
         RexCliAction::Remove { id } => Call::RexRemoveHost { id },
         RexCliAction::Enable { id, enabled } => Call::RexSetEnabled { id, enabled },
         RexCliAction::NotifyBlocked { id, notify_blocked } => Call::RexSetNotifyBlocked { id, notify_blocked },

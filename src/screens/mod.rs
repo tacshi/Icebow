@@ -30,6 +30,15 @@ pub(crate) fn start(show: impl Fn() + Copy + 'static) -> crate::desk::Desk {
     desk
 }
 
+/// Maps Rex's optional `icon` hint (e.g. `"cloud"`, `"computer"`) to an Icebow vector icon.
+pub(in crate::screens) fn rex_host_icon(name: Option<&str>) -> crate::ui::Icon {
+    match name.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("cloud") => crate::ui::Icon::Cloud,
+        Some("laptop" | "desktop" | "computer" | "mac") => crate::ui::Icon::Computer,
+        _ => crate::ui::Icon::Rex,
+    }
+}
+
 /// Pure presentation resolver for one Rex server on an Icebow computer.
 ///
 /// When the Rex server runs on the same physical machine as the Icebow host (via `is_local`, a

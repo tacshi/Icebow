@@ -1513,7 +1513,7 @@ pub(super) fn frosted(pill: View) -> View {
     frosted_surface(pill, false)
 }
 
-pub(super) fn frosted_interactive(pill: View) -> View {
+pub(crate) fn frosted_interactive(pill: View) -> View {
     frosted_surface(pill, true)
 }
 

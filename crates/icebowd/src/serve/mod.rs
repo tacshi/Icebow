@@ -631,9 +631,27 @@ impl Following {
                 if !triggered {
                     continue;
                 }
-                if let Ok(mut snap) =
+                let healthy_now = meta_healthy.load(std::sync::atomic::Ordering::Relaxed);
+                let fetch_res = if healthy_now && last_sent.is_some() {
+                    meta_host
+                        .rex_read_meta_snapshot(&meta_rex_host, &meta_session, meta_block.as_deref(), lines)
+                        .await
+                        .map(|mut snap| {
+                            if let Some(prev) = &last_sent {
+                                snap.output = prev.output.clone();
+                                if snap.session_label.is_empty() {
+                                    snap.session_label = prev.session_label.clone();
+                                }
+                                if snap.block_label.is_empty() {
+                                    snap.block_label = prev.block_label.clone();
+                                }
+                            }
+                            snap
+                        })
+                } else {
                     meta_host.rex_read_snapshot(&meta_rex_host, &meta_session, meta_block.as_deref(), lines).await
-                {
+                };
+                if let Ok(mut snap) = fetch_res {
                     cap_rex_pane_output(&mut snap);
                     resolved_key = Some((snap.host_id.clone(), snap.session_id.clone(), snap.block_id.clone()));
                     if last_sent.as_ref() != Some(&snap) {
@@ -1266,6 +1284,7 @@ impl Connection {
                 | Call::UseResetTicket { .. }
                 | Call::RexList { .. }
                 | Call::RexAddHost { .. }
+                | Call::RexUpdateHost { .. }
                 | Call::RexRemoveHost { .. }
                 | Call::RexSetEnabled { .. }
                 | Call::RexSetNotifyBlocked { .. }
@@ -1894,7 +1913,13 @@ mod tests {
             Call::RemovePlugin { plugin: "repo-memory".into() },
             Call::SetPluginEnabled { plugin: "repo-memory".into(), enabled: false, local_only: false },
             Call::SetPluginSecret { plugin: "linear".into(), key: "LINEAR_API_KEY".into(), value: Some("x".into()) },
-            Call::RexAddHost { label: None, host: "rex.tail1234.ts.net".into(), port: None },
+            Call::RexAddHost {
+                label: None,
+                host: "rex.tail1234.ts.net".into(),
+                port: None,
+                endpoints: Vec::new(),
+                icon: None,
+            },
             Call::OpenTerminal {
                 session: None,
                 projects: Vec::new(),

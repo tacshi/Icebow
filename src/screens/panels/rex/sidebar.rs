@@ -2,11 +2,15 @@
 
 use crate::i18n::tr_string;
 use crate::i18n::{Tr, tr, tr_args};
-use std::rc::Rc;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use icebow_proto::RexAddMode;
-use nsh_base::{MenuButtonItem, input, theme};
-use nsh_core::prelude::*;
+use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
+use nsh_core::{Haptic, HapticImpact, prelude::*};
 
 use super::{
     DEFAULT_READ_LINES, Open, RexFilter, RexPaneRow, RexRowState, RexServerGroup, RexSessionRow, RexTabRow,
@@ -15,19 +19,543 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
+    keybindings::{NavZone, focus_scope},
     screens::settings,
     ui::{
         Act, Corner, Icon, Ink, NavFocusable, RexIconBadge, RexTabFace, RexTabTone, RowSwipes, STRONG, SwipeAct,
-        SwipeTone, Type, corner, fingers, icon, ink, label, looks_like_shell_prompt_title, offering, panes,
-        rex_empty_pill, rex_pill_card, rex_pill_divider, rex_pill_inner_radius, rex_server_header,
-        rex_session_add_button, rex_session_header, rex_tab_row, small_icon_button, system_menu, touch_target,
+        SwipeTone, Type, animate_popover, corner, fingers, frosted_interactive, icon, ink, label,
+        looks_like_shell_prompt_title, offering, panes, press_scale, pressable, rex_empty_pill, rex_pill_card,
+        rex_pill_divider, rex_pill_inner_radius, rex_server_header, rex_session_add_button, rex_session_header,
+        rex_tab_row, small_icon_button, system_menu, touch_target,
     },
 };
 
 /// Callback allowing `inbox.rs` to attach keyboard/remote navigation focus wrappers to each
 /// rendered Rex tab row without exposing `NavKey` outside `inbox`.
 /// Arguments: `(rex_host_id, session_id, block_id, is_first_in_card, is_last_in_card, element)`.
-pub(in crate::screens) type WrapTabNav = Rc<dyn Fn(String, String, String, bool, bool, AnyElement) -> AnyElement>;
+pub(in crate::screens) type WrapTabNav =
+    Rc<dyn Fn(String, String, String, Rc<dyn Fn() -> bool>, Rc<dyn Fn() -> bool>, AnyElement) -> AnyElement>;
+
+/// Target highlighted while dragging the unified Rex `+` button onto a session card or host header.
+#[derive(Clone, PartialEq)]
+pub(in crate::screens) enum RexDropTarget {
+    Session {
+        host: Host,
+        rex_host_id: String,
+        session_id: String,
+        label: SharedString,
+        anchor: Option<String>,
+        cwd: Option<String>,
+    },
+    Host {
+        host: Host,
+        rex_host_id: String,
+        label: SharedString,
+    },
+}
+
+impl RexDropTarget {
+    fn key(&self) -> (u8, String, String) {
+        match self {
+            Self::Host { rex_host_id, .. } => (0, rex_host_id.clone(), String::new()),
+            Self::Session { rex_host_id, session_id, .. } => (1, rex_host_id.clone(), session_id.clone()),
+        }
+    }
+
+    fn badge_label(&self) -> SharedString {
+        match self {
+            Self::Session { label, .. } => tr_args("app.sessions_bars.rex_drop_tab", &[("label", label)]),
+            Self::Host { label, .. } => tr_args("app.sessions_bars.rex_drop_session", &[("label", label)]),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RegisteredDropTarget {
+    id: u64,
+    el: ElementRef,
+    resolve: Rc<dyn Fn() -> RexDropTarget>,
+}
+
+#[derive(Clone)]
+struct MeasuredDropTarget {
+    target: RexDropTarget,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl MeasuredDropTarget {
+    fn contains(&self, px_x: f32, px_y: f32) -> bool {
+        px_x >= self.x && px_x <= self.x + self.w && px_y >= self.y && px_y <= self.y + self.h
+    }
+}
+
+static NEXT_DROP_TARGET_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Workspace-scoped coordinator for dragging the Rex `+` button onto any visible session card
+/// (adds a tab) or server header (starts a new session on that host).
+#[derive(Clone, Copy)]
+pub(in crate::screens) struct RexPlusDrag {
+    active: Signal<bool>,
+    hovered: Signal<Option<RexDropTarget>>,
+    ghost_x: AnimatedValue,
+    ghost_y: AnimatedValue,
+    targets: Stored<Vec<RegisteredDropTarget>>,
+    measured: Stored<Vec<MeasuredDropTarget>>,
+    origin_rect: Stored<Option<(f32, f32, f32, f32)>>,
+}
+
+impl RexPlusDrag {
+    pub(in crate::screens) fn provide() -> Self {
+        let drag = Self {
+            active: signal(false),
+            hovered: signal(None),
+            ghost_x: animated_value(0.0),
+            ghost_y: animated_value(0.0),
+            targets: stored(Vec::new()),
+            measured: stored(Vec::new()),
+            origin_rect: stored(None),
+        };
+        provide_context(drag);
+        drag
+    }
+
+    pub(in crate::screens) fn current() -> Option<Self> {
+        use_context::<Self>()
+    }
+
+    fn register(self, el: ElementRef, resolve: Rc<dyn Fn() -> RexDropTarget>) {
+        let id = NEXT_DROP_TARGET_ID.fetch_add(1, Ordering::Relaxed);
+        self.targets.with(|list| list.push(RegisteredDropTarget { id, el, resolve }));
+        cleanup(move || {
+            let _ = self.targets.try_with(|list| list.retain(|item| item.id != id));
+        });
+    }
+
+    fn is_hovered_host(self, rex_host_id: &str) -> bool {
+        self.active.get()
+            && self
+                .hovered
+                .with(|h| matches!(h, Some(RexDropTarget::Host { rex_host_id: id, .. }) if id == rex_host_id))
+    }
+
+    fn is_hovered_session(self, rex_host_id: &str, session_id: &str) -> bool {
+        self.active.get()
+            && self.hovered.with(|h| {
+                matches!(
+                    h,
+                    Some(RexDropTarget::Session { rex_host_id: hid, session_id: sid, .. })
+                        if hid == rex_host_id && sid == session_id
+                )
+            })
+    }
+
+    fn start_drag(self, origin: ElementRef, page: Point<Points>) {
+        self.ghost_x.set(page.x.0);
+        self.ghost_y.set(page.y.0);
+        self.active.set(true);
+        self.hovered.set(None);
+        haptic(Haptic::Impact(HapticImpact::Light));
+        self.begin_measure(origin);
+    }
+
+    fn is_active(self) -> bool {
+        self.active.get()
+    }
+
+    fn has_hovered(self) -> bool {
+        self.hovered.with(Option::is_some)
+    }
+
+    fn overlay_caption(self) -> SharedString {
+        self.hovered.with(|h| {
+            h.as_ref().map(RexDropTarget::badge_label).unwrap_or_else(|| tr("app.sessions_bars.rex_drop_hint"))
+        })
+    }
+
+    fn render_overlay(self) -> View {
+        let caption = move || self.overlay_caption();
+        let has_hit = move || self.has_hovered();
+        view()
+            .absolute()
+            .top_0()
+            .left_0()
+            .z_index(20_000)
+            .pointer_events(PointerEvents::None)
+            .bind_translate_x(&self.ghost_x)
+            .bind_translate_y(&self.ghost_y)
+            .child(
+                view()
+                    .ml(px(-64.0))
+                    .mt(px(-44.0))
+                    .flex_row()
+                    .items_center()
+                    .gap_1p5()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(move || if has_hit() { theme().ring } else { theme().border })
+                    .bg(move || if has_hit() { theme().primary } else { theme().popover })
+                    .text_color(move || if has_hit() { theme().primary_foreground } else { theme().foreground })
+                    .shadow_lg()
+                    .child(icon(Icon::Plus, 13.0))
+                    .child(label(caption, Type::Meta).font_weight(STRONG)),
+            )
+    }
+
+    fn begin_measure(self, origin: ElementRef) {
+        let snapshot: Vec<RegisteredDropTarget> = self.targets.with(|list| list.clone());
+        self.measured.with(Vec::clear);
+        self.origin_rect.with(|r| *r = None);
+        drop(spawn(async move {
+            if let Some(om) = origin.measure().await
+                && om.frame.size.width.0 > 0.0
+                && om.frame.size.height.0 > 0.0
+            {
+                let rect = (om.page.x.0, om.page.y.0, om.frame.size.width.0, om.frame.size.height.0);
+                let _ = self.origin_rect.try_with(|r| *r = Some(rect));
+            }
+            let mut out = Vec::with_capacity(snapshot.len());
+            for item in snapshot {
+                if let Some(m) = item.el.measure().await
+                    && m.frame.size.width.0 > 0.0
+                    && m.frame.size.height.0 > 0.0
+                {
+                    let target = untracked(|| (item.resolve)());
+                    out.push(MeasuredDropTarget {
+                        target,
+                        x: m.page.x.0,
+                        y: m.page.y.0,
+                        w: m.frame.size.width.0,
+                        h: m.frame.size.height.0,
+                    });
+                }
+            }
+            let _ = self.measured.try_with(|m| *m = out);
+        }));
+    }
+
+    fn over_origin(self, page: Point<Points>) -> bool {
+        self.origin_rect.with(|rect| {
+            rect.is_some_and(|(x, y, w, h)| page.x.0 >= x && page.x.0 <= x + w && page.y.0 >= y && page.y.0 <= y + h)
+        })
+    }
+
+    fn update_pointer(self, page: Point<Points>) {
+        self.ghost_x.set(page.x.0);
+        self.ghost_y.set(page.y.0);
+        let hit = if self.over_origin(page) {
+            None
+        } else {
+            self.measured.with(|list| {
+                // Prefer Session targets over broader Host headers when overlapping.
+                list.iter()
+                    .filter(|m| m.contains(page.x.0, page.y.0))
+                    .max_by_key(|m| match m.target {
+                        RexDropTarget::Session { .. } => 2_u8,
+                        RexDropTarget::Host { .. } => 1_u8,
+                    })
+                    .map(|m| m.target.clone())
+            })
+        };
+        let changed = self
+            .hovered
+            .with_untracked(|cur| cur.as_ref().map(RexDropTarget::key) != hit.as_ref().map(RexDropTarget::key));
+        if changed {
+            if hit.is_some() {
+                haptic(Haptic::Selection);
+            }
+            self.hovered.set(hit);
+        }
+    }
+
+    fn finish(self, page: Point<Points>, desk: Desk, open: Open) {
+        let target = if self.over_origin(page) { None } else { self.hovered.get_untracked() };
+        self.active.set(false);
+        self.hovered.set(None);
+        self.measured.with(Vec::clear);
+        self.origin_rect.with(|r| *r = None);
+        let Some(target) = target else { return };
+        haptic(Haptic::Impact(HapticImpact::Light));
+        match target {
+            RexDropTarget::Session { host, rex_host_id, session_id, anchor, cwd, .. } => {
+                open.set_session_collapsed(host, rex_host_id.clone(), session_id.clone(), false);
+                host.rex_add_pane(rex_host_id, session_id, anchor, cwd, RexAddMode::Window);
+            }
+            RexDropTarget::Host { host, rex_host_id, .. } => {
+                open.start_creating_for(desk, host, Some(rex_host_id));
+            }
+        }
+    }
+
+    fn cancel(self) {
+        self.active.set(false);
+        self.hovered.set(None);
+        self.measured.with(Vec::clear);
+        self.origin_rect.with(|r| *r = None);
+    }
+}
+
+/// Floating ghost pill following the finger/pointer while dragging the Rex `+` button.
+pub(in crate::screens) fn rex_plus_drag_overlay() -> impl IntoElement {
+    let drag = RexPlusDrag::current();
+    dynamic(move || {
+        let drag = drag?;
+        drag.is_active().then(|| drag.render_overlay())
+    })
+}
+
+fn add_tab_to_preferred_session(desk: Desk, open: Open) {
+    if let Some((host, target)) = untracked(|| open.picked()) {
+        open.set_session_collapsed(host, target.host_id.clone(), target.session_id.clone(), false);
+        host.rex_add_pane(target.host_id, target.session_id, Some(target.block_id), None, RexAddMode::Window);
+        return;
+    }
+    let servers = super::collect_rex_servers_untracked(desk);
+    for (host, group) in &servers {
+        if let Some(session) = group.sessions.first() {
+            let primary = session.primary_pane();
+            open.set_session_collapsed(*host, session.host_id.clone(), session.session_id.clone(), false);
+            host.rex_add_pane(
+                session.host_id.clone(),
+                session.session_id.clone(),
+                primary.map(|p| p.target.block_id.clone()),
+                primary.and_then(|p| p.pwd.clone()),
+                RexAddMode::Window,
+            );
+            return;
+        }
+    }
+    if let Some((host, group)) = servers.into_iter().next() {
+        open.start_creating_for(desk, host, Some(group.host_id));
+    } else {
+        desk.request_settings(Some(settings::NETWORK));
+    }
+}
+
+/// Unified Rex `+` button (desktop sessions bar & mobile/tablet dock):
+/// - **Tap** opens a quick menu with `New Tab`, `New Session`, and `Add Host`.
+/// - **Drag** onto a session card to add a tab, or onto a host header to start a session there.
+pub(in crate::screens) fn rex_plus_button(desk: Desk, open: Open, fab_style: bool) -> AnyElement {
+    let menu_open = signal(false);
+    let drag = RexPlusDrag::current();
+    let suppress_press = Rc::new(Cell::new(false));
+    let scale = press_scale(true);
+    let trigger_el = element_ref();
+
+    let has_sessions = move || {
+        untracked(|| open.picked().is_some())
+            || super::collect_rex_servers(desk).iter().any(|(_, g)| !g.sessions.is_empty())
+    };
+    let start_new_session = move || {
+        let host = untracked(|| open.active().map(|a| a.host()))
+            .filter(|h| h.rex_shown())
+            .or_else(|| super::collect_rex_servers_untracked(desk).into_iter().next().map(|(h, _)| h))
+            .or_else(|| untracked(|| desk.hosts()).into_iter().find(|h| h.rex_shown()))
+            .unwrap_or_else(|| untracked(|| desk.current()));
+        if host.has_host() {
+            open.start_creating(desk, host);
+        } else {
+            desk.request_settings(Some(settings::NETWORK));
+        }
+    };
+
+    let press_suppress = suppress_press.clone();
+    let toggle_menu = move || {
+        if !press_suppress.get() {
+            menu_open.update(|v| *v = !*v);
+        }
+    };
+
+    let trigger_button = if fab_style {
+        let side = touch_target() + 8.0;
+        let inner = frosted_interactive(
+            view()
+                .size(px(side))
+                .rounded_full()
+                .items_center()
+                .justify_center()
+                .text_color(|| theme().foreground)
+                .child(icon(Icon::Plus, 20.0)),
+        );
+        pressable()
+            .test_id("rex-plus-button")
+            .rounded_full()
+            .accessibility_label(|| Some(tr("app.sessions_bars.rex_plus_a11y")))
+            .on_press(toggle_menu)
+            .child(inner)
+            .into_element()
+    } else {
+        pressable()
+            .test_id("rex-plus-button")
+            .size(px(30.0))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .rounded(|| corner(Corner::Medium))
+            .text_color(move || if menu_open.get() { theme().foreground } else { theme().muted_foreground })
+            .style_when(move || menu_open.get(), |s| s.bg(|| ink(Ink::SidebarAccent)))
+            .hover(|s| s.bg(|| ink(Ink::SidebarAccent)).text_color(|| theme().foreground))
+            .active(move |s| s.scale(scale))
+            .accessibility_label(|| Some(tr("app.sessions_bars.rex_plus_a11y")))
+            .on_press(toggle_menu)
+            .nav_focus_scoped(NavZone::Sidebar, 0, 20, false, move || {
+                menu_open.update(|v| *v = !*v);
+                true
+            })
+            .child(icon(Icon::Plus, 15.0))
+            .into_element()
+    };
+
+    let grant_suppress = suppress_press.clone();
+    let release_suppress = suppress_press.clone();
+    let term_suppress = suppress_press;
+    let grant_origin = trigger_el.clone();
+    let trigger = view()
+        .element_ref(&trigger_el)
+        .flex_shrink_0()
+        .claim_touches(TouchClaim::on_move().ask(move |req: &ClaimRequest| {
+            let d = req.event.gesture.delta;
+            if d.x.0.hypot(d.y.0) >= 10.0 {
+                req.claim();
+            }
+        }))
+        .keep_touches(true)
+        .on_responder_grant(move |event: &ResponderEvent| {
+            grant_suppress.set(true);
+            menu_open.set(false);
+            if let Some(d) = drag {
+                d.start_drag(grant_origin.clone(), event.page);
+            }
+        })
+        .on_responder_move(move |event: &ResponderEvent| {
+            if let Some(d) = drag {
+                d.update_pointer(event.page);
+            }
+        })
+        .on_responder_release(move |event: &ResponderEvent| {
+            if let Some(d) = drag {
+                d.finish(event.page, desk, open);
+            }
+            let suppress = release_suppress.clone();
+            set_timeout(std::time::Duration::ZERO, move || suppress.set(false));
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| {
+            if let Some(d) = drag {
+                d.cancel();
+            }
+            let suppress = term_suppress.clone();
+            set_timeout(std::time::Duration::ZERO, move || suppress.set(false));
+        })
+        .child(trigger_button);
+
+    let menu_body = move || {
+        focus_scope(
+            NavZone::Sidebar,
+            move || menu_open.get(),
+            true,
+            Some(Rc::new(move || {
+                menu_open.set(false);
+                true
+            })),
+            move || {
+                let make_item = move |id: &'static str,
+                                      glyph: Icon,
+                                      caption: SharedString,
+                                      order: u16,
+                                      first: bool,
+                                      on_pick: Rc<dyn Fn()>| {
+                    let on_nav = Rc::clone(&on_pick);
+                    nsh_base::button()
+                        .test_id(id)
+                        .w_full()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(|| corner(Corner::Small))
+                        .text_color(|| theme().foreground)
+                        .hover(|s| s.bg(|| theme().muted))
+                        .active(|s| s.bg(|| theme().border.opacity(0.75)))
+                        .on_press(move || {
+                            menu_open.set(false);
+                            on_pick();
+                        })
+                        .nav_focus_in_trap(0, order, first, move || {
+                            menu_open.set(false);
+                            on_nav();
+                            true
+                        })
+                        .child(icon(glyph, 14.0))
+                        .child(label(caption, Type::Step))
+                };
+                let new_tab = when(has_sessions, move || {
+                    make_item(
+                        "rex-plus-new-tab",
+                        Icon::Terminal,
+                        tr("app.sessions_bars.new_tab"),
+                        10,
+                        true,
+                        Rc::new(move || add_tab_to_preferred_session(desk, open)),
+                    )
+                });
+                let new_sess = make_item(
+                    "rex-plus-new-session",
+                    Icon::Plus,
+                    tr("app.sessions_inbox.new_session"),
+                    20,
+                    false,
+                    Rc::new(start_new_session),
+                );
+                let add_host = make_item(
+                    "rex-plus-add-host",
+                    Icon::Cloud,
+                    tr("settings.network.rex.add_server"),
+                    30,
+                    false,
+                    Rc::new(move || desk.request_settings(Some(settings::NETWORK))),
+                );
+                view()
+                    .test_id("rex-plus-menu")
+                    .w(px(196.0))
+                    .p_1()
+                    .gap_0p5()
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| theme().popover)
+                    .shadow_lg()
+                    .child(new_tab)
+                    .child(new_sess)
+                    .child(add_host)
+            },
+        )
+    };
+
+    let placement = if fab_style { Placement::Top } else { Placement::Bottom };
+    animate_popover(
+        popover()
+            .open(move || Some(menu_open.get()))
+            .on_open_change(move |ev: &PopoverEvent| {
+                if let PopoverEvent::OpenChange(next, _) = ev {
+                    menu_open.set(*next);
+                }
+            })
+            .placement(placement)
+            .align(Align::End)
+            .offset(px(6.0))
+            .margin(px(8.0))
+            .trigger(trigger)
+            .child(dynamic(menu_body)),
+        placement,
+        Align::End,
+    )
+    .into_element()
+}
 
 impl From<RexRowState> for RexTabTone {
     fn from(state: RexRowState) -> Self {
@@ -278,7 +806,24 @@ pub(in crate::screens) fn sidebar_server_block(
     )
     .test_id(&format!("rex-server-menu-{server_id}"));
 
-    let header = rex_server_header(glyph, move || name.get(), connected, server_menu);
+    let header_ref = element_ref();
+    let drag_host_id = server_id.clone();
+    let drag_ctx = RexPlusDrag::current();
+    if let Some(drag) = drag_ctx {
+        let hid = drag_host_id.clone();
+        drag.register(
+            header_ref,
+            Rc::new(move || RexDropTarget::Host { host, rex_host_id: hid.clone(), label: name.get_untracked() }),
+        );
+    }
+    let host_drop_hovered = computed(move || drag_ctx.is_some_and(|d| d.is_hovered_host(&drag_host_id)));
+    let header = view()
+        .element_ref(&header_ref)
+        .rounded(|| corner(Corner::Medium))
+        .border_1()
+        .border_color(move || if host_drop_hovered.get() { theme().ring } else { AdaptiveColor::TRANSPARENT })
+        .bg(move || if host_drop_hovered.get() { theme().primary.opacity(0.10) } else { AdaptiveColor::TRANSPARENT })
+        .child(rex_server_header(glyph, move || name.get(), connected, server_menu));
 
     let add_first_server_id = server_id;
     let empty_server = when(
@@ -532,8 +1077,9 @@ fn sidebar_session_block(
                         |t: &RexTabRow| t.window_id.clone(),
                         move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
                             let tab_memo = computed(move || tab_sig.get());
-                            let is_first = idx.get_untracked() == 0;
-                            let is_last = row.with_untracked(|r| idx.get_untracked() + 1 >= r.tabs.len());
+                            let is_first: Rc<dyn Fn() -> bool> = Rc::new(move || idx.get() == 0);
+                            let is_last: Rc<dyn Fn() -> bool> =
+                                Rc::new(move || row.with(|r| idx.get() + 1 >= r.tabs.len()));
                             let tab_el = sidebar_tab_row(
                                 desk,
                                 host,
@@ -553,14 +1099,50 @@ fn sidebar_session_block(
         },
     );
 
-    view().w_full().gap_1p5().child(head).child(edit_card).child(tabs_body)
+    let session_ref = element_ref();
+    let drop_host_id = host_id.clone();
+    let drop_sess_id = session_id.clone();
+    let drag_ctx = RexPlusDrag::current();
+    if let Some(drag) = drag_ctx {
+        let hid = drop_host_id.clone();
+        let sid = drop_sess_id.clone();
+        drag.register(
+            session_ref,
+            Rc::new(move || {
+                let latest = row.get_untracked();
+                let primary = latest.primary_pane();
+                RexDropTarget::Session {
+                    host,
+                    rex_host_id: hid.clone(),
+                    session_id: sid.clone(),
+                    label: title_text.get_untracked(),
+                    anchor: primary.map(|p| p.target.block_id.clone()),
+                    cwd: primary.and_then(|p| p.pwd.clone()),
+                }
+            }),
+        );
+    }
+    let session_drop_hovered =
+        computed(move || drag_ctx.is_some_and(|d| d.is_hovered_session(&drop_host_id, &drop_sess_id)));
+
+    view()
+        .element_ref(&session_ref)
+        .w_full()
+        .gap_1p5()
+        .rounded(|| corner(Corner::Large))
+        .border_1()
+        .border_color(move || if session_drop_hovered.get() { theme().ring } else { AdaptiveColor::TRANSPARENT })
+        .bg(move || if session_drop_hovered.get() { theme().primary.opacity(0.08) } else { AdaptiveColor::TRANSPARENT })
+        .child(head)
+        .child(edit_card)
+        .child(tabs_body)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct TabRowLayout {
     show_host: bool,
-    is_first: bool,
-    is_last: bool,
+    is_first: Rc<dyn Fn() -> bool>,
+    is_last: Rc<dyn Fn() -> bool>,
 }
 
 /// Renders a single Rex tab row inside a pill card, with touch swipe actions (`Acknowledge`,
@@ -736,8 +1318,8 @@ pub(in crate::screens) fn sidebar_search_row(
                 |t: &RexTabRow| t.window_id.clone(),
                 move |tab_sig: ReadSignal<RexTabRow>, idx: ReadSignal<usize>| {
                     let tab_memo = computed(move || tab_sig.get());
-                    let is_first = idx.get_untracked() == 0;
-                    let is_last = row.with_untracked(|r| idx.get_untracked() + 1 >= r.tabs.len());
+                    let is_first: Rc<dyn Fn() -> bool> = Rc::new(move || idx.get() == 0);
+                    let is_last: Rc<dyn Fn() -> bool> = Rc::new(move || row.with(|r| idx.get() + 1 >= r.tabs.len()));
                     let tab_el = sidebar_tab_row(
                         desk,
                         host,

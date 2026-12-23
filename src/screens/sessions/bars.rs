@@ -81,14 +81,6 @@ impl Bars {
         .shown_when(move || desk.current().has_host())
     }
 
-    fn new_rex(self) -> BarButton {
-        let Self { desk, rex, .. } = self;
-        BarButton::new("new-rex-pane", Icon::RexNew, &REX_NEW, l("sessions.new_rex_session"), move || {
-            start_new_rex(desk, rex)
-        })
-        .shown_when(move || any_rex_shown(desk))
-    }
-
     fn screen(self) -> BarButton {
         let desk = self.desk;
         let actions = move || {
@@ -284,7 +276,7 @@ impl Bars {
         let on_rex = computed(move || effective_sidebar_tab(desk, rex) == rex::SidebarTab::Rex);
         dynamic(move || {
             if on_rex.get() {
-                untracked(|| capsule_button(self.new_rex())).into_element()
+                untracked(|| rex::rex_plus_button(desk, rex, true))
             } else {
                 untracked(|| capsule_button(self.new_session())).into_element()
             }

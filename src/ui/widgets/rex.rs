@@ -511,10 +511,7 @@ pub fn rex_session_header<A>(
         .active(|s| s.opacity(0.75))
         .focus_visible(focus_ring)
         .accessibility_label(move || Some(spoken()))
-        .on_press(move || {
-            motion::glides();
-            on_toggle();
-        })
+        .on_press(on_toggle)
         .child(label(name, step).font_weight(FontWeight::MEDIUM).number_of_lines(1_u32).flex_shrink(1.0).min_w(px(0.0)))
         .child(collapsed_count);
 
@@ -539,10 +536,7 @@ pub fn rex_session_header<A>(
                 tr_args_string("app.widgets_rex.expand_name", &[("name", &name())])
             }))
         })
-        .on_press(move || {
-            motion::glides();
-            on_toggle();
-        })
+        .on_press(on_toggle)
         .child(icon_of(move || if expanded() { Icon::ChevronDown } else { Icon::ChevronRight }, chevron_glyph));
 
     if touch {
@@ -780,13 +774,15 @@ pub fn rex_tab_row(
         .flex_row()
         .flex_1()
         .min_w(px(0.0))
+        .overflow_hidden()
         .items_baseline()
         .gap_1p5()
         .child(
             label(move || face.with(|f| f.primary.clone()), primary_step)
                 .font_weight(FontWeight::MEDIUM)
                 .number_of_lines(1_u32)
-                .flex_shrink_0()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
                 .max_w(px(if touch { 132.0 } else { 108.0 }))
                 .text_color(|| theme().foreground),
         )
@@ -860,6 +856,8 @@ pub fn rex_tab_row(
     let build_row_btn = move |on_click: Box<dyn Fn()>| {
         nsh_base::button()
             .w_full()
+            .min_w(px(0.0))
+            .overflow_hidden()
             .min_h(px(min_h))
             .flex_row()
             .items_center()
@@ -1189,7 +1187,7 @@ pub fn rex_settings_server_row<A>(
             RexSettingsTone::Error => theme().destructive,
             RexSettingsTone::Connected | RexSettingsTone::Paused => theme().muted_foreground,
         }));
-    let err_line = error_detail.map(|err| label(err, Type::Micro).text_pretty().text_color(|| theme().destructive));
+    let err_line = error_detail.map(rex_error_with_links);
     let meta = view()
         .flex_1()
         .min_w(px(0.0))
@@ -1207,6 +1205,80 @@ pub fn rex_settings_server_row<A>(
         .child(tile)
         .child(meta)
         .child(view().flex_row().items_center().gap_1p5().flex_shrink_0().child(actions))
+}
+
+/// Renders a Rex/SSH error or login message with tappable `https://` links, and promotes a
+/// primary `Open` button whenever the message contains exactly one safe `https://` link.
+pub fn rex_error_with_links(err: SharedString) -> View {
+    let urls: Vec<String> =
+        icebow_proto::extract_https_urls(&err).into_iter().filter(|u| crate::ui::is_safe_http_url(u)).collect();
+    let msg = label(err, Type::Micro).text_pretty().text_color(|| theme().destructive);
+    if urls.is_empty() {
+        return view().child(msg);
+    }
+    let scale = motion::press_scale(true);
+    if urls.len() == 1 {
+        let single_url = urls[0].clone();
+        let link_url = single_url.clone();
+        let link_label = SharedString::from(single_url.clone());
+        let link_btn = nsh_base::button()
+            .test_id("rex-ssh-login-link")
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .rounded(|| tokens::corner(Corner::Small))
+            .text_color(|| tokens::ink(Ink::Live))
+            .transition_all()
+            .duration(motion::INSTANT)
+            .ease_out()
+            .hover(|s| s.opacity(0.8))
+            .active(move |s| s.scale(scale))
+            .focus_visible(focus_ring)
+            .accessibility_label(move || Some(SharedString::from(format!("Open {link_url}"))))
+            .on_press({
+                let u = single_url.clone();
+                move || {
+                    drop(open_url(u.clone()));
+                }
+            })
+            .child(label(move || link_label.clone(), Type::Micro).number_of_lines(1_u32));
+        let open_btn = crate::ui::button(crate::ui::Variant::Primary, crate::ui::Size::Xs, tr("common.open"))
+            .test_id("rex-ssh-login-open")
+            .on_press(move || {
+                drop(open_url(single_url.clone()));
+            });
+        return view()
+            .gap_1p5()
+            .child(msg)
+            .child(view().flex_row().flex_wrap().items_center().gap_2().child(open_btn).child(link_btn));
+    }
+
+    let chips = view().flex_row().flex_wrap().items_center().gap_1p5().children(urls.into_iter().enumerate().map(
+        move |(idx, url)| {
+            let text = SharedString::from(url.clone());
+            let spoken = SharedString::from(format!("Open {url}"));
+            nsh_base::button()
+                .test_id(&format!("rex-ssh-login-link-{idx}"))
+                .px_2()
+                .py_0p5()
+                .rounded(|| tokens::corner(Corner::Small))
+                .border_1()
+                .border_color(|| theme().border)
+                .bg(|| theme().muted)
+                .text_color(|| tokens::ink(Ink::Live))
+                .transition_all()
+                .duration(motion::INSTANT)
+                .ease_out()
+                .hover(|s| s.bg(|| theme().border.opacity(0.6)))
+                .active(move |s| s.scale(scale))
+                .focus_visible(focus_ring)
+                .accessibility_label(move || Some(spoken.clone()))
+                .on_press(move || {
+                    drop(open_url(url.clone()));
+                })
+                .child(label(move || text.clone(), Type::Micro).number_of_lines(1_u32))
+        },
+    ));
+    view().gap_1p5().child(msg).child(chips)
 }
 
 #[cfg(test)]
@@ -1546,6 +1618,33 @@ mod tests {
             app.press("id:rex-bell-rockymac")?;
             app.wait_for("label:Phone alerts on for RockyMac")?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ssh_login_error_surfaces_open_button_for_single_https_link_and_chips_for_multiple() -> Result<(), String> {
+        #[component]
+        fn SshLinksBench() -> impl IntoElement {
+            view()
+                .w(px(390.0))
+                .h(px(400.0))
+                .p_3()
+                .gap_3()
+                .child(rex_error_with_links(SharedString::from(
+                    "To authenticate, visit:\nhttps://login.tailscale.com/a/9f4c21a8e0",
+                )))
+                .child(rex_error_with_links(SharedString::from(
+                    "Auth: https://sso.example.com/a and docs: https://docs.example.com/ssh",
+                )))
+        }
+        let mut config = EngineConfig::new(Root::of::<SshLinksBench>());
+        config.environment.os = Os::Ios;
+        config.viewport = Size::new(Points(390.0), Points(400.0));
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:rex-ssh-login-open")?;
+        app.wait_for("id:rex-ssh-login-link")?;
+        app.wait_for("id:rex-ssh-login-link-0")?;
+        app.wait_for("id:rex-ssh-login-link-1")?;
         Ok(())
     }
 }

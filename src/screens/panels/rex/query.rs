@@ -272,9 +272,10 @@ pub(super) fn server_group_from_detail_with(
         });
     }
     sessions.sort_by(|a, b| {
-        let rank_a = a.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(5);
-        let rank_b = b.panes.iter().map(|p| state_sort_rank(p.program_state.as_deref())).min().unwrap_or(5);
-        rank_a.cmp(&rank_b).then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
+        a.is_empty()
+            .cmp(&b.is_empty())
+            .then_with(|| a.session_display().to_lowercase().cmp(&b.session_display().to_lowercase()))
+            .then_with(|| a.session_id.cmp(&b.session_id))
     });
     RexServerGroup {
         host_id: host.id.clone(),
@@ -286,24 +287,14 @@ pub(super) fn server_group_from_detail_with(
     }
 }
 
-fn server_group_rank(group: &RexServerGroup) -> u8 {
-    group
-        .sessions
-        .iter()
-        .flat_map(|s| s.panes.iter())
-        .map(|p| state_sort_rank(p.program_state.as_deref()))
-        .min()
-        .unwrap_or(5)
-}
-
 pub(super) fn sort_server_groups(groups: &mut [(Host, RexServerGroup)]) {
     groups.sort_by(|(host_a, a), (host_b, b)| {
         let a_this_computer = !host_a.elsewhere() && a.is_local;
         let b_this_computer = !host_b.elsewhere() && b.is_local;
-        server_group_rank(a)
-            .cmp(&server_group_rank(b))
-            .then_with(|| b_this_computer.cmp(&a_this_computer))
+        b_this_computer
+            .cmp(&a_this_computer)
             .then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
+            .then_with(|| a.host_id.cmp(&b.host_id))
     });
 }
 
@@ -315,9 +306,7 @@ pub(in crate::screens) fn group_by_server(list: &RexListSnapshot) -> Vec<RexServ
     let mut groups: Vec<RexServerGroup> =
         list.hosts.iter().filter(|host| host.state == RexHostState::Connected).map(server_group_from_detail).collect();
     groups.sort_by(|a, b| {
-        server_group_rank(a)
-            .cmp(&server_group_rank(b))
-            .then_with(|| a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()))
+        a.display_name().to_lowercase().cmp(&b.display_name().to_lowercase()).then_with(|| a.host_id.cmp(&b.host_id))
     });
     groups
 }

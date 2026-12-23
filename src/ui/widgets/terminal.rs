@@ -125,6 +125,7 @@ pub struct TerminalMiniPane {
     pub w: f32,
     pub h: f32,
     pub focused: bool,
+    pub floating: bool,
 }
 
 /// One tab represented in the floating bottom dock and transient spatial minimap HUD.
@@ -552,7 +553,10 @@ pub fn terminal_minimap_hud_at(
                 )
                 .child(when(has_splits, move || {
                     dynamic(move || {
-                        let rects = entry.with(|(_, item)| item.split_rects.clone());
+                        let mut rects = entry.with(|(_, item)| item.split_rects.clone());
+                        // Draw tiled panes first, floating windows above tiled panes, and always
+                        // lift the selected/focused pane on top so it is never obscured.
+                        rects.sort_by_key(minimap_pane_paint_order);
                         let w = tile_width();
                         let active_tab = is_active();
                         view()
@@ -565,17 +569,39 @@ pub fn terminal_minimap_hud_at(
                                 let px_w = (pane.w * w - gap).max(2.0);
                                 let px_h = (pane.h * TILE_H - gap).max(2.0);
                                 let focused = pane.focused;
+                                let floating = pane.floating;
+                                let z = if focused {
+                                    3
+                                } else if floating {
+                                    2
+                                } else {
+                                    1
+                                };
                                 view()
                                     .absolute()
                                     .left(px(px_x))
                                     .top(px(px_y))
                                     .w(px(px_w))
                                     .h(px(px_h))
+                                    .z_index(z)
                                     .rounded(px(2.0))
-                                    .bg(move || match (active_tab, focused) {
-                                        (true, true) => tokens::ink(Ink::Live),
-                                        (true, false) => tokens::ink(Ink::Live).opacity(0.45),
-                                        (false, _) => theme().muted,
+                                    .when(floating || focused, |v| {
+                                        v.border(px(0.75)).border_color(move || {
+                                            if active_tab && focused {
+                                                theme().background.opacity(0.85)
+                                            } else if floating {
+                                                theme().foreground.opacity(0.42)
+                                            } else {
+                                                theme().border.opacity(0.5)
+                                            }
+                                        })
+                                    })
+                                    .bg(move || match (active_tab, focused, floating) {
+                                        (true, true, _) => tokens::ink(Ink::Live),
+                                        (true, false, true) => theme().card,
+                                        (true, false, false) => tokens::ink(Ink::Live).opacity(0.40),
+                                        (false, _, true) => theme().card,
+                                        (false, _, false) => theme().muted,
                                     })
                             }))
                             .into_element()
@@ -604,6 +630,10 @@ pub fn terminal_minimap_hud_at(
         .style_when(move || !mounted.get(), |s| s.hidden())
         .bind_motion(&hud_motion)
         .child(card)
+}
+
+fn minimap_pane_paint_order(pane: &TerminalMiniPane) -> (bool, bool) {
+    (pane.focused, pane.floating)
 }
 
 #[cfg(test)]
@@ -847,6 +877,56 @@ mod tests {
         assert!(app.screen().layout("id:terminal-tab-add")?.is_none());
         assert!(app.screen().layout("id:rex-pane-add")?.is_none());
         app.press("id:dock-tab-b")?;
+        Ok(())
+    }
+
+    #[test]
+    fn minimap_orders_floating_over_tiled_and_keeps_selected_on_top() -> Result<(), String> {
+        let tiled_bg = TerminalMiniPane { x: 0.0, y: 0.0, w: 0.5, h: 1.0, focused: false, floating: false };
+        let tiled_focus = TerminalMiniPane { x: 0.5, y: 0.0, w: 0.5, h: 1.0, focused: true, floating: false };
+        let float_bg = TerminalMiniPane { x: 0.2, y: 0.2, w: 0.6, h: 0.6, focused: false, floating: true };
+        let mut panes = [float_bg, tiled_focus, tiled_bg];
+        panes.sort_by_key(minimap_pane_paint_order);
+        assert_eq!(panes, [tiled_bg, float_bg, tiled_focus]);
+
+        #[component]
+        fn FloatingMinimapBench() -> impl IntoElement {
+            let tabs = computed(|| {
+                vec![
+                    TerminalDockTab {
+                        key: "t0".into(),
+                        title: "split".into(),
+                        icon: Icon::Terminal,
+                        status_dot: None,
+                        pinned: false,
+                        panes: 3,
+                        split_rects: vec![
+                            TerminalMiniPane { x: 0.0, y: 0.0, w: 0.5, h: 1.0, focused: true, floating: false },
+                            TerminalMiniPane { x: 0.5, y: 0.0, w: 0.5, h: 1.0, focused: false, floating: false },
+                            TerminalMiniPane { x: 0.2, y: 0.2, w: 0.6, h: 0.6, focused: false, floating: true },
+                        ],
+                        test_id: Some("mm-tab-0".into()),
+                    },
+                    TerminalDockTab {
+                        key: "t1".into(),
+                        title: "shell".into(),
+                        icon: Icon::Terminal,
+                        status_dot: None,
+                        pinned: false,
+                        panes: 1,
+                        split_rects: Vec::new(),
+                        test_id: Some("mm-tab-1".into()),
+                    },
+                ]
+            });
+            view().flex_1().relative().child(terminal_minimap_hud(move || tabs.get(), || 0, || true))
+        }
+
+        let mut config = EngineConfig::new(Root::of::<FloatingMinimapBench>());
+        config.viewport = Size::new(Points(600.0), Points(400.0));
+        config.environment.os = Os::Ios;
+        let mut app = Headless::start(config).map_err(|e| e.to_string())?;
+        app.wait_for("id:terminal-minimap-hud")?;
         Ok(())
     }
 }

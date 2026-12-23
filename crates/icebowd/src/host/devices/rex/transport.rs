@@ -318,13 +318,40 @@ fn make_short_tunnel_socket_path() -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+/// Summarizes SSH stderr output while preserving multi-line login/auth messages that contain an
+/// `https://` or `http://` URL (e.g. Tailscale SSH check / SSO verification prompts) so the UI can
+/// show tappable links and an `Open` button.
+pub(super) fn summarize_ssh_stderr(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let has_url = trimmed.to_ascii_lowercase().contains("https://") || trimmed.to_ascii_lowercase().contains("http://");
+    if !has_url {
+        return trimmed.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned();
+    }
+    let mut kept = Vec::new();
+    let mut total_chars = 0_usize;
+    for line in trimmed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if kept.len() >= 6 || total_chars + line.len() > 600 {
+            if line.to_ascii_lowercase().contains("https://") && !kept.iter().any(|k: &&str| k.contains("https://")) {
+                kept.push(line);
+            }
+            continue;
+        }
+        total_chars += line.len() + 1;
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
 #[cfg(unix)]
 async fn read_stderr_snippet(pipe: Option<tokio::process::ChildStderr>) -> String {
     use tokio::io::AsyncReadExt;
     let Some(mut pipe) = pipe else { return String::new() };
     let mut buf = Vec::new();
     let _ = tokio::time::timeout(Duration::from_millis(250), pipe.read_to_end(&mut buf)).await;
-    String::from_utf8_lossy(&buf).trim().lines().last().unwrap_or("").trim().to_owned()
+    summarize_ssh_stderr(&String::from_utf8_lossy(&buf))
 }
 
 /// Discovers the remote Rex server Unix socket over SSH (and starts the personal Rex server if
@@ -361,21 +388,63 @@ async fn discover_remote_rex_socket(target: &str) -> Result<String> {
     .stderr(std::process::Stdio::piped())
     .kill_on_drop(true);
 
-    let output = tokio::time::timeout(SSH_PROBE_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| anyhow!("Timed out probing remote Rex server over SSH ({target})"))?
-        .with_context(|| format!("run ssh probe against {target}"))?;
+    let mut child = cmd.spawn().with_context(|| format!("run ssh probe against {target}"))?;
+    let mut stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(ref mut out) = stdout_pipe {
+            let _ = tokio::io::AsyncReadExt::read_to_end(out, &mut buf).await;
+        }
+        buf
+    });
+    let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let stderr_shared = stderr_buf.clone();
+    let stderr_task = tokio::spawn(async move {
+        if let Some(mut err) = stderr_pipe {
+            let mut chunk = [0u8; 1024];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut err, &mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut guard = stderr_shared.lock().unwrap_or_else(|e| e.into_inner());
+                        let rem = 16 * 1024 - guard.len();
+                        if rem > 0 {
+                            guard.extend_from_slice(&chunk[..n.min(rem)]);
+                        }
+                    }
+                }
+            }
+        }
+    });
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let status = match tokio::time::timeout(SSH_PROBE_TIMEOUT, child.wait()).await {
+        Ok(res) => res.with_context(|| format!("wait for ssh probe against {target}"))?,
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_millis(200), stderr_task).await;
+            stdout_task.abort();
+            let raw_stderr = stderr_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let snippet = summarize_ssh_stderr(&String::from_utf8_lossy(&raw_stderr));
+            if !snippet.is_empty() {
+                bail!("Timed out probing remote Rex server over SSH ({target}): {snippet}");
+            }
+            bail!("Timed out probing remote Rex server over SSH ({target})");
+        }
+    };
+    let stdout = stdout_task.await.unwrap_or_default();
+    let _ = stderr_task.await;
+    let raw_stderr = stderr_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+
+    if !status.success() {
+        let stderr = summarize_ssh_stderr(&String::from_utf8_lossy(&raw_stderr));
         if !stderr.is_empty() {
-            let line = stderr.lines().last().unwrap_or(&stderr).trim();
-            bail!("SSH probe to {target} failed: {line}");
+            bail!("SSH probe to {target} failed: {stderr}");
         }
         bail!("No running Rex server socket found on {target}");
     }
 
-    let sock = String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or("").trim().to_owned();
+    let sock = String::from_utf8_lossy(&stdout).lines().next().unwrap_or("").trim().to_owned();
     if sock.is_empty() || !sock.starts_with('/') {
         bail!("Remote Rex socket probe on {target} returned invalid path `{sock}`");
     }
@@ -1020,5 +1089,16 @@ mod tests {
         assert_eq!(default_label_for_endpoint("ssh://alice@cloud.example.com:2222"), "cloud");
         assert_eq!(default_label_for_endpoint("rockymac-rex.taild4099.ts.net"), "rockymac-rex");
         assert_eq!(default_label_for_endpoint("unix:///tmp/mybox.sock"), "mybox");
+    }
+
+    #[test]
+    fn summarizes_ssh_stderr_preserving_login_url_lines() {
+        let auth_banner = "To authenticate, visit:\n\n  https://login.tailscale.com/a/9f4c21a8e0\n\nPermission denied.";
+        let summary = summarize_ssh_stderr(auth_banner);
+        assert!(summary.contains("https://login.tailscale.com/a/9f4c21a8e0"), "summary={summary}");
+        assert!(summary.contains("To authenticate, visit:"), "summary={summary}");
+
+        let plain = "Warning: Permanently added host\nConnection refused";
+        assert_eq!(summarize_ssh_stderr(plain), "Connection refused");
     }
 }

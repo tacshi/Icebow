@@ -216,12 +216,20 @@ struct HostEntry {
 
 impl HostEntry {
     fn from_config(cfg: &RexHostConfig) -> Self {
+        let mut endpoints = Vec::with_capacity(1 + cfg.endpoints.len());
+        endpoints.push(cfg.host.clone());
+        for ep in &cfg.endpoints {
+            let t = ep.trim();
+            if !t.is_empty() && !endpoints.iter().any(|e| e.eq_ignore_ascii_case(t)) {
+                endpoints.push(t.to_owned());
+            }
+        }
         Self {
             id: cfg.id.clone(),
             label: cfg.label.clone(),
             host: cfg.host.clone(),
             port: cfg.port,
-            endpoints: vec![cfg.host.clone()],
+            endpoints,
             enabled: cfg.enabled,
             notify_blocked: cfg.notify_blocked,
             icon: cfg.icon.clone(),
@@ -310,10 +318,13 @@ pub(crate) type RexJobRunner = Arc<
 >;
 
 fn build_host_status(entry: &HostEntry, rt: Option<&HostRuntime>, is_local: bool) -> RexHostStatus {
+    let extra_endpoints: Vec<String> =
+        entry.endpoints.iter().filter(|ep| !ep.eq_ignore_ascii_case(&entry.host)).cloned().collect();
     RexHostStatus {
         id: entry.id.clone(),
         label: entry.label.clone(),
         host: entry.host.clone(),
+        endpoints: extra_endpoints,
         port: entry.port,
         enabled: entry.enabled,
         notify_blocked: entry.notify_blocked,
@@ -767,11 +778,24 @@ impl RexBridge {
 
     /// Adds or updates a Rex host configuration, persists `<ICEBOW_HOME>/rex.json`, updates the
     /// `tsnet` dial allowlist, and triggers immediate connection when reachable.
+    #[cfg(test)]
     pub(in crate::host) fn add_host(
         self: &Arc<Self>,
         label: Option<String>,
         raw_host: String,
         port: Option<u16>,
+    ) -> Result<RexHostStatus> {
+        self.add_host_with_options(label, raw_host, port, Vec::new(), None)
+    }
+
+    /// Adds or updates a Rex host configuration with optional ordered fallback endpoints and host icon.
+    pub(in crate::host) fn add_host_with_options(
+        self: &Arc<Self>,
+        label: Option<String>,
+        raw_host: String,
+        port: Option<u16>,
+        extra_endpoints: Vec<String>,
+        icon: Option<String>,
     ) -> Result<RexHostStatus> {
         if let Some(p) = port
             && p == 0
@@ -786,15 +810,41 @@ impl RexBridge {
         {
             bail!("Rex Unix socket endpoint must not point inside Icebow's own home directory.");
         }
+        let mut normalized_extras = Vec::new();
+        for raw_ep in extra_endpoints {
+            let t = raw_ep.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let (ep, ep_port) = normalize_rex_endpoint_input(t)?;
+            let ep = format_fallback_endpoint(ep, ep_port);
+            if let Ok(parsed) = parse_rex_endpoint(&ep, port, suffix.as_deref())
+                && parsed.points_into_icebow_home(self.shared.home())
+            {
+                bail!("Rex Unix socket endpoint must not point inside Icebow's own home directory.");
+            }
+            if !ep.eq_ignore_ascii_case(&host)
+                && !normalized_extras.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&ep))
+            {
+                normalized_extras.push(ep);
+            }
+        }
         let default_label = default_label_for_endpoint(&host);
         let label =
             label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).unwrap_or(default_label);
+        let explicit_icon = icon.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned);
 
         let id = {
             let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = configs.iter_mut().find(|c| c.host.eq_ignore_ascii_case(&host) && c.port == port) {
                 existing.label = label;
                 existing.enabled = true;
+                if !normalized_extras.is_empty() {
+                    existing.endpoints = normalized_extras;
+                }
+                if explicit_icon.is_some() {
+                    existing.icon = explicit_icon;
+                }
                 let id = existing.id.clone();
                 save_configs(self.shared.home(), &configs)?;
                 id
@@ -804,10 +854,11 @@ impl RexBridge {
                     id: id.clone(),
                     label,
                     host,
+                    endpoints: normalized_extras,
                     port,
                     enabled: true,
                     notify_blocked: true,
-                    icon: None,
+                    icon: explicit_icon,
                 });
                 save_configs(self.shared.home(), &configs)?;
                 id
@@ -824,6 +875,96 @@ impl RexBridge {
             .into_iter()
             .find(|s| s.id == id)
             .ok_or_else(|| anyhow::anyhow!("Rex host `{id}` not found after saving"))
+    }
+
+    /// Updates a configured Rex server's display label, icon, and/or ordered endpoints list.
+    /// Validates all inputs before mutating in-memory configuration so rejected edits never leave
+    /// partial changes behind.
+    pub(in crate::host) fn update_host(
+        self: &Arc<Self>,
+        id: &str,
+        label: Option<String>,
+        icon: Option<String>,
+        endpoints: Option<Vec<String>>,
+    ) -> Result<RexHostStatus> {
+        let id = id.trim();
+        let suffix = self.effective_magic_dns_suffix();
+        let mut need_restart = false;
+        let updated_id = {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pos) = configs.iter().position(|c| c.id == id || c.label.eq_ignore_ascii_case(id)) else {
+                bail!("Rex host `{id}` not found.");
+            };
+            let mut candidate = configs[pos].clone();
+            if let Some(new_label) = label {
+                let trimmed = new_label.trim();
+                if !trimmed.is_empty() {
+                    candidate.label = trimmed.to_owned();
+                }
+            }
+            if let Some(new_icon) = icon {
+                let trimmed = new_icon.trim();
+                candidate.icon = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+            }
+            if let Some(raw_endpoints) = endpoints {
+                let mut primary: Option<(String, Option<u16>)> = None;
+                let mut fallbacks: Vec<String> = Vec::new();
+                for raw_ep in raw_endpoints {
+                    let t = raw_ep.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let (ep, ep_port) = normalize_rex_endpoint_input(t)?;
+                    let check_str = format_fallback_endpoint(ep.clone(), ep_port);
+                    if let Ok(parsed) = parse_rex_endpoint(&check_str, candidate.port, suffix.as_deref())
+                        && parsed.points_into_icebow_home(self.shared.home())
+                    {
+                        bail!("Rex Unix socket endpoint must not point inside Icebow's own home directory.");
+                    }
+                    if primary.is_none() {
+                        primary = Some((ep, ep_port));
+                    } else {
+                        let stored = format_fallback_endpoint(ep, ep_port);
+                        let (ref prim_host, prim_port) = *primary.as_ref().unwrap();
+                        let prim_full = format_fallback_endpoint(prim_host.clone(), prim_port);
+                        if !stored.eq_ignore_ascii_case(&prim_full)
+                            && !fallbacks.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&stored))
+                        {
+                            fallbacks.push(stored);
+                        }
+                    }
+                }
+                let Some((primary_host, primary_port)) = primary else {
+                    bail!("Rex host must keep at least one endpoint.");
+                };
+                let next_port = primary_port.unwrap_or(candidate.port);
+                if candidate.host != primary_host || candidate.port != next_port || candidate.endpoints != fallbacks {
+                    candidate.host = primary_host;
+                    candidate.port = next_port;
+                    candidate.endpoints = fallbacks;
+                    need_restart = true;
+                }
+            }
+            let updated_id = candidate.id.clone();
+            let mut next_configs = configs.clone();
+            next_configs[pos] = candidate;
+            save_configs(self.shared.home(), &next_configs)?;
+            *configs = next_configs;
+            updated_id
+        };
+
+        if need_restart {
+            self.pairing.sync_allowed_tsnet_targets();
+            self.restart_host_task(&updated_id);
+        }
+        self.config_notify.notify_one();
+        self.shared.tell(Change::Settings);
+        self.schedule_list_refresh();
+
+        self.statuses()
+            .into_iter()
+            .find(|s| s.id == updated_id)
+            .ok_or_else(|| anyhow::anyhow!("Rex host `{updated_id}` not found after updating"))
     }
 
     pub(in crate::host) fn remove_host(self: &Arc<Self>, id: &str) -> Result<()> {
@@ -1327,7 +1468,8 @@ impl RexBridge {
                     .and_then(|r| r.reconnect_token.clone());
 
                 let mut connected = None;
-                let mut last_err = None;
+                let mut auth_err: Option<String> = None;
+                let mut last_err: Option<String> = None;
                 for ep in &candidates {
                     let on_perform = this.make_perform_handler(entry.id.clone(), entry.label.clone());
                     let on_block_event = this.make_block_event_handler(entry.id.clone());
@@ -1390,7 +1532,11 @@ impl RexBridge {
                             break;
                         }
                         Err(err) => {
-                            last_err = Some(format!("{err:#}"));
+                            let msg = format!("{err:#}");
+                            if auth_err.is_none() && !icebow_proto::extract_https_urls(&msg).is_empty() {
+                                auth_err = Some(msg.clone());
+                            }
+                            last_err = Some(msg);
                         }
                     }
                 }
@@ -1442,7 +1588,7 @@ impl RexBridge {
                             None,
                             None,
                             None,
-                            last_err.or_else(|| Some("Could not connect to Rex server.".to_owned())),
+                            auth_err.or(last_err).or_else(|| Some("Could not connect to Rex server.".to_owned())),
                         );
                     }
                 }
@@ -1468,6 +1614,7 @@ impl RexBridge {
         rt.state = state;
         rt.client = client;
         rt.data_target = data_target;
+        let mut auto_fill_welcome: Option<(Option<String>, Option<String>)> = None;
         if let Some(w) = welcome {
             rt.client_id = w.client_id;
             rt.client_label = Some(w.client_label);
@@ -1477,6 +1624,9 @@ impl RexBridge {
             if w.reconnect_token.is_some() {
                 rt.reconnect_token = w.reconnect_token;
             }
+            if w.server_name.is_some() || w.server_icon.is_some() {
+                auto_fill_welcome = Some((w.server_name, w.server_icon));
+            }
         } else if state != RexHostState::Connected {
             rt.session_count = 0;
             rt.blocked_blocks.clear();
@@ -1485,12 +1635,54 @@ impl RexBridge {
         }
         rt.error = error;
         drop(runtimes);
+        if state == RexHostState::Connected
+            && let Some((server_name, server_icon)) = auto_fill_welcome
+        {
+            let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cfg) = configs.iter_mut().find(|c| c.id == id) {
+                let mut dirty = false;
+                if let Some(name) = server_name.filter(|s| !s.trim().is_empty()) {
+                    let default_lbl = default_label_for_endpoint(&cfg.host);
+                    if cfg.label.eq_ignore_ascii_case(&default_lbl) || cfg.label.eq_ignore_ascii_case(&cfg.host) {
+                        cfg.label = name;
+                        dirty = true;
+                    }
+                }
+                if cfg.icon.is_none() {
+                    if let Some(icon) = server_icon.filter(|s| !s.trim().is_empty()) {
+                        cfg.icon = Some(icon);
+                        dirty = true;
+                    } else {
+                        let suggested = icebow_proto::suggest_rex_host_icon(
+                            &cfg.host,
+                            &cfg.label,
+                            rex_endpoint_is_local(&cfg.host),
+                        );
+                        cfg.icon = Some(suggested.to_owned());
+                        dirty = true;
+                    }
+                }
+                if dirty {
+                    let _ = save_configs(self.shared.home(), &configs);
+                }
+            }
+        }
         if state != RexHostState::Connected {
             self.clear_watches_for_host(id);
         }
         self.shared.tell(Change::Settings);
         self.schedule_list_refresh();
     }
+}
+
+fn format_fallback_endpoint(ep: String, explicit_port: Option<u16>) -> String {
+    if let Some(p) = explicit_port
+        && !ep.contains("://")
+        && !ep.starts_with('/')
+    {
+        return format!("{ep}:{p}");
+    }
+    ep
 }
 
 fn machine_client_label() -> String {

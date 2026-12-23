@@ -728,10 +728,12 @@ pub(crate) fn show_dialog(
     // it is drawn as a popover from it, without its cancel action.
     if !phone && let Some(popover) = alert.popoverPresentationController() {
         let bounds = view.bounds();
+        let anchor_x = (bounds.size.width / 2.0).max(1.0);
+        let anchor_y = (bounds.size.height - 1.0).max(1.0);
         popover.setSourceView(Some(view));
         popover.setSourceRect(CGRect::new(
-            CGPoint::new(bounds.size.width / 2.0, bounds.size.height),
-            CGSize::ZERO,
+            CGPoint::new(anchor_x, anchor_y),
+            CGSize::new(1.0, 1.0),
         ));
         popover.setPermittedArrowDirections(UIPopoverArrowDirection::empty());
     }

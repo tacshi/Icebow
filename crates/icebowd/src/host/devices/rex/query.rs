@@ -3,12 +3,16 @@
 use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Result, bail};
+use futures_util::{StreamExt, stream};
 use icebow_proto::{
     RexBlockInfo, RexFloatingLayerInfo, RexLayoutNode, RexSessionInfo, RexSplitDirection, RexWindowInfo,
 };
 use serde_json::{Value, json};
 
 use super::{REX_RPC_TIMEOUT, client::RexClient};
+
+const SESSION_FETCH_CONCURRENCY: usize = 6;
+const BLOCK_META_CONCURRENCY: usize = 12;
 
 pub(super) struct ResolvedBlock {
     pub(super) session_id: String,
@@ -25,66 +29,97 @@ pub(super) struct TerminalMeta {
     pub(super) program_detail: Option<String>,
     pub(super) process: Option<String>,
     pub(super) process_ancestors: Vec<String>,
+    pub(super) any_succeeded: bool,
 }
 
 pub(super) async fn fetch_rex_sessions(client: &RexClient) -> Result<Vec<RexSessionInfo>> {
     let list_val = client.call("session.list", json!({}), REX_RPC_TIMEOUT).await?;
-    let raw_sessions = list_val["sessions"].as_array().cloned().unwrap_or_default();
-    let mut out = Vec::with_capacity(raw_sessions.len());
+    let raw_sessions: Vec<(usize, String, String)> = list_val["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(idx, raw)| {
+            let session_id = raw["session_id"].as_str()?.to_owned();
+            let label = raw["label"].as_str().unwrap_or_default().to_owned();
+            Some((idx, session_id, label))
+        })
+        .collect();
 
-    for raw in raw_sessions {
-        let Some(session_id) = raw["session_id"].as_str().map(str::to_owned) else {
-            continue;
-        };
-        let label = raw["label"].as_str().unwrap_or_default().to_owned();
-        let (blocks_res, view_res) = tokio::join!(
-            client.call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT),
-            client.call("session.view", json!({ "session_id": session_id }), REX_RPC_TIMEOUT),
-        );
-        let blocks_val = blocks_res.unwrap_or_else(|_| json!({ "blocks": [] }));
+    let mut indexed_sessions: Vec<(usize, RexSessionInfo)> = stream::iter(raw_sessions)
+        .map(|(sess_idx, session_id, label)| async move {
+            let (blocks_res, view_res) = tokio::join!(
+                client.call("session.list_blocks", json!({ "session_id": session_id }), REX_RPC_TIMEOUT),
+                client.call("session.view", json!({ "session_id": session_id }), REX_RPC_TIMEOUT),
+            );
+            let blocks_val = blocks_res.unwrap_or_else(|_| json!({ "blocks": [] }));
 
-        let mut blocks = Vec::new();
-        let mut terminal_ids = HashSet::new();
-        for blk in blocks_val["blocks"].as_array().into_iter().flatten() {
-            let Some(block_id) = blk["block_id"].as_str().map(str::to_owned) else {
-                continue;
-            };
-            let block_label = blk["label"].as_str().unwrap_or_default().to_owned();
-            let creator_name = blk["creator_name"].as_str().unwrap_or_default().to_owned();
-            let meta = if creator_name == "com.superlogical.terminal" {
-                terminal_ids.insert(block_id.clone());
-                fetch_terminal_meta(client, &session_id, &block_id).await
-            } else {
-                TerminalMeta {
-                    title: None,
-                    pwd: None,
-                    program_state: None,
-                    program_kind: None,
-                    program_detail: None,
-                    process: None,
-                    process_ancestors: Vec::new(),
+            let mut raw_blocks = Vec::new();
+            let mut terminal_ids = HashSet::new();
+            for (blk_idx, blk) in blocks_val["blocks"].as_array().into_iter().flatten().enumerate() {
+                let Some(block_id) = blk["block_id"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let block_label = blk["label"].as_str().unwrap_or_default().to_owned();
+                let creator_name = blk["creator_name"].as_str().unwrap_or_default().to_owned();
+                if creator_name == "com.superlogical.terminal" {
+                    terminal_ids.insert(block_id.clone());
                 }
-            };
-            blocks.push(RexBlockInfo {
-                block_id,
-                label: block_label,
-                creator_name,
-                title: meta.title,
-                pwd: meta.pwd,
-                program_state: meta.program_state,
-                program_kind: meta.program_kind,
-                program_detail: meta.program_detail,
-                process: meta.process,
-                process_ancestors: meta.process_ancestors,
-            });
-        }
+                raw_blocks.push((blk_idx, block_id, block_label, creator_name));
+            }
 
-        let (active_window_id, windows) =
-            view_res.ok().map(|view| parse_session_view(&view, &terminal_ids)).unwrap_or_else(|| (None, Vec::new()));
+            let sid_ref = session_id.as_str();
+            let mut indexed_blocks: Vec<(usize, RexBlockInfo)> = stream::iter(raw_blocks)
+                .map(|(blk_idx, block_id, block_label, creator_name)| async move {
+                    let meta = if creator_name == "com.superlogical.terminal" {
+                        fetch_terminal_meta(client, sid_ref, &block_id).await
+                    } else {
+                        TerminalMeta {
+                            title: None,
+                            pwd: None,
+                            program_state: None,
+                            program_kind: None,
+                            program_detail: None,
+                            process: None,
+                            process_ancestors: Vec::new(),
+                            any_succeeded: false,
+                        }
+                    };
+                    (
+                        blk_idx,
+                        RexBlockInfo {
+                            block_id,
+                            label: block_label,
+                            creator_name,
+                            title: meta.title,
+                            pwd: meta.pwd,
+                            program_state: meta.program_state,
+                            program_kind: meta.program_kind,
+                            program_detail: meta.program_detail,
+                            process: meta.process,
+                            process_ancestors: meta.process_ancestors,
+                        },
+                    )
+                })
+                .buffer_unordered(BLOCK_META_CONCURRENCY)
+                .collect()
+                .await;
+            indexed_blocks.sort_by_key(|(idx, _)| *idx);
+            let blocks: Vec<RexBlockInfo> = indexed_blocks.into_iter().map(|(_, b)| b).collect();
 
-        out.push(RexSessionInfo { session_id, label, blocks, active_window_id, windows });
-    }
-    Ok(out)
+            let (active_window_id, windows) = view_res
+                .ok()
+                .map(|view| parse_session_view(&view, &terminal_ids))
+                .unwrap_or_else(|| (None, Vec::new()));
+
+            (sess_idx, RexSessionInfo { session_id, label, blocks, active_window_id, windows })
+        })
+        .buffer_unordered(SESSION_FETCH_CONCURRENCY)
+        .collect()
+        .await;
+
+    indexed_sessions.sort_by_key(|(idx, _)| *idx);
+    Ok(indexed_sessions.into_iter().map(|(_, s)| s).collect())
 }
 
 pub(super) fn parse_session_view(view: &Value, terminal_ids: &HashSet<String>) -> (Option<String>, Vec<RexWindowInfo>) {
@@ -270,6 +305,7 @@ pub(super) async fn fetch_terminal_meta(client: &RexClient, session_id: &str, bl
         client.call("com.superlogical.terminal.program_status", base_req(), meta_timeout),
         client.call("com.superlogical.terminal.process", base_req(), meta_timeout),
     );
+    let any_succeeded = title_res.is_ok() || pwd_res.is_ok() || status_res.is_ok() || proc_res.is_ok();
 
     let title = title_res
         .ok()
@@ -320,7 +356,7 @@ pub(super) async fn fetch_terminal_meta(client: &RexClient, session_id: &str, bl
         }
     }
 
-    TerminalMeta { title, pwd, program_state, program_kind, program_detail, process, process_ancestors }
+    TerminalMeta { title, pwd, program_state, program_kind, program_detail, process, process_ancestors, any_succeeded }
 }
 
 const MAX_PROCESS_ANCESTORS: usize = 6;

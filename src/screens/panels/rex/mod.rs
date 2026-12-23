@@ -46,12 +46,13 @@ pub(in crate::screens) use self::{
         collect_rex_blocked_count, collect_rex_servers, collect_rex_servers_untracked,
         collect_rex_servers_with_fallback,
     },
+    helpers::rex_pair_confirm_overlay,
     query::{
         flatten_panes, group_sessions, is_blocked_state, matches_session_query, pane_subtitle, pane_title, status_badge,
     },
     sidebar::{
-        WrapTabNav, filter_server_group, rex_filter_counts, sidebar_search_row, sidebar_server_block,
-        sidebar_session_title,
+        RexPlusDrag, WrapTabNav, filter_server_group, rex_filter_counts, rex_plus_button, rex_plus_drag_overlay,
+        sidebar_search_row, sidebar_server_block, sidebar_session_title,
     },
     view::{main_view, top_bar_panes},
 };

@@ -1371,7 +1371,7 @@ pub enum Call {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
     },
-    /// Adds (or updates) a Rex server reachable over built-in Tailscale.
+    /// Adds (or updates) a Rex server reachable over built-in Tailscale, SSH, Unix, or HTTP(S).
     #[serde(rename = "rex.add_host")]
     RexAddHost {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1379,6 +1379,23 @@ pub enum Call {
         host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         port: Option<u16>,
+        /// Optional ordered fallback endpoints tried in sequence if `host` fails.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        endpoints: Vec<String>,
+        /// Optional host icon hint (`"computer"`, `"cloud"`, `"rex"`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+    },
+    /// Updates a configured Rex server's label, icon, and/or ordered endpoints.
+    #[serde(rename = "rex.update_host")]
+    RexUpdateHost {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoints: Option<Vec<String>>,
     },
     /// Removes a configured Rex server.
     #[serde(rename = "rex.remove_host")]

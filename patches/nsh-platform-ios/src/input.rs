@@ -2824,10 +2824,11 @@ fn traits(view: &AnyObject, config: &InputConfig) {
     } else {
         UITextAutocorrectionType::No
     };
-    // Smart quotes, dashes, and insert/delete spacing are corrections too: off with `autoCorrect`
-    // or for hidden input sinks (terminals/editors).
+    // Smart quotes, dashes, and insert/delete spacing follow iOS Settings whenever `auto_correct`
+    // is enabled (including `RichEditor` prose sinks, while staying off for terminals, code blocks,
+    // and password fields which disable `auto_correct`).
     let sink = is_sink(config);
-    let smart = if config.auto_correct && !password && !sink {
+    let smart = if config.auto_correct && !password {
         (
             UITextSmartQuotesType::Default.0,
             UITextSmartDashesType::Default.0,

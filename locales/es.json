@@ -1308,7 +1308,11 @@
       "screen": "Pantalla",
       "screen_its_system_is_asking": "Pantalla: su sistema está pidiendo",
       "screen_name": "Pantalla · %{name}",
-      "show_the_list_of_sessions": "Mostrar la lista de sesiones"
+      "show_the_list_of_sessions": "Mostrar la lista de sesiones",
+      "rex_plus_a11y": "Nueva pestaña, sesión o host Rex (arrastra a una sesión o host)",
+      "rex_drop_hint": "Soltar en una sesión o host",
+      "rex_drop_tab": "+ Pestaña en %{label}",
+      "rex_drop_session": "+ Sesión en %{label}"
     },
     "sessions_beside": {
       "close_side_session": "Cerrar la sesión lateral",
@@ -3390,7 +3394,10 @@
         "error": {
           "enter_host": "Introduce un nombre de host de Tailscale para Rex (p. ej., rex.your-tailnet.ts.net) o un endpoint (p. ej., ssh://user@host).",
           "host_spaces": "El nombre de host de Rex no debe contener espacios ni caracteres de control.",
-          "invalid_port": "El puerto debe ser un número entre 1 y 65535 (predeterminado 443)."
+          "invalid_port": "El puerto debe ser un número entre 1 y 65535 (predeterminado 443).",
+          "invalid_qr": "El código QR no es un enlace rex://pair.",
+          "camera_denied": "Se denegó el acceso a la cámara.",
+          "no_camera": "No hay ninguna cámara disponible en este dispositivo."
         },
         "host_a11y": "Nombre de host o endpoint de Rex",
         "host_placeholder": "rex.your-tailnet.ts.net o ssh://user@host",
@@ -3399,7 +3406,8 @@
           "copy_cli": "Copiar comando CLI del agente",
           "copy_mcp": "Copiar configuración del servidor MCP",
           "more_a11y": "Más acciones para el servidor Rex %{title}",
-          "remove_server": "Quitar servidor"
+          "remove_server": "Quitar servidor",
+          "edit_server": "Editar servidor…"
         },
         "name_a11y": "Etiqueta visible de Rex",
         "name_and_port": "Nombre y puerto",
@@ -3431,7 +3439,22 @@
           "remote_waiting_ts": "Esperando al Tailscale integrado de %{computer}.",
           "sign_in_ts": "Inicia sesión arriba en Tailscale integrado o añade un servidor Rex ssh://.",
           "waiting_ts": "Esperando a Tailscale integrado."
-        }
+        },
+        "copied_cli": "Comando CLI copiado",
+        "copied_mcp": "Configuración MCP copiada",
+        "hide_qr": "Ocultar escáner QR",
+        "scan_qr": "Escanear QR de vinculación",
+        "icon": "Icono",
+        "fallback_addresses": "Direcciones de respaldo (se prueban en orden)",
+        "edit_addresses": "Direcciones (en orden, separadas por comas)",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} respaldo",
+        "paired_toast": "Servidor Rex %{name} añadido",
+        "pair_failed_toast": "No se pudo añadir el servidor Rex: %{error}",
+        "pair_confirm_title": "¿Añadir servidor Rex?",
+        "pair_confirm_on_computer": "En %{computer}",
+        "pair_primary_tag": "Principal",
+        "pair_fallback_tag": "Respaldo",
+        "pair_confirm_warning": "Confirma solo si confías en este enlace. Icebow se conectará o abrirá SSH a las direcciones anteriores como servidor Rex."
       },
       "ts": {
         "about": "Funciona sin la app de Tailscale y junto con otras VPN.",

@@ -1773,3 +1773,68 @@ async fn rex_write_terminal_serializes_and_coalesces_rapid_keystrokes_in_order()
     io_task.abort();
     server_task.abort();
 }
+
+#[test]
+fn add_and_update_host_preserve_fallback_ports_icons_and_validate_atomically() {
+    let home = std::env::temp_dir().join(format!("icebow-rex-update-host-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let shared = Shared::open(&home).unwrap();
+    let pairing = Pairing::new(shared.clone());
+    let rex = RexBridge::new(shared.clone(), pairing.clone(), pairing.tsnet_supervisor());
+
+    // 1. New host with explicit fallback port preserves `:8443` and leaves icon unset until server welcome.
+    let added = rex
+        .add_host_with_options(
+            Some("Studio".into()),
+            "primary.tail1234.ts.net".into(),
+            Some(9443),
+            vec!["backup.tail1234.ts.net:8443".into(), "ssh://alice@10.0.0.5:2222".into()],
+            None,
+        )
+        .unwrap();
+    assert_eq!(added.host, "primary.tail1234.ts.net");
+    assert_eq!(added.port, 9443);
+    assert_eq!(added.endpoints, vec!["backup.tail1234.ts.net:8443", "ssh://alice@10.0.0.5:2222"]);
+    assert_eq!(added.icon, None, "new host without explicit icon must stay None so welcome.server_icon can populate");
+
+    // 2. Explicit icon is saved and NOT overwritten when re-adding the same server without an icon.
+    let updated = rex.update_host(&added.id, None, Some("cloud".into()), None).unwrap();
+    assert_eq!(updated.icon.as_deref(), Some("cloud"));
+    let readded = rex
+        .add_host_with_options(Some("Studio".into()), "primary.tail1234.ts.net".into(), Some(9443), Vec::new(), None)
+        .unwrap();
+    assert_eq!(readded.icon.as_deref(), Some("cloud"), "re-adding without icon must preserve chosen icon");
+
+    // 3. Rejected update_host with invalid endpoint must NOT mutate label or icon in memory or on disk.
+    let err = rex
+        .update_host(
+            &added.id,
+            Some("Should Not Persist".into()),
+            Some("computer".into()),
+            Some(vec!["bad host with spaces".into()]),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("spaces"), "{err}");
+    let after_err = rex.statuses().into_iter().find(|s| s.id == added.id).unwrap();
+    assert_eq!(after_err.label, "Studio");
+    assert_eq!(after_err.icon.as_deref(), Some("cloud"));
+    assert_eq!(after_err.endpoints, vec!["backup.tail1234.ts.net:8443", "ssh://alice@10.0.0.5:2222"]);
+
+    // 4. Valid update_host preserves fallback ports AND updates primary port cleanly.
+    let edited = rex
+        .update_host(
+            &added.id,
+            Some("Studio Pro".into()),
+            Some("computer".into()),
+            Some(vec!["new-primary.tail1234.ts.net:7443".into(), "backup2.tail1234.ts.net:8443".into()]),
+        )
+        .unwrap();
+    assert_eq!(edited.label, "Studio Pro");
+    assert_eq!(edited.icon.as_deref(), Some("computer"));
+    assert_eq!(edited.host, "new-primary.tail1234.ts.net");
+    assert_eq!(edited.port, 7443);
+    assert_eq!(edited.endpoints, vec!["backup2.tail1234.ts.net:8443"]);
+
+    let _ = std::fs::remove_dir_all(&home);
+}

@@ -83,10 +83,11 @@ pub use settings::{
     MIN_TEAM_MAX_LIVE, MIN_TEAM_MAX_WAKES, MachineGpu, MachineInfo, OptionChoice, OptionKind, PinnedRelease, ProxyMode,
     ProxySettings, QuotaCredits, QuotaWindow, ResetTicket, ResetTickets, RexAddMode, RexBlockInfo,
     RexFloatingLayerInfo, RexHostConfig, RexHostDetail, RexHostState, RexHostStatus, RexLayoutNode, RexListSnapshot,
-    RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome, RexWindowInfo,
-    SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd,
-    is_rex_agent_pane, is_rex_safe_reply_back_pane, match_option_choice, rex_endpoint_is_local,
-    rex_endpoint_matches_machine, rex_host_requires_tailscale, rex_label_is_default_for_local_machine,
+    RexPairInfo, RexPaneSnapshot, RexSendOutcome, RexSessionInfo, RexSplitDirection, RexSplitSide, RexStartOutcome,
+    RexWindowInfo, SignIn, TailscaleLoginRequest, TailscalePeer, TailscaleStatus, active_option_name, clean_rex_pwd,
+    extract_https_urls, is_rex_agent_pane, is_rex_safe_reply_back_pane, match_option_choice, parse_rex_pair_url,
+    rex_endpoint_is_local, rex_endpoint_matches_machine, rex_host_requires_tailscale,
+    rex_label_is_default_for_local_machine, suggest_rex_host_icon,
 };
 pub use sidecar::{
     ProviderHandle, SidecarAccess, SidecarContextMode, provider_handle, provider_handles, resolve_provider_handle,

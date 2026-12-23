@@ -7,7 +7,12 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{RexPaneRow, RexTarget};
-use crate::ui::{NavFocusable, Size, Type, Variant, button, label};
+use crate::{
+    desk::Desk,
+    i18n::{Tr, tr, tr_args},
+    keybindings::{NavZone, focus_scope},
+    ui::{Corner, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, label, mono},
+};
 
 pub(super) fn empty_state_with_action(
     says: impl Into<SharedString>,
@@ -15,8 +20,48 @@ pub(super) fn empty_state_with_action(
     on_press: impl Fn() + 'static,
 ) -> AnyElement {
     let says: SharedString = says.into();
+    let urls: Vec<String> =
+        icebow_proto::extract_https_urls(&says).into_iter().filter(|u| crate::ui::is_safe_http_url(u)).collect();
     let on_press = Rc::new(on_press);
     let on_press_nav = Rc::clone(&on_press);
+
+    let url_controls = (!urls.is_empty()).then(|| {
+        if urls.len() == 1 {
+            let u = urls[0].clone();
+            let u_nav = u.clone();
+            view()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    button(Variant::Primary, Size::Sm, crate::i18n::tr("common.open"))
+                        .test_id("rex-pane-error-open-url")
+                        .on_press(move || {
+                            drop(open_url(u.clone()));
+                        })
+                        .nav_focus_in_scope(2, 5, true, move || {
+                            drop(open_url(u_nav.clone()));
+                            true
+                        }),
+                )
+                .into_element()
+        } else {
+            view()
+                .flex_row()
+                .flex_wrap()
+                .justify_center()
+                .gap_1p5()
+                .children(urls.into_iter().enumerate().map(|(idx, u)| {
+                    let text = SharedString::from(u.clone());
+                    button(Variant::Default, Size::Xs, text).test_id(&format!("rex-pane-error-url-{idx}")).on_press(
+                        move || {
+                            drop(open_url(u.clone()));
+                        },
+                    )
+                }))
+                .into_element()
+        }
+    });
+
     view()
         .flex_1()
         .py_8()
@@ -27,6 +72,7 @@ pub(super) fn empty_state_with_action(
         .child(
             label(move || says.clone(), Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground),
         )
+        .child(url_controls)
         .child(button(Variant::Default, Size::Sm, action_title).on_press(move || on_press()).nav_focus_in_scope(
             2,
             10,
@@ -63,4 +109,135 @@ pub(super) fn pane_shows_continue_button(
         );
     }
     icebow_proto::is_rex_agent_pane(None, Some(target.block_label.as_str()), None, None)
+}
+
+/// Modal confirmation dialog shown whenever a `rex://pair` deep link or QR scan requests adding a
+/// Rex server, displaying every address Icebow will connect/SSH to before any connection is made.
+pub(in crate::screens) fn rex_pair_confirm_overlay(desk: Desk) -> impl IntoElement {
+    dynamic(move || {
+        let (target, pair) = desk.pending_rex_pair()?;
+        let server_name = pair.name.clone().unwrap_or_else(|| pair.host.clone());
+        let primary_addr = match pair.port {
+            Some(p) if p != icebow_proto::DEFAULT_REX_PORT && !pair.host.contains("://") => {
+                format!("{}:{p}", pair.host)
+            }
+            _ => pair.host.clone(),
+        };
+        let mut addresses = vec![primary_addr];
+        addresses.extend(pair.endpoints.clone());
+        let target_note = target.elsewhere().then(|| {
+            let computer = target.computer_name();
+            tr_args("settings.network.rex.pair_confirm_on_computer", &[("computer", &computer)])
+        });
+        let suggested = pair.icon.as_deref().unwrap_or_else(|| {
+            icebow_proto::suggest_rex_host_icon(
+                &pair.host,
+                &server_name,
+                icebow_proto::rex_endpoint_is_local(&pair.host),
+            )
+        });
+        let glyph = crate::screens::rex_host_icon(Some(suggested));
+
+        Some(focus_scope(
+            NavZone::Sidebar,
+            || true,
+            true,
+            Some(Rc::new(move || {
+                desk.dismiss_rex_pair();
+                true
+            })),
+            move || {
+                let addr_rows =
+                    view().gap_1().p_2p5().rounded(|| corner(Corner::Medium)).bg(|| theme().muted).children(
+                        addresses.iter().enumerate().map(|(idx, addr)| {
+                            let text = SharedString::from(addr.clone());
+                            let tag = if idx == 0 {
+                                tr("settings.network.rex.pair_primary_tag")
+                            } else {
+                                tr("settings.network.rex.pair_fallback_tag")
+                            };
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    mono(move || text.clone(), Type::Micro)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .flex_1()
+                                        .min_w(px(0.0))
+                                        .truncate(),
+                                )
+                                .child(label(move || tag.clone(), Type::Micro).text_color(|| theme().muted_foreground))
+                        }),
+                    );
+
+                let card =
+                    view()
+                        .w_full()
+                        .max_w(px(390.0))
+                        .p_4()
+                        .gap_3()
+                        .rounded(|| corner(Corner::Large))
+                        .border_1()
+                        .border_color(|| theme().border)
+                        .bg(|| theme().popover)
+                        .text_color(|| theme().popover_foreground)
+                        .shadow_lg()
+                        .test_id("rex-pair-confirm-dialog")
+                        .child(view().flex_row().items_center().gap_2().child(icon(glyph, 18.0)).child(
+                            label(Tr("settings.network.rex.pair_confirm_title"), Type::Title).font_weight(STRONG),
+                        ))
+                        .child(
+                            view()
+                                .gap_0p5()
+                                .child(label(SharedString::from(server_name.clone()), Type::Step).font_weight(STRONG))
+                                .child(target_note.clone().map(|note| {
+                                    label(move || note.clone(), Type::Micro).text_color(|| theme().muted_foreground)
+                                })),
+                        )
+                        .child(addr_rows)
+                        .child(
+                            label(Tr("settings.network.rex.pair_confirm_warning"), Type::Micro)
+                                .text_pretty()
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            view()
+                                .flex_row()
+                                .justify_end()
+                                .gap_2()
+                                .pt_1()
+                                .child(
+                                    button(Variant::Default, Size::Sm, Tr("common.cancel"))
+                                        .test_id("rex-pair-confirm-cancel")
+                                        .on_press(move || desk.dismiss_rex_pair())
+                                        .nav_focus_in_trap(1, 10, false, move || {
+                                            desk.dismiss_rex_pair();
+                                            true
+                                        }),
+                                )
+                                .child(
+                                    button(Variant::Primary, Size::Sm, Tr("settings.network.rex.add_server"))
+                                        .test_id("rex-pair-confirm-add")
+                                        .on_press(move || desk.confirm_rex_pair())
+                                        .nav_focus_in_trap(2, 10, true, move || {
+                                            desk.confirm_rex_pair();
+                                            true
+                                        }),
+                                ),
+                        );
+
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .z_index(25_000)
+                    .px_4()
+                    .items_center()
+                    .justify_center()
+                    .bg(|| theme().foreground.opacity(0.32))
+                    .child(card)
+            },
+        ))
+    })
 }

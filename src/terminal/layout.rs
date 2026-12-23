@@ -336,7 +336,7 @@ pub(crate) struct TabHead {
     pub first: PaneId,
     pub panes: usize,
     pub shell: Option<TerminalId>,
-    pub split_rects: Vec<(Rect, bool)>,
+    pub split_rects: Vec<(Rect, bool, bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -936,11 +936,16 @@ impl Tabs {
                 let mut all = Vec::new();
                 tab.root.panes(Rect::WHOLE, &mut all);
                 let shell = tab.shell_of(tab.focus).flatten();
-                let split_rects = if let Some(zoomed) = tab.zoomed {
-                    vec![(Rect::WHOLE, zoomed == tab.focus)]
+                let mut split_rects: Vec<(Rect, bool, bool)> = if let Some(zoomed) = tab.zoomed {
+                    vec![(Rect::WHOLE, zoomed == tab.focus, false)]
                 } else {
-                    all.iter().map(|(id, _, rect)| (*rect, *id == tab.focus)).collect()
+                    all.iter().map(|(id, _, rect)| (*rect, *id == tab.focus, false)).collect()
                 };
+                for fp in &tab.floating {
+                    if !fp.minimized {
+                        split_rects.push((fp.bounds, fp.id == tab.focus, true));
+                    }
+                }
                 TabHead { at, pinned: tab.pinned, first: tab.id, panes: tab.pane_count(), shell, split_rects }
             })
             .collect()
