@@ -1,3 +1,4 @@
+pub(crate) mod drafts;
 pub(crate) mod naming;
 
 use crate::i18n::{said, tr_args, tr_args_string, tr_string};

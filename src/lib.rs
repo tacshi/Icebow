@@ -3,7 +3,6 @@
 
 mod desk;
 mod diagnostics;
-mod drafts;
 mod host;
 mod prefs;
 
@@ -21,6 +20,7 @@ mod ui;
 mod voice;
 
 pub(crate) use remote::{looking, simulator, unlock};
+pub(crate) use timeline::drafts;
 
 pub use diagnostics::enable_fatal_engine_unwind_guard;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

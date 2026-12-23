@@ -1213,14 +1213,19 @@ mod tests {
             panic!("expected Updated");
         };
         assert_eq!(snap.members.len(), 2);
-        assert_eq!(snap.members[1].host, Some(peer_host.clone()));
-        assert_eq!(snap.members[1].computer, "ROCKYPC");
+        let remote = snap.members.iter().find(|m| m.session == remote_sid).unwrap();
+        assert_eq!(remote.host, Some(peer_host.clone()));
+        assert_eq!(remote.computer, "ROCKYPC");
 
         let TeamInfo::Members(rows) = store.team_query(TeamQuery::Members(&root)).unwrap() else {
             panic!("expected Members");
         };
-        assert!(rows[0].session_row.is_some());
-        assert_eq!(rows[1].session_row, None, "remote member must store NULL member_session_id");
+        assert!(rows.iter().find(|m| m.session == child).unwrap().session_row.is_some());
+        assert_eq!(
+            rows.iter().find(|m| m.session == remote_sid).unwrap().session_row,
+            None,
+            "remote member must store NULL member_session_id"
+        );
 
         let TeamMut::MaybeUpdated(Some((snap, _))) = store
             .team_mutate(TeamOp::UpdateRemote {
@@ -1245,8 +1250,9 @@ mod tests {
         else {
             panic!("expected MaybeUpdated(Some)");
         };
-        assert_eq!(snap.members[1].state, TeamMemberState::NeedsYou);
-        assert_eq!(snap.members[1].request_title.as_deref(), Some("Allow nvidia-smi?"));
+        let remote = snap.members.iter().find(|m| m.session == remote_sid).unwrap();
+        assert_eq!(remote.state, TeamMemberState::NeedsYou);
+        assert_eq!(remote.request_title.as_deref(), Some("Allow nvidia-smi?"));
 
         // Out-of-order older sync_seq is ignored.
         assert!(matches!(

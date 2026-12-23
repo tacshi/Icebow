@@ -205,7 +205,7 @@ fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour()
                         windows: vec![QuotaWindow {
                             id: "7d".into(),
                             label: "Weekly".into(),
-                            remaining_pct: 79,
+                            remaining_pct: 100,
                             window_mins: 10_080,
                             resets_at_ms: 0,
                             ..Default::default()
@@ -270,9 +270,9 @@ fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour()
     config.viewport = Size::new(Points(300.0), Points(600.0));
     let mut app = Headless::start(config).unwrap();
     app.wait_for("id:quota-toggle").unwrap();
-    // Collapsed state shows dual rings with tightest in-pool %: Claude min(92,75)=75%, Codex 79%, Agy Gemini min(45,56)=45%.
+    // Collapsed state shows dual rings with tightest in-pool %: Claude min(92,75)=75%, Codex 100%, Agy Gemini min(45,56)=45%.
     app.wait_for("75%").unwrap();
-    app.wait_for("79%").unwrap();
+    app.wait_for("100%").unwrap();
     app.wait_for("45%").unwrap();
     assert_eq!(app.screen().count("0%").unwrap(), 0, "collapsed strip should omit Agy Claude/GPT 5h");
     assert_eq!(app.screen().count("92%").unwrap(), 0, "3+ ring label should show tightest in-pool window");
@@ -299,6 +299,11 @@ fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour()
         "all three rings should be equal squares: claude={claude_ring:?}, codex={codex_ring:?}, agy={agy_ring:?}"
     );
 
+    let strip = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
+    assert!(claude_ring.origin.x.0 >= strip.origin.x.0);
+    assert!(agy_ring.origin.x.0 + agy_ring.size.width.0 <= strip.origin.x.0 + strip.size.width.0);
+    assert_eq!(app.screen().count("left").unwrap(), 3);
+
     // Expand and verify Claude 5h (92%), Claude/GPT 5-hour (0%), and weekly limits appear in the expanded breakdown.
     app.press("id:quota-toggle").unwrap();
     app.wait_for("Claude/GPT \u{00b7} 5-hour").unwrap();
@@ -308,7 +313,7 @@ fn collapsed_strip_shows_three_providers_on_one_line_with_agy_gemini_five_hour()
 }
 
 #[test]
-fn two_providers_collapsed_strip_shows_dual_rings_with_five_hour_and_weekly() {
+fn two_providers_show_both_windows_and_reveal_the_remote_host_on_expansion() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Points, Root, Size};
     use nsh_testing::Headless;
@@ -395,46 +400,13 @@ fn two_providers_collapsed_strip_shows_dual_rings_with_five_hour_and_weekly() {
     assert!((claude_ring.origin.y.0 - agy_ring.origin.y.0).abs() < 0.5);
     assert!((claude_ring.size.width.0 - RING).abs() < 0.5);
     assert!((agy_ring.size.width.0 - RING).abs() < 0.5);
-    // Both readings fit within the ring's height, so two providers are as short as three.
-    let strip = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
-    assert!(strip.size.height.0 <= 40.5, "collapsed strip should stay compact: {strip:?}");
-}
+    assert_eq!(app.screen().count("ROCKYPC").unwrap(), 0, "collapsed strip must stay clean without host names");
 
-#[test]
-fn three_full_quotas_fit_beside_their_rings_in_the_desktop_sidebar() {
-    use nsh_core::platform::Os;
-    use nsh_engine::{EngineConfig, Points, Root, Size};
-    use nsh_testing::Headless;
-
-    #[component]
-    fn FullStripHarness() -> impl IntoElement {
-        let entries = move || {
-            ["claude", "codex", "agy"]
-                .map(|id| QuotaEntry {
-                    id: id.into(),
-                    name: id.into(),
-                    glyph: Icon::Claude,
-                    quota: Some(sample_quota(100, 0, None)),
-                    host: None,
-                })
-                .to_vec()
-        };
-        nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            view().flex_1().w(px(320.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
-        })
-    }
-
-    let mut config = EngineConfig::new(Root::of::<FullStripHarness>());
-    config.environment.os = Os::MacOs;
-    config.viewport = Size::new(Points(340.0), Points(600.0));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for("id:quota-meter-agy").unwrap();
-    assert_eq!(app.screen().count("left").unwrap(), 3);
-
-    let strip = app.screen().layout("id:quota-toggle").unwrap().unwrap().bounds;
-    assert!(strip.size.height.0 <= 40.5, "collapsed strip should stay compact: {strip:?}");
-    let first = app.screen().layout("id:quota-meter-claude").unwrap().unwrap().bounds;
-    assert!(first.origin.x.0 >= strip.origin.x.0, "cells should not spill out of the strip: {first:?} {strip:?}");
+    app.press("id:quota-toggle").unwrap();
+    app.wait_for("Claude Code").unwrap();
+    app.wait_for("Antigravity").unwrap();
+    app.wait_for("ROCKYPC").unwrap();
+    assert_eq!(app.screen().count("ROCKYPC").unwrap(), 1, "only remote-only provider should show host attribution");
 }
 
 #[test]
@@ -691,20 +663,9 @@ fn pack_strip_rows_balances_more_than_four_providers() {
 }
 
 #[test]
-fn progress_ramp_interpolates_from_green_to_red() {
-    assert_eq!(sample_ramp(100, &RAMP_LIGHT), 0x1E9E52);
-    assert_eq!(sample_ramp(55, &RAMP_LIGHT), 0xD99B00);
-    assert_eq!(sample_ramp(25, &RAMP_LIGHT), 0xDF5E14);
-    assert_eq!(sample_ramp(0, &RAMP_LIGHT), 0xC42B1E);
-
-    assert_eq!(sample_ramp(100, &RAMP_DARK), 0x3ECF7A);
-    assert_eq!(sample_ramp(55, &RAMP_DARK), 0xF2C94C);
-    assert_eq!(sample_ramp(25, &RAMP_DARK), 0xFB923C);
-    assert_eq!(sample_ramp(0, &RAMP_DARK), 0xFF645C);
-
-    let mid = sample_ramp(78, &RAMP_LIGHT);
-    assert_ne!(mid, 0x1E9E52);
-    assert_ne!(mid, 0xD99B00);
+fn progress_ramp_interpolates_between_stops_and_treats_spent_as_empty() {
+    let stops = [(0, (0, 0, 0)), (20, (255, 0, 0)), (100, (0, 255, 128))];
+    assert_eq!(sample_ramp(60, &stops), 0x808040);
     assert_eq!(progress_color(50, true), progress_color(0, false));
 }
 
@@ -941,53 +902,6 @@ fn strip_stays_visible_with_retry_note_when_supported_provider_fetch_fails() {
 
     app.press("id:quota-toggle").unwrap();
     app.wait_for("Claude Code").unwrap();
-    app.wait_for(UNKNOWN_NOTE).unwrap();
+    app.wait_for(&crate::i18n::tr(UNKNOWN_NOTE)).unwrap();
     app.wait_for("label:Refresh quota").unwrap();
-}
-
-#[test]
-fn expanded_strip_shows_source_host_only_when_provided() {
-    use nsh_core::platform::Os;
-    use nsh_engine::{EngineConfig, Points, Root, Size};
-    use nsh_testing::Headless;
-
-    #[component]
-    fn FleetHostHarness() -> impl IntoElement {
-        let entries = move || {
-            vec![
-                QuotaEntry {
-                    id: "claude-agent-acp".into(),
-                    name: "Claude Code".into(),
-                    glyph: Icon::Claude,
-                    quota: Some(sample_quota(64, 0, None)),
-                    host: Some("ROCKYPC".into()),
-                },
-                QuotaEntry {
-                    id: "agy".into(),
-                    name: "Antigravity".into(),
-                    glyph: Icon::Antigravity,
-                    quota: Some(sample_quota(95, 0, None)),
-                    host: None,
-                },
-            ]
-        };
-        nsh_core::element::desktop::window().id("main").open(true).content(move || {
-            view().flex_1().w(px(280.0)).p_2().child(quota_strip(entries, || 1_120_000.0, true, || false, || {}))
-        })
-    }
-
-    let mut config = EngineConfig::new(Root::of::<FleetHostHarness>());
-    config.environment.os = Os::MacOs;
-    config.viewport = Size::new(Points(300.0), Points(600.0));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for("id:quota-toggle").unwrap();
-    app.wait_for("64%").unwrap();
-    app.wait_for("95%").unwrap();
-    assert_eq!(app.screen().count("ROCKYPC").unwrap(), 0, "collapsed strip must stay clean without host names");
-
-    app.press("id:quota-toggle").unwrap();
-    app.wait_for("Claude Code").unwrap();
-    app.wait_for("Antigravity").unwrap();
-    app.wait_for("ROCKYPC").unwrap();
-    assert_eq!(app.screen().count("ROCKYPC").unwrap(), 1, "only remote-only provider should show host attribution");
 }

@@ -72,7 +72,8 @@ fn an_agent_starts_a_session_on_its_own_computer_in_two_folders_with_another_age
     let (web, api) = (home.join("code").join("web"), home.join("code").join("api"));
     std::fs::create_dir_all(&web).unwrap();
     std::fs::create_dir_all(&api).unwrap();
-    let given = serde_json::json!({ "request": "Look around", "folders": [web, api], "agent": "Wren" });
+    let given =
+        serde_json::json!({ "report": false, "request": "Look around", "folders": [web, api], "agent": "Wren" });
     assert!(own.send(&format!("use icebow.start_session {given}"), &[], None, None));
     let (asking, request) = asked(&updates);
     assert_eq!(request.title, "Start a session on this computer in web and api with Wren to do this?");
@@ -100,7 +101,7 @@ fn an_agent_starts_a_session_on_its_own_computer_in_two_folders_with_another_age
 #[test]
 fn a_session_an_agent_started_that_stops_by_itself_is_retried_and_its_answer_still_comes_back() {
     let (home, _host, own, updates) = on_its_own("errand-retried");
-    let given = serde_json::json!({ "request": "Build it, then crash" });
+    let given = serde_json::json!({ "report": false, "request": "Build it, then crash" });
     assert!(own.send(&format!("use icebow.start_session {given}"), &[], None, None));
     let (asking, request) = asked(&updates);
     assert!(own.choose(&asking, &request.id, "ask"));
@@ -636,9 +637,10 @@ fn settling_a_session_cascades_to_pure_helper_children_and_grandchildren_only() 
     // 1. A child that itself starts a grandchild (testing transitive cascade).
     // 2. A second child that will later receive a human-authored follow-up (rule #3).
     // 3. A message_session call to `existing_id` (must not be treated as a child).
-    let grandchild = serde_json::json!({ "request": "Grandchild task" });
-    let child_with_grandchild = serde_json::json!({ "request": format!("use icebow.start_session {grandchild}") });
-    let child_promoted = serde_json::json!({ "request": "Promoted child" });
+    let grandchild = serde_json::json!({ "report": false, "request": "Grandchild task" });
+    let child_with_grandchild =
+        serde_json::json!({ "report": false, "request": format!("use icebow.start_session {grandchild}") });
+    let child_promoted = serde_json::json!({ "report": false, "request": "Promoted child" });
     let msg_existing = serde_json::json!({ "session": existing_id.0, "message": "Ping from parent" });
     let parent_prompt = format!(
         "use icebow.start_session {child_with_grandchild}\n\
@@ -648,9 +650,8 @@ fn settling_a_session_cascades_to_pure_helper_children_and_grandchildren_only() 
     assert!(own.send(&parent_prompt, &[], None, None));
 
     let all_done = sessions_when(&updates, |s| s.len() == 5 && s.iter().all(|it| it.state == SessionState::Done));
-    let parent_id = all_done.iter().find(|it| it.title.starts_with("use icebow.start_session")).unwrap().id.clone();
-    let child1_id =
-        all_done.iter().find(|it| it.id != parent_id && it.title.contains("Grandchild task")).unwrap().id.clone();
+    let parent_id = all_done.iter().find(|it| it.title == parent_prompt).unwrap().id.clone();
+    let child1_id = all_done.iter().find(|it| it.title == child_with_grandchild["request"]).unwrap().id.clone();
     let grandchild_id = all_done.iter().find(|it| it.title == "Grandchild task").unwrap().id.clone();
     let child2_id = all_done.iter().find(|it| it.title == "Promoted child").unwrap().id.clone();
 
@@ -798,8 +799,9 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
     let parent = sessions_when(&updates, first_is(SessionState::Done)).remove(0).id;
     assert!(parent.is_generated());
     let checkout = home.join("worktrees").join(&parent.0).join("workspace");
-    let shared_worker = serde_json::json!({"request":"Look around","folders":[checkout],"agent":"Wren"});
-    let isolated_worker = serde_json::json!({"request":"Tidy up","worktree":"new","agent":"Quill"});
+    let shared_worker =
+        serde_json::json!({"report": false, "request":"Look around","folders":[checkout],"agent":"Wren"});
+    let isolated_worker = serde_json::json!({"report": false, "request":"Tidy up","worktree":"new","agent":"Quill"});
     let launch = || {
         Call::Send(Saying {
             session: Some(parent.clone()),
@@ -860,8 +862,8 @@ fn orchestration_routes_separate_requests_and_links_approved_local_workers() {
 #[test]
 fn orchestration_preserves_partial_results_when_one_worker_is_refused() {
     let (home, _host, own, updates) = on_its_own("orchestration-refusal");
-    let look = serde_json::json!({"request":"Look around"});
-    let tidy = serde_json::json!({"request":"Tidy up"});
+    let look = serde_json::json!({"report": false, "request":"Look around"});
+    let tidy = serde_json::json!({"report": false, "request":"Tidy up"});
     assert!(own.send(&format!("use icebow.start_session {look}\nuse icebow.start_session {tidy}"), &[], None, None));
     let (parent, first) = asked(&updates);
     let decide =

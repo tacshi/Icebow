@@ -103,10 +103,6 @@ impl Host {
         }
     }
 
-    pub(crate) fn elsewhere(&self) -> bool {
-        self.elsewhere
-    }
-
     pub(crate) fn pushes(&self) -> bool {
         self.pushes.get()
     }
@@ -1484,11 +1480,6 @@ impl Host {
         self.github
     }
 
-    /// Whether GitHub integration is enabled on this host (on by default).
-    pub(crate) fn github_enabled(&self) -> bool {
-        !self.settings().is_some_and(|settings| settings.github_disabled)
-    }
-
     /// Whether the GitHub browser entry point should be shown for this host: enabled, its GitHub
     /// connector not known to be signed out, and at least one project has a GitHub remote.
     pub(crate) fn github_shown(&self) -> bool {
@@ -1500,10 +1491,6 @@ impl Host {
 
     pub(crate) fn now_ms(&self) -> f64 {
         self.now_ms.get()
-    }
-
-    pub(crate) fn asker(&self) -> icebow_client::Asker {
-        self.client.with(|client| client.asker())
     }
 
     fn enabled_plugins(&self) -> Vec<PluginSummary> {
