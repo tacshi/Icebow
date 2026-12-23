@@ -522,7 +522,7 @@ impl Agent {
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
         }
-        if asked.contains("echo prompt") {
+        if asked.contains("echo prompt") || asked.contains("The user stopped background task") {
             self.says(&asked);
             answer(id, json!({ "stopReason": "end_turn" }));
             return;
