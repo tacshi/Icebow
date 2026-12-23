@@ -351,6 +351,7 @@
     },
     "host_send": {
       "a_session_is_still_starting_send_this_on": "Une session est encore en cours de démarrage. Envoyez ceci une fois ouverte.",
+      "add_folder_title": "Ajouter un dossier à Icebow",
       "another_computer": "un autre ordinateur",
       "clipboard_is_empty": "Le presse-papiers est vide",
       "clipboard_sync_off": "Synchronisation du presse-papiers désactivée",
@@ -1305,14 +1306,14 @@
       "new_tab": "Nouvel onglet",
       "refresh_rex": "Actualiser Rex",
       "rex_actions": "Actions Rex",
+      "rex_drop_hint": "Déposer sur une session ou un hôte",
+      "rex_drop_session": "+ Session sur %{label}",
+      "rex_drop_tab": "+ Onglet dans %{label}",
+      "rex_plus_a11y": "Nouvel onglet, session ou hôte Rex (glisser sur une session ou un hôte)",
       "screen": "Écran",
       "screen_its_system_is_asking": "Écran : son système demande",
       "screen_name": "Écran · %{name}",
-      "show_the_list_of_sessions": "Afficher la liste des sessions",
-      "rex_plus_a11y": "Nouvel onglet, session ou hôte Rex (glisser sur une session ou un hôte)",
-      "rex_drop_hint": "Déposer sur une session ou un hôte",
-      "rex_drop_tab": "+ Onglet dans %{label}",
-      "rex_drop_session": "+ Session sur %{label}"
+      "show_the_list_of_sessions": "Afficher la liste des sessions"
     },
     "sessions_beside": {
       "close_side_session": "Fermer la session latérale",
@@ -1701,9 +1702,11 @@
       "unpaired": "Non appairé"
     },
     "terminal_upload": {
+      "choose_files_title": "Téléverser des fichiers vers le terminal",
       "clipboard_is_empty": "Le presse-papiers est vide.",
       "the_file_chooser_could_not_open_why": "Impossible d’ouvrir le sélecteur de fichiers : %{why}",
       "the_file_could_not_be_uploaded": "Le fichier n’a pas pu être envoyé.",
+      "upload_button": "Téléverser",
       "upload_file": "Envoyer un fichier…",
       "upload_photo": "Envoyer une photo…"
     },
@@ -2476,6 +2479,195 @@
       "all": "Tout",
       "commands": "Commandes",
       "repos": "Dépôts"
+    }
+  },
+  "plugins": {
+    "atlassian": {
+      "config": {
+        "site_url": {
+          "description": "L'URL de votre site Jira/Confluence (ex. https://your-team.atlassian.net).",
+          "label": "URL du site Atlassian"
+        }
+      },
+      "description": "Recherchez et consultez les tickets Jira, créez des tickets et recherchez des pages Confluence avec votre connecteur Atlassian.",
+      "name": "Atlassian Jira et Confluence"
+    },
+    "azure-devops": {
+      "config": {
+        "organizations": {
+          "description": "Noms d'organisations Azure DevOps séparés par des virgules (depuis dev.azure.com/<org>) pour parcourir les dépôts. Laissez vide pour détecter automatiquement les organisations de votre compte.",
+          "label": "Organisations"
+        }
+      },
+      "description": "Connectez les dépôts, pull requests, fils de revue, statuts et fusions Azure DevOps dans la vue Forge native d'Icebow.",
+      "name": "Azure DevOps"
+    },
+    "discord": {
+      "description": "Listez les serveurs et salons Discord, lisez les messages et publiez des messages avec votre connecteur Discord.",
+      "name": "Salons et messages Discord"
+    },
+    "figma": {
+      "description": "Inspectez les fichiers Figma, parcourez les projets d'équipe et lisez ou publiez des commentaires de design avec votre connecteur Figma.",
+      "name": "Maquettes et commentaires Figma"
+    },
+    "linear": {
+      "canvases": {
+        "board": {
+          "slug": "tableau",
+          "title": "Tableau Linear"
+        }
+      },
+      "commands": {
+        "linear-triage": {
+          "description": "Publier une carte de ticket interactive et démarrer le triage dans cette session"
+        }
+      },
+      "config": {
+        "include_comments": {
+          "description": "Inclure les commentaires de discussion récents lors de la résolution des mentions @linear:.",
+          "label": "Inclure les commentaires de ticket"
+        },
+        "team_key": {
+          "description": "Clé d'équipe Linear facultative (ex. ENG) pour filtrer le tableau et les nouveaux tickets. Laissez vide pour utiliser la première équipe de votre espace.",
+          "label": "Clé d'équipe par défaut"
+        }
+      },
+      "description": "Recherchez les tickets @linear: dans la Ligne, lancez /linear-triage, gérez les projets et tickets, publiez des cartes interactives et travaillez depuis le tableau Linear avec votre connecteur Linear.",
+      "dock": {
+        "board": {
+          "label": "Linear"
+        }
+      },
+      "name": "Tickets et triage Linear",
+      "sources": {
+        "linear": {
+          "label": "Tickets Linear",
+          "placeholder": "Rechercher des tickets Linear (ICE-12, reconnect)…"
+        }
+      }
+    },
+    "mobile-ota": {
+      "canvases": {
+        "installer": {
+          "slug": "installateur",
+          "title": "Installateur OTA mobile"
+        }
+      },
+      "config": {
+        "android_build_command": {
+          "description": "Commande shell de secours facultative lorsqu'un projet n'a pas de script de build Android Debug personnalisé dans le panneau Installateur OTA mobile.",
+          "label": "Commande de build Android Debug de secours (facultatif)"
+        },
+        "android_release_build_command": {
+          "description": "Commande shell de secours facultative lorsque le mode Android Release est sélectionné et qu'un projet n'a pas de script de build Android Release personnalisé.",
+          "label": "Commande de build Android Release de secours (facultatif)"
+        },
+        "apk_rel_path": {
+          "description": "Chemin .apk de secours facultatif relatif au dossier du projet (laissez vide pour détecter automatiquement les dossiers de sortie courants).",
+          "label": "Chemin relatif APK de secours (facultatif)"
+        },
+        "default_ttl": {
+          "description": "Délai d'expiration par défaut pour les nouveaux liens d'installation OTA.",
+          "label": "Durée de validité par défaut du lien",
+          "options": {
+            "15": {
+              "name": "15 minutes"
+            },
+            "30": {
+              "name": "30 minutes"
+            },
+            "60": {
+              "name": "60 minutes (1 heure)"
+            }
+          }
+        },
+        "ios_build_command": {
+          "description": "Commande shell de secours facultative lorsqu'un projet n'a pas de script de build iOS Debug personnalisé dans le panneau Installateur OTA mobile.",
+          "label": "Commande de build iOS Debug de secours (facultatif)"
+        },
+        "ios_release_build_command": {
+          "description": "Commande shell de secours facultative lorsque le mode iOS Release est sélectionné et qu'un projet n'a pas de script de build iOS Release personnalisé.",
+          "label": "Commande de build iOS Release de secours (facultatif)"
+        },
+        "ipa_rel_path": {
+          "description": "Chemin .ipa de secours facultatif relatif au dossier du projet (laissez vide pour détecter automatiquement les dossiers de sortie courants).",
+          "label": "Chemin relatif IPA de secours (facultatif)"
+        }
+      },
+      "description": "Builds iOS .ipa et Android .apk en un clic (sans LLM via l'exécuteur de tâches hôte) et liens d'installation OTA éphémères avec QR codes et cartes rapides.",
+      "dock": {
+        "ota": {
+          "label": "OTA mobile"
+        }
+      },
+      "name": "Installateur OTA mobile"
+    },
+    "notion": {
+      "description": "Recherchez des pages et bases de données @notion: dans la Ligne, lisez leur contenu, ajoutez des notes et créez des pages avec votre connecteur Notion.",
+      "name": "Pages et recherche Notion",
+      "sources": {
+        "notion": {
+          "label": "Pages Notion",
+          "placeholder": "Rechercher des pages et bases Notion…"
+        }
+      }
+    },
+    "preview-tunnel": {
+      "canvases": {
+        "panel": {
+          "slug": "panneau",
+          "title": "Tunnel d'aperçu"
+        }
+      },
+      "description": "Expose les serveurs de développement locaux en HTTPS, en privé sur votre tailnet (Tailscale Serve) ou publiquement (Cloudflare Quick Tunnel ou Tailscale Funnel), avec un panneau de contrôle en direct sur la scène droite.",
+      "dock": {
+        "panel": {
+          "label": "Tunnels"
+        }
+      },
+      "name": "Tunnel d'aperçu"
+    },
+    "slack": {
+      "description": "Listez les canaux Slack, lisez l'historique, recherchez des messages et publiez des messages avec votre connecteur Slack.",
+      "name": "Canaux et messages Slack"
+    },
+    "tv-remote": {
+      "config": {
+        "background_mode": {
+          "description": "Libère proprement la télécommande lorsque Icebow est réduit, ou permet au bouton Marche/Arrêt de ramener Icebow au premier plan.",
+          "label": "Télécommande en mode réduit",
+          "options": {
+            "pause": {
+              "about": "Libère proprement la capture HID lorsqu'Icebow est réduit ou en arrière-plan.",
+              "name": "Mettre en pause proprement"
+            },
+            "wake_on_power": {
+              "about": "Met les actions en pause en arrière-plan, sauf le bouton Marche/Arrêt qui ramène Icebow au premier plan.",
+              "name": "Réveil par Marche/Arrêt"
+            }
+          }
+        },
+        "exclusive_capture": {
+          "description": "Prend le contrôle exclusif des télécommandes TV prises en charge lorsque Icebow est actif afin que les boutons voix et média ne fuient ni ne bipent.",
+          "label": "Capture exclusive de la télécommande"
+        },
+        "voice_release": {
+          "description": "Relisez le texte dicté dans la Ligne et appuyez sur OK pour envoyer, ou envoyez automatiquement après 1,2 s.",
+          "label": "Au relâchement du bouton vocal",
+          "options": {
+            "auto_send": {
+              "about": "Envoie automatiquement la transcription après un court compte à rebours annulable de 1,2 s.",
+              "name": "Envoi automatique"
+            },
+            "confirm": {
+              "about": "Place la transcription dans la Ligne pour appuyer sur OK afin d'envoyer ou sur Retour pour annuler.",
+              "name": "Confirmer avec OK"
+            }
+          }
+        }
+      },
+      "description": "Contrôlez Icebow sur macOS avec une télécommande vocale Bluetooth Xiaomi (RC003 / 2 Pro) ou une télécommande HID Android TV compatible : navigation spatiale par croix directionnelle, micro BLE talkie-walkie et guide à l'écran.",
+      "name": "Télécommande Xiaomi / Android TV"
     }
   },
   "results": {
@@ -3389,25 +3581,32 @@
         "computer": "Ordinateur",
         "connect_a11y": "Ajouter et connecter le serveur Rex",
         "connect_peer_a11y": "Connecter le serveur Rex %{name}",
+        "copied_cli": "Commande CLI copiée",
+        "copied_mcp": "Configuration MCP copiée",
+        "edit_addresses": "Adresses (essayées dans l’ordre, séparées par des virgules)",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} secours",
         "endpoint_via": "%{endpoint} · via %{parent}",
         "enter_host_heading": "Ou saisissez un nom d’hôte ou une adresse ssh://",
         "error": {
+          "camera_denied": "L’accès à la caméra a été refusé.",
           "enter_host": "Saisissez un nom d’hôte Tailscale Rex (ex. rex.your-tailnet.ts.net) ou une adresse (ex. ssh://user@host).",
           "host_spaces": "Le nom d’hôte Rex ne doit contenir ni espaces ni caractères de contrôle.",
           "invalid_port": "Le port doit être un nombre entre 1 et 65535 (443 par défaut).",
           "invalid_qr": "Ce code QR n’est pas un lien rex://pair.",
-          "camera_denied": "L’accès à la caméra a été refusé.",
           "no_camera": "Aucune caméra disponible sur cet appareil."
         },
+        "fallback_addresses": "Adresses de secours (essayées dans l’ordre)",
+        "hide_qr": "Masquer le scanner QR",
         "host_a11y": "Nom d’hôte ou adresse Rex",
         "host_placeholder": "rex.your-tailnet.ts.net ou ssh://user@host",
+        "icon": "Icône",
         "looking_peers": "Recherche d’appareils sur votre tailnet…",
         "menu": {
           "copy_cli": "Copier la commande CLI de l’agent",
           "copy_mcp": "Copier la configuration du serveur MCP",
+          "edit_server": "Modifier le serveur…",
           "more_a11y": "Plus d’actions pour le serveur Rex %{title}",
-          "remove_server": "Supprimer le serveur",
-          "edit_server": "Modifier le serveur…"
+          "remove_server": "Supprimer le serveur"
         },
         "name_a11y": "Nom d’affichage Rex",
         "name_and_port": "Nom et port",
@@ -3415,11 +3614,19 @@
         "no_peers": "Aucun autre appareil tailnet trouvé pour le moment. Saisissez un nom d’hôte ci-dessous.",
         "on_tailnet": "Sur votre tailnet (touchez pour connecter)",
         "open_a11y": "Ouvrir l’inspecteur de volets Rex",
+        "pair_confirm_on_computer": "Sur %{computer}",
+        "pair_confirm_title": "Ajouter le serveur Rex ?",
+        "pair_confirm_warning": "Confirmez uniquement si vous faites confiance à ce lien. Icebow se connectera ou établira une connexion SSH vers les adresses ci-dessus en tant que serveur Rex.",
+        "pair_failed_toast": "Impossible d’ajouter le serveur Rex : %{error}",
+        "pair_fallback_tag": "Secours",
+        "pair_primary_tag": "Principale",
+        "paired_toast": "Serveur Rex %{name} ajouté",
         "peer_offline": "%{name} (hors ligne)",
         "port": "Port",
         "port_a11y": "Port HTTPS Rex",
         "refresh_peers_a11y": "Actualiser les pairs Tailscale",
         "refreshing": "Actualisation…",
+        "scan_qr": "Scanner le QR d’appairage",
         "servers_title": "Serveurs Rex",
         "status": {
           "could_not_connect": "Impossible de se connecter à Rex.",
@@ -3439,22 +3646,7 @@
           "remote_waiting_ts": "En attente de Tailscale intégré sur %{computer}.",
           "sign_in_ts": "Connectez-vous à Tailscale intégré ci-dessus ou ajoutez un serveur Rex ssh://.",
           "waiting_ts": "En attente de Tailscale intégré."
-        },
-        "copied_cli": "Commande CLI copiée",
-        "copied_mcp": "Configuration MCP copiée",
-        "hide_qr": "Masquer le scanner QR",
-        "scan_qr": "Scanner le QR d’appairage",
-        "icon": "Icône",
-        "fallback_addresses": "Adresses de secours (essayées dans l’ordre)",
-        "edit_addresses": "Adresses (essayées dans l’ordre, séparées par des virgules)",
-        "endpoint_fallbacks": "%{endpoint} · +%{count} secours",
-        "paired_toast": "Serveur Rex %{name} ajouté",
-        "pair_failed_toast": "Impossible d’ajouter le serveur Rex : %{error}",
-        "pair_confirm_title": "Ajouter le serveur Rex ?",
-        "pair_confirm_on_computer": "Sur %{computer}",
-        "pair_primary_tag": "Principale",
-        "pair_fallback_tag": "Secours",
-        "pair_confirm_warning": "Confirmez uniquement si vous faites confiance à ce lien. Icebow se connectera ou établira une connexion SSH vers les adresses ci-dessus en tant que serveur Rex."
+        }
       },
       "ts": {
         "about": "Fonctionne sans l’app Tailscale et aux côtés d’autres VPN.",

@@ -330,7 +330,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .caret_color(|| color(theme().ring))
                 .auto_capitalize(AutoCapitalize::None)
                 .auto_correct(false)
-                .label("SSH URI template")
+                .label(Tr("settings.general.editor.ssh_uri_template"))
                 .w_full()
                 .h(px(34.0))
                 .px_3()

@@ -351,6 +351,7 @@
     },
     "host_send": {
       "a_session_is_still_starting_send_this_on": "セッションを開始しています。開いてから送信してください。",
+      "add_folder_title": "Icebow にフォルダーを追加",
       "another_computer": "別のコンピュータ",
       "clipboard_is_empty": "クリップボードは空です",
       "clipboard_sync_off": "クリップボード同期：オフ",
@@ -1305,14 +1306,14 @@
       "new_tab": "新規タブ",
       "refresh_rex": "Rex を更新",
       "rex_actions": "Rex の操作",
+      "rex_drop_hint": "セッションまたはホストにドロップ",
+      "rex_drop_session": "+ %{label} でセッション開始",
+      "rex_drop_tab": "+ %{label} にタブを追加",
+      "rex_plus_a11y": "新しい Rex タブ、セッション、またはホスト（セッションやホストへドラッグ）",
       "screen": "画面",
       "screen_its_system_is_asking": "画面：システムが確認を求めています",
       "screen_name": "画面 · %{name}",
-      "show_the_list_of_sessions": "セッション一覧を表示",
-      "rex_plus_a11y": "新しい Rex タブ、セッション、またはホスト（セッションやホストへドラッグ）",
-      "rex_drop_hint": "セッションまたはホストにドロップ",
-      "rex_drop_tab": "+ %{label} にタブを追加",
-      "rex_drop_session": "+ %{label} でセッション開始"
+      "show_the_list_of_sessions": "セッション一覧を表示"
     },
     "sessions_beside": {
       "close_side_session": "サイドセッションを閉じる",
@@ -1701,9 +1702,11 @@
       "unpaired": "未ペアリング"
     },
     "terminal_upload": {
+      "choose_files_title": "ターミナルにファイルをアップロード",
       "clipboard_is_empty": "クリップボードは空です。",
       "the_file_chooser_could_not_open_why": "ファイル選択を開けませんでした：%{why}",
       "the_file_could_not_be_uploaded": "ファイルをアップロードできませんでした。",
+      "upload_button": "アップロード",
       "upload_file": "ファイルをアップロード…",
       "upload_photo": "写真をアップロード…"
     },
@@ -2476,6 +2479,195 @@
       "all": "すべて",
       "commands": "コマンド",
       "repos": "リポジトリ"
+    }
+  },
+  "plugins": {
+    "atlassian": {
+      "config": {
+        "site_url": {
+          "description": "Jira/Confluence のサイト URL（例: https://your-team.atlassian.net）。",
+          "label": "Atlassian サイト URL"
+        }
+      },
+      "description": "Atlassian コネクタを使って Jira 課題の検索・閲覧・作成や Confluence ページの検索を行います。",
+      "name": "Atlassian Jira & Confluence"
+    },
+    "azure-devops": {
+      "config": {
+        "organizations": {
+          "description": "リポジトリ閲覧用の Azure DevOps 組織名（dev.azure.com/<org>）をカンマ区切りで指定します。空欄の場合はアカウントの組織を自動検出します。",
+          "label": "組織"
+        }
+      },
+      "description": "Azure DevOps のリポジトリ、プルリクエスト、レビュースレッド、ステータス、マージを Icebow のネイティブ Forge ビューに統合します。",
+      "name": "Azure DevOps"
+    },
+    "discord": {
+      "description": "Discord コネクタを使ってサーバーとチャンネルの一覧表示、メッセージの読み取り・投稿を行います。",
+      "name": "Discord チャンネル & メッセージ"
+    },
+    "figma": {
+      "description": "Figma コネクタを使って Figma ファイルの確認、チームプロジェクトの閲覧、デザインコメントの読み取り・投稿を行います。",
+      "name": "Figma デザイン & コメント"
+    },
+    "linear": {
+      "canvases": {
+        "board": {
+          "slug": "ボード",
+          "title": "Linear ボード"
+        }
+      },
+      "commands": {
+        "linear-triage": {
+          "description": "インタラクティブな課題カードを投稿してこのセッションでトリアージを開始"
+        }
+      },
+      "config": {
+        "include_comments": {
+          "description": "@linear: メンションの展開時に最近のディスカッションコメントを含めます。",
+          "label": "課題コメントを含める"
+        },
+        "team_key": {
+          "description": "ボード検索や新規課題の対象を絞り込む任意の Linear チームキー（例: ENG）。空欄の場合はワークスペースの最初のチームを使用します。",
+          "label": "デフォルトのチームキー"
+        }
+      },
+      "description": "Linear コネクタを使って入力欄で @linear: 課題を検索し、/linear-triage の実行、プロジェクトと課題の管理、インタラクティブなタイムラインカードの投稿、Linear ボードでの作業を行います。",
+      "dock": {
+        "board": {
+          "label": "Linear"
+        }
+      },
+      "name": "Linear 課題 & トリアージ",
+      "sources": {
+        "linear": {
+          "label": "Linear 課題",
+          "placeholder": "Linear 課題を検索（ICE-12、reconnect）…"
+        }
+      }
+    },
+    "mobile-ota": {
+      "canvases": {
+        "installer": {
+          "slug": "インストーラー",
+          "title": "モバイル OTA インストーラー"
+        }
+      },
+      "config": {
+        "android_build_command": {
+          "description": "モバイル OTA インストーラーパネルにカスタム Android Debug ビルドスクリプトが設定されていないプロジェクトで使用する任意のフォールバックシェルコマンド。",
+          "label": "フォールバック Android Debug ビルドコマンド（任意）"
+        },
+        "android_release_build_command": {
+          "description": "Android Release モード選択時にカスタム Android Release ビルドスクリプトがないプロジェクトで使用する任意のフォールバックシェルコマンド。",
+          "label": "フォールバック Android Release ビルドコマンド（任意）"
+        },
+        "apk_rel_path": {
+          "description": "プロジェクトフォルダーからの任意のフォールバック .apk 相対パス（空欄の場合は一般的なビルド出力フォルダーを自動検出）。",
+          "label": "フォールバック APK 相対パス（任意）"
+        },
+        "default_ttl": {
+          "description": "新しい OTA インストールリンクのデフォルト有効期限。",
+          "label": "デフォルトのリンク有効期限",
+          "options": {
+            "15": {
+              "name": "15 分"
+            },
+            "30": {
+              "name": "30 分"
+            },
+            "60": {
+              "name": "60 分（1 時間）"
+            }
+          }
+        },
+        "ios_build_command": {
+          "description": "モバイル OTA インストーラーパネルにカスタム iOS Debug ビルドスクリプトが設定されていないプロジェクトで使用する任意のフォールバックシェルコマンド。",
+          "label": "フォールバック iOS Debug ビルドコマンド（任意）"
+        },
+        "ios_release_build_command": {
+          "description": "iOS Release モード選択時にカスタム iOS Release ビルドスクリプトがないプロジェクトで使用する任意のフォールバックシェルコマンド。",
+          "label": "フォールバック iOS Release ビルドコマンド（任意）"
+        },
+        "ipa_rel_path": {
+          "description": "プロジェクトフォルダーからの任意のフォールバック .ipa 相対パス（空欄の場合は一般的なビルド出力フォルダーを自動検出）。",
+          "label": "フォールバック IPA 相対パス（任意）"
+        }
+      },
+      "description": "ワンクリックで iOS .ipa と Android .apk をビルドし（ホストジョブランナー経由・LLM 不使用）、QR コードとワンタップカード付きの期限付き OTA インストールリンクを生成します。",
+      "dock": {
+        "ota": {
+          "label": "モバイル OTA"
+        }
+      },
+      "name": "モバイル OTA インストーラー"
+    },
+    "notion": {
+      "description": "Notion コネクタを使って入力欄で @notion: ページやデータベースを検索し、内容の読み取り、メモの追記、ページ作成を行います。",
+      "name": "Notion ページ & 検索",
+      "sources": {
+        "notion": {
+          "label": "Notion ページ",
+          "placeholder": "Notion のページやデータベースを検索…"
+        }
+      }
+    },
+    "preview-tunnel": {
+      "canvases": {
+        "panel": {
+          "slug": "パネル",
+          "title": "プレビュートンネル"
+        }
+      },
+      "description": "ローカル開発サーバーを HTTPS で公開します。tailnet 向けの非公開（Tailscale Serve）または一般公開（Cloudflare Quick Tunnel / Tailscale Funnel）に対応し、ライブの右ステージ操作パネルを備えています。",
+      "dock": {
+        "panel": {
+          "label": "トンネル"
+        }
+      },
+      "name": "プレビュートンネル"
+    },
+    "slack": {
+      "description": "Slack コネクタを使ってチャンネル一覧の取得、履歴の読み取り、メッセージ検索・投稿を行います。",
+      "name": "Slack チャンネル & メッセージ"
+    },
+    "tv-remote": {
+      "config": {
+        "background_mode": {
+          "description": "Icebow の最小化時にリモコンを安全に解放するか、電源ボタンで Icebow を前面に戻せるようにします。",
+          "label": "最小化時のリモコン動作",
+          "options": {
+            "pause": {
+              "about": "最小化またはバックグラウンド時に HID キャプチャを完全に解放します。",
+              "name": "安全に一時停止"
+            },
+            "wake_on_power": {
+              "about": "バックグラウンド時は操作を一時停止し、電源ボタンのみ Icebow を前面に表示します。",
+              "name": "電源ボタンで復帰"
+            }
+          }
+        },
+        "exclusive_capture": {
+          "description": "Icebow がアクティブな間は対応テレビリモコンを排他的に制御し、音声・メディアボタンの誤作動やビープ音を防ぎます。",
+          "label": "リモコンの排他キャプチャ"
+        },
+        "voice_release": {
+          "description": "入力欄で音声入力テキストを確認して OK で送信するか、1.2 秒後に自動送信します。",
+          "label": "音声ボタンを離したとき",
+          "options": {
+            "auto_send": {
+              "about": "キャンセル可能な 1.2 秒のカウントダウン後に書き起こしを自動送信します。",
+              "name": "自動送信"
+            },
+            "confirm": {
+              "about": "書き起こしを入力欄に配置し、OK で送信または戻るで破棄できます。",
+              "name": "OK で確認して送信"
+            }
+          }
+        }
+      },
+      "description": "macOS 上の Icebow を Xiaomi Bluetooth 音声リモコン（RC003 / 2 Pro）や互換 Android TV HID リモコンで操作します。十字キーの空間ナビゲーション、トランシーバー式 BLE マイク、画面ガイドに対応。",
+      "name": "Xiaomi / Android TV リモコン"
     }
   },
   "results": {
@@ -3389,25 +3581,32 @@
         "computer": "コンピュータ",
         "connect_a11y": "Rex サーバーを追加して接続",
         "connect_peer_a11y": "Rex サーバー %{name} に接続",
+        "copied_cli": "CLI コマンドをコピーしました",
+        "copied_mcp": "MCP 設定をコピーしました",
+        "edit_addresses": "アドレス（順に試行、カンマ区切り）",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} フォールバック",
         "endpoint_via": "%{endpoint} · %{parent} 経由",
         "enter_host_heading": "またはホスト名や ssh:// エンドポイントを入力",
         "error": {
+          "camera_denied": "カメラへのアクセスが拒否されました。",
           "enter_host": "Rex の Tailscale ホスト名（例: rex.your-tailnet.ts.net）またはエンドポイント（例: ssh://user@host）を入力してください。",
           "host_spaces": "Rex ホスト名にスペースや制御文字は含められません。",
           "invalid_port": "ポートは 1〜65535 の数値で指定してください（デフォルト 443）。",
           "invalid_qr": "この QR コードは rex://pair リンクではありません。",
-          "camera_denied": "カメラへのアクセスが拒否されました。",
           "no_camera": "このデバイスにカメラがありません。"
         },
+        "fallback_addresses": "フォールバックアドレス（順に試行）",
+        "hide_qr": "QR スキャナーを閉じる",
         "host_a11y": "Rex ホスト名またはエンドポイント",
         "host_placeholder": "rex.your-tailnet.ts.net または ssh://user@host",
+        "icon": "アイコン",
         "looking_peers": "tailnet 上のデバイスを検索中…",
         "menu": {
           "copy_cli": "エージェント CLI コマンドをコピー",
           "copy_mcp": "MCP サーバー設定をコピー",
+          "edit_server": "サーバーを編集…",
           "more_a11y": "Rex サーバー %{title} のその他の操作",
-          "remove_server": "サーバーを削除",
-          "edit_server": "サーバーを編集…"
+          "remove_server": "サーバーを削除"
         },
         "name_a11y": "Rex 表示ラベル",
         "name_and_port": "名前とポート",
@@ -3415,11 +3614,19 @@
         "no_peers": "他の tailnet デバイスがまだ見つかりません。下にホスト名を入力してください。",
         "on_tailnet": "tailnet 上のデバイス（タップして接続）",
         "open_a11y": "Rex ペインインスペクタを開く",
+        "pair_confirm_on_computer": "%{computer} 上",
+        "pair_confirm_title": "Rex サーバーを追加しますか？",
+        "pair_confirm_warning": "信頼できるリンクの場合のみ確認してください。Icebow は上記のアドレスに Rex サーバーとして接続または SSH します。",
+        "pair_failed_toast": "Rex サーバーを追加できませんでした: %{error}",
+        "pair_fallback_tag": "フォールバック",
+        "pair_primary_tag": "メイン",
+        "paired_toast": "Rex サーバー %{name} を追加しました",
         "peer_offline": "%{name}（オフライン）",
         "port": "ポート",
         "port_a11y": "Rex HTTPS ポート",
         "refresh_peers_a11y": "Tailscale ピアを更新",
         "refreshing": "更新中…",
+        "scan_qr": "ペアリング QR をスキャン",
         "servers_title": "Rex サーバー",
         "status": {
           "could_not_connect": "Rex に接続できませんでした。",
@@ -3439,22 +3646,7 @@
           "remote_waiting_ts": "%{computer} の内蔵 Tailscale を待機中。",
           "sign_in_ts": "上で内蔵 Tailscale にサインインするか、ssh:// の Rex サーバーを追加してください。",
           "waiting_ts": "内蔵 Tailscale を待機中。"
-        },
-        "copied_cli": "CLI コマンドをコピーしました",
-        "copied_mcp": "MCP 設定をコピーしました",
-        "hide_qr": "QR スキャナーを閉じる",
-        "scan_qr": "ペアリング QR をスキャン",
-        "icon": "アイコン",
-        "fallback_addresses": "フォールバックアドレス（順に試行）",
-        "edit_addresses": "アドレス（順に試行、カンマ区切り）",
-        "endpoint_fallbacks": "%{endpoint} · +%{count} フォールバック",
-        "paired_toast": "Rex サーバー %{name} を追加しました",
-        "pair_failed_toast": "Rex サーバーを追加できませんでした: %{error}",
-        "pair_confirm_title": "Rex サーバーを追加しますか？",
-        "pair_confirm_on_computer": "%{computer} 上",
-        "pair_primary_tag": "メイン",
-        "pair_fallback_tag": "フォールバック",
-        "pair_confirm_warning": "信頼できるリンクの場合のみ確認してください。Icebow は上記のアドレスに Rex サーバーとして接続または SSH します。"
+        }
       },
       "ts": {
         "about": "Tailscale アプリなしで動作し、他の VPN と併用できます。",
