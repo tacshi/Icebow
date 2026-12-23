@@ -1335,7 +1335,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
     };
 
     use icebow_client::Update;
-    use icebow_proto::{SessionId, SessionSidecar, SessionState, SessionSummary, SidecarAccess};
+    use icebow_proto::{SessionId, SessionSidecar, SessionState, SessionSummary, SidecarAccess, SidecarContextMode};
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Points, Root};
     use nsh_testing::Headless;
@@ -1479,7 +1479,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
                     }
 
                     // Scope inline sidecar draft and reply draft to Session A.
-                    desk.update_sidecar_draft("claude", |d| d.access = SidecarAccess::Workspace);
+                    desk.update_sidecar_draft("claude", |d| d.context_mode = SidecarContextMode::DiffAndGoal);
                     desk.reply_to(host, &side_a_p1).draft().set("follow up for A".into());
 
                     // 2. Switch A -> C (no sidecar): Stage auto-collapses cleanly.
@@ -1487,7 +1487,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
                     if untracked(|| desk.stage().is_open() || desk.stage().beside().is_some()) {
                         return Err("Switching A -> C (no sidecar) must auto-collapse Stage".into());
                     }
-                    if untracked(|| desk.sidecar_draft_for("claude").access) != SidecarAccess::ReadOnly {
+                    if untracked(|| desk.sidecar_draft_for("claude").context_mode) != SidecarContextMode::Auto {
                         return Err("Session A sidecar draft override leaked into Session C".into());
                     }
 
@@ -1497,7 +1497,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
                     if untracked(|| desk.stage().beside()) != Some((host, side_a_p1.clone())) {
                         return Err("Switching C -> A must restore Session A's open sidecar".into());
                     }
-                    if untracked(|| desk.sidecar_draft_for("claude").access) != SidecarAccess::Workspace {
+                    if untracked(|| desk.sidecar_draft_for("claude").context_mode) != SidecarContextMode::DiffAndGoal {
                         return Err("Session A inline sidecar draft override should be preserved".into());
                     }
                     if desk.reply_to(host, &side_a_p1).draft().get_untracked() != "follow up for A" {

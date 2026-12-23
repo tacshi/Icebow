@@ -790,6 +790,7 @@ impl Desk {
     /// Resets `(parent_host, parent_id)`'s bound sidecar for `agent`, strictly scoped to that
     /// parent session and sidecar (clearing its open/focused pane state, unread state, and unsent
     /// reply draft without affecting any other session).
+    #[cfg(test)]
     pub(crate) fn reset_sidecar(
         &self,
         parent_host: Host,
@@ -982,22 +983,6 @@ impl Desk {
                 Some(target_id) => entry.host.stable_host_id().as_ref() == Some(target_id),
                 None => entry.host == parent_host,
             }
-        })
-    }
-
-    /// Active (non-archived, non-settled) bound sidecar for `(parent_host, parent_id)` matching
-    /// `agent_id` across local and paired hosts.
-    pub(crate) fn active_sidecar_for_agent(
-        &self,
-        parent_host: Host,
-        parent_id: &SessionId,
-        agent_id: &str,
-    ) -> Option<BoundSidecar> {
-        if agent_id.is_empty() {
-            return None;
-        }
-        self.sidecars_for(parent_host, parent_id).into_iter().find(|entry| {
-            !entry.session.archived && !entry.session.settled && entry.sidecar.agent_id.eq_ignore_ascii_case(agent_id)
         })
     }
 

@@ -703,12 +703,14 @@ pub fn history(
                         }
                     };
                     let handle = move || shown().handle;
-                    let access = move || {
+                    let is_read_only = move || {
                         let card = shown();
-                        let read_only = roles_for_status
+                        roles_for_status
                             .with(|r| (r.status)(&card.child, card.host.as_ref()))
-                            .is_none_or(|s| s.read_only);
-                        if read_only {
+                            .is_some_and(|s| s.read_only)
+                    };
+                    let access = move || {
+                        if is_read_only() {
                             icebow_proto::SidecarAccess::ReadOnly
                         } else {
                             icebow_proto::SidecarAccess::Workspace
@@ -731,7 +733,7 @@ pub fn history(
                     };
                     let test_id = SharedString::from(format!("role-access-{}", untracked(shown).handle));
                     when(
-                        move || reachable() && !shown().sending,
+                        move || reachable() && !shown().sending && is_read_only(),
                         move || {
                             crate::ui::SidecarAccessPicker {
                                 handle,

@@ -157,6 +157,25 @@ pub(super) fn review_while_planning_for(params: &Value, allowed_roots: &[PathBuf
     matches!(review_read_only_inner(params, allowed_roots, true, shell), Verdict::Allow(_))
 }
 
+/// Whether `params` edits/writes files or runs a non-read-only command that could collide with an
+/// actively running parent session in the same local workspace.
+pub(super) fn is_workspace_mutating_for(params: &Value, allowed_roots: &[PathBuf], shell: always::Shell) -> bool {
+    let call = &params["toolCall"];
+    let kind = call["kind"].as_str().unwrap_or("");
+    if super::tool::auto_allow(call).is_some()
+        || mcp_read_only_summary(call).is_some()
+        || read_only_web_summary(call, kind).is_some()
+    {
+        return false;
+    }
+    let effective_kind = if kind.is_empty() && always::command_line(params).is_some() { "execute" } else { kind };
+    match effective_kind {
+        "edit" | "write" | "delete" | "move" => true,
+        "execute" => !matches!(review_read_only_for(params, allowed_roots, shell), Verdict::Allow(_)),
+        _ => false,
+    }
+}
+
 fn review_read_only_inner(
     params: &Value,
     allowed_roots: &[PathBuf],

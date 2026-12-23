@@ -1,6 +1,6 @@
 //! Quiet minimal 2-chip inline route bar shown at the top of the Line when a draft starts with
-//! `@provider`: `[Model ▾]` (with Effort tucked inside its popover) and `[Read-only ▾]` (with
-//! Context mode tucked inside its popover).
+//! `@provider`: `[Model ▾]` (with Effort tucked inside its popover) and `[Auto context ▾]`
+//! (choosing which parent context is packed).
 
 use crate::i18n::{Tr, said, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
@@ -78,12 +78,10 @@ pub struct SidecarRouteBar<
     ModelLabel,
     Models,
     Efforts,
-    Access,
     Context,
     Remote,
     PickModel,
     PickEffort,
-    PickAccess,
     PickContext,
 > {
     pub handle: Handle,
@@ -91,57 +89,26 @@ pub struct SidecarRouteBar<
     pub model_label: ModelLabel,
     pub models: Models,
     pub efforts: Efforts,
-    pub access: Access,
     pub context_mode: Context,
-    /// When set, names the paired computer running this sidecar and whether access is locked to
-    /// `ReadOnly` (true for cross-host sidecars bound to a session on another computer).
+    /// When set, names the paired computer running this sidecar.
     pub remote: Remote,
     pub on_pick_model: PickModel,
     pub on_pick_effort: PickEffort,
-    pub on_pick_access: PickAccess,
     pub on_pick_context: PickContext,
 }
 
-impl<
-    Handle,
-    Agent,
-    ModelLabel,
-    Models,
-    Efforts,
-    Access,
-    Context,
-    Remote,
-    PickModel,
-    PickEffort,
-    PickAccess,
-    PickContext,
->
-    SidecarRouteBar<
-        Handle,
-        Agent,
-        ModelLabel,
-        Models,
-        Efforts,
-        Access,
-        Context,
-        Remote,
-        PickModel,
-        PickEffort,
-        PickAccess,
-        PickContext,
-    >
+impl<Handle, Agent, ModelLabel, Models, Efforts, Context, Remote, PickModel, PickEffort, PickContext>
+    SidecarRouteBar<Handle, Agent, ModelLabel, Models, Efforts, Context, Remote, PickModel, PickEffort, PickContext>
 where
     Handle: Fn() -> SharedString + Copy + 'static,
     Agent: Fn() -> SharedString + Copy + 'static,
     ModelLabel: Fn() -> SharedString + Copy + 'static,
     Models: Fn() -> Vec<SidecarOptionChoice> + Copy + 'static,
     Efforts: Fn() -> Vec<SidecarOptionChoice> + Copy + 'static,
-    Access: Fn() -> SidecarAccess + Copy + 'static,
     Context: Fn() -> SidecarContextMode + Copy + 'static,
-    Remote: Fn() -> Option<(SharedString, bool)> + Copy + 'static,
+    Remote: Fn() -> Option<SharedString> + Copy + 'static,
     PickModel: Fn(Option<&str>) + Copy + 'static,
     PickEffort: Fn(Option<&str>) + Copy + 'static,
-    PickAccess: Fn(SidecarAccess) + Copy + 'static,
     PickContext: Fn(SidecarContextMode) + Copy + 'static,
 {
     pub fn build(self) -> AnyElement {
@@ -151,12 +118,10 @@ where
             model_label,
             models,
             efforts,
-            access,
             context_mode,
             remote,
             on_pick_model,
             on_pick_effort,
-            on_pick_access,
             on_pick_context,
         } = self;
 
@@ -186,13 +151,10 @@ where
             move || build_model_picker(handle, model_label, models, efforts, on_pick_model, on_pick_effort),
         );
 
-        let remote_mirror_computer =
-            move || remote().and_then(|(comp, mirrored)| (mirrored && !comp.is_empty()).then_some(comp));
-        let access_picker =
-            build_access_picker(handle, access, context_mode, remote_mirror_computer, on_pick_access, on_pick_context);
+        let context_picker = build_context_picker(handle, context_mode, on_pick_context);
 
         let dest_text = move || match remote() {
-            Some((computer, _)) if !computer.is_empty() => {
+            Some(computer) if !computer.is_empty() => {
                 tr_args("app.line_sidecar.computer_right_pane", &[("computer", &computer)])
             }
             _ => tr("app.line_sidecar.right_pane"),
@@ -215,7 +177,7 @@ where
             .child(when(move || has_model_menu.get(), dot))
             .child(model_picker)
             .child(dot())
-            .child(access_picker)
+            .child(context_picker)
             .child(destination);
         let bar = view().test_id("sidecar-route-pill");
         if super::afloat() {
@@ -241,12 +203,12 @@ fn section_rule() -> View {
     view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border.opacity(0.55))
 }
 
-fn access_chip_text(access: SidecarAccess, context: SidecarContextMode) -> SharedString {
+fn context_chip_text(context: SidecarContextMode) -> SharedString {
     match context {
-        SidecarContextMode::Auto => SharedString::from(access.label()),
-        SidecarContextMode::DiffAndGoal => SharedString::from(format!("{} \u{00b7} Diff", access.label())),
-        SidecarContextMode::RepoOnly => SharedString::from(format!("{} \u{00b7} Repo", access.label())),
-        SidecarContextMode::RecentSummary => SharedString::from(format!("{} \u{00b7} Summary", access.label())),
+        SidecarContextMode::Auto => tr("app.line_sidecar.auto_context"),
+        SidecarContextMode::DiffAndGoal => tr("app.line_sidecar.diff_goal"),
+        SidecarContextMode::RepoOnly => tr("app.line_sidecar.repo_only"),
+        SidecarContextMode::RecentSummary => tr("app.line_sidecar.recent_summary"),
     }
 }
 
@@ -417,111 +379,47 @@ fn build_model_picker(
     .into_element()
 }
 
-fn build_access_picker(
+fn build_context_picker(
     handle: impl Fn() -> SharedString + Copy + 'static,
-    access: impl Fn() -> SidecarAccess + Copy + 'static,
     context_mode: impl Fn() -> SidecarContextMode + Copy + 'static,
-    remote_mirror_computer: impl Fn() -> Option<SharedString> + Copy + 'static,
-    on_pick_access: impl Fn(SidecarAccess) + Copy + 'static,
     on_pick_context: impl Fn(SidecarContextMode) + Copy + 'static,
 ) -> AnyElement {
-    let text = move || access_chip_text(access(), context_mode());
+    let text = move || context_chip_text(context_mode());
     let spoken = move || {
         tr_args(
-            "app.line_sidecar.permissions_and_context_for_name_access",
-            &[("name", &handle()), ("access", &access().label()), ("context", &context_mode().label())],
+            "app.line_sidecar.context_for_name_mode",
+            &[("name", &handle()), ("context", &context_chip_text(context_mode()))],
         )
     };
     if !is_desktop() {
         let chip = sidecar_option_chip(text, spoken, || false);
-        let items = move || access_menu_items(access(), context_mode(), remote_mirror_computer().as_deref());
+        let items = move || context_menu_items(context_mode());
         let take = move |id: &str| {
-            if let Some(raw) = id.strip_prefix("access:")
-                && let Some(parsed) = SidecarAccess::parse(raw)
-            {
-                on_pick_access(parsed);
-            } else if let Some(raw) = id.strip_prefix("context:")
+            if let Some(raw) = id.strip_prefix("context:")
                 && let Some(parsed) = SidecarContextMode::parse(raw)
             {
                 on_pick_context(parsed);
             }
         };
         return system_menu(spoken, items, take, chip)
-            .test_id("sidecar-access-chip")
+            .test_id("sidecar-context-chip")
             .flex_shrink(1.0)
             .min_w(px(0.0))
             .into_element();
     }
 
     let listed = signal(false);
-    let chip = sidecar_option_chip(text, spoken, move || listed.get()).test_id("sidecar-access-chip").nav_focus_scoped(
-        NavZone::Session,
-        1,
-        65,
-        false,
-        move || {
+    let chip = sidecar_option_chip(text, spoken, move || listed.get())
+        .test_id("sidecar-context-chip")
+        .nav_focus_scoped(NavZone::Session, 1, 65, false, move || {
             listed.update(|open| *open = !*open);
             true
-        },
-    );
-    let list = move || {
-        let remote_comp = remote_mirror_computer();
-        let choices = access_choices(remote_comp.as_deref());
-        let access_rows = choices.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
-            let chosen = move || access() == mode;
-            let initial_chosen = untracked(chosen);
-            let glyph = if mode == SidecarAccess::ReadOnly { Icon::Eye } else { Icon::Edit };
-            row()
-                .selected(chosen)
-                .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                .accessibility_label({
-                    let title = title.clone();
-                    move || {
-                        Some(if chosen() {
-                            tr_args("app.line_sidecar.title_chosen", &[("title", &title)])
-                        } else {
-                            title.clone()
-                        })
-                    }
-                })
-                .on_press(move || {
-                    listed.set(false);
-                    on_pick_access(mode);
-                })
-                .nav_focus_scoped(NavZone::Session, idx as u8, 0, initial_chosen, move || {
-                    listed.set(false);
-                    on_pick_access(mode);
-                    true
-                })
-                .child(
-                    view()
-                        .size(px(16.0))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .text_color(|| theme().muted_foreground)
-                        .child(icon(glyph, 13.0)),
-                )
-                .child(
-                    view()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .child(label(title.clone(), Type::Step).number_of_lines(1).style_with(move |s| {
-                            if chosen() {
-                                s.font_weight(STRONG).text_color(|| theme().foreground)
-                            } else {
-                                s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
-                            }
-                        }))
-                        .child(label(about, Type::Micro).number_of_lines(2).text_color(|| theme().muted_foreground)),
-                )
-                .child(tick(15.0, chosen))
         });
-
+    let list = move || {
         let context_rows = CONTEXT_ITEMS.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
             let (title, about) = (tr(title), tr(about));
             let chosen = move || context_mode() == mode;
+            let initial_chosen = untracked(chosen);
             row()
                 .selected(chosen)
                 .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
@@ -540,7 +438,7 @@ fn build_access_picker(
                     listed.set(false);
                     on_pick_context(mode);
                 })
-                .nav_focus_scoped(NavZone::Session, (idx + 10) as u8, 0, false, move || {
+                .nav_focus_scoped(NavZone::Session, idx as u8, 0, initial_chosen, move || {
                     listed.set(false);
                     on_pick_context(mode);
                     true
@@ -561,17 +459,11 @@ fn build_access_picker(
                 .child(tick(15.0, chosen))
         });
 
-        let body = view()
-            .gap_0p5()
-            .child(heading(tr("app.line_sidecar.access")))
-            .children(access_rows)
-            .child(section_rule())
-            .child(heading(tr("app.line_sidecar.context_packed")))
-            .children(context_rows);
+        let body = view().gap_0p5().child(heading(tr("app.line_sidecar.context_packed"))).children(context_rows);
 
         card(CARD_W)
-            .test_id("sidecar-access-picker")
-            .child(scroll().max_h(px(LIST_MAX_H)).label(Tr("app.line_sidecar.access_and_context")).child(body))
+            .test_id("sidecar-context-picker")
+            .child(scroll().max_h(px(LIST_MAX_H)).label(Tr("app.line_sidecar.context_packed")).child(body))
     };
 
     super::motion::animate_popover(
@@ -632,20 +524,8 @@ fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoi
     sections
 }
 
-fn access_menu_items(
-    access: SidecarAccess,
-    context: SidecarContextMode,
-    remote_mirror_computer: Option<&str>,
-) -> Vec<MenuButtonItem> {
-    let choices = access_choices(remote_mirror_computer);
+fn context_menu_items(context: SidecarContextMode) -> Vec<MenuButtonItem> {
     vec![
-        MenuButtonItem::section(
-            tr("app.line_sidecar.access"),
-            choices.into_iter().map(|(mode, title, about)| {
-                MenuButtonItem::new(format!("access:{}", mode.as_str()), title).subtitle(about).checked(access == mode)
-            }),
-        )
-        .single_selection(true),
         MenuButtonItem::section(
             tr("app.line_sidecar.context_packed"),
             CONTEXT_ITEMS.into_iter().map(|(mode, title, about)| {
@@ -992,7 +872,6 @@ mod tests {
         #[component]
         fn RouteBarHarness() -> impl IntoElement {
             let effort: Signal<Option<String>> = signal(None);
-            let access = signal(SidecarAccess::ReadOnly);
             let context_mode = signal(SidecarContextMode::Auto);
             let models = move || {
                 let mut list = vec![SidecarOptionChoice {
@@ -1046,12 +925,10 @@ mod tests {
                         model_label,
                         models,
                         efforts,
-                        access: move || access.get(),
                         context_mode: move || context_mode.get(),
                         remote: || None,
                         on_pick_model: |_: Option<&str>| {},
                         on_pick_effort: move |val: Option<&str>| effort.set(val.map(str::to_owned)),
-                        on_pick_access: move |val: SidecarAccess| access.set(val),
                         on_pick_context: move |val: SidecarContextMode| context_mode.set(val),
                     }
                     .build(),
@@ -1091,29 +968,28 @@ mod tests {
         app.press("id:sidecar-model-picker >> label:Model 3").unwrap();
         app.wait_for_gone("id:sidecar-model-picker", std::time::Duration::from_secs(2)).unwrap();
 
-        // Access/context popover must also reopen after a selection.
-        app.press("id:sidecar-access-chip").unwrap();
-        app.wait_for("id:sidecar-access-picker").unwrap();
-        app.press("id:sidecar-access-picker >> label:Workspace").unwrap();
-        app.wait_for("id:sidecar-access-chip >> text:/Workspace/").unwrap();
-        app.wait_for_gone("id:sidecar-access-picker", std::time::Duration::from_secs(2)).unwrap();
+        // Context popover must open, switch cleanly, and reopen after a selection.
+        app.press("id:sidecar-context-chip").unwrap();
+        app.wait_for("id:sidecar-context-picker").unwrap();
+        app.press("id:sidecar-context-picker >> label:Diff + Goal").unwrap();
+        app.wait_for("id:sidecar-context-chip >> text:/Diff \\+ Goal/").unwrap();
+        app.wait_for_gone("id:sidecar-context-picker", std::time::Duration::from_secs(2)).unwrap();
 
-        app.press("id:sidecar-access-chip").unwrap();
-        app.wait_for("id:sidecar-access-picker").unwrap();
-        app.press("id:sidecar-access-picker >> label:Diff + Goal").unwrap();
-        app.wait_for("id:sidecar-access-chip >> text:/Workspace \u{00b7} Diff/").unwrap();
-        app.wait_for_gone("id:sidecar-access-picker", std::time::Duration::from_secs(2)).unwrap();
+        app.press("id:sidecar-context-chip").unwrap();
+        app.wait_for("id:sidecar-context-picker").unwrap();
+        app.press("id:sidecar-context-picker >> label:Repo only").unwrap();
+        app.wait_for("id:sidecar-context-chip >> text:/Repo only/").unwrap();
+        app.wait_for_gone("id:sidecar-context-picker", std::time::Duration::from_secs(2)).unwrap();
     }
 
     #[test]
-    fn remote_sidecar_route_bar_allows_workspace_with_scope_note_and_names_peer_computer() {
+    fn remote_sidecar_route_bar_packs_context_and_names_peer_computer() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
 
         #[component]
         fn RemoteRouteBarHarness() -> impl IntoElement {
-            let access = signal(SidecarAccess::ReadOnly);
             let context_mode = signal(SidecarContextMode::Auto);
             let content = move || {
                 view().size_full().justify_end().p_4().child(
@@ -1123,12 +999,10 @@ mod tests {
                         model_label: || "Sonnet".into(),
                         models: Vec::new,
                         efforts: Vec::new,
-                        access: move || access.get(),
                         context_mode: move || context_mode.get(),
-                        remote: || Some((SharedString::from("ROCKYPC"), true)),
+                        remote: || Some(SharedString::from("ROCKYPC")),
                         on_pick_model: |_: Option<&str>| {},
                         on_pick_effort: |_: Option<&str>| {},
-                        on_pick_access: move |val: SidecarAccess| access.set(val),
                         on_pick_context: move |val: SidecarContextMode| context_mode.set(val),
                     }
                     .build(),
@@ -1142,18 +1016,12 @@ mod tests {
         config.viewport = Size::new(Points(800.0), Points(600.0));
         let mut app = Headless::start(config).unwrap();
         app.wait_for("text:ROCKYPC \u{00b7} Right pane").unwrap();
-        app.wait_for("id:sidecar-access-chip >> text:/Read-only/").unwrap();
+        app.wait_for("id:sidecar-context-chip >> text:/Auto context/").unwrap();
 
-        app.press("id:sidecar-access-chip").unwrap();
-        app.wait_for("id:sidecar-access-picker").unwrap();
-        app.wait_for("text:Runs on ROCKYPC \u{2014} edits stay on ROCKYPC").unwrap();
-        app.press("id:sidecar-access-picker >> label:Workspace").unwrap();
-        app.wait_for("id:sidecar-access-chip >> text:/Workspace/").unwrap();
-
-        app.press("id:sidecar-access-chip").unwrap();
-        app.wait_for("id:sidecar-access-picker").unwrap();
-        app.press("id:sidecar-access-picker >> label:Diff + Goal").unwrap();
-        app.wait_for("id:sidecar-access-chip >> text:/Workspace \u{00b7} Diff/").unwrap();
+        app.press("id:sidecar-context-chip").unwrap();
+        app.wait_for("id:sidecar-context-picker").unwrap();
+        app.press("id:sidecar-context-picker >> label:Diff + Goal").unwrap();
+        app.wait_for("id:sidecar-context-chip >> text:/Diff \\+ Goal/").unwrap();
     }
 
     #[test]

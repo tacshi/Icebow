@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use icebow_proto::{
     AgentCommand, ArtifactFile, Base, Branching, Call, HandedFile, OptionKind, ProjectId, SessionId, SessionState,
-    SidecarAccess, SidecarContextMode, active_option_name,
+    SidecarContextMode, active_option_name,
 };
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -845,7 +845,7 @@ fn sidecar_option_choices(
 }
 
 /// Quiet minimal 2-chip inline routing bar shown above the Line when the draft begins with
-/// `@provider` (`Model` w/ Effort popover + `Read-only` w/ Context popover).
+/// `@provider` (`Model` w/ Effort popover + `Context` popover).
 fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
     let active = computed(move || leading_provider_in_draft(desk));
     when(
@@ -906,25 +906,11 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
                     }
                 })
             };
-            let access = move || draft_cfg.with(|d| d.access);
             let context_mode = move || draft_cfg.with(|d| d.context_mode);
             let remote = move || {
                 active.with(|p| {
-                    let p = p.as_ref()?;
-                    let comp = p.remote_computer.as_ref()?;
-                    let host = desk.current();
-                    let read_only_locked = if host.open_session().is_some() {
-                        true
-                    } else if host.chose_none() {
-                        false
-                    } else {
-                        p.remote_host.as_ref().and_then(|id| desk.host_by_id(id)).is_none_or(|target| {
-                            let chosen = host.chosen_projects();
-                            let target_projects: Vec<_> = target.projects().into_iter().map(|(p, _)| p).collect();
-                            crate::desk::projects::matching_projects(&chosen, &target_projects).is_empty()
-                        })
-                    };
-                    Some((SharedString::from(comp.clone()), read_only_locked))
+                    let comp = p.as_ref()?.remote_computer.as_ref()?;
+                    Some(SharedString::from(comp.clone()))
                 })
             };
 
@@ -934,7 +920,6 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
                 model_label,
                 models: move || models.get(),
                 efforts: move || efforts.get(),
-                access,
                 context_mode,
                 remote,
                 on_pick_model: move |val: Option<&str>| {
@@ -949,12 +934,6 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
                     if !id.is_empty() {
                         let next = val.map(str::to_owned);
                         desk.update_sidecar_draft(&id, |d| d.effort = next);
-                    }
-                },
-                on_pick_access: move |next: SidecarAccess| {
-                    let id = untracked(agent_id);
-                    if !id.is_empty() {
-                        desk.update_sidecar_draft(&id, |d| d.access = next);
                     }
                 },
                 on_pick_context: move |next: SidecarContextMode| {

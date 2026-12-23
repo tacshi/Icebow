@@ -1280,6 +1280,10 @@ impl Sessions {
             }
         }
         self.apply_context_disabled_tools(&mut disabled_tools, github);
+        let workspace_conflict = role_meta
+            .as_ref()
+            .filter(|sidecar| sidecar.parent_host.is_none())
+            .map(|sidecar| self.shared_workspace_conflict_check(sidecar.parent.clone()));
         let start = Start {
             folders,
             agent_session,
@@ -1297,6 +1301,7 @@ impl Sessions {
             env,
             disabled_tools,
             classifier: self.plugin_classifier(),
+            workspace_conflict,
             words: agent::Words::default(),
         };
         let words = start.words.clone();
@@ -1685,6 +1690,33 @@ impl Sessions {
         let state = self.store().summary(session).ok()??.state;
         let going = matches!(state, SessionState::Running);
         going.then_some(turn)
+    }
+
+    fn shared_workspace_conflict_check(self: &Arc<Self>, parent: SessionId) -> agent::WorkspaceConflictCheck {
+        let weak = Arc::downgrade(self);
+        agent::WorkspaceConflictCheck(Arc::new(move |sidecar_folders: &[PathBuf]| {
+            weak.upgrade().is_some_and(|sessions| sessions.is_parent_running_in_shared_folder(&parent, sidecar_folders))
+        }))
+    }
+
+    fn is_parent_running_in_shared_folder(&self, parent: &SessionId, sidecar_folders: &[PathBuf]) -> bool {
+        if sidecar_folders.is_empty() {
+            return false;
+        }
+        let parent_running =
+            self.store().summary(parent).ok().flatten().is_some_and(|summary| summary.state == SessionState::Running);
+        if !parent_running {
+            return false;
+        }
+        let Ok(parent_folders) = self.folders(parent) else {
+            return false;
+        };
+        let norm = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let parent_norm: Vec<PathBuf> = parent_folders.iter().map(|p| norm(p)).collect();
+        sidecar_folders
+            .iter()
+            .map(|p| norm(p))
+            .any(|sf| parent_norm.iter().any(|pf| sf == *pf || sf.starts_with(pf) || pf.starts_with(&sf)))
     }
 
     fn steered(&self, session: &SessionId, said: Item, hops: u32, queued: Option<&str>) -> Result<bool> {
