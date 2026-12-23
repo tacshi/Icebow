@@ -188,6 +188,7 @@ mod tests {
             activity: String::new(),
             request_title: None,
             tasks: Vec::new(),
+            created_ms: 0,
             updated_ms: 0,
         }
     }

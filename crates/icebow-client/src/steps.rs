@@ -4,7 +4,7 @@ pub(super) fn apply_step(
     steps: &mut Vec<Step>,
     text: String,
     moment: bool,
-    detail: Option<icebow_proto::StepDetail>,
+    mut detail: Option<icebow_proto::StepDetail>,
     at: u64,
     seq: u64,
 ) {
@@ -29,6 +29,27 @@ pub(super) fn apply_step(
         if let Some(existing) = existing {
             if !text.is_empty() {
                 existing.text = text;
+            }
+            if let (Some(prev_sub), Some(next_detail)) =
+                (existing.detail.as_ref().and_then(|d| d.subagent.as_ref()), detail.as_mut())
+                && let Some(next_sub) = next_detail.subagent.as_mut()
+            {
+                if next_sub.started_ms.is_none() {
+                    next_sub.started_ms = prev_sub.started_ms.or_else(|| (existing.at > 0).then_some(existing.at));
+                }
+                if next_sub.steps.is_empty() {
+                    next_sub.steps = prev_sub.steps.clone();
+                    if next_detail.status == icebow_proto::StepStatus::Running {
+                        if let Some(act) = next_sub.activity.clone() {
+                            next_sub.record_activity(&act);
+                        }
+                    } else {
+                        next_sub.settle_steps(next_detail.status);
+                    }
+                }
+                if next_detail.status != icebow_proto::StepStatus::Running && next_sub.finished_ms.is_none() {
+                    next_sub.finished_ms = prev_sub.finished_ms.or_else(|| (at > 0).then_some(at));
+                }
             }
             existing.detail = detail;
             return;

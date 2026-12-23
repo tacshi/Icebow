@@ -89,6 +89,9 @@ pub struct TeamMember {
     /// Live to-do / background task list reported by this member's agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<Task>,
+    /// Member creation timestamp (unix ms), used to compute elapsed duration across reloads.
+    #[serde(default)]
+    pub created_ms: u64,
     /// Last state/activity update timestamp (unix ms).
     #[serde(default)]
     pub updated_ms: u64,
@@ -241,6 +244,7 @@ mod tests {
                 activity: "Running cargo bench".into(),
                 request_title: None,
                 tasks: Vec::new(),
+                created_ms: 10,
                 updated_ms: 42,
             }],
             posts: vec![BoardPost {

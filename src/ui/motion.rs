@@ -800,6 +800,32 @@ pub fn line_comes_back() -> MotionSpec {
         .values(MotionChannel::TranslateY, [ASIDE, 0.0])
 }
 
+/// Parallel agent tree branch or sub-step arriving smoothly into the run tree.
+pub fn tree_row_arrives() -> MotionSpec {
+    if reduced() {
+        return instant_enter();
+    }
+    MotionSpec::new(KeyframeTiming::new(BASE).easing(OUT))
+        .values(MotionChannel::Opacity, [0.0, 1.0])
+        .values(MotionChannel::TranslateY, [6.0, 0.0])
+}
+
+/// Calm breathing pulse for the live status dot inside a parallel-run status pill.
+pub fn status_dot_pulse() -> MotionSpec {
+    if reduced() {
+        return instant_idle(1.0);
+    }
+    let timing = KeyframeTiming::new(1400.0).easing(STEP_SMOOTH).infinite().direction(PlaybackDirection::Alternate);
+    MotionSpec::new(timing).values(MotionChannel::Opacity, [0.45, 1.0]).values(MotionChannel::Scale, [0.85, 1.1])
+}
+
+/// Scoped layout glide for a parallel-agent branch auto-collapsing on completion or toggling open.
+pub fn tree_branch_glides(slot: ElementRef) {
+    if !reduced() {
+        slot.animate_layout(GLIDE);
+    }
+}
+
 /// Damping ratio for structural swipe snap-back / settle springs (critically damped feel).
 pub const SWIPE_SPRING_DAMPING: f32 = 0.92;
 

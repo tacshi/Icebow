@@ -367,3 +367,25 @@ The `Notifications` switch sits in `Settings → General → App`, below `Langua
 | --- | --- | --- |
 | Language picker popover / native menu open & close | Shared `pick` (`PickStyle::Standard`: popover `BASE` ease-out enter, `INSTANT` ease-in exit on desktop; native system menu on touch) | Instant open/close |
 | Live text and control re-localization after selecting a language | Updates in place without remounting or shifting scroll position | Instant |
+
+# Parallel Agent Tree (Inline Subagents & Team Roster)
+
+Delegated parallel subagents (`subagents_card` in `src/ui/session/turn/subagents.rs`) and multi-session teams (`TeamSurface` in `src/screens/sessions/team.rs`) share one live branching-tree visual component (`src/ui/session/parallel_tree.rs`) backed by persisted bounded sub-step history and start/finish timestamps (`StepSubagent.steps`, `started_ms`, `finished_ms`, and `TeamMember.created_ms`):
+
+- **Outer shell & live header pill:** A quiet rounded outer frame (`theme().muted` / `theme().stage`) holds the header (leading badge, title + parallel-agent count, and a live status pill: `• N working` → `✓ Done` or attention/failed tone) above the crisp inner `theme().card` tree surface, plus an optional compact footer bar showing elapsed time and step/task totals when present.
+- **Curved semantic connectors:** A vertical trunk descends from the fork heading into curved SVG L-elbows for each parallel branch and nested curved elbows for each branch's sub-steps. Active branches and their connectors tint `Ink::Live`; completed branches transition cleanly to `Ink::Success`; branches waiting on the person tint `Ink::Attention`; failed branches tint `theme().destructive`.
+- **Auto-collapse on completion:** While a branch is running, its observed sub-step trail (or a pulsing skeleton bar before the first sub-step arrives) stays expanded beneath it with a live `tabular_nums` elapsed timer (`4.7s`). When a branch completes, a concise one-line green outcome summary appears underneath and its intermediate sub-steps fold away into a manual disclosure chevron (`>` / `⌄`) so finished branches stay scannable without losing drill-down history.
+- **Active-step shimmer & blur-fade transitions:** The active sub-step label draws through a lightweight GPU WGSL `shader_effect` sweep (`nsh.time`, paused when idle or under reduced motion), while status-pill state changes and newly arriving rows cross-fade smoothly with subtle blur-opacity transitions.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Branch row & sub-step row arrival | Blur-fade + rise (`motion::tree_row_arrives`, opacity `0→1`, `TranslateY` `6→0`, subtle `blur(3→0)`, `BASE`, ease-out) | Instant appear, no blur/slide |
+| Header status pill change (`N working` ↔ `Done` / `Needs you` / `Failed`) | GPU `shader_transition` / blur-fade cross-fade (`BASE`, ease-out) + `transition_colors` (`INSTANT`) | Instant swap |
+| Curved branch elbow & vertical rail tint (`Live` → `Success` / `Attention` / `Failed`) | `transition_colors` (`BASE`, ease-out) | Instant color swap |
+| Active sub-step label shimmer sweep | GPU `shader_effect` (`nsh.time` highlight band over `sample_content`, paused when not running) | Paused (`paused(true)`), static text |
+| Pending sub-step skeleton bar before first activity | Shared `motion::glows()` opacity breath (`1100ms` alternate) | Static `muted` pill |
+| Branch completion auto-collapse & manual chevron toggle | Scoped `LayoutAnimation` (`GLIDE`, `BASE`, ease-in-out) on the branch body container + chevron swap | Instant expand/collapse |
+| Live per-branch & footer elapsed timer (`0.3s` → `4.7s`) | No motion (in-place `tabular_nums()` update at 100ms while active, frozen on settle) | Same |
+| Branch header, disclosure toggle, Copy & Stop button hover/press | Shared `pressable` / `small_icon_button` hover wash & `press_scale` (`INSTANT`, ease-out) | Instant wash, no scale |

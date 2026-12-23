@@ -365,6 +365,23 @@ impl StepFile {
     }
 }
 
+/// Maximum number of observed sub-steps retained on a [`StepSubagent`] so persisted history stays
+/// bounded while keeping the full parallel-run trail visible across reloads.
+pub const MAX_SUBAGENT_STEPS: usize = 12;
+
+/// One observed sub-step inside a delegated subagent or swarm worker run.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SubagentStep {
+    /// Concise activity text (e.g. `"Reading plugins.rs"`).
+    pub text: String,
+    /// Semantic step kind inferred from the activity, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<StepKind>,
+    /// Step lifecycle state (`Running`, `Done`, or `Failed`).
+    #[serde(default, skip_serializing_if = "is_step_done")]
+    pub status: StepStatus,
+}
+
 /// Structured metadata for a delegated subagent or swarm worker step.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct StepSubagent {
@@ -392,6 +409,124 @@ pub struct StepSubagent {
     /// Optional worker count when spawning a homogeneous group (e.g. swarm `×3`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    /// Bounded history of observed sub-steps reported while this subagent ran (oldest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<SubagentStep>,
+    /// Unix timestamp (ms) when this subagent launch was first observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
+    /// Unix timestamp (ms) when this subagent completed or failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<u64>,
+}
+
+impl StepSubagent {
+    /// Infers a semantic [`StepKind`] from a concise subagent activity line.
+    pub fn infer_step_kind(activity: &str) -> Option<StepKind> {
+        let lower = activity.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        if lower.starts_with("search")
+            || lower.starts_with("find")
+            || lower.starts_with("grep")
+            || lower.starts_with("glob")
+            || lower.starts_with("look up")
+            || lower.starts_with("scanning")
+        {
+            Some(StepKind::Search)
+        } else if lower.starts_with("read")
+            || lower.starts_with("inspect")
+            || lower.starts_with("analyz")
+            || lower.starts_with("review")
+            || lower.starts_with("check")
+            || lower.starts_with("view")
+            || lower.starts_with("open")
+            || lower.starts_with("audit")
+        {
+            Some(StepKind::Read)
+        } else if lower.starts_with("edit")
+            || lower.starts_with("writ")
+            || lower.starts_with("patch")
+            || lower.starts_with("updat")
+            || lower.starts_with("creat")
+            || lower.starts_with("fix")
+            || lower.starts_with("refactor")
+        {
+            Some(StepKind::Edit)
+        } else if lower.starts_with("run")
+            || lower.starts_with("exec")
+            || lower.starts_with("test")
+            || lower.starts_with("build")
+            || lower.starts_with("compil")
+            || lower.starts_with("cargo ")
+            || lower.starts_with("npm ")
+        {
+            Some(StepKind::Command)
+        } else if lower.starts_with("fetch")
+            || lower.starts_with("brows")
+            || lower.starts_with("http")
+            || lower.starts_with("web")
+        {
+            Some(StepKind::Web)
+        } else if lower.starts_with("think")
+            || lower.starts_with("plan")
+            || lower.starts_with("compar")
+            || lower.starts_with("estimat")
+            || lower.starts_with("extract")
+        {
+            Some(StepKind::Think)
+        } else {
+            Some(StepKind::Tool)
+        }
+    }
+
+    /// Appends a newly observed live activity to `self.steps`, deduplicating consecutive identical
+    /// labels, settling previous running entries, and capping the trail at [`MAX_SUBAGENT_STEPS`].
+    pub fn record_activity(&mut self, activity: &str) {
+        let trimmed = activity.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let is_transient_error = (lower.contains("rate limit")
+            || lower.contains("failed")
+            || lower.contains("timed out")
+            || lower.starts_with("error"))
+            && !lower.contains("retried")
+            && !lower.contains("recovered");
+        let next_status = if is_transient_error { StepStatus::Failed } else { StepStatus::Running };
+        if let Some(last) = self.steps.last_mut()
+            && last.text.eq_ignore_ascii_case(trimmed)
+        {
+            last.status = next_status;
+            return;
+        }
+        for step in &mut self.steps {
+            if step.status == StepStatus::Running {
+                step.status = StepStatus::Done;
+            }
+        }
+        self.steps.push(SubagentStep {
+            text: trimmed.to_owned(),
+            kind: Self::infer_step_kind(trimmed),
+            status: next_status,
+        });
+        if self.steps.len() > MAX_SUBAGENT_STEPS {
+            let drop_n = self.steps.len() - MAX_SUBAGENT_STEPS;
+            self.steps.drain(..drop_n);
+        }
+    }
+
+    /// Marks all still-running entries in `self.steps` as finished (`Done` or `Failed`).
+    pub fn settle_steps(&mut self, terminal_status: StepStatus) {
+        let final_status = if terminal_status == StepStatus::Failed { StepStatus::Failed } else { StepStatus::Done };
+        for step in &mut self.steps {
+            if step.status == StepStatus::Running {
+                step.status = final_status;
+            }
+        }
+    }
 }
 
 /// Maximum single-line inline prompt length before a resolved card exposes an expandable drawer
