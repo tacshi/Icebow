@@ -293,7 +293,7 @@ pub(super) fn pick_bare_session<H>(
 
 pub(super) fn session_offer_tier(session: &SessionSummary) -> u8 {
     let working = matches!(session.state, icebow_proto::SessionState::Running | icebow_proto::SessionState::Waiting)
-        || crate::timeline::in_background(session) > 0;
+        || icebow_proto::notice::has_background_jobs(session);
     if working {
         0
     } else if !session.settled {

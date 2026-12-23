@@ -8,7 +8,7 @@ use icebow_client::{By, Step};
 use icebow_proto::{
     CiState, CompactMode, CompactionStatus, CompactionTrigger, HandedFile, Mention, PluginCardAction, PluginCardBlock,
     PluginCardTone, PrOffer, Quote, SessionId, SessionState, SessionSummary, StepDetail, StepKind, Task, TaskState,
-    Todo,
+    Todo, notice,
 };
 use nsh_core::prelude::SharedString;
 
@@ -22,15 +22,16 @@ pub(crate) fn in_background(session: &SessionSummary) -> usize {
 
 /// How the list shows a session: one whose turn ended and that offers the person something to say
 /// yes or no to waits for them, as one that asks does, until they settle or archive it; one whose
-/// agent left something running in the background still works, as one Icebow is about to retry
-/// does; one Icebow gave up retrying needs the person.
+/// agent left finite background jobs running (ignoring long-lived `monitor` and `daemon` watches,
+/// matching `notice::has_background_jobs`) still works, as one Icebow is about to retry does; one
+/// Icebow gave up retrying needs the person.
 pub(crate) fn shown_state(session: &SessionSummary) -> SessionState {
     let put_away = session.settled || session.archived;
     match session.state {
         SessionState::Stopped if session.retrying() && !put_away => SessionState::Running,
         SessionState::Stopped if session.gave_up() => SessionState::Waiting,
         SessionState::Done | SessionState::Stopped if offers(session) && !put_away => SessionState::Waiting,
-        SessionState::Done | SessionState::Stopped if in_background(session) > 0 => SessionState::Running,
+        SessionState::Done | SessionState::Stopped if notice::has_background_jobs(session) => SessionState::Running,
         state => state,
     }
 }

@@ -62,6 +62,39 @@ fn a_row_says_how_long_a_turn_has_run_and_how_long_ago_it_ended() {
 }
 
 #[test]
+fn done_session_with_only_monitor_or_daemon_tasks_shows_as_done() {
+    let now = 1_000_000_000.0;
+    let since = |minutes: f64| (now - minutes * 60_000.0) as u64;
+    let task = |id: &str, kind: &str| icebow_proto::Task {
+        id: id.into(),
+        name: kind.into(),
+        kind: kind.into(),
+        state: icebow_proto::TaskState::Running,
+        says: String::new(),
+        since_ms: 0,
+        ended_ms: 0,
+        can_stop: true,
+    };
+    let done = SessionSummary { state: SessionState::Done, updated_ms: since(3.0), ..gone(&SessionId("w1".into())) };
+
+    let monitor_only = SessionSummary { tasks: vec![task("m1", "monitor")], ..done.clone() };
+    assert_eq!(shown_state(&monitor_only), SessionState::Done);
+    assert_eq!(when_line(&monitor_only, now), "3m");
+
+    let daemon_only = SessionSummary { tasks: vec![task("d1", "daemon")], ..done.clone() };
+    assert_eq!(shown_state(&daemon_only), SessionState::Done);
+    assert_eq!(when_line(&daemon_only, now), "3m");
+
+    let finite = SessionSummary { tasks: vec![task("t1", "subagent")], ..done.clone() };
+    assert_eq!(shown_state(&finite), SessionState::Running);
+    assert_eq!(when_line(&finite, now), "In the background");
+
+    let mixed = SessionSummary { tasks: vec![task("m1", "monitor"), task("t1", "")], ..done };
+    assert_eq!(shown_state(&mixed), SessionState::Running);
+    assert_eq!(when_line(&mixed, now), "In the background");
+}
+
+#[test]
 fn a_session_that_offers_what_follows_its_push_needs_you_until_it_is_put_away() {
     let pushed = |state| icebow_proto::Ci {
         state,
