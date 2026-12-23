@@ -164,6 +164,7 @@ fn the_plus_attaches_photos_and_videos_from_the_gallery_on_a_phone() -> Result<(
     app.wait_for("text:/^Attached IMG_0348\\.jpg and IMG_0349\\.MOV$/")?;
     app.wait_for("label:Sent: IMG_0349.MOV")?;
     assert_eq!(app.screen().count("label:Sent: IMG_0348.jpg")?, 0, "the photo shows as a picture");
+    app.press("id:session-more")?;
     app.wait_for("id:files-button")?;
     app.press("id:files-button")?;
     app.wait_for("id:files-surface >> label:Attached, 2")?;
