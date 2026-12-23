@@ -10,7 +10,7 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::ui::{
-    icons::{Icon, icon, svg_layer},
+    icons::{Icon, crossed_icon, icon, svg_layer},
     motion,
     status::blinking_terminal,
     tokens::{self, Ink},
@@ -123,12 +123,22 @@ impl StepGlyphKind {
         }
     }
 
-    pub(super) fn failed_icon(self) -> Option<Icon> {
+    /// How a failed step of this kind is drawn: a glyph of its own where the kind has a natural
+    /// failed form, or else its resting glyph crossed, so failure never rests on color alone.
+    pub(super) fn failed_look(self) -> FailedLook {
         match self {
-            Self::Guardian => Some(Icon::ShieldBlocked),
-            other => other.resting_icon(),
+            Self::Guardian => FailedLook::Own(Icon::ShieldBlocked),
+            Self::Command => FailedLook::Own(Icon::TerminalFailed),
+            Self::Search => FailedLook::Own(Icon::SearchFailed),
+            other => other.resting_icon().map_or(FailedLook::Own(Icon::Close), FailedLook::Crossed),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FailedLook {
+    Own(Icon),
+    Crossed(Icon),
 }
 
 /// Returns whether `text` represents a blocked Guardian or read-only verdict (used to render the
@@ -443,7 +453,16 @@ fn static_glyph(kind: StepGlyphKind, color: impl Fn() -> AdaptiveColor + Copy + 
 }
 
 fn failed_glyph(kind: StepGlyphKind, color: impl Fn() -> AdaptiveColor + Copy + 'static) -> AnyElement {
-    static_icon(kind.failed_icon(), color)
+    match kind.failed_look() {
+        FailedLook::Own(glyph) => static_icon(Some(glyph), color),
+        FailedLook::Crossed(glyph) => view()
+            .size(px(STEP_ICON_SLOT))
+            .items_center()
+            .justify_center()
+            .text_color(color)
+            .child(crossed_icon(glyph, STEP_ICON_SIZE))
+            .into_element(),
+    }
 }
 
 /// W3 — Three-Dot Cadence: three crisp live dots in a calm horizontal wave on generic `Working…`
@@ -1071,7 +1090,15 @@ mod tests {
         assert!(is_blocked_guardian("Read-only blocked: write denied"));
         assert!(!is_blocked_guardian("Guardian allowed: cargo test"));
         assert_eq!(StepGlyphKind::Guardian.resting_icon(), Some(Icon::Shield));
-        assert_eq!(StepGlyphKind::Guardian.failed_icon(), Some(Icon::ShieldBlocked));
+        assert_eq!(StepGlyphKind::Guardian.failed_look(), FailedLook::Own(Icon::ShieldBlocked));
+        assert_eq!(StepGlyphKind::Command.resting_icon(), Some(Icon::Terminal));
+        assert_eq!(StepGlyphKind::Command.failed_look(), FailedLook::Own(Icon::TerminalFailed));
+        assert_eq!(StepGlyphKind::Other.resting_icon(), None);
+        assert_eq!(StepGlyphKind::Other.failed_look(), FailedLook::Own(Icon::Close));
+        assert_eq!(StepGlyphKind::Search.failed_look(), FailedLook::Own(Icon::SearchFailed));
+        assert_eq!(StepGlyphKind::Read.failed_look(), FailedLook::Crossed(Icon::Eye));
+        assert_eq!(StepGlyphKind::Edit.failed_look(), FailedLook::Crossed(Icon::Edit));
+        assert_eq!(StepGlyphKind::Tool.failed_look(), FailedLook::Crossed(Icon::Plug));
 
         // A1: Compaction
         assert_eq!(classify_step("Compacting context\u{2026}", None, false), StepGlyphKind::Compact);
@@ -1125,7 +1152,7 @@ mod tests {
         assert_eq!(classify_step("Working in another session\u{2026}", None, false), StepGlyphKind::Relay);
         assert_eq!(classify_step("Waiting for another session\u{2026}", None, false), StepGlyphKind::Relay);
         assert_eq!(StepGlyphKind::Relay.resting_icon(), Some(Icon::MessageForward));
-        assert_eq!(StepGlyphKind::Relay.failed_icon(), Some(Icon::MessageForward));
+        assert_eq!(StepGlyphKind::Relay.failed_look(), FailedLook::Crossed(Icon::MessageForward));
         // Codex directive steps (Comment & Automation)
         let comment_detail = StepDetail {
             kind: Some(StepKind::Comment),

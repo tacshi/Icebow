@@ -351,25 +351,20 @@ pub(super) fn step_status(text: &str, detail: Option<&StepDetail>) -> StepStatus
     detail.map_or(StepStatus::Done, |d| d.status)
 }
 
-fn failure_badge(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> impl IntoElement {
-    let says = move || -> SharedString {
-        let Some(detail) = detail() else { return SharedString::default() };
-        match (detail.exit_code, detail.status) {
-            (Some(code), _) if code != 0 => tr_args("app.turn_step.exit_code", &[("code", &code)]),
-            (_, StepStatus::Failed) => tr("app.turn_step.failed"),
-            _ => SharedString::default(),
-        }
-    };
-    when(
-        move || !says().is_empty(),
-        move || label(says, Type::Micro).tabular_nums().flex_shrink_0().text_color(|| theme().destructive),
-    )
+fn failure_status_note(detail: Option<&StepDetail>) -> SharedString {
+    let Some(detail) = detail else { return SharedString::default() };
+    match (detail.exit_code, detail.status) {
+        (Some(code), _) if code != 0 => tr_args("app.turn_step.exit_code", &[("code", &code)]),
+        (_, StepStatus::Failed) => tr("app.turn_step.failed"),
+        _ => SharedString::default(),
+    }
 }
 
 /// The chip of a row's file: pressed, it opens the picture its step saw, or else the file.
 fn file_chip_button(
     parts: impl Fn() -> Option<StepFileParts> + Copy + 'static,
     sight: impl Fn() -> Sight + Copy + 'static,
+    failed: impl Fn() -> SharedString + Copy + 'static,
     on_go: impl Fn(Going) + Copy + 'static,
     on_look: impl Fn(SharedString) + Copy + 'static,
 ) -> ButtonElement {
@@ -379,10 +374,12 @@ fn file_chip_button(
     let spoken = move || -> Option<SharedString> {
         let p = parts()?;
         let does = if matches!(sight(), Sight::Seen(..)) { tr("app.turn_step.look_at") } else { tr("common.open") };
-        Some(match p.lines {
-            Some(lines) => SharedString::from(format!("{does} {} {}", p.display, lines)),
-            None => SharedString::from(format!("{does} {}", p.display)),
-        })
+        let base = match p.lines {
+            Some(lines) => format!("{does} {} {}", p.display, lines),
+            None => format!("{does} {}", p.display),
+        };
+        let note = failed();
+        Some(SharedString::from(if note.is_empty() { base } else { format!("{base}, {note}") }))
     };
     let go = move || match untracked(sight).picture() {
         Some(picture) => on_look(picture.address),
@@ -905,12 +902,24 @@ pub(super) fn seen_step_row(
                     )
                     .child(
                         when(previews, move || {
-                            let chip = file_chip_button(move || file_parts.get(), sight, on_go, on_look);
+                            let chip = file_chip_button(
+                                move || file_parts.get(),
+                                sight,
+                                move || failure_status_note(detail().as_ref()),
+                                on_go,
+                                on_look,
+                            );
                             seen::previewed(chip, sight, full_path, on_look, warm)
                         })
                         .otherwise(move || {
-                            file_chip_button(move || file_parts.get(), sight, on_go, on_look)
-                                .child(hint_on(full_path, Placement::Top))
+                            file_chip_button(
+                                move || file_parts.get(),
+                                sight,
+                                move || failure_status_note(detail().as_ref()),
+                                on_go,
+                                on_look,
+                            )
+                            .child(hint_on(full_path, Placement::Top))
                         }),
                     )
                     .child(when(
@@ -921,7 +930,6 @@ pub(super) fn seen_step_row(
                         },
                     ))
                     .child(diff_badges(words))
-                    .child(failure_badge(detail))
                     .child(toggle_diff),
             )
             .child(when(
@@ -939,22 +947,21 @@ pub(super) fn seen_step_row(
         when(expandable, move || {
             let spoken = move || {
                 let text = base();
-                let where_on = detail()
-                    .and_then(|d| d.computer)
-                    .map(|c| c.trim().to_owned())
+                let det = detail();
+                let where_on = det
+                    .as_ref()
+                    .and_then(|d| d.computer.as_deref())
+                    .map(str::trim)
                     .filter(|c| !c.is_empty())
                     .map(|c| tr_args_string("app.turn_step.on_computer", &[("computer", &c)]))
                     .unwrap_or_default();
+                let failed = failure_status_note(det.as_ref());
+                let summary =
+                    if failed.is_empty() { format!("{text}{where_on}") } else { format!("{text}{where_on}, {failed}") };
                 Some(SharedString::from(if expanded() {
-                    tr_args_string(
-                        "app.turn_step.textwhere_on_hide_details",
-                        &[("text", &text), ("where_on", &where_on)],
-                    )
+                    tr_args_string("app.turn_step.textwhere_on_hide_details", &[("text", &summary), ("where_on", &"")])
                 } else {
-                    tr_args_string(
-                        "app.turn_step.textwhere_on_show_details",
-                        &[("text", &text), ("where_on", &where_on)],
-                    )
+                    tr_args_string("app.turn_step.textwhere_on_show_details", &[("text", &summary), ("where_on", &"")])
                 }))
             };
             let row_h = step_row_height();
@@ -997,7 +1004,6 @@ pub(super) fn seen_step_row(
                         }),
                 )
                 .child(diff_badges(words))
-                .child(failure_badge(detail))
                 .child(when(
                     move || !times().is_empty(),
                     move || label(times, Type::Meta).tabular_nums().text_color(|| theme().muted_foreground),
@@ -1294,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_step_row_renders_computer_chip_failure_badge_and_host_drawer() {
+    fn remote_step_row_hides_tail_exit_code_when_collapsed_and_shows_it_in_drawer() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
@@ -1306,15 +1312,17 @@ mod tests {
 
         app.wait_for("text:ROCKYPC").unwrap();
         app.wait_for("text:Inspect host logs").unwrap();
-        app.wait_for("text:exit 1").unwrap();
+        assert_eq!(app.screen().count("text:exit 1").unwrap(), 0);
         assert_eq!(app.screen().count("text:/File not found/").unwrap(), 0);
 
-        app.press("label:/Inspect host logs on ROCKYPC. Show details/").unwrap();
+        app.press("label:/Inspect host logs on ROCKYPC, exit 1\\. Show details/").unwrap();
         app.wait_for("text:/ROCKYPC \\$ Get-Content/").unwrap();
         app.wait_for("text:/File not found: host.log/").unwrap();
+        app.wait_for("text:Exited with code 1").unwrap();
 
-        app.press("label:/Inspect host logs on ROCKYPC. Hide details/").unwrap();
+        app.press("label:/Inspect host logs on ROCKYPC, exit 1\\. Hide details/").unwrap();
         assert_eq!(app.screen().count("text:/File not found/").unwrap(), 0);
+        assert_eq!(app.screen().count("text:Exited with code 1").unwrap(), 0);
     }
 
     #[component]
@@ -1693,7 +1701,8 @@ mod tests {
         app.wait_for("text:/Passed to/")?;
         app.wait_for("text:Working\u{2026}")?;
         app.wait_for("text:Used Docs from NSH (done)")?;
-        app.wait_for("text:exit 2")?;
+        app.wait_for("label:/Search all system sound APIs, exit 2\\. Show details/")?;
+        assert_eq!(app.screen().count("text:exit 2")?, 0);
         app.wait_for("text:/You answered/")?;
         assert_eq!(app.screen().count("id:step-status-dot")?, 23);
         Ok(())
