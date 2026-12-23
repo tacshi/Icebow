@@ -17,6 +17,7 @@ use std::{
 use icebow_proto::{Call, Errand, SessionId};
 use serde_json::{Value, json};
 
+pub(crate) use format::load_now;
 pub(crate) use plugin_mcp::sync_plugin_tool_policies;
 
 pub(super) const SERVER: &str = "icebow";

@@ -103,7 +103,13 @@ pub(super) fn call(home: &Path, session: &SessionId, params: &Value) -> Result<(
             if let Some(proj) = project.as_deref() {
                 retain_project_sessions(&mut computers, proj);
             }
-            Ok((listed_with_options(&computers, now_ms(), filtered_single, running_only), None))
+            let mut listed = listed_with_options(&computers, now_ms(), filtered_single, running_only);
+            if computers.iter().any(|computer| computer.here && computer.unreached.is_none())
+                && let Some(queue) = crate::machine::resources::rust_compile_queue()
+            {
+                listed.push_str(&format!("\n\nOn this computer: {queue}"));
+            }
+            Ok((listed, None))
         }
         LIST_AGENTS => {
             let call = Call::ListAgents {

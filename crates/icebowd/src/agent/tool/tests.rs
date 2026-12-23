@@ -1106,3 +1106,21 @@ fn list_computers_shows_recent_project_branch_changes_pr_ci_retrying_and_filters
     assert_eq!(computers[0].sessions.len(), 1);
     assert_eq!(computers[0].sessions[0].id.0, "w13");
 }
+
+#[test]
+fn load_now_warns_when_this_computer_is_short_of_ram() {
+    let machine = icebow_proto::MachineInfo { cores: 20, memory_mb: 16_384, ..Default::default() };
+    let tight =
+        icebow_proto::MachineResources { cpu_used_pct: Some(40), memory_avail_mb: Some(1_536), ..Default::default() };
+    let queue = "Rust compiles (rustc-gate): compiling icebowd in w-6ax9x4 for 4 min.";
+    let told = super::format::load_now(&machine, Some(&tight), Some(queue)).unwrap();
+    assert!(told.starts_with("This computer now: CPU 40%"), "{told}");
+    assert!(told.contains("short of resources (low RAM (1.5 GB free)): hold off on heavy builds"), "{told}");
+    assert!(told.ends_with(queue), "{told}");
+
+    let roomy = icebow_proto::MachineResources { memory_avail_mb: Some(12_288), ..Default::default() };
+    let told = super::format::load_now(&machine, Some(&roomy), None).unwrap();
+    assert!(!told.contains("short of resources"), "{told}");
+    assert_eq!(super::format::load_now(&machine, None, Some(queue)).as_deref(), Some(queue));
+    assert_eq!(super::format::load_now(&machine, None, None), None);
+}

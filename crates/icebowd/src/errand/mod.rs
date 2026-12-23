@@ -237,7 +237,11 @@ fn named(computers: Vec<Computer>, wanted: &str) -> Result<Computer> {
 fn place(own: Option<&str>, computers: Vec<Computer>, wanted: &str) -> Result<Place> {
     let wanted = wanted.trim();
     let is_own = own.is_some_and(|own| own.trim().eq_ignore_ascii_case(wanted));
-    if wanted.is_empty() || wanted.eq_ignore_ascii_case("this computer") || is_own {
+    if wanted.is_empty()
+        || wanted.eq_ignore_ascii_case("here")
+        || wanted.eq_ignore_ascii_case("this computer")
+        || is_own
+    {
         return Ok(Place::Here);
     }
     named(computers, wanted).map(Place::There)
@@ -1267,7 +1271,7 @@ mod tests {
     #[test]
     fn this_computer_is_named_by_nothing_by_its_own_name_or_as_this_computer() {
         let both = || vec![computer("aa11", "The studio PC")];
-        for here in ["", "  ", "this computer", "The MAC"] {
+        for here in ["", "  ", "here", "HERE", "this computer", "The MAC"] {
             assert!(matches!(place(Some("The Mac"), both(), here).unwrap(), Place::Here), "{here:?}");
         }
         assert!(matches!(place(Some("The Mac"), both(), "the studio pc").unwrap(), Place::There(_)));
