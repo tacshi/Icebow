@@ -29,7 +29,7 @@ pub(crate) use chip::{
     worktree_check,
 };
 pub(crate) use devices::{
-    Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, pairing,
+    Devices, Paired, RemoteKey, ScreenAction, ScreenInputMode, Secrets, device_picture, live_text_field, pairing,
     screen_picture, secret_field, secret_field_with_focus,
 };
 pub(crate) use github::{

@@ -414,6 +414,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
                 .label(Tr("app.files_changes.filter_changed_files"))
+                .auto_correct(false)
                 .px_2p5()
                 .py_1p5()
                 .rounded(|| corner(Corner::Small))

@@ -730,15 +730,10 @@ impl Host {
     }
 
     async fn pick_and_add_folders(self) {
-        let dialog = OpenDialog::folders()
-            .title(tr_string("app.host_send.add_folder_title"))
-            .button_label(tr_string("common.add"));
-        match pick_paths(dialog).await {
-            Ok(Some(folders)) => {
-                for folder in folders {
-                    self.add_folder(folder.to_string_lossy().into_owned());
-                }
-            }
+        let dialog =
+            file_dialog().title(tr_string("app.host_send.add_folder_title")).button_label(tr_string("common.add"));
+        match dialog.open_folder().await {
+            Ok(Some(folder)) => self.add_folder(folder.to_string_lossy().into_owned()),
             Ok(None) => {}
             Err(why) => {
                 self.say(tr_args_string("app.host_send.the_folder_picker_could_not_open_why", &[("why", &why)]))

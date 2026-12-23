@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use icebow_proto::{Call, ConnectorStatus};
 use nsh_base::{input, theme};
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::prelude::*;
 
 use crate::screens::settings::{
     connectors::{MergedAccount, merged_accounts, provider_display_name},
@@ -515,12 +515,10 @@ pub(super) fn install_section(desk: Desk) -> impl IntoElement {
                 let browse_clone: Option<Box<dyn Fn()>> = is_desktop().then(|| {
                     Box::new(move || {
                         spawn(async move {
-                            let dialog = OpenDialog::folders()
+                            let dialog = file_dialog()
                                 .title(tr_string("settings.plugins.add.select_folder_title"))
                                 .button_label(tr_string("common.select"));
-                            if let Ok(Some(mut folders)) = pick_paths(dialog).await
-                                && let Some(chosen) = folders.pop()
-                            {
+                            if let Ok(Some(chosen)) = dialog.open_folder().await {
                                 install_path.set(chosen.to_string_lossy().into_owned());
                             }
                         });

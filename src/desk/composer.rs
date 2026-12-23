@@ -13,7 +13,7 @@ use icebow_proto::{
 };
 #[cfg(not(target_os = "ios"))]
 use nsh_core::file_dialog::FileFilter;
-use nsh_core::{file_dialog::OpenDialog, prelude::*};
+use nsh_core::prelude::*;
 
 use super::{Desk, Listed};
 use crate::{
@@ -173,13 +173,13 @@ async fn choose_gallery(
     _look: Appearance,
 ) -> Result<Option<Vec<PathBuf>>, String> {
     const TYPES: [&str; 10] = ["jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov", "m4v", "webm"];
-    let asks = OpenDialog::files()
-        .multiple(true)
+    let asks = file_dialog()
         .title(tr_string("app.desk_composer.attach_photos_and_videos"))
         .button_label(tr_string("app.desk_composer.attach"))
         .filter(FileFilter::new(tr_string("app.desk_composer.photos_and_videos"), TYPES));
-    pick_paths(asks)
+    asks.open_files()
         .await
+        .map(|files| (!files.is_empty()).then_some(files))
         .map_err(|why| tr_args_string("app.desk_composer.the_photo_library_could_not_open_why", &[("why", &why)]))
 }
 
@@ -1018,12 +1018,16 @@ impl Desk {
         self.owner.run(|| drop(spawn(keeps)));
     }
 
-    fn choose(&self, to: AttachTo, asks: OpenDialog) {
+    fn choose<A: Future<Output = Result<Vec<PathBuf>, String>> + 'static>(
+        &self,
+        to: AttachTo,
+        asks: FileDialog,
+        open: fn(FileDialog) -> A,
+    ) {
         let desk = *self;
         let chooses = async move {
-            match pick_paths(asks.multiple(true).button_label(tr_string("app.desk_composer.attach"))).await {
-                Ok(Some(files)) => desk.attach(&to, files),
-                Ok(None) => {}
+            match open(asks.button_label(tr_string("app.desk_composer.attach"))).await {
+                Ok(files) => desk.attach(&to, files),
                 Err(why) => desk
                     .current()
                     .say(tr_args_string("app.desk_composer.the_file_chooser_could_not_open_why", &[("why", &why)])),
@@ -1042,8 +1046,8 @@ impl Desk {
 
     pub(crate) fn choose_attachment(&self, to: AttachTo, kind: AttachKind) {
         match kind {
-            AttachKind::Files => self.choose(to, OpenDialog::files().title("Attach files")),
-            AttachKind::Folder => self.choose(to, OpenDialog::folders().title("Attach folders")),
+            AttachKind::Files => self.choose(to, file_dialog().title("Attach files"), FileDialog::open_files),
+            AttachKind::Folder => self.choose(to, file_dialog().title("Attach folders"), FileDialog::open_folders),
             AttachKind::Photos => {
                 let desk = *self;
                 let folder = self.home.with(|home| home.join(PASTED));

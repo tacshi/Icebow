@@ -280,6 +280,7 @@ fn tab(
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
                 .label(Tr("app.screens_terminal.tab_label"))
+                .auto_correct(false)
                 .w(px(110.0))
                 .h(px(HEAD - 12.0))
                 .text_size(px(12.0))

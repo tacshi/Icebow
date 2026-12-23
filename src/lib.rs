@@ -70,6 +70,7 @@ pub fn App() -> impl IntoElement {
     let active = stored(None::<WindowRef>);
     let placed = stored(None::<WindowPlacement>);
     let opened = stored(false);
+    let secrets = ui::Secrets::new();
     let show = move || {
         if !shown.get_untracked() {
             shown.set(true);
@@ -93,9 +94,11 @@ pub fn App() -> impl IntoElement {
         .id("main")
         .title("Icebow")
         .attributes(window)
+        .attributes(move || secrets.window())
         .open(shown)
         .on_open_change(move |change| shown.set(change.open))
         .content(move || {
+            provide_context(secrets);
             let win = current_window();
             active.replace(Some(win.clone()));
             cleanup(move || {

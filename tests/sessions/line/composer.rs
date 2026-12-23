@@ -86,13 +86,13 @@ fn the_plus_attaches_files_and_a_folder_on_the_computer() -> Result<(), String> 
     std::fs::write(desk.join("tide table.csv"), "day,high\nmon,04:12\n").unwrap();
     let mut app = bench.mac(PANES);
     app.wait_for("Nothing here yet")?;
-    app.on_pick_paths(vec![desk.join("tide notes.txt")])?;
+    app.on_open_dialog(vec![desk.join("tide notes.txt")])?;
     app.press(PLUS)?;
     app.wait_for("label:Attach a folder")?;
     assert_eq!(app.screen().count("label:Attach photos and videos")?, 0);
     app.press("label:Attach files")?;
     app.wait_for("label:Attached: tide notes.txt")?;
-    app.on_pick_paths(vec![desk.join("photos")])?;
+    app.on_open_dialog(vec![desk.join("photos")])?;
     app.press(PLUS)?;
     app.press("label:Attach a folder")?;
     app.wait_for("label:Attached: photos")?;
@@ -101,7 +101,7 @@ fn the_plus_attaches_files_and_a_folder_on_the_computer() -> Result<(), String> 
         app.screen().file_requests().iter().filter(of).count()
     };
     assert_eq!((asked(&app, OpenDialogKind::Files), asked(&app, OpenDialogKind::Folders)), (1, 1));
-    app.on_pick_paths(vec![desk.join("tide table.csv")])?;
+    app.on_open_dialog(vec![desk.join("tide table.csv")])?;
     app.type_text(LINE, "Compare these")?;
     app.press_key("mod+u")?;
     app.wait_for("label:Attached: tide table.csv")?;
@@ -142,7 +142,7 @@ fn the_plus_attaches_photos_and_videos_from_the_gallery_on_a_phone() -> Result<(
         menu_items.to_string().contains("Photos and videos"),
         "expected Photos and videos in system menu: {menu_items}"
     );
-    app.on_pick_paths(vec![shot, clip])?;
+    app.on_open_dialog(vec![shot, clip])?;
     app.engine().control().dispatch_event(
         attach,
         EventKind::NativeEvent,

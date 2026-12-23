@@ -1,6 +1,7 @@
 mod finder;
 mod qr;
 mod screen;
+mod secrets;
 
 use crate::i18n::l;
 use crate::i18n::{Tr, tr, tr_args};
@@ -14,6 +15,8 @@ pub use screen::{
     RemoteKey, ScreenAction, ScreenInputMode, device_picture, live_text_field, screen_picture, secret_field,
     secret_field_with_focus,
 };
+pub(crate) use secrets::Secrets;
+use secrets::shows_secret;
 
 use super::{
     button::{NavFocusable, Size, Variant, button, focus_ring, icon_text_button, small_icon_button},
@@ -102,6 +105,7 @@ where
             let cancel_ref = input_ref;
             let name = input()
                 .element_ref(&input_ref)
+                .auto_correct(false)
                 .value(move || typed.get().unwrap_or_else(|| device.with(|device| device.name.to_string())))
                 .on_change(move |text: &str| typed.set(Some(text.to_owned())))
                 .on_submit(move |_: &str| {
@@ -171,6 +175,7 @@ where
                 })
                 .into_element(),
             Some(offered) => {
+                shows_secret();
                 let Invitation { code, long } = offered;
                 let long_nav = long.clone();
                 let spoken: Vec<String> = code.digits().chars().map(String::from).collect();
