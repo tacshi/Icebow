@@ -109,6 +109,9 @@ fn the_agents_questions_are_answered_on_their_card_by_picking_and_in_ones_own_wo
     app.wait_for("text:/^Next$/")?;
     assert_eq!(app.screen().count("text:/^Answer$/")?, 0, "non-last page offers Next, not Answer");
     app.press("label:Postgres (Recommended)")?;
+    app.wait_for("label:Postgres (Recommended), picked")?;
+    app.wait_for("id:question-pager >> text:1/2")?;
+    app.press("text:/^Next$/")?;
     app.wait_for("id:question-pager >> text:2/2")?;
     app.wait_for("text:/^Answer$/")?;
     assert_eq!(app.screen().count("label:Skip this question")?, 0, "the last question has no Skip");
@@ -119,13 +122,12 @@ fn the_agents_questions_are_answered_on_their_card_by_picking_and_in_ones_own_wo
     app.press("label:Previous question")?;
     app.wait_for("label:Postgres (Recommended)")?;
     assert_eq!(app.screen().count("label:Postgres (Recommended), picked")?, 0, "a skipped question is unanswered");
+    app.press("label:SQLite")?;
+    app.wait_for("label:SQLite, picked")?;
+    app.wait_for("id:question-pager >> text:1/2")?;
     app.type_text("label:Your own answer to Database", "for now")?;
     app.wait_for("id:question-pager >> text:1/2")?;
     app.press("text:/^Next$/")?;
-    app.wait_for("id:question-pager >> text:2/2")?;
-    app.press("label:Previous question")?;
-    app.wait_for("id:question-pager >> text:1/2")?;
-    app.press("label:SQLite")?;
     app.wait_for("id:question-pager >> text:2/2")?;
     app.press("label:Whitby")?;
     app.press("label:Robin Hood's Bay")?;
