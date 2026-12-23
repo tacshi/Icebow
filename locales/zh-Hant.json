@@ -694,8 +694,6 @@
     },
     "line_session_picker": {
       "add_n_to_session": "將 %{n} 加入工作階段",
-      "name_primary_folder_locked": "%{name}，主資料夾，已鎖定",
-      "primary_session_folder": "工作階段主資料夾",
       "remove_n_from_session": "從工作階段移除 %{n}",
       "remove_name": "移除 %{name}",
       "search_and_permissions_update_now_agent": "搜尋和權限立即更新；代理工作區會在本回合結束後重新整理。",

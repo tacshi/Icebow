@@ -1467,14 +1467,13 @@ fn mid_turn_context_repo_add_and_remove_updates_immediately_and_auto_reconnects_
         _ => None,
     });
 
-    // Add `blutter` mid-turn: summary updates immediately while turn 1 keeps running, primary stays locked.
+    // Add `blutter` mid-turn: summary updates immediately while turn 1 keeps running.
     assert!(device.does(Call::SessionProject { session: session.clone(), project: blutter.id.clone(), include: true }));
     sessions_when(&updates, |sessions| {
         sessions.iter().any(|known| {
             known.id == session
                 && known.state == SessionState::Running
                 && known.projects == vec!["storefront", "blutter"]
-                && known.locked_project_paths == vec![storefront.path.clone()]
         })
     });
 
@@ -1494,22 +1493,39 @@ fn mid_turn_context_repo_add_and_remove_updates_immediately_and_auto_reconnects_
     );
     ended(&updates, &session, SessionState::Done);
 
-    // Remove `blutter` while idle: summary updates and ACP auto-reconnects immediately.
+    // Remove the initial `storefront` repo while idle: summary updates and ACP reconnects in `blutter`.
+    assert!(device.does(Call::SessionProject {
+        session: session.clone(),
+        project: storefront.id.clone(),
+        include: false,
+    }));
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| known.id == session && known.projects == vec!["blutter"])
+    });
+
+    assert!(device.send("Check switched", &[], Some(&session), None));
+    let turn3 = answer_of(&updates, &session, "Check switched");
+    assert!(
+        turn3.contains("a session picked up again, in `blutter` with 0 more.")
+            && turn3.contains("removed repository: storefront"),
+        "expected reconnected session in `blutter` with 0 additional repos and removal notice: {turn3}"
+    );
+    ended(&updates, &session, SessionState::Done);
+
+    // Remove the last remaining repo while idle: falls back to `general` cleanly.
     assert!(device.does(Call::SessionProject {
         session: session.clone(),
         project: blutter.id.clone(),
         include: false,
     }));
-    sessions_when(&updates, |sessions| {
-        sessions.iter().any(|known| known.id == session && known.projects == vec!["storefront"])
-    });
+    sessions_when(&updates, |sessions| sessions.iter().any(|known| known.id == session && known.projects.is_empty()));
 
-    assert!(device.send("Check removed", &[], Some(&session), None));
-    let turn3 = answer_of(&updates, &session, "Check removed");
+    assert!(device.send("Check empty", &[], Some(&session), None));
+    let turn4 = answer_of(&updates, &session, "Check empty");
     assert!(
-        turn3.contains("a session picked up again, in `storefront` with 0 more.")
-            && turn3.contains("removed repository: blutter"),
-        "expected reconnected session with 0 additional repos and removal notice: {turn3}"
+        turn4.contains("a session picked up again, in `general` with 0 more.")
+            && turn4.contains("removed repository: blutter"),
+        "expected reconnected session in `general` with removal notice: {turn4}"
     );
     ended(&updates, &session, SessionState::Done);
 }

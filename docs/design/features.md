@@ -116,7 +116,7 @@ On phones and touch tablets (`!is_desktop()`), the pinned top `Search` bar above
 
 # Open-session context folders
 
-In an active non-archived session, the bottom-left place chip (`session_place_chip`) becomes an interactive trigger for `SessionContextPicker` (an anchored popover on desktop, a `FormSheet` on touch tablets, and a `"Session folders…"` entry in the phone `+` menu opening the same `FormSheet`). The session's primary folder (`position = 0`) and any worktree-backed folders stay locked (`Icon::Lock`, disabled row) while other host projects toggle in-place without closing the picker. While a turn is running, a muted caption notes that search and permissions update immediately and the agent's workspace refreshes via `session/resume` / `session/load` once the turn finishes.
+In an active non-archived session, the bottom-left place chip (`session_place_chip`) becomes an interactive trigger for `SessionContextPicker` (an anchored popover on desktop, a `FormSheet` on touch tablets, and a `"Session folders…"` entry in the phone `+` menu opening the same `FormSheet`). Any host project—including the session's initial or worktree-backed folders—toggles in-place without closing the picker, and removing the last project falls back to `"No project"` (`home/general`). While a turn is running, a muted caption notes that search and permissions update immediately and the agent's workspace refreshes via `session/resume` / `session/load` once the turn finishes.
 
 ## Motion inventory
 

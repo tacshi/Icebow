@@ -21,40 +21,31 @@ fn session_places_for(
     recent: Vec<(icebow_proto::Project, bool, u64)>,
 ) -> Vec<SessionPlace> {
     let has_paths = !session.project_paths.is_empty();
-    let has_locked = !session.locked_project_paths.is_empty();
-    let mut locked_items = Vec::new();
     let mut active_items = Vec::new();
     let mut other_items = Vec::new();
     for (project, _, _) in recent {
-        let chosen = if has_paths {
-            session.project_paths.iter().any(|p| same_checkout_path(p, &project.path))
+        let session_pos = if has_paths {
+            session.project_paths.iter().position(|p| same_checkout_path(p, &project.path))
         } else {
-            session.projects.iter().any(|name| name == &project.name)
+            session.projects.iter().position(|name| name == &project.name)
         };
-        let locked = if has_locked {
-            session.locked_project_paths.iter().any(|p| same_checkout_path(p, &project.path))
-        } else if !has_paths {
-            session.projects.first().is_some_and(|name| name == &project.name)
-        } else {
-            false
-        };
+        let chosen = session_pos.is_some();
         let path = if project.managed {
             tr_args("app.composer_places.managed_copy_on_name", &[("name", &host.computer_name())])
         } else {
             host.written(&project.path)
         };
-        let place = SessionPlace { key: project.id.0.into(), name: project.name.into(), path, chosen, locked };
-        if locked {
-            locked_items.push(place);
-        } else if chosen {
-            active_items.push(place);
+        let place = SessionPlace { key: project.id.0.into(), name: project.name.into(), path, chosen };
+        if let Some(pos) = session_pos {
+            active_items.push((pos, place));
         } else {
             other_items.push(place);
         }
     }
-    locked_items.extend(active_items);
-    locked_items.extend(other_items);
-    locked_items
+    active_items.sort_by_key(|(pos, _)| *pos);
+    let mut ordered: Vec<SessionPlace> = active_items.into_iter().map(|(_, place)| place).collect();
+    ordered.extend(other_items);
+    ordered
 }
 
 pub(super) fn session_folders_picker(

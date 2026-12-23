@@ -207,9 +207,18 @@ pub(crate) struct Kept {
     pub files: u32,
 }
 
+/// Outcome of detaching a project folder from an open session.
+pub(crate) struct RemovedSessionProject {
+    pub name: String,
+    pub path: PathBuf,
+    pub worktree: Option<Worktree>,
+    pub active_turn: bool,
+    pub event: Event,
+}
+
 /// Adds a folder the session did not make after all its others. Positions stay strictly above both
 /// active `session_projects` and historical `turns` rows, so removing and re-adding folders never
-/// collides with prior turn history, and never occupies `position = 0` on a folderless session.
+/// collides with prior turn history.
 fn append_place(tx: &Transaction<'_>, id: i64, name: &str, path: &str) -> Result<()> {
     let max_pos: i64 = tx.query_row(
         "SELECT MAX(pos) FROM (
@@ -438,7 +447,6 @@ pub(super) const SUMMARY: &str = "SELECT COALESCE(public_id, 'w' || id), title, 
               FROM session_plugin_links WHERE session_id = sessions.id ORDER BY linked_ms)),
     context_usage, draft, recovery,
     (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id ORDER BY position)),
-    (SELECT group_concat(root, char(31)) FROM (SELECT COALESCE(origin, path) AS root FROM session_projects WHERE session_id = sessions.id AND (position = 0 OR origin IS NOT NULL) ORDER BY position)),
     stall_warning, team_meta, prepare_failure
     FROM sessions";
 
@@ -478,10 +486,6 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         projects: projects.map(|names| names.split(BETWEEN).map(str::to_owned).collect()).unwrap_or_default(),
         project_paths: row
             .get::<_, Option<String>>(36)?
-            .map(|paths| paths.split(BETWEEN).map(str::to_owned).collect())
-            .unwrap_or_default(),
-        locked_project_paths: row
-            .get::<_, Option<String>>(37)?
             .map(|paths| paths.split(BETWEEN).map(str::to_owned).collect())
             .unwrap_or_default(),
         state: state_named(&row.get::<_, String>(2)?),
@@ -530,9 +534,9 @@ pub(super) fn summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummar
         context_usage: row.get::<_, Option<String>>(33)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         draft: row.get::<_, Option<String>>(34)?.and_then(|kept| serde_json::from_str(&kept).ok()),
         recovery: row.get::<_, Option<String>>(35)?.and_then(|kept| serde_json::from_str(&kept).ok()),
-        stall_warning: row.get::<_, Option<String>>(38)?.and_then(|kept| serde_json::from_str(&kept).ok()),
-        team: row.get::<_, Option<String>>(39)?.and_then(|kept| serde_json::from_str(&kept).ok()),
-        prepare_failure: row.get::<_, Option<String>>(40)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        stall_warning: row.get::<_, Option<String>>(37)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        team: row.get::<_, Option<String>>(38)?.and_then(|kept| serde_json::from_str(&kept).ok()),
+        prepare_failure: row.get::<_, Option<String>>(39)?.and_then(|kept| serde_json::from_str(&kept).ok()),
     })
 }
 
@@ -1527,16 +1531,7 @@ impl Store {
         Ok(pairs.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub(crate) fn has_primary_project(&self, session: &SessionId) -> Result<bool> {
-        let Some(id) = self.lookup_row(session)? else { return Ok(false) };
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_projects WHERE session_id = ?1 AND position = 0)",
-            [id],
-            |r| r.get::<_, i64>(0),
-        )? != 0)
-    }
-
-    /// Attaches an existing host project in-place (`origin = NULL, made = 0`) as an extra context
+    /// Attaches an existing host project in-place (`origin = NULL, made = 0`) as a context
     /// repository on `session`. Returns `None` if already attached.
     pub(crate) fn add_session_project(
         &mut self,
@@ -1594,19 +1589,22 @@ impl Store {
         Ok(Some(event))
     }
 
-    /// Removes a non-primary, non-worktree context repository from `session`.
-    /// Returns `None` if the project is not attached.
+    /// Removes an attached project from `session`. Returns `None` if the project is not attached.
+    /// When the removed entry was backed by a session worktree unused by any other active session,
+    /// returns that [`Worktree`] alongside whether the session is currently mid-turn so the caller
+    /// can safely tidy a clean worktree once idle.
     pub(crate) fn remove_session_project(
         &mut self,
         session: &SessionId,
         project: &ProjectId,
-    ) -> Result<Option<(String, PathBuf, Event)>> {
+    ) -> Result<Option<RemovedSessionProject>> {
         let Some(id) = self.lookup_row(session)? else { bail!("That session is no longer on this host.") };
         let project_id = project_row(project)?;
         let tx = immediate_tx(&mut self.db)?;
-        let archived: Option<bool> =
-            tx.query_row("SELECT archived != 0 FROM sessions WHERE id = ?1", [id], |r| r.get(0)).optional()?;
-        let Some(archived) = archived else { bail!("That session is no longer on this host.") };
+        let meta: Option<(bool, String)> = tx
+            .query_row("SELECT archived != 0, state FROM sessions WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((archived, state)) = meta else { bail!("That session is no longer on this host.") };
         if archived {
             bail!("Archived sessions cannot change folders.")
         }
@@ -1618,7 +1616,8 @@ impl Store {
         let target = PathBuf::from(&project_path);
         let matched = {
             let mut stmt = tx.prepare(
-                "SELECT position, name, path, origin FROM session_projects WHERE session_id = ?1 ORDER BY position",
+                "SELECT position, name, path, origin, branch, made FROM session_projects
+                 WHERE session_id = ?1 ORDER BY position",
             )?;
             let rows = stmt.query_map([id], |r| {
                 Ok((
@@ -1626,32 +1625,50 @@ impl Store {
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             })?;
             let mut found = None;
             for entry in rows {
-                let (position, name, path, origin) = entry?;
+                let (position, name, path, origin, branch, made) = entry?;
                 let root = origin.as_deref().unwrap_or(&path);
                 if crate::projects::matches_checkout(Path::new(root), &target) {
-                    found = Some((position, name, PathBuf::from(path), origin));
+                    found = Some((position, name, PathBuf::from(path), origin, branch, made));
                     break;
                 }
             }
             found
         };
-        let Some((position, name, path, origin)) = matched else {
+        let Some((position, name, path, origin, branch, made)) = matched else {
             return Ok(None);
         };
-        if position == 0 {
-            bail!("The session's primary folder cannot be removed.")
-        }
-        if origin.is_some() {
-            bail!("A folder with a session worktree cannot be removed.")
-        }
+        let worktree = match origin {
+            Some(origin_path) => {
+                let shared_elsewhere: bool = tx.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM session_projects AS other
+                        JOIN sessions ON sessions.id = other.session_id
+                        WHERE other.path = ?1 AND other.session_id != ?2
+                          AND sessions.settled = 0 AND sessions.archived = 0
+                    )",
+                    params![path.to_string_lossy().as_ref(), id],
+                    |r| r.get::<_, i64>(0),
+                )? != 0;
+                (!shared_elsewhere).then(|| Worktree {
+                    at: path.clone(),
+                    origin: PathBuf::from(origin_path),
+                    branch: branch.unwrap_or_else(|| session.0.clone()),
+                    made,
+                })
+            }
+            None => None,
+        };
         tx.execute("DELETE FROM session_projects WHERE session_id = ?1 AND position = ?2", params![id, position])?;
         let event = changed(&tx, id)?;
         tx.commit()?;
-        Ok(Some((name, path, event)))
+        let active_turn = matches!(state_named(&state), SessionState::Running | SessionState::Waiting);
+        Ok(Some(RemovedSessionProject { name, path, worktree, active_turn, event }))
     }
 
     pub(crate) fn work_apart(&mut self, session: &SessionId, position: u32, worktree: &Worktree) -> Result<Event> {
