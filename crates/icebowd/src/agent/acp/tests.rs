@@ -1413,3 +1413,301 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
     runner.asked(Ask::SetReadOnly(false)).await.unwrap();
     assert_eq!(runner.chosen.front(), Some(&("mode".into(), "auto".into())));
 }
+
+#[tokio::test]
+async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
+    let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+    let record = {
+        let emitted = emitted.clone();
+        move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+    };
+    let words = crate::agent::Words::default();
+    let speaking = Speaking::new(words.clone(), None);
+    let mut runner = Runner {
+        command: vec!["agy".into(), "acp".into()],
+        start: Start {
+            folders: Vec::new(),
+            agent_session: None,
+            outbox: PathBuf::new(),
+            inbox: PathBuf::new(),
+            attached: PathBuf::new(),
+            tool: None,
+            allowed: Vec::new(),
+            browser: None,
+            desktop: None,
+            told: String::new(),
+            before: None,
+            guardian: false,
+            read_only: false,
+            env: std::collections::BTreeMap::new(),
+            disabled_tools: Vec::new(),
+            classifier: None,
+            words,
+        },
+        did: record,
+        session: None,
+        options: Vec::new(),
+        commands: Vec::new(),
+        legacy_modes: false,
+        legacy_models: false,
+        chosen: VecDeque::new(),
+        deferred_chosen: Vec::new(),
+        choosing: None,
+        tasks: Tasks::default(),
+        running_subagents: shape::RunningSubagents::default(),
+        agy_transcript: None,
+        subagent_poll_at: None,
+        ran: Ran::default(),
+        tool_calls: ToolCalls::default(),
+        waiting: VecDeque::new(),
+        pending_compact: None,
+        steering: HashMap::new(),
+        follow: VecDeque::new(),
+        doing: Doing::Prompted { turn: 1, wait: PromptWait::Response(1), speaking },
+        last: 1,
+        answering: None,
+        open: true,
+        pending: Vec::new(),
+        asked_for: 0,
+        allowed: Allowed::new(Vec::new()),
+        stopping: None,
+        allowed_while_planning: false,
+        before: None,
+        read_only_denied: None,
+        read_only_continuations: 0,
+        plan_answered: false,
+        confirm_model: false,
+        last_chosen: Vec::new(),
+        desired_model: None,
+        active_said: None,
+        retried_model_turn: None,
+        last_model_error: None,
+        needs_folder_reconnect: false,
+        folder_deltas: FolderDeltas::default(),
+        access_notice: None,
+    };
+
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Restarted the test run. Waiting for completion. " }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                    "type": "text",
+                    "text": "\u{26a0} agent executor error: generating and executing: request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": Service Unavailable"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+    runner.answered(1, Ok(json!({ "stopReason": "end_turn" }))).await.unwrap();
+    assert!(matches!(runner.doing, Doing::Idle));
+
+    let events = emitted.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|d| matches!(d, Did::Said(text) if text == "Restarted the test run. Waiting for completion.")),
+        "leading prose before executor error must be preserved: {events:?}"
+    );
+    assert!(
+        events.iter().any(|d| matches!(d, Did::Failed { why, retryable: true } if why.contains("Service Unavailable"))),
+        "trailing executor error must surface as retryable Did::Failed: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|d| matches!(d, Did::Finished(_))),
+        "trailing executor error must not finish cleanly as prose: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cleanly() {
+    let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+    let record = {
+        let emitted = emitted.clone();
+        move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+    };
+    let words = crate::agent::Words::default();
+    let mut runner = Runner {
+        command: vec!["agy".into(), "acp".into()],
+        start: Start {
+            folders: Vec::new(),
+            agent_session: None,
+            outbox: PathBuf::new(),
+            inbox: PathBuf::new(),
+            attached: PathBuf::new(),
+            tool: None,
+            allowed: Vec::new(),
+            browser: None,
+            desktop: None,
+            told: String::new(),
+            before: None,
+            guardian: false,
+            read_only: false,
+            env: std::collections::BTreeMap::new(),
+            disabled_tools: Vec::new(),
+            classifier: None,
+            words,
+        },
+        did: record,
+        session: None,
+        options: Vec::new(),
+        commands: Vec::new(),
+        legacy_modes: false,
+        legacy_models: false,
+        chosen: VecDeque::new(),
+        deferred_chosen: Vec::new(),
+        choosing: None,
+        tasks: Tasks::default(),
+        running_subagents: shape::RunningSubagents::default(),
+        agy_transcript: None,
+        subagent_poll_at: None,
+        ran: Ran::default(),
+        tool_calls: ToolCalls::default(),
+        waiting: VecDeque::new(),
+        pending_compact: None,
+        steering: HashMap::new(),
+        follow: VecDeque::new(),
+        doing: Doing::Idle,
+        last: 1,
+        answering: None,
+        open: true,
+        pending: Vec::new(),
+        asked_for: 0,
+        allowed: Allowed::new(Vec::new()),
+        stopping: None,
+        allowed_while_planning: false,
+        before: None,
+        read_only_denied: None,
+        read_only_continuations: 0,
+        plan_answered: false,
+        confirm_model: false,
+        last_chosen: Vec::new(),
+        desired_model: None,
+        active_said: None,
+        retried_model_turn: None,
+        last_model_error: None,
+        needs_folder_reconnect: false,
+        folder_deltas: FolderDeltas::default(),
+        access_notice: None,
+    };
+
+    // Stale completed tool_call_update or empty chunk must not falsely wake an idle session.
+    runner
+        .updated(None, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "old-1", "status": "completed" }))
+        .await
+        .unwrap();
+    runner
+        .updated(None, &json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "" } }))
+        .await
+        .unwrap();
+    assert!(matches!(runner.doing, Doing::Idle));
+    assert!(emitted.lock().unwrap().is_empty());
+
+    // Unsolicited tool_call while idle wakes into an implicit OnItsOwn turn with no premature
+    // settle deadline while the tool call is still in flight.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "auto-1",
+                "title": "Run tests",
+                "kind": "execute",
+                "status": "in_progress"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(runner.doing, Doing::OnItsOwn { implicit: true, implicit_settle_at: None, .. }));
+
+    // Completing the tool call arms the quiet-settle timer.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "auto-1",
+                "status": "completed"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(runner.doing, Doing::OnItsOwn { implicit: true, implicit_settle_at: Some(_), .. }));
+
+    // Unsolicited prose streams immediately from the very first token and settles cleanly.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Addressed `@codex`'s review " }
+            }),
+        )
+        .await
+        .unwrap();
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "and verified all tests pass." }
+            }),
+        )
+        .await
+        .unwrap();
+
+    runner.finish_on_its_own();
+    assert!(matches!(runner.doing, Doing::Idle));
+    {
+        let mut events = emitted.lock().unwrap();
+        assert!(events.iter().any(|d| matches!(d, Did::Woke(_))), "expected Did::Woke: {events:?}");
+        assert!(
+            events.iter().any(|d| matches!(
+                d,
+                Did::Finished(text) if text == "Addressed `@codex`'s review and verified all tests pass."
+            )),
+            "expected complete autonomous reply without dropped opening chunks: {events:?}"
+        );
+        events.clear();
+    }
+
+    // If an explicit Ask::Turn races ahead while an implicit OnItsOwn is active, it immediately
+    // yields back to Idle so the queued prompt can begin without waiting for quiet settle.
+    runner
+        .updated(
+            None,
+            &json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Late autonomous chunk" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(runner.doing, Doing::OnItsOwn { implicit: true, .. }));
+    runner
+        .asked(Ask::Turn {
+            turn: 2,
+            of: None,
+            text: "commit and pr".into(),
+            files: Vec::new(),
+            chosen: Vec::new(),
+            origin_plugin: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(runner.doing, Doing::Idle));
+    assert_eq!(runner.waiting.len(), 1);
+    assert_eq!(runner.waiting[0].text, "commit and pr");
+}

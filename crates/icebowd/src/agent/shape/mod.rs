@@ -628,6 +628,10 @@ impl Turn {
         self.calls.values().any(Call::is_running_non_swarm_subagent)
     }
 
+    pub(super) fn has_in_flight_calls(&self) -> bool {
+        self.calls.values().any(Call::is_in_flight)
+    }
+
     pub(super) fn take_running_subagents(&mut self) -> RunningSubagents {
         let calls = std::mem::take(&mut self.calls).into_iter().filter(|(_, call)| call.is_running_carried()).collect();
         RunningSubagents { calls }

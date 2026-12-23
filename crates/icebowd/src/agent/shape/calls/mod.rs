@@ -377,6 +377,10 @@ impl Call {
         self.finish_async_subagent()
     }
 
+    pub(super) fn is_in_flight(&self) -> bool {
+        !self.ended && !self.async_spawned
+    }
+
     pub(super) fn running_async_subagent_label(&self) -> Option<(usize, String)> {
         if !self.async_spawned || self.status != StepStatus::Running || !self.shown {
             return None;

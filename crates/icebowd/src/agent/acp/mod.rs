@@ -48,6 +48,8 @@ const IDLE: Duration = Duration::from_secs(15 * 60);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 const AGY_TRANSCRIPT_POLL: Duration = Duration::from_millis(500);
+const IMPLICIT_TURN_SETTLE_AFTER_PROSE: Duration = Duration::from_secs(10);
+const IMPLICIT_TURN_SETTLE_QUIET: Duration = Duration::from_secs(60);
 
 const PICTURE: u64 = 4 * 1024 * 1024;
 const STEER: &str = "_session/steering";
@@ -184,6 +186,43 @@ fn state_update_result(update: &Value) -> Result<Value, Refused> {
     Ok(update.clone())
 }
 
+fn has_non_empty_content_text(update: &Value) -> bool {
+    let content = &update["content"];
+    if let Some(text) = content["text"].as_str() {
+        return !text.is_empty();
+    }
+    if let Some(items) = content.as_array() {
+        return items.iter().any(|item| item["text"].as_str().is_some_and(|t| !t.is_empty()));
+    }
+    content.as_str().is_some_and(|t| !t.is_empty())
+}
+
+/// Whether an unsolicited `session/update` arriving while `Doing::Idle` represents active
+/// autonomous agent work (as Antigravity emits after a background task or subagent wakes it up
+/// without sending an ACP `async_task_spawned` or ACP v2 `state_update` lifecycle signal).
+fn is_autonomous_turn_activity(update: &Value) -> bool {
+    match update["sessionUpdate"].as_str() {
+        Some("agent_message_chunk" | "agent_message" | "agent_thought_chunk" | "agent_thought") => {
+            has_non_empty_content_text(update)
+        }
+        Some("tool_call") => true,
+        Some("tool_call_update") => {
+            let ended = matches!(update["status"].as_str(), Some("completed" | "failed"))
+                || update["_meta"]["terminal_exit"].is_object();
+            !ended
+        }
+        Some("plan") => update["entries"].as_array().is_some_and(|entries| !entries.is_empty()),
+        Some("plan_update") => {
+            update["plan"]["entries"].as_array().is_some_and(|entries| !entries.is_empty())
+                || update["plan"]["content"]
+                    .as_str()
+                    .or_else(|| update["plan"]["markdown"].as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+        }
+        _ => false,
+    }
+}
+
 enum Doing {
     Idle,
     Prompted {
@@ -205,6 +244,11 @@ enum Doing {
     OnItsOwn {
         turn: u64,
         speaking: Speaking,
+        /// True when this autonomous turn was inferred from unsolicited `session/update` traffic
+        /// (without an explicit `async_task_spawned` or ACP v2 `state_update` signal), so Icebow
+        /// settles it back to `Idle` once updates go quiet and no calls or permissions are live.
+        implicit: bool,
+        implicit_settle_at: Option<tokio::time::Instant>,
     },
 }
 
@@ -454,6 +498,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             };
             let choosing_at = self.choosing.as_ref().map(|choosing| choosing.deadline);
             let cancel_at = self.stopping;
+            let implicit_settle_at = match &self.doing {
+                Doing::OnItsOwn { implicit: true, implicit_settle_at, .. } => *implicit_settle_at,
+                _ => None,
+            };
             let watching_agy_subagents = self.agy_transcript.is_some() && self.has_running_non_swarm_subagent();
             if watching_agy_subagents {
                 if self.subagent_poll_at.is_none() {
@@ -480,14 +528,17 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     Next::Quiet => return Ok(()),
                 },
                 () = tokio::time::sleep_until(flush_saying.unwrap_or_else(tokio::time::Instant::now)), if flush_saying.is_some() => {
-                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking, .. } = &mut self.doing {
                         speaking.flush_saying(*turn, &self.did);
                     }
                 }
                 () = tokio::time::sleep_until(stilled.unwrap_or_else(tokio::time::Instant::now)), if stilled.is_some() => {
-                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                    if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking, .. } = &mut self.doing {
                         speaking.quieted(*turn, &self.did);
                     }
+                }
+                () = tokio::time::sleep_until(implicit_settle_at.unwrap_or_else(tokio::time::Instant::now)), if implicit_settle_at.is_some() => {
+                    self.finish_on_its_own();
                 }
                 () = tokio::time::sleep_until(choosing_at.unwrap_or_else(tokio::time::Instant::now)), if choosing_at.is_some() => {
                     if let Some(choosing) = self.choosing.take() {
@@ -528,7 +579,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             return;
         }
         match &mut self.doing {
-            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } => {
+            Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking, .. } => {
                 let turn = *turn;
                 for event in events {
                     speaking.apply_transcript_event(turn, event, &self.did);
@@ -574,7 +625,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.active_said = None;
         self.tool_calls.clear();
         match std::mem::replace(&mut self.doing, Doing::Idle) {
-            Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking } => {
+            Doing::Prompted { turn, mut speaking, .. } | Doing::OnItsOwn { turn, mut speaking, .. } => {
                 speaking.finish_running_subagents(turn, &self.did);
                 for shown in self.running_subagents.finish_all() {
                     (self.did)(turn, did_of(shown));
@@ -895,6 +946,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 let cancelled_id = params.get("requestId").or_else(|| params.get("id"));
                 if let Some(cancelled_id) = cancelled_id {
                     self.pending.retain(|pending| &pending.asked != cancelled_id);
+                    self.refresh_implicit_settle();
                 }
                 Ok(())
             }
@@ -905,6 +957,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                     self.pending.retain(|pending| {
                         pending.form.as_ref().and_then(crate::agent::form::Form::elicitation_id) != Some(el_id)
                     });
+                    self.refresh_implicit_settle();
                 }
                 Ok(())
             }
@@ -1019,8 +1072,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 wait.mark_active();
                 speaking.heard(*turn, update, &self.did);
             }
-            Doing::OnItsOwn { turn, speaking } => {
+            Doing::OnItsOwn { turn, speaking, .. } => {
                 speaking.heard(*turn, update, &self.did);
+                self.refresh_implicit_settle();
             }
             Doing::Compacting { kind: CompactKind::FreshHandoff, wait, speaking, .. } => {
                 wait.mark_active();
@@ -1042,17 +1096,102 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 }
             }
             Doing::Idle => {
-                if !self.running_subagents.is_empty() {
-                    for shown in self.running_subagents.update(update) {
-                        (self.did)(self.last, did_of(shown));
+                let is_v2 = self.session.as_ref().is_some_and(|session| session.wire.dialect().is_v2());
+                if !is_v2 && !self.is_stopping() && self.last > 0 && is_autonomous_turn_activity(update) {
+                    self.wake_on_its_own(String::new(), true);
+                    if let Doing::OnItsOwn { turn, speaking, .. } = &mut self.doing {
+                        speaking.heard(*turn, update, &self.did);
                     }
-                }
-                if let Some(own) = shape::predicted(update) {
-                    (self.did)(self.last, Did::Next(own));
+                    self.refresh_implicit_settle();
+                } else {
+                    if !self.running_subagents.is_empty() {
+                        for shown in self.running_subagents.update(update) {
+                            (self.did)(self.last, did_of(shown));
+                        }
+                    }
+                    if let Some(own) = shape::predicted(update) {
+                        (self.did)(self.last, Did::Next(own));
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    fn wake_on_its_own(&mut self, why: String, implicit: bool) {
+        self.start.words.clear();
+        let speaking = Speaking::with_subagents(
+            self.start.words.clone(),
+            self.tasks.waiting_label(),
+            std::mem::take(&mut self.running_subagents),
+        );
+        self.doing = Doing::OnItsOwn { turn: self.last, speaking, implicit, implicit_settle_at: None };
+        (self.did)(self.last, Did::Woke(why));
+    }
+
+    pub(super) fn refresh_implicit_settle(&mut self) {
+        let has_pending = !self.pending.is_empty();
+        let Doing::OnItsOwn { implicit: true, speaking, implicit_settle_at, .. } = &mut self.doing else {
+            return;
+        };
+        if has_pending || speaking.has_in_flight_calls() {
+            *implicit_settle_at = None;
+        } else {
+            let delay =
+                if speaking.said_nothing() { IMPLICIT_TURN_SETTLE_QUIET } else { IMPLICIT_TURN_SETTLE_AFTER_PROSE };
+            *implicit_settle_at = Some(tokio::time::Instant::now() + delay);
+        }
+    }
+
+    fn finish_on_its_own(&mut self) {
+        let Doing::OnItsOwn { turn, mut speaking, .. } = std::mem::replace(&mut self.doing, Doing::Idle) else {
+            return;
+        };
+        if let Some(watch) = self.agy_transcript.as_mut() {
+            for event in watch.poll() {
+                speaking.apply_transcript_event(turn, event, &self.did);
+            }
+        }
+        if !self.tasks.has_live_subagent() {
+            speaking.finish_non_swarm_subagents(turn, &self.did);
+        }
+        if !self.tasks.has_live_non_subagent() {
+            speaking.finish_non_subagent_steps(turn, &self.did);
+        }
+        let (message, plan) = speaking.end();
+        self.running_subagents = speaking.take_running_subagents();
+        self.subagent_poll_at = None;
+        if let Some((prefix, exec_err)) = icebow_proto::session_error::split_executor_error(&message) {
+            let why = self.executor_runtime_error_message(&exec_err);
+            if !prefix.is_empty() {
+                (self.did)(turn, Did::Said(prefix.to_owned()));
+            }
+            (self.did)(turn, Did::Saying(String::new()));
+            if exec_err.is_quota_exhausted() {
+                (self.did)(turn, Did::Out { out: super::out::spent(&message), said: why });
+            } else {
+                (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
+            }
+        } else {
+            (self.did)(turn, Did::Finished(message));
+            if let Some(plan) = plan {
+                (self.did)(turn, ended_on(plan, &self.options, turn));
+            }
+        }
+    }
+
+    /// Drops an inferred implicit `OnItsOwn` turn immediately when an explicit `Ask::Turn`
+    /// supersedes it (e.g. a new user prompt raced ahead of `Did::Woke`), carrying live subagents
+    /// forward so the new turn begins without waiting for the quiet-settle timer.
+    fn abandon_implicit_on_its_own(&mut self) {
+        if !matches!(self.doing, Doing::OnItsOwn { implicit: true, .. }) {
+            return;
+        }
+        if let Doing::OnItsOwn { mut speaking, .. } = std::mem::replace(&mut self.doing, Doing::Idle) {
+            self.running_subagents = speaking.take_running_subagents();
+            self.subagent_poll_at = None;
+            self.start.words.clear();
+        }
     }
 
     /// Follows what the agent does beside the turns it was asked for: the tasks it lists, and the
@@ -1061,52 +1200,25 @@ impl<F: Fn(u64, Did)> Runner<F> {
         match noticed {
             Noticed::Listed => {
                 (self.did)(self.last, Did::Tasks(self.tasks.listed()));
-                if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking } = &mut self.doing {
+                if let Doing::Prompted { turn, speaking, .. } | Doing::OnItsOwn { turn, speaking, .. } = &mut self.doing
+                {
                     speaking.tasks_changed(*turn, self.tasks.waiting_label(), &self.did);
                 }
             }
             Noticed::Woke(why) if can_wake => {
-                self.start.words.clear();
-                let speaking = Speaking::with_subagents(
-                    self.start.words.clone(),
-                    self.tasks.waiting_label(),
-                    std::mem::take(&mut self.running_subagents),
-                );
-                self.doing = Doing::OnItsOwn { turn: self.last, speaking };
-                (self.did)(self.last, Did::Woke(why));
+                self.wake_on_its_own(why, false);
+            }
+            Noticed::Woke(_) => {
+                if let Doing::OnItsOwn { implicit, implicit_settle_at, .. } = &mut self.doing {
+                    *implicit = false;
+                    *implicit_settle_at = None;
+                }
             }
             // A message may have turned it into a turn someone asked for, which ends by its own answer.
             Noticed::Rested if matches!(self.doing, Doing::OnItsOwn { .. }) => {
-                if let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) {
-                    if let Some(watch) = self.agy_transcript.as_mut() {
-                        for event in watch.poll() {
-                            speaking.apply_transcript_event(turn, event, &self.did);
-                        }
-                    }
-                    if !self.tasks.has_live_subagent() {
-                        speaking.finish_non_swarm_subagents(turn, &self.did);
-                    }
-                    let (message, plan) = speaking.end();
-                    self.running_subagents = speaking.take_running_subagents();
-                    self.subagent_poll_at = None;
-                    if let Some(exec_err) = icebow_proto::session_error::parse_executor_error(&message) {
-                        let why = self.executor_runtime_error_message(&exec_err);
-                        (self.did)(turn, Did::Saying(String::new()));
-                        if exec_err.is_quota_exhausted() {
-                            (self.did)(turn, Did::Out { out: super::out::spent(&message), said: why });
-                        } else {
-                            (self.did)(turn, Did::Failed { why, retryable: exec_err.retryable });
-                        }
-                    } else {
-                        (self.did)(turn, Did::Finished(message));
-                        if let Some(plan) = plan {
-                            (self.did)(turn, ended_on(plan, &self.options, turn));
-                        }
-                        self.doing = Doing::Idle;
-                    }
-                }
+                self.finish_on_its_own();
             }
-            Noticed::Woke(_) | Noticed::Rested | Noticed::Nothing => {}
+            Noticed::Rested | Noticed::Nothing => {}
         }
     }
 
@@ -1254,15 +1366,21 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         if self.follow.is_empty()
             && self.steering.is_empty()
-            && let Some(exec_err) = icebow_proto::session_error::parse_executor_error(&speaking.message())
+            && let Some((prefix, exec_err)) = icebow_proto::session_error::split_executor_error(&speaking.message())
         {
             let turn = *turn;
+            let prefix = prefix.to_owned();
             let _ = speaking.take_message();
+            self.running_subagents = speaking.take_running_subagents();
+            self.subagent_poll_at = None;
             let message = self.executor_runtime_error_message(&exec_err);
             self.read_only_denied = None;
             self.active_said = None;
             self.start.words.clear();
             self.doing = Doing::Idle;
+            if !prefix.is_empty() {
+                (self.did)(turn, Did::Said(prefix));
+            }
             (self.did)(turn, Did::Saying(String::new()));
             if exec_err.is_quota_exhausted() {
                 let out = super::out::spent(exec_err.detail.as_deref().unwrap_or_default());
@@ -1318,6 +1436,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     async fn asked(&mut self, ask: Ask) -> Result<()> {
         match ask {
             Ask::Turn { turn, of, text, files, chosen, .. } => {
+                self.abandon_implicit_on_its_own();
                 self.desired_model = chosen.iter().find(|(id, _)| shape::is_model_option(&self.options, id)).cloned();
                 self.last_chosen = chosen.clone();
                 self.chosen = chosen.into();
@@ -1497,7 +1616,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
     }
 
     async fn steer_on_its_own(&mut self, mut said: Said) -> Result<()> {
-        let Doing::OnItsOwn { turn, mut speaking } = std::mem::replace(&mut self.doing, Doing::Idle) else {
+        let Doing::OnItsOwn { turn, mut speaking, .. } = std::mem::replace(&mut self.doing, Doing::Idle) else {
             return self.queue(said).await;
         };
         speaking.interrupted(turn, &self.did);
