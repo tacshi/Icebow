@@ -1724,7 +1724,9 @@ fn the_next_session_goes_to_the_agent_chosen_on_the_line() -> Result<(), String>
     app.press("label:/^Agent: Quill/")?;
     app.wait_for("id:agent-picker")?;
     app.wait_for("label:Quill, chosen")?;
+    // Its tab only looks; picking one of its models takes it.
     app.press("label:Wren")?;
+    app.press("id:agent-picker >> label:Large")?;
     app.wait_for("label:/^Agent: Wren/")?;
     app.press_key("Escape")?;
     say(&mut app, "Look around")?;

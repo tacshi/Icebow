@@ -12,6 +12,7 @@ use super::{
     status::{blinking_terminal, crisp_ring, radar_beacon},
     text::{STRONG, Type, label},
     tokens::{self, Corner, Ink},
+    widgets::effort::effort_bars,
 };
 use crate::keybindings::NavZone;
 
@@ -457,6 +458,7 @@ pub fn agent_chip(
     agent: impl Fn() -> SharedString + Copy + 'static,
     model: impl Fn() -> SharedString + Copy + 'static,
     effort: impl Fn() -> SharedString + Copy + 'static,
+    rank: impl Fn() -> Option<(usize, usize)> + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
     let says = move || match model() {
@@ -472,6 +474,7 @@ pub fn agent_chip(
             .items_center()
             .gap_1()
             .child(label("\u{00b7}", Type::Meta).text_color(|| theme().muted_foreground.opacity(0.65)))
+            .child(effort_bars(rank))
             .child(label(effort, Type::Meta).number_of_lines(1).max_w(px(96.0)).text_color(|| theme().muted_foreground))
     });
     let body =

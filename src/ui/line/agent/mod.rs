@@ -1,10 +1,12 @@
 use crate::i18n::said;
-use crate::i18n::{Tr, tr, tr_string};
+use crate::i18n::{Tr, tr, tr_args, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::AgentQuota;
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, input, popover, theme};
 use nsh_core::prelude::*;
+
+mod providers;
 
 use super::menu::tick;
 use crate::{
@@ -17,16 +19,17 @@ use crate::{
         settings::choices::Pick,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
-        widgets::quota::quota_glance_for,
+        widgets::effort::{Effort, effort_control},
     },
 };
+use providers::{Shelf, provider_tabs};
 
-const RAIL_W: f32 = 48.0;
-const MODELS_W: f32 = 296.0;
-const MODELS_SOLO_W: f32 = 340.0;
-const REASONING_W: f32 = 192.0;
+const WIDTH: f32 = 440.0;
+const WIDTH_SOLO: f32 = 360.0;
 const HEADER_H: f32 = 38.0;
-const MODELS_MAX_H: f32 = 264.0;
+const MODELS_MAX_H: f32 = 236.0;
+/// The effort area keeps this height for a model without one, so the models do not move.
+const EFFORT_MIN_H: f32 = 88.0;
 const INLINE_MAX_CHOICES: usize = 4;
 const INLINE_MAX_CHARS: usize = 36;
 /// How wide a setting's name grows, beside its choices in the footer, before it truncates.
@@ -145,19 +148,12 @@ fn fits_inline(choices: &[Pick]) -> bool {
     choices.len() <= INLINE_MAX_CHOICES && chars <= INLINE_MAX_CHARS
 }
 
-fn card_width(compact: bool, has_rail: bool, has_reasoning: bool) -> f32 {
-    if compact {
-        return tokens::floating(360.0);
-    }
-    let rail = if has_rail { RAIL_W } else { 0.0 };
-    let body = if has_reasoning {
-        MODELS_W + REASONING_W
-    } else if has_rail {
-        MODELS_W + 32.0
-    } else {
-        MODELS_SOLO_W
-    };
-    tokens::floating(rail + body)
+fn card_width(compact: bool, several: bool) -> f32 {
+    tokens::floating(if several && !compact { WIDTH } else { WIDTH_SOLO })
+}
+
+fn effort_of(option: &Choosable) -> Effort {
+    Effort { levels: option.choices.clone(), chosen: option.chosen.clone(), default: option.default_value.clone() }
 }
 
 fn matches_query(query: &str, agent_name: &str, choice: &Pick) -> bool {
@@ -170,142 +166,73 @@ fn visible_models(
     options: &[Choosable],
     pinned: &[(SharedString, SharedString)],
     query: &str,
-    starred_only: bool,
+    shelf: &Shelf,
     current_agent_name: &str,
 ) -> Vec<ModelEntry> {
-    let active_taker = takers.iter().find(|t| t.chosen);
-    let active_agent_key = active_taker.map(|t| t.key.clone()).unwrap_or_default();
-    let active_agent_name =
-        active_taker.map(|t| t.name.clone()).unwrap_or_else(|| SharedString::from(current_agent_name.to_owned()));
-    let active_model_opt = model_of(options);
-    let active_model_key = active_model_opt.map(|o| o.chosen.as_str()).unwrap_or("");
-    let active_model_default = active_model_opt.map(|o| o.default_value.as_str()).unwrap_or("");
-    let active_model_opt_key = active_model_opt.map(|o| o.key.clone()).unwrap_or_else(|| SharedString::from("model"));
-    let is_pinned = |agent_key: &str, model_key: &str| {
-        !agent_key.is_empty() && pinned.iter().any(|(a, m)| a.as_str() == agent_key && m.as_str() == model_key)
+    let chosen = takers.iter().find(|t| t.chosen);
+    let live = model_of(options);
+    // What an agent offers: the chosen one by its live settings, another as it last listed them.
+    let offered = |taker: Option<&Taker>| -> (SharedString, Vec<Pick>) {
+        match (taker.filter(|t| !t.chosen), live) {
+            (None, Some(live)) => (live.key.clone(), live.choices.clone()),
+            _ => {
+                let option = taker.map(|t| t.model_option.clone()).filter(|key| !key.is_empty());
+                (option.unwrap_or_else(|| "model".into()), taker.map(|t| t.models.clone()).unwrap_or_default())
+            }
+        }
     };
-    let trimmed = query.trim();
-
-    if !trimmed.is_empty() {
-        let mut out = Vec::new();
-        let multi = takers.len() > 1;
-        if !takers.is_empty() {
-            for taker in takers {
-                let choices: &[Pick] = if taker.chosen {
-                    active_model_opt.map(|o| o.choices.as_slice()).unwrap_or(&taker.models)
-                } else {
-                    &taker.models
-                };
-                let opt_key = if taker.chosen {
-                    active_model_opt_key.clone()
-                } else if !taker.model_option.is_empty() {
-                    taker.model_option.clone()
-                } else {
-                    SharedString::from("model")
-                };
-                for choice in choices {
-                    if !matches_query(trimmed, &taker.name, choice) {
-                        continue;
-                    }
-                    let active = taker.chosen && choice.key.as_str() == active_model_key;
-                    let is_default =
-                        taker.chosen && !active_model_default.is_empty() && choice.key.as_str() == active_model_default;
-                    out.push(ModelEntry {
-                        id: format!("{}{PART}{}", taker.key, choice.key).into(),
-                        agent_key: taker.key.clone(),
-                        agent_name: taker.name.clone(),
-                        option_key: opt_key.clone(),
-                        model_key: choice.key.clone(),
-                        name: choice.name.clone(),
-                        about: choice.about.clone(),
-                        active,
-                        is_default,
-                        pinned: is_pinned(&taker.key, &choice.key),
-                        show_provider: multi,
-                    });
-                }
-            }
-        } else if let Some(model_opt) = active_model_opt {
-            for choice in &model_opt.choices {
-                if !matches_query(trimmed, &active_agent_name, choice) {
-                    continue;
-                }
-                out.push(ModelEntry {
-                    id: format!("{}{PART}{}", active_agent_key, choice.key).into(),
-                    agent_key: active_agent_key.clone(),
-                    agent_name: active_agent_name.clone(),
-                    option_key: model_opt.key.clone(),
-                    model_key: choice.key.clone(),
-                    name: choice.name.clone(),
-                    about: choice.about.clone(),
-                    active: choice.key == model_opt.chosen,
-                    is_default: !model_opt.default_value.is_empty() && choice.key == model_opt.default_value,
-                    pinned: is_pinned(&active_agent_key, &choice.key),
-                    show_provider: false,
-                });
-            }
+    let entry = |taker: Option<&Taker>, option_key: &SharedString, choice: Pick, show_provider: bool| {
+        let running = live.filter(|_| taker.is_none_or(|t| t.chosen));
+        let agent_key = taker.map(|t| t.key.clone()).unwrap_or_default();
+        let agent_name =
+            taker.map(|t| t.name.clone()).unwrap_or_else(|| SharedString::from(current_agent_name.to_owned()));
+        ModelEntry {
+            id: format!("{agent_key}{PART}{}", choice.key).into(),
+            option_key: option_key.clone(),
+            active: running.is_some_and(|o| o.chosen == choice.key),
+            is_default: running.is_some_and(|o| !o.default_value.is_empty() && o.default_value == choice.key),
+            pinned: !agent_key.is_empty() && pinned.iter().any(|(a, m)| *a == agent_key && *m == choice.key),
+            model_key: choice.key,
+            name: choice.name,
+            about: choice.about,
+            agent_key,
+            agent_name,
+            show_provider,
         }
-        return out;
+    };
+    let all_of = |taker: Option<&Taker>, show_provider: bool| {
+        let (option, choices) = offered(taker);
+        choices.into_iter().map(|choice| entry(taker, &option, choice, show_provider)).collect::<Vec<_>>()
+    };
+    let several = takers.len() > 1;
+
+    let query = query.trim();
+    if !query.is_empty() {
+        let everyone: Vec<Option<&Taker>> =
+            if takers.is_empty() { vec![None] } else { takers.iter().map(Some).collect() };
+        return everyone
+            .into_iter()
+            .flat_map(|taker| all_of(taker, several))
+            .filter(|e| {
+                let choice = Pick { key: e.model_key.clone(), name: e.name.clone(), about: e.about.clone() };
+                matches_query(query, &e.agent_name, &choice)
+            })
+            .collect();
     }
 
-    if starred_only {
-        let mut out = Vec::new();
-        let multi = takers.len() > 1;
-        for (pin_agent, pin_model) in pinned {
-            if let Some(taker) = takers.iter().find(|t| t.key == *pin_agent) {
-                let choices: &[Pick] = if taker.chosen {
-                    active_model_opt.map(|o| o.choices.as_slice()).unwrap_or(&taker.models)
-                } else {
-                    &taker.models
-                };
-                let opt_key = if taker.chosen {
-                    active_model_opt_key.clone()
-                } else if !taker.model_option.is_empty() {
-                    taker.model_option.clone()
-                } else {
-                    SharedString::from("model")
-                };
-                if let Some(choice) = choices.iter().find(|c| c.key == *pin_model) {
-                    let active = taker.chosen && choice.key.as_str() == active_model_key;
-                    let is_default =
-                        taker.chosen && !active_model_default.is_empty() && choice.key.as_str() == active_model_default;
-                    out.push(ModelEntry {
-                        id: format!("{}{PART}{}", taker.key, choice.key).into(),
-                        agent_key: taker.key.clone(),
-                        agent_name: taker.name.clone(),
-                        option_key: opt_key,
-                        model_key: choice.key.clone(),
-                        name: choice.name.clone(),
-                        about: choice.about.clone(),
-                        active,
-                        is_default,
-                        pinned: true,
-                        show_provider: multi,
-                    });
-                }
-            }
-        }
-        return out;
+    match shelf {
+        Shelf::Chosen => all_of(chosen, false),
+        Shelf::Agent(key) => all_of(takers.iter().find(|t| t.key == *key).or(chosen), false),
+        Shelf::Pinned => pinned
+            .iter()
+            .filter_map(|(agent, model)| {
+                let taker = takers.iter().find(|t| t.key == *agent)?;
+                let (option, choices) = offered(Some(taker));
+                let choice = choices.into_iter().find(|c| c.key == *model)?;
+                Some(entry(Some(taker), &option, choice, several))
+            })
+            .collect(),
     }
-
-    let Some(model_opt) = active_model_opt else { return Vec::new() };
-    model_opt
-        .choices
-        .iter()
-        .map(|choice| ModelEntry {
-            id: format!("{}{PART}{}", active_agent_key, choice.key).into(),
-            agent_key: active_agent_key.clone(),
-            agent_name: active_agent_name.clone(),
-            option_key: model_opt.key.clone(),
-            model_key: choice.key.clone(),
-            name: choice.name.clone(),
-            about: choice.about.clone(),
-            active: choice.key == model_opt.chosen,
-            is_default: !model_opt.default_value.is_empty() && choice.key == model_opt.default_value,
-            pinned: is_pinned(&active_agent_key, &choice.key),
-            show_provider: false,
-        })
-        .collect()
 }
 
 fn total_searchable_models(takers: &[Taker], options: &[Choosable]) -> usize {
@@ -326,44 +253,6 @@ fn model_row_tip_detail(entry: &ModelEntry) -> SharedString {
         (false, true) => entry.about.clone(),
         (false, false) => SharedString::default(),
     }
-}
-
-fn rail_tile(
-    selected: impl Fn() -> bool + Copy + 'static,
-    spoken: impl Fn() -> SharedString + Copy + 'static,
-    tip_text: impl Fn() -> SharedString + Copy + 'static,
-    on_press: impl Fn() + 'static,
-) -> ButtonElement {
-    let scale = motion::press_scale(true);
-    let on_press = Rc::new(on_press);
-    let on_press_remote = Rc::clone(&on_press);
-    nsh_base::button()
-        .relative()
-        .size(px(34.0))
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .rounded(|| tokens::corner(Corner::Small))
-        .border_1()
-        .border_color(|| theme().border.opacity(0.0))
-        .text_color(|| theme().muted_foreground)
-        .transition_all()
-        .duration(motion::INSTANT)
-        .ease_out()
-        .hover(|s| s.bg(|| theme().card.opacity(0.65)).text_color(|| theme().foreground))
-        .active(move |s| s.scale(scale))
-        .focus_visible(focus_ring)
-        .selected(selected)
-        .style_when(selected, |s| {
-            s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground).shadow_xs()
-        })
-        .accessibility_label(move || Some(spoken()))
-        .child(hint_on(tip_text, Placement::Left))
-        .on_press(move || on_press())
-        .nav_focus_scoped(NavZone::Session, 1, 0, false, move || {
-            on_press_remote();
-            true
-        })
 }
 
 fn segment_button(
@@ -429,7 +318,8 @@ where
         let effort = move || reasoning_of(&all()).map(|option| option.says.clone()).unwrap_or_default();
         let listed = signal(false);
         let expanded_footer = signal(None::<SharedString>);
-        let chip = agent_chip(agent, model, effort, move || listed.get());
+        let rank = move || reasoning_of(&all()).and_then(|option| effort_of(option).rank());
+        let chip = agent_chip(agent, model, effort, rank, move || listed.get());
         if !is_desktop() {
             let items = move || {
                 untracked(on_open);
@@ -450,19 +340,20 @@ where
             let query = signal(String::new());
             let initial_takers = takers();
             let has_saves = initial_takers.len() > 1
-                && !visible_models(&initial_takers, &all(), &pinned(), "", true, &agent()).is_empty();
-            let starred = signal(has_saves);
+                && !visible_models(&initial_takers, &all(), &pinned(), "", &Shelf::Pinned, &agent()).is_empty();
+            let shelf = signal(if has_saves { Shelf::Pinned } else { Shelf::Chosen });
             let highlighted = signal(0_usize);
             expanded_footer.set(None);
             let search_ref = element_ref();
 
             let compact = move || tokens::compact();
             let several = move || takers().len() > 1;
-            let has_reasoning = move || reasoning_of(&all()).is_some();
+            let has_reasoning = computed(move || reasoning_of(&all()).is_some());
+            let has_model = computed(move || model_of(&all()).is_some());
             let can_search = move || total_searchable_models(&takers(), &all()) >= 3 || several();
 
             let entries =
-                computed(move || visible_models(&takers(), &all(), &pinned(), &query.get(), starred.get(), &agent()));
+                computed(move || visible_models(&takers(), &all(), &pinned(), &query.get(), &shelf.get(), &agent()));
 
             effect(move || {
                 let len = entries.with(Vec::len);
@@ -480,159 +371,6 @@ where
                 } else {
                     on_choose(&entry.option_key, &entry.model_key);
                 }
-            };
-
-            // Left provider rail (wide desktop, >1 agent)
-            let provider_rail = move || {
-                let star_selected = move || starred.get() && query.with(|q| q.trim().is_empty());
-                let star_btn = rail_tile(
-                    star_selected,
-                    || tr("app.line_agent.pinned_models"),
-                    || tr("app.line_agent.pinned_models"),
-                    move || {
-                        query.set(String::new());
-                        starred.update(|on| *on = !*on);
-                    },
-                )
-                .child(icon_of(move || if star_selected() { Icon::StarFilled } else { Icon::Star }, 16.0));
-
-                let taker_btn = move |taker: ReadSignal<Taker>, _| {
-                    let key = taker.with_untracked(|t| t.key.clone());
-                    let logo = taker.with_untracked(|t| Icon::of_agent(&t.name));
-                    let is_selected =
-                        move || !starred.get() && query.with(|q| q.trim().is_empty()) && taker.with(|t| t.chosen);
-                    let spoken = move || {
-                        let (name, note, chosen) = taker.with(|t| (t.name.clone(), t.quota_note.clone(), t.chosen));
-                        let mut parts = vec![name.to_string()];
-                        if !note.is_empty() {
-                            parts.push(note.to_string());
-                        }
-                        if chosen {
-                            parts.push("chosen".to_owned());
-                        }
-                        SharedString::from(parts.join(", "))
-                    };
-                    let tip_label = move || {
-                        let (name, note) = taker.with(|t| (t.name.clone(), t.quota_note.clone()));
-                        if note.is_empty() { name } else { format!("{name} \u{00b7} {note}").into() }
-                    };
-                    rail_tile(is_selected, spoken, tip_label, move || {
-                        starred.set(false);
-                        query.set(String::new());
-                        expanded_footer.set(None);
-                        on_take(&key);
-                    })
-                    .child(icon(logo, 18.0))
-                };
-
-                view()
-                    .w(px(RAIL_W))
-                    .flex_shrink_0()
-                    .items_center()
-                    .p_1p5()
-                    .gap_1()
-                    .bg(|| theme().muted.opacity(0.45))
-                    .border_r(px(1.0))
-                    .border_color(|| theme().border)
-                    .child(star_btn)
-                    .child(view().w_6().h(px(1.0)).my_0p5().bg(|| theme().border))
-                    .child(each(takers, |t: &Taker| t.key.clone(), taker_btn))
-            };
-
-            // Compact top provider strip (narrow window, >1 agent)
-            let compact_providers = move || {
-                let star_selected = move || starred.get() && query.with(|q| q.trim().is_empty());
-                let star_pill = nsh_base::button()
-                    .h(px(28.0))
-                    .px_2()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_1()
-                    .rounded(|| tokens::corner(Corner::Small))
-                    .border_1()
-                    .border_color(|| theme().border.opacity(0.0))
-                    .text_color(|| theme().muted_foreground)
-                    .transition_all()
-                    .duration(motion::INSTANT)
-                    .ease_out()
-                    .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                    .focus_visible(focus_ring)
-                    .selected(star_selected)
-                    .style_when(star_selected, |s| {
-                        s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground)
-                    })
-                    .accessibility_label(tr("app.line_agent.pinned_models"))
-                    .on_press(move || {
-                        query.set(String::new());
-                        starred.update(|on| *on = !*on);
-                    })
-                    .nav_focus_scoped(NavZone::Session, 0, 10, false, move || {
-                        query.set(String::new());
-                        starred.update(|on| *on = !*on);
-                        true
-                    })
-                    .child(icon_of(move || if star_selected() { Icon::StarFilled } else { Icon::Star }, 13.0));
-
-                let pill = move |taker: ReadSignal<Taker>, _| {
-                    let key = taker.with_untracked(|t| t.key.clone());
-                    let key_remote = key.clone();
-                    let logo = taker.with_untracked(|t| Icon::of_agent(&t.name));
-                    let is_selected = move || !starred.get() && taker.with(|t| t.chosen);
-                    let spoken = move || {
-                        let (name, chosen) = taker.with(|t| (t.name.clone(), t.chosen));
-                        SharedString::from(if chosen { format!("{name}, chosen") } else { name.to_string() })
-                    };
-                    nsh_base::button()
-                        .h(px(28.0))
-                        .px_2()
-                        .flex_row()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap_1p5()
-                        .rounded(|| tokens::corner(Corner::Small))
-                        .border_1()
-                        .border_color(|| theme().border.opacity(0.0))
-                        .text_color(|| theme().muted_foreground)
-                        .transition_all()
-                        .duration(motion::INSTANT)
-                        .ease_out()
-                        .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-                        .focus_visible(focus_ring)
-                        .selected(is_selected)
-                        .style_when(is_selected, |s| {
-                            s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground)
-                        })
-                        .accessibility_label(move || Some(spoken()))
-                        .on_press(move || {
-                            starred.set(false);
-                            query.set(String::new());
-                            expanded_footer.set(None);
-                            on_take(&key);
-                        })
-                        .nav_focus_scoped(NavZone::Session, 0, 20, false, move || {
-                            starred.set(false);
-                            query.set(String::new());
-                            expanded_footer.set(None);
-                            on_take(&key_remote);
-                            true
-                        })
-                        .child(icon(logo, 14.0))
-                        .child(label(move || taker.with(|t| t.name.clone()), Type::Meta).number_of_lines(1))
-                };
-
-                view()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .py_1p5()
-                    .bg(|| theme().muted.opacity(0.45))
-                    .border_b(px(1.0))
-                    .border_color(|| theme().border)
-                    .child(star_pill)
-                    .child(each(takers, |t: &Taker| t.key.clone(), pill))
             };
 
             // Header band: always HEADER_H (38pt) so the horizontal hairline runs straight
@@ -730,13 +468,25 @@ where
                             )
                             .child(field)
                             .child(clear)
+                            .child(
+                                label(title, Type::Micro)
+                                    .number_of_lines(1)
+                                    .flex_shrink_0()
+                                    .text_color(|| theme().muted_foreground),
+                            )
                             .into_element()
                     } else {
-                        let active_quota = dynamic(move || {
-                            let quota = takers().into_iter().find(|t| t.chosen).and_then(|t| t.quota);
-                            let chosen_model = model();
-                            untracked(move || quota.as_ref().map(|q| quota_glance_for(q, &chosen_model)))
-                        });
+                        let named = when(
+                            move || takers().is_empty(),
+                            move || {
+                                label(agent, Type::Meta)
+                                    .font_weight(STRONG)
+                                    .number_of_lines(1)
+                                    .flex_shrink(1.0)
+                                    .min_w(px(0.0))
+                                    .text_color(|| theme().foreground)
+                            },
+                        );
                         view()
                             .h(px(HEADER_H))
                             .flex_row()
@@ -745,15 +495,7 @@ where
                             .px_3()
                             .border_b(px(1.0))
                             .border_color(|| theme().border)
-                            .child(
-                                label(agent, Type::Meta)
-                                    .font_weight(STRONG)
-                                    .number_of_lines(1)
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0))
-                                    .text_color(|| theme().foreground),
-                            )
-                            .child(active_quota)
+                            .child(named)
                             .child(view().flex_1())
                             .child(
                                 label(title, Type::Micro)
@@ -764,53 +506,6 @@ where
                             .into_element()
                     }
                 })
-            });
-
-            // Context eyebrow below search bar (only when search bar occupies the top bar)
-            let context_bar = when(can_search, move || {
-                let heading_text = move || {
-                    if !query.with(|q| q.trim().is_empty()) {
-                        let count = entries.with(Vec::len);
-                        return SharedString::from(match count {
-                            0 => tr_string("app.line_agent.no_matches"),
-                            1 => "1 model".to_owned(),
-                            n => format!("{n} models"),
-                        });
-                    }
-                    if starred.get() {
-                        return tr("app.line_agent.pinned");
-                    }
-                    agent()
-                };
-                let active_quota = dynamic(move || {
-                    let show = !starred.get() && query.with(|q| q.trim().is_empty());
-                    let quota = show.then(|| takers().into_iter().find(|t| t.chosen).and_then(|t| t.quota)).flatten();
-                    let chosen_model = model();
-                    untracked(move || quota.as_ref().map(|q| quota_glance_for(q, &chosen_model)))
-                });
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .child(
-                        label(heading_text, Type::Meta)
-                            .font_weight(STRONG)
-                            .number_of_lines(1)
-                            .flex_shrink(1.0)
-                            .min_w(px(0.0))
-                            .text_color(|| theme().foreground),
-                    )
-                    .child(active_quota)
-                    .child(view().flex_1())
-                    .child(
-                        label(title, Type::Micro)
-                            .number_of_lines(1)
-                            .flex_shrink_0()
-                            .text_color(|| theme().muted_foreground),
-                    )
             });
 
             // Model row renderer
@@ -993,7 +688,7 @@ where
                     let message = move || {
                         if !query.with(|q| q.trim().is_empty()) {
                             tr("app.line_agent.no_matching_models")
-                        } else if starred.get() {
+                        } else if shelf.get() == Shelf::Pinned {
                             tr("app.line_agent.star_a_model_to_keep_it_here_across_prov")
                         } else {
                             tr("app.line_agent.this_agent_hasnt_listed_any_models_yet")
@@ -1006,7 +701,7 @@ where
                         .py_6()
                         .gap_1p5()
                         .child(when(
-                            move || starred.get() && query.with(|q| q.trim().is_empty()),
+                            move || shelf.get() == Shelf::Pinned && query.with(|q| q.trim().is_empty()),
                             || {
                                 view()
                                     .text_color(|| theme().muted_foreground.opacity(0.5))
@@ -1027,190 +722,40 @@ where
                     .child(empty_models),
             );
 
-            let model_pane = view().flex_1().min_w(px(0.0)).child(top_bar).child(context_bar).child(model_list);
-
-            // Right companion column (wide) or inline section (compact) for Reasoning / Effort
-            let reasoning_wide = when(
-                move || !compact() && has_reasoning(),
+            // The effort of the model in use, whichever provider's models are looked at.
+            let effort_section = when(
+                move || has_model.get() || has_reasoning.get(),
                 move || {
-                    let opt = move || reasoning_of(&all()).cloned();
-                    let header_name =
-                        move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.reasoning"));
-                    let model_short = move || {
-                        let current = model();
-                        if current.is_empty() {
-                            SharedString::default()
-                        } else {
-                            SharedString::from(unpraised(&current).to_owned())
+                    let body = dynamic(move || {
+                        if !has_reasoning.get() {
+                            let none = move || {
+                                let named = model();
+                                tr_args("app.line_agent.no_effort", &[("model", &unpraised(&named))])
+                            };
+                            return label(none, Type::Meta).text_color(|| theme().muted_foreground).into_element();
                         }
-                    };
-                    let choices = move || opt().map(|o| o.choices).unwrap_or_default();
-                    let choice_row = move |one: ReadSignal<Pick>, idx: ReadSignal<usize>| {
-                        let value = stored(one.with_untracked(|p| p.key.clone()));
-                        let is_chosen = move || opt().is_some_and(|o| o.chosen == value.get());
-                        let is_default = move || {
-                            opt().is_some_and(|o| !o.default_value.is_empty() && o.default_value == value.get())
-                        };
-                        let name = move || one.with(|p| p.name.clone());
-                        let spoken = move || {
-                            let n = name();
-                            Some(SharedString::from(if is_chosen() { format!("{n}, chosen") } else { n.to_string() }))
-                        };
-                        let pick_choice = move || {
-                            if let Some(option) = opt() {
-                                on_choose(&option.key, &value.get());
-                            }
-                        };
-                        nsh_base::button()
-                            .flex_row()
-                            .items_center()
-                            .gap_1p5()
-                            .px_1p5()
-                            .py_1p5()
-                            .rounded(|| tokens::corner(Corner::Small))
-                            .transition_all()
-                            .duration(motion::INSTANT)
-                            .ease_out()
-                            .hover(|s| s.bg(|| theme().muted.opacity(0.65)))
-                            .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                            .focus_visible(focus_ring)
-                            .selected(is_chosen)
-                            .style_when(is_chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
-                            .accessibility_label(spoken)
-                            .on_press(pick_choice)
-                            .nav_focus_scoped(
-                                NavZone::Session,
-                                3,
-                                idx.get_untracked().min(u16::MAX as usize) as u16,
-                                false,
-                                move || {
-                                    pick_choice();
-                                    true
-                                },
-                            )
-                            .child(label(name, Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1).style_with(
-                                move |s| {
-                                    if is_chosen() {
-                                        s.font_weight(STRONG).text_color(|| theme().foreground)
-                                    } else {
-                                        s.font_weight(FontWeight::NORMAL).text_color(|| theme().foreground)
-                                    }
-                                },
-                            ))
-                            .child(when(
-                                move || is_default() && !is_chosen(),
-                                || {
-                                    label(Tr("common.default"), Type::Micro)
-                                        .flex_shrink_0()
-                                        .text_color(|| theme().muted_foreground)
-                                },
-                            ))
-                            .child(tick(15.0, is_chosen))
-                    };
-
-                    let header = view()
-                        .h(px(HEADER_H))
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
-                        .border_b(px(1.0))
-                        .border_color(|| theme().border)
-                        .child(
-                            label(header_name, Type::Meta)
-                                .font_weight(STRONG)
-                                .flex_shrink_0()
-                                .text_color(|| theme().muted_foreground),
-                        )
-                        .child(when(
-                            move || !model_short().is_empty(),
-                            move || {
-                                view()
-                                    .flex_row()
-                                    .items_center()
-                                    .flex_shrink(1.0)
-                                    .min_w(px(0.0))
-                                    .test_id("reasoning-model-label")
-                                    .child(
-                                        label(model_short, Type::Micro)
-                                            .number_of_lines(1)
-                                            .flex_shrink(1.0)
-                                            .min_w(px(0.0))
-                                            .text_color(|| theme().muted_foreground),
-                                    )
-                                    .child(hint_with_detail(
-                                        model_short,
-                                        SharedString::default,
-                                        Placement::Top,
-                                        Some("reasoning-model-tooltip"),
-                                    ))
-                            },
-                        ));
-
-                    view()
-                        .w(px(REASONING_W))
-                        .flex_shrink_0()
-                        .border_l(px(1.0))
-                        .border_color(|| theme().border)
-                        .child(header)
-                        .child(
-                            scroll().max_h(px(MODELS_MAX_H)).label(Tr("app.line_agent.reasoning")).child(
-                                view().p_1p5().gap_0p5().child(each(choices, |p: &Pick| p.key.clone(), choice_row)),
-                            ),
-                        )
-                },
-            );
-
-            // Compact reasoning bar (narrow windows)
-            let reasoning_compact = when(
-                move || compact() && has_reasoning(),
-                move || {
-                    let opt = move || reasoning_of(&all()).cloned();
-                    let header_name =
-                        move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.reasoning"));
-                    let choices = move || opt().map(|o| o.choices).unwrap_or_default();
-                    let pill = move |one: ReadSignal<Pick>, _| {
-                        let value = stored(one.with_untracked(|p| p.key.clone()));
-                        let name = one.with_untracked(|p| p.name.clone());
-                        let is_chosen = move || opt().is_some_and(|o| o.chosen == value.get());
-                        let spoken = {
-                            let name = name.clone();
-                            move || {
-                                SharedString::from(if is_chosen() {
-                                    format!("{name}, chosen")
-                                } else {
-                                    name.to_string()
-                                })
-                            }
-                        };
-                        segment_button(name, is_chosen, spoken, move || {
-                            if let Some(option) = opt() {
-                                on_choose(&option.key, &value.get());
-                            }
+                        untracked(move || {
+                            let opt = move || reasoning_of(&all()).cloned();
+                            let header =
+                                move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.effort"));
+                            let value = move || opt().map(|o| effort_of(&o)).unwrap_or_default();
+                            let choose = move |key: &SharedString| {
+                                if let Some(option) = untracked(opt) {
+                                    on_choose(&option.key, key);
+                                }
+                            };
+                            let of = move || SharedString::from(unpraised(&model()).to_owned());
+                            effort_control(header, of, value, choose, 3).into_element()
                         })
-                    };
+                    });
                     view()
-                        .px_2p5()
-                        .py_2()
-                        .gap_1p5()
+                        .min_h(px(EFFORT_MIN_H))
+                        .justify_center()
+                        .px_3()
+                        .py_1p5()
                         .border_t(px(1.0))
                         .border_color(|| theme().border)
-                        .child(
-                            label(header_name, Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
-                        )
-                        .child(
-                            view()
-                                .flex_row()
-                                .flex_wrap()
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded(|| tokens::corner(Corner::Small))
-                                .border_1()
-                                .border_color(|| theme().border.opacity(0.45))
-                                .bg(|| tokens::ink(Ink::Stage).opacity(0.75))
-                                .child(each(choices, |p: &Pick| p.key.clone(), pill)),
-                        )
+                        .child(body)
                 },
             );
 
@@ -1486,14 +1031,11 @@ where
                     .child(expanded_drawer)
             });
 
-            let main_band = view()
-                .flex_row()
-                .child(when(move || !compact() && several(), provider_rail))
-                .child(model_pane)
-                .child(reasoning_wide);
+            let providers =
+                when(move || !takers().is_empty(), move || provider_tabs(takers, shelf, query, model, on_take));
 
             view()
-                .style_with(move |s| s.w(px(card_width(compact(), several(), has_reasoning()))))
+                .style_with(move |s| s.w(px(card_width(compact(), several()))))
                 .overflow_hidden()
                 .rounded(|| tokens::corner(Corner::Large))
                 .border_1()
@@ -1501,9 +1043,10 @@ where
                 .bg(|| theme().card)
                 .shadow_lg()
                 .test_id("agent-picker")
-                .child(when(move || compact() && several(), compact_providers))
-                .child(main_band)
-                .child(reasoning_compact)
+                .child(top_bar)
+                .child(providers)
+                .child(model_list)
+                .child(effort_section)
                 .child(footer)
         };
 

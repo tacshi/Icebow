@@ -63,22 +63,27 @@ fn search_and_pinned_models_span_all_providers_while_provider_view_hides_redunda
     let pins = [(SharedString::from("codex-acp"), SharedString::from("gpt-5.4"))];
 
     // Default single-provider view: only Claude's models, no redundant provider icons.
-    let active = visible_models(&takers, &options, &pins, "", false, "Claude Code");
+    let active = visible_models(&takers, &options, &pins, "", &Shelf::Chosen, "Claude Code");
     assert_eq!(active.len(), 2);
     assert!(active.iter().all(|m| !m.show_provider));
     assert!(active[0].active && !active[1].active);
 
     // Cross-provider search: finds Codex's GPT-5.4 while on Claude, with provider icon shown.
-    let found = visible_models(&takers, &options, &pins, "gpt", false, "Claude Code");
+    let found = visible_models(&takers, &options, &pins, "gpt", &Shelf::Chosen, "Claude Code");
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].agent_key.as_str(), "codex-acp");
     assert!(found[0].show_provider && found[0].pinned);
 
     // Pinned tab: lists pinned models across providers with provider icons.
-    let starred = visible_models(&takers, &options, &pins, "", true, "Claude Code");
+    let starred = visible_models(&takers, &options, &pins, "", &Shelf::Pinned, "Claude Code");
     assert_eq!(starred.len(), 1);
     assert_eq!(starred[0].model_key.as_str(), "gpt-5.4");
     assert!(starred[0].show_provider && starred[0].pinned);
+
+    // Looking at Codex from Claude: its models, none of them the one in use.
+    let looked = visible_models(&takers, &options, &pins, "", &Shelf::Agent("codex-acp".into()), "Claude Code");
+    assert_eq!(looked.iter().map(|m| m.model_key.as_str()).collect::<Vec<_>>(), ["gpt-5.4", "o3"]);
+    assert!(looked.iter().all(|m| !m.active && m.agent_key.as_str() == "codex-acp"));
 }
 
 #[test]
@@ -317,7 +322,7 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.press("label:/^Agent: Claude Code/").unwrap();
     app.wait_for("id:agent-picker").unwrap();
 
-    // Models, Reasoning companion column, Mode segmented bar, and Speed segmented bar all visible flat.
+    // Provider tabs, models, the effort slider, Mode segmented bar, and Speed segmented bar, all flat.
     app.wait_for("label:Claude Opus 4.6, chosen").unwrap();
     app.wait_for("label:Extra High, chosen").unwrap();
     app.wait_for("label:Mode: Auto").unwrap();
@@ -335,13 +340,18 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
     app.press("label:Fast").unwrap();
     app.wait_for("label:Speed: Fast").unwrap();
 
-    // Pin a Claude model, switch to Codex (no reasoning pane), then jump back via Pinned tab.
+    // Pin a Claude model, then look at Codex: nothing changes until one of its models is picked.
     app.press("label:Pin Claude Sonnet 4.6").unwrap();
     app.wait_for("label:Unpin Claude Sonnet 4.6").unwrap();
     app.press("label:Codex").unwrap();
+    app.wait_for("label:GPT-5.4").unwrap();
+    app.wait_for("label:Claude Code, chosen").unwrap();
+    app.wait_for("label:/^Agent: Claude Code/").unwrap();
+    app.press("label:GPT-5.4").unwrap();
     app.wait_for("label:Codex, chosen").unwrap();
     app.wait_for("label:GPT-5.4, chosen").unwrap();
-    assert_eq!(app.screen().count("label:Extra High").unwrap(), 0, "Codex hides the reasoning column");
+    assert_eq!(app.screen().count("label:Extra High").unwrap(), 0, "Codex has no effort to slide");
+    app.wait_for("text:/^GPT-5\\.4 has no effort setting\\.$/").unwrap();
 
     // Cross-provider search finds Claude Haiku while on Codex and switches both provider + model in 1 click.
     app.type_text("id:model-search", "haiku").unwrap();
@@ -358,17 +368,17 @@ fn multi_pane_picker_switches_providers_reasoning_mode_search_and_pins() {
 
     // Switch away from Pinned, close and reopen: with saves present it defaults back to Pinned.
     app.press("label:Codex").unwrap();
+    app.press("label:GPT-5.4").unwrap();
     app.wait_for("label:GPT-5.4, chosen").unwrap();
     app.press("label:/^Agent: Codex/").unwrap();
     app.wait_for_gone("id:agent-picker", std::time::Duration::from_secs(2)).unwrap();
     app.press("label:/^Agent: Codex/").unwrap();
     app.wait_for("id:agent-picker").unwrap();
-    app.wait_for("text:/^Pinned$/").unwrap();
     app.wait_for("label:Claude Sonnet 4.6, Claude Code").unwrap();
 }
 
 #[test]
-fn compact_window_stacks_provider_and_reasoning_without_clipping() {
+fn compact_window_keeps_the_picker_inside_the_screen() {
     use nsh_core::platform::Os;
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::Headless;
@@ -517,7 +527,7 @@ fn hover_tooltips_reveal_full_model_names_on_chip_rows_and_effort_header() {
     app.wait_for("id:model-row-tooltip >> text:/^Google \\/ Deep Research Max Preview \\(Apr-2026\\)$/").unwrap();
     app.wait_for("id:model-row-tooltip >> text:/^Long-horizon web and code research$/").unwrap();
 
-    // 4. Hovering the truncated model label in the Effort column header shows the full model name.
+    // 4. Hovering the truncated model label in the effort header shows the full model name.
     app.hover("id:reasoning-model-label").unwrap();
     app.wait_for("id:reasoning-model-tooltip >> text:/^OpenCode Go \\/ DeepSeek V4\\.1 Flash 1214$/").unwrap();
 }
