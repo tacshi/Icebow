@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_args_string};
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock, mpsc},
@@ -1070,7 +1071,7 @@ impl Host {
         let notify = self.pending_clipboard_notify.replace(false);
         let Some(text) = content.text.filter(|t| !t.is_empty()) else {
             if notify {
-                self.flash_clipboard_status("Remote clipboard is empty");
+                self.flash_clipboard_status(tr("app.host_hear.remote_clipboard_is_empty"));
             }
             return;
         };
@@ -1080,9 +1081,12 @@ impl Host {
         }
         drop(set_clipboard_text(text));
         if notify {
-            self.flash_clipboard_status(format!("Copied from {}", self.computer_name()));
+            self.flash_clipboard_status(tr_args_string(
+                "app.host_hear.copied_from_name",
+                &[("name", &self.computer_name())],
+            ));
         } else {
-            self.flash_clipboard_status("Synced clipboard");
+            self.flash_clipboard_status(tr("app.host_hear.synced_clipboard"));
         }
     }
 
@@ -1194,11 +1198,11 @@ impl Host {
             .with(|slot| if slot.as_ref().is_some_and(|(of, _)| *of == session) { slot.take() } else { None });
         if let Some((_, query)) = pending {
             if artifacts.is_empty() {
-                self.say("No artifacts in this session yet.");
+                self.say(tr("app.host_hear.no_artifacts_in_this_session_yet"));
             } else if let Some(chosen) = pick_artifact(&artifacts, query.as_deref()) {
                 self.read_file(&session, &chosen.path);
             } else if let Some(q) = query {
-                self.say(format!("No artifact matching \u{201c}{q}\u{201d}."));
+                self.say(tr_args_string("app.host_hear.no_artifact_matching_query", &[("query", &q)]));
             }
         }
     }
@@ -1541,7 +1545,7 @@ impl Host {
 
     pub(crate) fn board_post(&self, session: &SessionId, body: String) {
         if !self.ask(Call::BoardPost { session: session.clone(), body, from_user: true, author_session: None }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 

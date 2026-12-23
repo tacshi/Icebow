@@ -1,6 +1,7 @@
 //! Pure window & split-pane geometry, divider extraction, spatial focus navigation, and 5-zone
 //! drag-to-rearrange hit testing for Rex sessions.
 
+use crate::i18n::tr_string;
 use std::collections::{HashMap, HashSet};
 
 use icebow_proto::{
@@ -639,7 +640,7 @@ pub fn disambiguate_window_titles(windows: &[RexWindowView]) -> Vec<String> {
             if !is_default_window_label(&win.label) {
                 return win.label.trim().to_owned();
             }
-            win.primary_pane().map(pane_tab_base_title).unwrap_or_else(|| "Shell".to_owned())
+            win.primary_pane().map(pane_tab_base_title).unwrap_or_else(|| tr_string("app.rex_layout.shell"))
         })
         .collect();
 

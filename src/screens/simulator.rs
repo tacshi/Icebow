@@ -1,3 +1,5 @@
+use crate::i18n::l;
+use crate::i18n::{Tr, tr, tr_args};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Simulator, SimulatorButton, SimulatorId, System};
@@ -79,7 +81,7 @@ pub(crate) const KEY: &str = "simulator-button";
 pub(crate) fn name(simulators: Simulators) -> SharedString {
     match simulators.current() {
         Some(simulator) => format!("{} {}", simulator.name, kind(simulator.system)).into(),
-        None => "Simulator".into(),
+        None => tr("app.screens_simulator.simulator"),
     }
 }
 
@@ -104,7 +106,7 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
             .py_0p5()
             .rounded(|| corner(Corner::Small))
             .hover(|s| s.bg(|| theme().muted))
-            .accessibility_label(move || Some(SharedString::from(format!("Simulator: {}", name()))))
+            .accessibility_label(move || Some(tr_args("app.screens_simulator.simulator_name", &[("name", &name())])))
             .test_id("simulator-picker")
             .child(label(name, kind).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
             .child(
@@ -120,9 +122,9 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                     let chosen = Some(&simulator.id) == shown.as_ref();
                     MenuButtonItem::new(simulator.id.0, simulator.name).checked(chosen)
                 });
-                vec![MenuButtonItem::section("Simulator", entries).single_selection(true)]
+                vec![MenuButtonItem::section(tr("app.screens_simulator.simulator"), entries).single_selection(true)]
             };
-            return system_menu(|| "Choose simulator".into(), items, pick, trigger).into_element();
+            return system_menu(|| tr("app.screens_simulator.choose_simulator"), items, pick, trigger).into_element();
         }
         let row = move |simulator: ReadSignal<Simulator>, idx: ReadSignal<usize>| {
             let simulator = simulator.get_untracked();
@@ -175,7 +177,12 @@ fn picker(simulators: Simulators, kind: Type) -> impl IntoElement {
                         .border_color(|| theme().border)
                         .bg(|| theme().card)
                         .shadow_lg()
-                        .child(label("Simulator", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                        .child(
+                            label(Tr("app.screens_simulator.simulator"), Type::Meta)
+                                .px_2()
+                                .py_1()
+                                .text_color(|| theme().muted_foreground),
+                        )
                         .child(each(move || simulators.running(), |simulator: &Simulator| simulator.id.0.clone(), row))
                 },
             )
@@ -258,14 +265,18 @@ impl Head {
 /// The tab on a phone that shows and hides the simulator's overlay bar (and the Line with it).
 fn tab(head: Head) -> impl IntoElement {
     let glyph = move || if head.shown() { Icon::ChevronUp } else { Icon::ChevronDown };
-    let name = move || -> SharedString { if head.shown() { "Hide the bar" } else { "Show the bar" }.into() };
+    let name = move || -> SharedString {
+        if head.shown() { tr("app.screens_simulator.hide_the_bar") } else { tr("app.screens_simulator.show_the_bar") }
+    };
     corner_icon_button_of(glyph, name).on_press(move || head.toggle()).test_id("simulator-tab")
 }
 
 fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElement {
     let android = move || simulators.current().is_some_and(|simulator| simulator.system == System::Android);
-    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, move || name.into());
-    let back = move || tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back));
+    let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, l(name));
+    let back = move || {
+        tool(Icon::Back, "app.line_file_browser.back").on_press(move || simulators.press(SimulatorButton::Back))
+    };
     let bar_h = crate::ui::touch_target().max(HEAD);
     let tools = view()
         .flex_row()
@@ -277,8 +288,11 @@ fn phone_head(stage: Stage, simulators: Simulators, head: Head) -> impl IntoElem
         .pointer_events(PointerEvents::BoxNone)
         .child(view().flex_row().flex_1().min_w(px(0.0)).child(picker(simulators, Type::Meta)))
         .child(when(android, back))
-        .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)))
-        .child(tool(away_glyph(), "Hide the simulator").on_press(move || stage.close_surface(&SurfaceId::simulator())));
+        .child(tool(Icon::Home, "app.screens_simulator.home").on_press(move || simulators.press(SimulatorButton::Home)))
+        .child(
+            tool(away_glyph(), "app.screens_simulator.hide_the_simulator")
+                .on_press(move || stage.close_surface(&SurfaceId::simulator())),
+        );
     view()
         .absolute()
         .top(px(0.0))
@@ -305,7 +319,7 @@ fn says(simulators: Simulators) -> impl IntoElement {
             return why;
         }
         let name = simulators.current().map(|simulator| simulator.name).unwrap_or_default();
-        format!("Asking for a picture of {name}\u{2026}").into()
+        tr_args("app.screens_looking.asking_for_a_picture_of_name", &[("name", &name)])
     };
     let showing = move || !refused() && !simulators.source().is_empty();
     when(
@@ -321,7 +335,7 @@ fn says(simulators: Simulators) -> impl IntoElement {
                 .bg(|| theme().muted)
                 .child(label(words, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
                 .child(when(refused, move || {
-                    text_button(Variant::Default, Size::Sm, "Try again")
+                    text_button(Variant::Default, Size::Sm, tr("common.try_again"))
                         .on_press(move || simulators.try_again())
                         .nav_focus_scoped(NavZone::Stage, 1, 10, true, move || {
                             simulators.try_again();
@@ -396,16 +410,12 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
     let tool =
         |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into()).rounded_full();
     let back = move || {
-        tool(Icon::Back, "Back").on_press(move || simulators.press(SimulatorButton::Back)).nav_focus_scoped(
-            NavZone::Stage,
-            0,
-            400,
-            false,
-            move || {
+        tool(Icon::Back, "app.line_file_browser.back")
+            .on_press(move || simulators.press(SimulatorButton::Back))
+            .nav_focus_scoped(NavZone::Stage, 0, 400, false, move || {
                 simulators.press(SimulatorButton::Back);
                 true
-            },
-        )
+            })
     };
     let controls = view()
         .flex_row()
@@ -418,28 +428,24 @@ fn stage_bar(stage: Stage, simulators: Simulators) -> impl IntoElement {
         .bg(|| theme().card)
         .shadow_sm()
         .child(when(android, back))
-        .child(tool(Icon::Home, "Home").on_press(move || simulators.press(SimulatorButton::Home)).nav_focus_scoped(
-            NavZone::Stage,
-            0,
-            420,
-            true,
-            move || {
-                simulators.press(SimulatorButton::Home);
-                true
-            },
-        ))
-        .child(tool(Icon::StageDock, "Back to a window").on_press(move || stage.toggle_full()).nav_focus_scoped(
-            NavZone::Stage,
-            0,
-            440,
-            false,
-            move || {
-                stage.toggle_full();
-                true
-            },
-        ))
         .child(
-            tool(Icon::Close, "Hide the simulator")
+            tool(Icon::Home, "app.screens_simulator.home")
+                .on_press(move || simulators.press(SimulatorButton::Home))
+                .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
+                    simulators.press(SimulatorButton::Home);
+                    true
+                }),
+        )
+        .child(
+            tool(Icon::StageDock, "app.screens_simulator.back_to_a_window")
+                .on_press(move || stage.toggle_full())
+                .nav_focus_scoped(NavZone::Stage, 0, 440, false, move || {
+                    stage.toggle_full();
+                    true
+                }),
+        )
+        .child(
+            tool(Icon::Close, "app.screens_simulator.hide_the_simulator")
                 .on_press(move || stage.close_surface(&SurfaceId::simulator()))
                 .nav_focus_scoped(NavZone::Stage, 0, 460, false, move || {
                     stage.close_surface(&SurfaceId::simulator());
@@ -644,13 +650,13 @@ impl Surface for SimulatorSurface {
                 .simulators()
                 .current()
                 .map(|sim| SharedString::from(sim.name))
-                .unwrap_or_else(|| "Simulator".into())
+                .unwrap_or_else(|| tr("app.screens_simulator.simulator"))
         });
         SurfaceSpec {
             id: SurfaceId::simulator(),
             scope: SurfaceScope::Host,
             title,
-            close_label: computed(|| SharedString::from("Hide the simulator")),
+            close_label: computed(|| tr("app.screens_simulator.hide_the_simulator")),
             icon: Icon::Phone,
             symbol: "iphone",
             min_width: 320.0,
@@ -697,18 +703,14 @@ impl Surface for SimulatorSurface {
         let desk = self.desk;
         let simulators = move || desk.current().simulators();
         let android = move || simulators().current().is_some_and(|s| s.system == System::Android);
-        let tool = |glyph: Icon, label_text: &'static str| small_icon_button(glyph, move || label_text.into());
+        let tool = |glyph: Icon, name: &'static str| small_icon_button(glyph, l(name));
         let back = move || {
-            tool(Icon::Back, "Back").on_press(move || simulators().press(SimulatorButton::Back)).nav_focus_scoped(
-                NavZone::Stage,
-                0,
-                400,
-                false,
-                move || {
+            tool(Icon::Back, "app.line_file_browser.back")
+                .on_press(move || simulators().press(SimulatorButton::Back))
+                .nav_focus_scoped(NavZone::Stage, 0, 400, false, move || {
                     simulators().press(SimulatorButton::Back);
                     true
-                },
-            )
+                })
         };
         Some(
             view()
@@ -717,7 +719,7 @@ impl Surface for SimulatorSurface {
                 .gap_1()
                 .child(when(android, back))
                 .child(
-                    tool(Icon::Home, "Home")
+                    tool(Icon::Home, "app.screens_simulator.home")
                         .on_press(move || simulators().press(SimulatorButton::Home))
                         .nav_focus_scoped(NavZone::Stage, 0, 420, true, move || {
                             simulators().press(SimulatorButton::Home);

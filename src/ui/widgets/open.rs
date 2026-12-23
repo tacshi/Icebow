@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args};
 use std::rc::Rc;
 
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
@@ -26,7 +27,9 @@ pub fn open_in(
         places.iter().find(|(key, _)| Some(key) == chosen.as_ref()).or(places.first()).cloned()
     };
     let listed = signal(false);
-    let says = move || first().map(|(_, name)| SharedString::from(format!("Open in {name}"))).unwrap_or_default();
+    let says = move || {
+        first().map(|(_, name)| tr_args("app.widgets_open.open_in_name", &[("name", &name)])).unwrap_or_default()
+    };
     let part = || {
         nsh_base::button()
             .h_full()
@@ -122,7 +125,7 @@ pub fn open_in(
                     .bg(|| theme().card)
                     .shadow_lg()
                     .child(
-                        label("Open in", Type::Meta)
+                        label(Tr("app.widgets_open.open_in"), Type::Meta)
                             .px_2()
                             .py_1p5()
                             .font_weight(STRONG)
@@ -133,11 +136,14 @@ pub fn open_in(
         )
     };
     let others = move || {
-        let more = part().w(px(26.0)).accessibility_label("Open somewhere else").child(icon(Icon::ChevronDown, 14.0));
+        let more = part()
+            .w(px(26.0))
+            .accessibility_label(tr("app.widgets_open.open_somewhere_else"))
+            .child(icon(Icon::ChevronDown, 14.0));
         if !is_desktop() {
             let items = move || place_items(&places(), first().map(|(key, _)| key).as_ref());
             let open = move |key: &str| on_open(&SharedString::from(key.to_owned()));
-            return system_menu(|| "Open somewhere else".into(), items, open, more).into_element();
+            return system_menu(|| tr("app.widgets_open.open_somewhere_else"), items, open, more).into_element();
         }
         let more = more.nav_focus_in_scope(0, 610, false, move || {
             listed.update(|open| *open = !*open);
@@ -191,5 +197,5 @@ pub fn open_in(
 /// opens in checked.
 fn place_items(places: &[Place], first: Option<&SharedString>) -> Vec<MenuButtonItem> {
     let place = |(key, name): &Place| MenuButtonItem::new(key.clone(), name.clone()).checked(Some(key) == first);
-    vec![MenuButtonItem::section("Open in", places.iter().map(place)).single_selection(true)]
+    vec![MenuButtonItem::section(tr("app.widgets_open.open_in"), places.iter().map(place)).single_selection(true)]
 }

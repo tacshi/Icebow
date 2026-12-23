@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, theme};
@@ -16,7 +17,7 @@ use crate::keybindings::NavZone;
 
 fn chosen(names: &[SharedString]) -> SharedString {
     match names {
-        [] => "No project".into(),
+        [] => tr("app.line_picker.no_project"),
         [only] => only.clone(),
         [first, rest @ ..] => format!("{first} +{}", rest.len()).into(),
     }
@@ -84,7 +85,7 @@ pub fn machine_chip(
     here: impl Fn() -> bool + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
-    let spoken = move || SharedString::from(format!("Machine: {}", name()));
+    let spoken = move || tr_args("app.ui_chip.machine_name", &[("name", &name())]);
     let dot = view()
         .size(px(7.0))
         .flex_shrink_0()
@@ -113,7 +114,7 @@ pub fn where_chip(
 ) -> ButtonElement {
     let spoken = move || {
         let (folders, branch, on) = (chosen(&names()), spoken_branch(branch()), spoken_on(computer()));
-        format!("Where: {folders}{branch}{on}").into()
+        tr_args("app.ui_chip.where_foldersbranchon", &[("folders", &folders), ("branch", &branch), ("on", &on)])
     };
     let lead = icon_of(move || if names().is_empty() { Icon::Agent } else { Icon::Folder }, 14.0);
     menu_chip(Some(lead), place_named(computer, names, branch), spoken).max_w(px(WHERE_MOST))
@@ -144,8 +145,8 @@ fn clear_where_chip() -> ButtonElement {
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .active(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
-        .accessibility_label("Switch to No project")
-        .child(hint_on("Switch to No project", Placement::Top))
+        .accessibility_label(tr("app.ui_chip.switch_to_no_project"))
+        .child(hint_on(tr("app.ui_chip.switch_to_no_project"), Placement::Top))
         .child(icon(Icon::Close, 12.0))
 }
 
@@ -274,7 +275,7 @@ pub fn pull_request_chip(
     status: impl Fn() -> PullRequestChipStatus + Copy + 'static,
     says: impl Fn() -> SharedString + Copy + 'static,
 ) -> ButtonElement {
-    let spoken = move || SharedString::from(format!("Pull request, {}", says()));
+    let spoken = move || tr_args("app.ui_chip.pull_request_state", &[("state", &says())]);
     let height = tray_chip_height();
     nsh_base::button()
         .h(px(height))
@@ -362,9 +363,9 @@ pub fn sidecar_chip(
         let what = says();
         let extra = detail();
         if extra.is_empty() {
-            SharedString::from(format!("Sidecar {what}"))
+            tr_args("app.ui_chip.sidecar_what", &[("what", &what)])
         } else {
-            SharedString::from(format!("Sidecar {what}, {extra}"))
+            tr_args("app.ui_chip.sidecar_what_extra", &[("what", &what), ("extra", &extra)])
         }
     };
     let height = tray_chip_height();
@@ -497,9 +498,14 @@ pub fn agent_spoken(
     effort: impl Fn() -> SharedString + Copy + 'static,
 ) -> impl Fn() -> SharedString + Copy + 'static {
     move || match (agent(), model(), effort()) {
-        (agent, model, _) if model.is_empty() => format!("Agent: {agent}").into(),
-        (agent, model, effort) if effort.is_empty() => format!("Agent: {agent} \u{00b7} {model}").into(),
-        (agent, model, effort) => format!("Agent: {agent} \u{00b7} {model} \u{00b7} {effort}").into(),
+        (agent, model, _) if model.is_empty() => tr_args("app.ui_chip.agent_agent", &[("agent", &agent)]),
+        (agent, model, effort) if effort.is_empty() => {
+            tr_args("app.ui_chip.agent_agent_model", &[("agent", &agent), ("model", &model)])
+        }
+        (agent, model, effort) => tr_args(
+            "app.ui_chip.agent_agent_model_effort",
+            &[("agent", &agent), ("model", &model), ("effort", &effort)],
+        ),
     }
 }
 
@@ -591,7 +597,7 @@ pub fn worktree_check(
         .ease_out()
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
         .focus_visible(focus_ring)
-        .accessibility_hint(|| Some(SharedString::from("Works on a branch in a folder of its own")))
+        .accessibility_hint(|| Some(tr("app.ui_chip.works_on_a_branch_in_a_folder_of_its_own")))
         .indicator_style(|s| {
             s.size(px(14.0))
                 .items_center()
@@ -602,7 +608,7 @@ pub fn worktree_check(
                 .checked(|s| s.bg(|| theme().primary).border_color(|| theme().primary))
         })
         .indicator(when(checked, || view().text_color(|| theme().primary_foreground).child(icon(Icon::Check, 10.0))))
-        .child(label("Worktree", Type::Step).number_of_lines(1))
+        .child(label(Tr("app.ui_chip.worktree"), Type::Step).number_of_lines(1))
 }
 
 /// A labelled checkbox with a comfortable touch target, matching Icebow's subtle option controls.
@@ -728,8 +734,9 @@ pub fn session_place_chip(
     let phone = !is_desktop() && !tokens::panes();
     let height = if phone { tray_chip_height() } else { tokens::small() };
     let scale = motion::press_scale(false);
-    let says =
-        move || SharedString::from(format!("{}, add or remove folders", place_mark_spoken(computer(), &names(), None)));
+    let says = move || {
+        tr_args("app.ui_chip.name_add_or_remove_folders", &[("name", &place_mark_spoken(computer(), &names(), None))])
+    };
     nsh_base::button()
         .test_id("session-place-chip")
         .h(px(height))
@@ -776,7 +783,7 @@ pub fn branch_mark(branch: impl Fn() -> Option<SharedString> + Copy + 'static) -
                 .gap_1()
                 .text_color(|| theme().muted_foreground)
                 .accessible(true)
-                .label(move || SharedString::from(format!("Branch {}", branch().unwrap_or_default())))
+                .label(move || tr_args("app.ui_chip.branch_name", &[("name", &branch().unwrap_or_default())]))
                 .child(icon(Icon::Branch, 12.0).flex_shrink_0())
                 .child(one_line(move || branch().unwrap_or_default()).max_w(px(BRANCH_MOST)))
         },
@@ -789,8 +796,8 @@ fn place_mark_spoken(
     branch: Option<SharedString>,
 ) -> SharedString {
     let folders = match names {
-        [] => "Runs in no folder".to_owned(),
-        several => format!("Runs in {}", chosen(several)),
+        [] => tr_string("app.ui_chip.runs_in_no_folder"),
+        several => tr_args_string("app.ui_chip.runs_in_folder", &[("folder", &chosen(several))]),
     };
     SharedString::from(format!("{folders}{}{}", spoken_branch(branch), spoken_on(computer)))
 }
@@ -826,7 +833,7 @@ pub fn running_chip(
     let arrives = motion().entering(motion::result_arrives());
     let spoken = move || {
         let lasted = lasted().map(|lasted| format!(" \u{b7} {lasted}")).unwrap_or_default();
-        SharedString::from(format!("{name}, {}{lasted}", says()))
+        SharedString::from(format!("{}, {}{lasted}", crate::i18n::tr_or_literal(name), says()))
     };
     let how_long = move || SharedString::from(format!("\u{b7} {}", lasted().unwrap_or_default()));
     let words = view()

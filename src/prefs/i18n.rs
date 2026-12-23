@@ -18,6 +18,9 @@ use nsh_core::{
     prelude::*,
 };
 
+mod host_words;
+pub(crate) use host_words::{said, verb};
+
 const EN_JSON: &str = include_str!("../../locales/en.json");
 const ZH_HANS_JSON: &str = include_str!("../../locales/zh-Hans.json");
 const ZH_HANT_JSON: &str = include_str!("../../locales/zh-Hant.json");

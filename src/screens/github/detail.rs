@@ -2,6 +2,8 @@
 //! review threads, checks/files tabs, and detail-level GitHub actions (comment, merge, revert,
 //! branch deletion, and action-intent sessions).
 
+use crate::i18n::tr;
+use crate::i18n::{Tr, tr_args, tr_args_string, tr_string};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},
@@ -101,7 +103,7 @@ pub(super) fn issue_tone(state: &str) -> GitHubTone {
 
 pub(super) fn format_state(state: &str, draft: bool) -> String {
     if draft {
-        return "Draft".to_owned();
+        return tr_string("app.github_detail.draft");
     }
     let lower = state.to_ascii_lowercase();
     let mut chars = lower.chars();
@@ -112,7 +114,7 @@ pub(super) fn format_state(state: &str, draft: bool) -> String {
 }
 
 /// A word where a list or a pull request would be: on its way, missing, or none.
-pub(super) fn quiet(says: &'static str) -> AnyElement {
+pub(super) fn quiet(says: impl IntoReactive<SharedString>) -> AnyElement {
     view()
         .flex_1()
         .py_6()
@@ -127,8 +129,8 @@ pub(super) fn quiet(says: &'static str) -> AnyElement {
 /// something to do about it, a button.
 pub(super) fn empty_state(
     glyph: Icon,
-    title: &'static str,
-    hint: &'static str,
+    title: impl IntoReactive<SharedString>,
+    hint: impl IntoReactive<SharedString>,
     action: Option<AnyElement>,
 ) -> AnyElement {
     view()
@@ -237,7 +239,7 @@ fn act(host: Host, what: GitHubAct, call: Call) {
     host.github().update(|g| g.asked = Some(what));
     if !host.ask(call) {
         host.github().update(|g| g.asked = None);
-        host.say("The host did not hear that.");
+        host.say(tr("common.host_did_not_hear"));
     }
 }
 
@@ -287,7 +289,7 @@ fn request_check_log(host: Host, project: ProjectId, commit: String, check: Stri
             if g.check_log_loading.as_ref() == Some(&key) {
                 g.check_log_loading = None;
             }
-            g.check_log_errors.insert(key, "Could not reach the host to load failure logs.".to_owned());
+            g.check_log_errors.insert(key, tr_string("app.github_detail.could_not_reach_the_host_to_load_failure"));
         });
     }
 }
@@ -303,7 +305,7 @@ fn request_pull_files(host: Host, project: ProjectId, repo: String, number: u64,
             if g.pull_files_loading.as_ref() == Some(&key) {
                 g.pull_files_loading = None;
             }
-            g.pull_files_errors.insert(key, "Could not reach the host to load changed files.".to_owned());
+            g.pull_files_errors.insert(key, tr_string("app.github_detail.could_not_reach_the_host_to_load_changed"));
         });
     }
 }
@@ -341,7 +343,7 @@ fn comment_box(host: Host, project: ProjectId, kind: GitHubKind, number: u64, co
 
 fn comments_section(host: Host, now_ms: f64, comments: &[GitHubComment]) -> Option<View> {
     (!comments.is_empty()).then(|| {
-        let heading = SharedString::from(format!("Comments ({})", comments.len()));
+        let heading = tr_args("app.github_detail.comments_n", &[("n", &comments.len())]);
         let rows: Vec<View> = comments
             .iter()
             .map(|c| {
@@ -413,40 +415,70 @@ fn checks_summary_status(checks: &[CheckItem], active: impl Fn() -> bool + Copy 
     let running = checks.iter().filter(|c| check_sort_rank(c) == 2).count();
     let passed = checks.iter().filter(|c| check_sort_rank(c) == 3).count();
     if failed > 0 {
-        let noun = if failed == 1 { "check" } else { "checks" };
+        let noun = if failed == 1 { tr("app.github_detail.check") } else { tr("app.github_detail.checks_noun") };
         gh_status(
             Icon::Conflict,
             GitHubTone::Danger,
-            format!("{failed} of {total} {noun} failed"),
-            (running > 0).then(|| SharedString::from(format!("{running} still running"))),
+            tr_args_string(
+                "app.github_detail.failed_of_total_noun_failed",
+                &[("failed", &failed), ("total", &total), ("noun", &noun)],
+            ),
+            (running > 0).then(|| tr_args("app.github_detail.running_still_running", &[("running", &running)])),
         )
     } else if awaiting > 0 {
-        let noun = if awaiting == 1 { "check" } else { "checks" };
-        gh_status(Icon::Eye, GitHubTone::Warning, format!("{awaiting} {noun} awaiting approval"), None)
+        let noun = if awaiting == 1 { tr("app.github_detail.check") } else { tr("app.github_detail.checks_noun") };
+        gh_status(
+            Icon::Eye,
+            GitHubTone::Warning,
+            tr_args_string(
+                "app.github_detail.awaiting_noun_awaiting_approval",
+                &[("awaiting", &awaiting), ("noun", &noun)],
+            ),
+            None,
+        )
     } else if running > 0 {
-        let noun = if running == 1 { "check" } else { "checks" };
-        gh_status_when(Icon::Arc, GitHubTone::Warning, format!("{running} of {total} {noun} running"), None, active)
+        let noun = if running == 1 { tr("app.github_detail.check") } else { tr("app.github_detail.checks_noun") };
+        gh_status_when(
+            Icon::Arc,
+            GitHubTone::Warning,
+            tr_args_string(
+                "app.github_detail.running_of_total_noun_running",
+                &[("running", &running), ("total", &total), ("noun", &noun)],
+            ),
+            None,
+            active,
+        )
     } else if passed > 0 {
-        let noun = if total == 1 { "check" } else { "checks" };
-        gh_status(Icon::Check, GitHubTone::Success, format!("All {total} {noun} passed"), None)
+        let noun = if total == 1 { tr("app.github_detail.check") } else { tr("app.github_detail.checks_noun") };
+        gh_status(
+            Icon::Check,
+            GitHubTone::Success,
+            tr_args_string("app.github_detail.all_total_noun_passed", &[("total", &total), ("noun", &noun)]),
+            None,
+        )
     } else {
-        let noun = if total == 1 { "check" } else { "checks" };
-        gh_status(Icon::Check, GitHubTone::Neutral, format!("{total} {noun} completed"), None)
+        let noun = if total == 1 { tr("app.github_detail.check") } else { tr("app.github_detail.checks_noun") };
+        gh_status(
+            Icon::Check,
+            GitHubTone::Neutral,
+            tr_args_string("app.github_detail.total_noun_completed", &[("total", &total), ("noun", &noun)]),
+            None,
+        )
     }
 }
 
 pub(super) fn check_presentation(item: &CheckItem) -> (Icon, GitHubTone, String) {
     if item.awaiting_approval {
-        return (Icon::Eye, GitHubTone::Warning, "Awaiting approval".to_owned());
+        return (Icon::Eye, GitHubTone::Warning, tr_string("app.github_detail.awaiting_approval"));
     }
     match item.conclusion.as_str() {
         "failure" | "timed_out" | "startup_failure" | "error" => {
-            (Icon::Conflict, GitHubTone::Danger, "Failed".to_owned())
+            (Icon::Conflict, GitHubTone::Danger, tr_string("app.sessions_team.failed"))
         }
-        "success" => (Icon::Check, GitHubTone::Success, "Passed".to_owned()),
+        "success" => (Icon::Check, GitHubTone::Success, tr_string("app.github_detail.passed")),
         "skipped" | "neutral" | "cancelled" => (Icon::Minus, GitHubTone::Neutral, item.conclusion.clone()),
         _ if item.status != "completed" && !item.status.is_empty() => {
-            (Icon::Arc, GitHubTone::Warning, "Running".to_owned())
+            (Icon::Arc, GitHubTone::Warning, tr_string("common.running"))
         }
         _ => (Icon::Minus, GitHubTone::Neutral, item.status.clone()),
     }
@@ -467,7 +499,7 @@ fn linked_sessions_bar(host: Host, mode: DetailMode, sessions: &[SessionId]) -> 
     if sessions.is_empty() {
         return None;
     }
-    let heading = if sessions.len() == 1 { "Session:" } else { "Sessions:" };
+    let heading = if sessions.len() == 1 { tr("app.github_detail.session") } else { tr("app.github_detail.sessions") };
     let mut row = view()
         .flex_row()
         .flex_wrap()
@@ -573,7 +605,7 @@ fn issue_detail_view(
         let link_plan_nav = link_plan.clone();
         let plan_prompt_nav = plan_prompt.clone();
 
-        let work_btn = button(Variant::Primary, Size::Sm, "Work on issue")
+        let work_btn = button(Variant::Primary, Size::Sm, Tr("app.github_detail.work_on_issue"))
             .on_press(move || {
                 start_session(
                     host,
@@ -595,7 +627,7 @@ fn issue_detail_view(
                 );
                 true
             });
-        let plan_btn = button(Variant::Default, Size::Sm, "Brainstorm / Plan")
+        let plan_btn = button(Variant::Default, Size::Sm, Tr("app.github_detail.brainstorm_plan"))
             .on_press(move || {
                 start_session(host, mode, proj_plan.clone(), link_plan.clone(), Branching::Here, plan_prompt.clone());
             })
@@ -673,11 +705,11 @@ fn awaited(host: Host, project: ProjectId, kind: GitHubKind, number: u64, loadin
     let error = computed(move || host.github().with(|g| g.detail_error.clone()));
     let says = move || -> SharedString {
         if loading.get() {
-            "Loading details\u{2026}".into()
+            tr("app.github_detail.loading_details")
         } else if let Some(why) = error.get().filter(|w| !w.trim().is_empty()) {
             why.into()
         } else {
-            "Could not load details.".into()
+            tr("app.github_detail.could_not_load_details")
         }
     };
     let retry = when(
@@ -685,7 +717,7 @@ fn awaited(host: Host, project: ProjectId, kind: GitHubKind, number: u64, loadin
         move || {
             let proj = project.clone();
             let proj_nav = project.clone();
-            button(Variant::Default, Size::Sm, "Try again")
+            button(Variant::Default, Size::Sm, Tr("common.try_again"))
                 .on_press(move || fetch_detail(host, proj.clone(), kind, number))
                 .nav_focus_in_scope(2, 10, true, move || {
                     fetch_detail(host, proj_nav.clone(), kind, number);
@@ -799,9 +831,24 @@ fn pull_detail_view(
     let tab_bar = dynamic(move || {
         let (conv_badge, checks_badge, files_badge) = tab_badges.get().unwrap_or((None, None, None));
         let tab_items = vec![
-            GhDetailTab { key: "conversation", glyph: Icon::Comment, label: "Conversation", badge: conv_badge },
-            GhDetailTab { key: "checks", glyph: Icon::Check, label: "Checks", badge: checks_badge },
-            GhDetailTab { key: "files", glyph: Icon::Changes, label: "Files", badge: files_badge },
+            GhDetailTab {
+                key: "conversation",
+                glyph: Icon::Comment,
+                label: tr("app.github_detail.conversation"),
+                badge: conv_badge,
+            },
+            GhDetailTab {
+                key: "checks",
+                glyph: Icon::Check,
+                label: tr("app.github_detail.checks"),
+                badge: checks_badge,
+            },
+            GhDetailTab {
+                key: "files",
+                glyph: Icon::Changes,
+                label: tr("app.github_detail.files"),
+                badge: files_badge,
+            },
         ];
         if mode.is_stage() {
             gh_detail_tabs_in_stage(tab_items, move || active_tab.get(), on_choose_tab).into_element()
@@ -900,24 +947,35 @@ fn pull_detail_view(
                 let (glyph, tone) = pr_glyph_tone(&s.state, s.draft);
                 let mut badges = vec![gh_state(glyph, format_state(&s.state, s.draft), tone)];
                 if s.fork {
-                    badges.push(gh_meta_pill("Fork PR"));
+                    badges.push(gh_meta_pill(tr("app.github_detail.fork_pr")));
                 }
                 if s.mergeable == Mergeability::Conflicting && s.state.eq_ignore_ascii_case("open") {
-                    badges.push(gh_badge(Icon::Conflict, "Merge conflicts", GitHubTone::Danger));
+                    badges.push(gh_badge(Icon::Conflict, tr("app.github_detail.merge_conflicts"), GitHubTone::Danger));
                 }
                 match s.review_decision {
-                    ReviewDecision::Approved => badges.push(gh_badge(Icon::Check, "Approved", GitHubTone::Success)),
-                    ReviewDecision::ChangesRequested => {
-                        badges.push(gh_badge(Icon::Comment, "Changes requested", GitHubTone::Danger))
+                    ReviewDecision::Approved => {
+                        badges.push(gh_badge(Icon::Check, tr("app.github_detail.approved"), GitHubTone::Success))
                     }
+                    ReviewDecision::ChangesRequested => badges.push(gh_badge(
+                        Icon::Comment,
+                        tr("app.github_detail.changes_requested"),
+                        GitHubTone::Danger,
+                    )),
                     _ => {}
                 }
                 if let Some(ref rev_sha) = s.reviewed_head_sha {
                     let short = rev_sha.get(..7).unwrap_or(rev_sha);
                     if rev_sha == &s.head_sha {
-                        badges.push(gh_meta_pill(format!("Reviewed at {short}")));
+                        badges.push(gh_meta_pill(tr_args_string(
+                            "app.github_detail.reviewed_at_short",
+                            &[("short", &short)],
+                        )));
                     } else {
-                        badges.push(gh_badge(Icon::Refresh, "Updated since review", GitHubTone::Accent));
+                        badges.push(gh_badge(
+                            Icon::Refresh,
+                            tr("app.github_detail.updated_since_review"),
+                            GitHubTone::Accent,
+                        ));
                     }
                 }
                 let branch_line = SharedString::from(format!(
@@ -938,7 +996,7 @@ fn pull_detail_view(
 
                 let unresolved: Vec<_> = threads.iter().filter(|t| !t.resolved).collect();
                 let threads_section = (!unresolved.is_empty()).then(|| {
-                    let heading = SharedString::from(format!("Review comments ({})", unresolved.len()));
+                    let heading = tr_args("app.github_detail.review_comments_n", &[("n", &unresolved.len())]);
                     let rows: Vec<View> = unresolved.into_iter().map(|t| review_thread_card(host, now_ms, t)).collect();
                     view()
                         .gap_2()
@@ -954,11 +1012,21 @@ fn pull_detail_view(
                 let resolved_count = resolved.len();
                 let resolved_stored = stored(resolved);
                 let resolved_section = (resolved_count > 0).then(|| {
-                    let noun = if resolved_count == 1 { "resolved thread" } else { "resolved threads" };
+                    let noun = if resolved_count == 1 {
+                        tr("app.github_detail.resolved_thread")
+                    } else {
+                        tr("app.github_detail.resolved_threads")
+                    };
                     let toggle = gh_section_toggle(
                         move || show_resolved.get(),
-                        SharedString::from(format!("Hide {resolved_count} {noun}")),
-                        SharedString::from(format!("Show {resolved_count} {noun}")),
+                        tr_args(
+                            "app.github_detail.hide_resolved_count_noun",
+                            &[("resolved_count", &resolved_count), ("noun", &noun)],
+                        ),
+                        tr_args(
+                            "app.github_detail.show_resolved_count_noun",
+                            &[("resolved_count", &resolved_count), ("noun", &noun)],
+                        ),
                         move || show_resolved.update(|open| *open = !*open),
                     );
                     let list = when(
@@ -1005,7 +1073,11 @@ fn pull_detail_view(
                 return view().into_element();
             };
             if sorted_checks.is_empty() {
-                detail_column(mode, view().child(quiet("No checks reported for this pull request."))).into_element()
+                detail_column(
+                    mode,
+                    view().child(quiet(tr("app.github_detail.no_checks_reported_for_this_pull_request"))),
+                )
+                .into_element()
             } else {
                 let summary = checks_summary_status(&sorted_checks, checks_active);
                 let rows: Vec<AnyElement> = sorted_checks
@@ -1101,9 +1173,8 @@ fn pull_detail_view(
                 let (total_add, total_del, threads_snapshot) = files_meta.get().unwrap_or((0, 0, Vec::new()));
                 let all_threads = stored(threads_snapshot);
                 match state {
-                    Ok(None) => {
-                        detail_column(mode, view().child(quiet("Loading changed files\u{2026}"))).into_element()
-                    }
+                    Ok(None) => detail_column(mode, view().child(quiet(tr("app.github_detail.loading_changed_files"))))
+                        .into_element(),
                     Err(why) => detail_column(
                         mode,
                         view()
@@ -1114,7 +1185,7 @@ fn pull_detail_view(
                                     .text_color(|| theme().muted_foreground),
                             )
                             .child(
-                                button(Variant::Default, Size::Sm, "Retry")
+                                button(Variant::Default, Size::Sm, Tr("common.retry"))
                                     .self_start()
                                     .on_press(fetch_files)
                                     .nav_focus_in_scope(2, 10, false, move || {
@@ -1125,7 +1196,8 @@ fn pull_detail_view(
                     )
                     .into_element(),
                     Ok(Some(files)) if files.is_empty() => {
-                        detail_column(mode, view().child(quiet("No changed files."))).into_element()
+                        detail_column(mode, view().child(quiet(tr("app.github_detail.no_changed_files"))))
+                            .into_element()
                     }
                     Ok(Some(files)) => {
                         let count = files.len();
@@ -1145,7 +1217,13 @@ fn pull_detail_view(
                         let all_paths = stored(files.iter().map(|f| f.path.clone()).collect::<Vec<_>>());
                         let all_open = move || expanded_map.with(|set| set.len() == count);
                         let toggle_all = (count > 1).then(|| {
-                            let says = move || if all_open() { "Collapse all" } else { "Expand all" };
+                            let says = move || {
+                                if all_open() {
+                                    tr("app.github_detail.collapse_all")
+                                } else {
+                                    tr("app.github_detail.expand_all")
+                                }
+                            };
                             let flip_all = move || {
                                 if all_open() {
                                     expanded_map.set(std::collections::HashSet::new());
@@ -1333,9 +1411,9 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             let short = SharedString::from(merge_sha.with(|sha| sha.get(..7).unwrap_or(sha).to_owned()));
             let summary_says = move || {
                 let verb = match chosen_method.get() {
-                    MergeMethod::Squash => "Squash into",
-                    MergeMethod::Merge => "Merge into",
-                    MergeMethod::Rebase => "Rebase onto",
+                    MergeMethod::Squash => tr("app.github_detail.squash_into"),
+                    MergeMethod::Merge => tr("app.github_detail.merge_into"),
+                    MergeMethod::Rebase => tr("app.github_detail.rebase_onto"),
                 };
                 SharedString::from(format!("{verb} {}", merge_base.get()))
             };
@@ -1346,16 +1424,18 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                     .map(|m| match m {
                         MergeMethod::Squash => Pick {
                             key: "squash".into(),
-                            name: "Squash".into(),
-                            about: "Combine commits into one".into(),
+                            name: tr("app.github_detail.squash"),
+                            about: tr("app.github_detail.combine_commits_into_one"),
                         },
-                        MergeMethod::Merge => {
-                            Pick { key: "merge".into(), name: "Merge".into(), about: "Create a merge commit".into() }
-                        }
+                        MergeMethod::Merge => Pick {
+                            key: "merge".into(),
+                            name: tr("app.github_detail.merge"),
+                            about: tr("app.github_detail.create_a_merge_commit"),
+                        },
                         MergeMethod::Rebase => Pick {
                             key: "rebase".into(),
-                            name: "Rebase".into(),
-                            about: "Replay commits onto base".into(),
+                            name: tr("app.github_detail.rebase"),
+                            about: tr("app.github_detail.replay_commits_onto_base"),
                         },
                     })
                     .collect::<Vec<_>>()
@@ -1377,7 +1457,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             let method_control = allowed_methods.with(|m| m.len() > 1).then(|| {
                 pick(
                     PickStyle::Compact,
-                    || "Merge method".into(),
+                    || tr("app.github_detail.merge_method"),
                     method_picks,
                     chosen_key,
                     move || asked().is_some(),
@@ -1433,14 +1513,20 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             });
             let active =
                 move || card_id.is_some_and(|id| current_keybindings().is_some_and(|kb| kb.is_active_card(id)));
-            let says = move || if asked() == Some(GitHubAct::Merge) { "Merging\u{2026}" } else { "Confirm merge" };
+            let says = move || {
+                if asked() == Some(GitHubAct::Merge) {
+                    tr("app.github_detail.merging")
+                } else {
+                    tr("app.github_detail.confirm_merge")
+                }
+            };
             let confirm = action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
                     let _ = do_confirm();
                 })
                 .nav_focus_ring_in_scope_when(3, 10, true, move || asked().is_none(), do_confirm);
-            let cancel = action_button(Variant::Default, Size::Sm, "Cancel", ActionId::CardReject, active)
+            let cancel = action_button(Variant::Default, Size::Sm, tr("common.cancel"), ActionId::CardReject, active)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
                     let _ = do_cancel();
@@ -1491,7 +1577,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 true
             };
             let review_btn = {
-                let btn = button(review_variant, Size::Sm, "Review PR").on_press(move || {
+                let btn = button(review_variant, Size::Sm, Tr("app.github_detail.review_pr")).on_press(move || {
                     let _ = do_review();
                 });
                 if review_variant == Variant::Primary {
@@ -1500,7 +1586,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                     btn.nav_focus_in_scope(3, 30, false, do_review)
                 }
             };
-            let carry_btn = button(Variant::Default, Size::Sm, "Carry on / Fix")
+            let carry_btn = button(Variant::Default, Size::Sm, Tr("app.github_detail.carry_on_fix"))
                 .on_press(move || {
                     let _ = do_carry();
                 })
@@ -1536,18 +1622,30 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
             let active =
                 move || card_id.is_some_and(|id| current_keybindings().is_some_and(|kb| kb.is_active_card(id)));
             let conflict_btn = has_conflicts.then(|| {
-                action_button(Variant::Primary, Size::Sm, "Resolve conflicts", ActionId::CardPrimary, active)
-                    .on_press(move || {
-                        let _ = resolve_conflicts();
-                    })
-                    .nav_focus_ring_in_scope(3, 15, true, resolve_conflicts)
+                action_button(
+                    Variant::Primary,
+                    Size::Sm,
+                    tr("app.github_detail.resolve_conflicts"),
+                    ActionId::CardPrimary,
+                    active,
+                )
+                .on_press(move || {
+                    let _ = resolve_conflicts();
+                })
+                .nav_focus_ring_in_scope(3, 15, true, resolve_conflicts)
             });
             let merge_btn = can_merge.then(|| {
-                action_button(Variant::Primary, Size::Sm, "Merge PR", ActionId::CardPrimary, active)
-                    .on_press(move || {
-                        let _ = open_merge();
-                    })
-                    .nav_focus_ring_in_scope(3, 10, true, open_merge)
+                action_button(
+                    Variant::Primary,
+                    Size::Sm,
+                    tr("app.github_detail.merge_pr"),
+                    ActionId::CardPrimary,
+                    active,
+                )
+                .on_press(move || {
+                    let _ = open_merge();
+                })
+                .nav_focus_ring_in_scope(3, 10, true, open_merge)
             });
             let status = is_open.then(|| summary_for_rest.with(|s| conflicts(s)));
             let actions = view()
@@ -1577,20 +1675,23 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
 fn conflicts(s: &PullSummary) -> View {
     let base = &s.base_branch;
     match s.mergeable {
-        Mergeability::Mergeable => {
-            gh_status(Icon::Check, GitHubTone::Success, format!("No conflicts with {base}"), None)
-        }
+        Mergeability::Mergeable => gh_status(
+            Icon::Check,
+            GitHubTone::Success,
+            tr_args_string("app.github_detail.no_conflicts_with_base", &[("base", &base)]),
+            None,
+        ),
         Mergeability::Conflicting => gh_status(
             Icon::Conflict,
             GitHubTone::Danger,
-            format!("Conflicts with {base}"),
-            Some("They must be resolved before it can be merged.".into()),
+            tr_args_string("app.github_detail.conflicts_with_base", &[("base", &base)]),
+            Some(tr("app.github_detail.they_must_be_resolved_before_it_can_be_m")),
         ),
         Mergeability::Unknown => gh_status(
             Icon::Arc,
             GitHubTone::Warning,
-            format!("Conflicts with {base} not known yet"),
-            Some("GitHub is still checking. Open it again in a moment.".into()),
+            tr_args_string("app.github_detail.conflicts_with_base_not_known_yet", &[("base", &base)]),
+            Some(tr("app.github_detail.github_is_still_checking_open_it_again_i")),
         ),
     }
 }
@@ -1607,22 +1708,31 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
     let s = &detail.summary;
     let (number, branch) = (s.number, &s.head_branch);
     let then = match detail.branch {
-        BranchLeft::Deletable => Some(format!("Its branch, {branch}, can be deleted.")),
-        BranchLeft::Deleted => Some(format!("Its branch, {branch}, is deleted.")),
+        BranchLeft::Deletable => {
+            Some(tr_args_string("app.github_detail.its_branch_branch_can_be_deleted", &[("branch", &branch)]))
+        }
+        BranchLeft::Deleted => {
+            Some(tr_args_string("app.github_detail.its_branch_branch_is_deleted", &[("branch", &branch)]))
+        }
         BranchLeft::Kept => None,
     };
     let merged = gh_status(
         Icon::Merged,
         GitHubTone::Done,
-        format!("Merged into {}", s.base_branch),
+        tr_args_string("app.github_detail.merged_into_base", &[("base", &s.base_branch)]),
         then.map(SharedString::from),
     );
     let asked = asked(host);
     let deleting = project.clone();
     let delete = (detail.branch == BranchLeft::Deletable).then(|| {
         let deleting_nav = deleting.clone();
-        let says =
-            move || if asked() == Some(GitHubAct::DeleteBranch) { "Deleting branch\u{2026}" } else { "Delete branch" };
+        let says = move || {
+            if asked() == Some(GitHubAct::DeleteBranch) {
+                tr("app.github_detail.deleting_branch")
+            } else {
+                tr("app.github_detail.delete_branch")
+            }
+        };
         button(Variant::Default, Size::Sm, says)
             .disabled(move || asked().is_some())
             .on_press(move || {
@@ -1645,7 +1755,13 @@ fn merged_offers(host: Host, project: ProjectId, detail: &PullDetail) -> View {
     });
     let revert = forge_can(detail, |can| can.revert_pr).then(|| {
         let revert_proj = project.clone();
-        let says = move || if asked() == Some(GitHubAct::Revert) { "Reverting\u{2026}" } else { "Revert" };
+        let says = move || {
+            if asked() == Some(GitHubAct::Revert) {
+                tr("app.github_detail.reverting")
+            } else {
+                tr("app.github_detail.revert")
+            }
+        };
         button(Variant::Default, Size::Sm, says)
             .disabled(move || asked().is_some())
             .on_press(move || act(host, GitHubAct::Revert, Call::GitHubRevert { project: project.clone(), number }))

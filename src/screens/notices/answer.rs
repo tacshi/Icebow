@@ -3,6 +3,7 @@
 //! link to the host went quiet: the answer is tried again while the host cannot be reached, and on
 //! iOS the system keeps Icebow awake meanwhile.
 
+use crate::i18n::tr_string;
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -27,7 +28,7 @@ pub(super) fn deliver_blocking(
     loop {
         let delivered = match home() {
             Some(home) => icebow_client::deliver(&host(home), call.clone()),
-            None => Delivered::Unreached("Where Icebow keeps that computer is not known yet.".to_owned()),
+            None => Delivered::Unreached(tr_string("app.notices_answer.where_icebow_keeps_that_computer_is_not")),
         };
         match delivered {
             Delivered::Taken(_) => return true,

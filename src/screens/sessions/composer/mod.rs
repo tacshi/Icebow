@@ -2,6 +2,8 @@
 //! project/branch/agent/model pickers, editing banner, role routing, context meter/nudge, and
 //! pinned todos dock.
 
+use crate::i18n::{l, said};
+use crate::i18n::{tr, tr_args, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{
@@ -165,7 +167,7 @@ pub(super) fn ways_on(
     desktop: bool,
     elsewhere: bool,
     computer: Option<SharedString>,
-    local_label: &'static str,
+    local_label: SharedString,
 ) -> Vec<Adding> {
     match (desktop, elsewhere) {
         (false, true) => {
@@ -221,7 +223,7 @@ fn editing(desk: Desk) -> impl IntoElement {
     when(
         move || editing.with(Option::is_some),
         move || {
-            let keep = small_icon_button(Icon::Close, || "Keep what you said".into())
+            let keep = small_icon_button(Icon::Close, || tr("app.sessions_composer.keep_what_you_said"))
                 .on_press(move || {
                     desk.drafts().cancel_edit();
                 })
@@ -238,7 +240,7 @@ fn editing(desk: Desk) -> impl IntoElement {
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(quoted("Changing what you said. Sending takes its place, and all after it.")),
+                        .child(quoted(tr("app.sessions_composer.changing_what_you_said_sending_takes_its"))),
                 )
                 .child(keep)
         },
@@ -292,9 +294,9 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                         matched_model.clone()
                     } else {
                         if p.only_provider {
-                            parts.push("Fresh sidecar".to_owned());
+                            parts.push(tr_string("app.sessions_composer.fresh_sidecar"));
                         } else if p.is_main {
-                            parts.push("Main".to_owned());
+                            parts.push(tr_string("app.sessions_composer.main"));
                         }
                         let model_name = active_model_name(&p.agent.options, &[]);
                         if !model_name.is_empty() {
@@ -395,13 +397,13 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let artifacts = move || {
         let offer = |artifact: ArtifactFile| {
             let kind = match artifact.source.as_str() {
-                "handed" => "Handed",
-                _ => "Artifact",
+                "handed" => tr("app.sessions_composer.handed"),
+                _ => tr("app.sessions_composer.artifact"),
             };
             let under = if artifact.bytes > 0 {
                 format!("{kind} \u{00b7} {}", file_size(artifact.bytes))
             } else {
-                kind.to_owned()
+                kind.to_string()
             };
             Offer {
                 key: artifact.path.into(),
@@ -416,9 +418,9 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
     let (at, by) = (move || desk.offered(), move |step: isize| desk.step_offered(step));
     view()
         .gap_1p5()
-        .child(offer_list("Use", commands, Choosing { at, by, field }, using))
-        .child(offer_list("Artifacts", artifacts, Choosing { at, by, field }, pick_artifact))
-        .child(offer_list("Point at", offers, Choosing { at, by, field }, pick))
+        .child(offer_list(l("app.sessions_composer.use"), commands, Choosing { at, by, field }, using))
+        .child(offer_list(l("app.sessions_composer.artifacts"), artifacts, Choosing { at, by, field }, pick_artifact))
+        .child(offer_list(l("app.sessions_composer.point_at"), offers, Choosing { at, by, field }, pick))
         .child(along_row(all, move |key: &SharedString| desk.take_off(key), look))
 }
 
@@ -433,11 +435,7 @@ fn model_picks(options: &[icebow_proto::AgentOption]) -> (SharedString, Vec<Pick
             opt.id.clone().into(),
             opt.choices
                 .iter()
-                .map(|c| Pick {
-                    key: c.value.clone().into(),
-                    name: c.name.clone().into(),
-                    about: c.about.clone().into(),
-                })
+                .map(|c| Pick { key: c.value.clone().into(), name: said(&c.name), about: said(&c.about) })
                 .collect(),
         ),
         None => (SharedString::default(), Vec::new()),
@@ -691,17 +689,13 @@ fn choosable_options(options: &[icebow_proto::AgentOption], preferred: &[icebow_
             let choices = option
                 .choices
                 .iter()
-                .map(|c| Pick {
-                    key: c.value.clone().into(),
-                    name: c.name.clone().into(),
-                    about: c.about.clone().into(),
-                })
+                .map(|c| Pick { key: c.value.clone().into(), name: said(&c.name), about: said(&c.about) })
                 .collect();
             Choosable {
                 key: option.id.clone().into(),
                 name: option.name.clone().into(),
                 category: option.category.clone().into(),
-                says: named(&chosen).unwrap_or_else(|| chosen.clone()).into(),
+                says: said(&named(&chosen).unwrap_or_else(|| chosen.clone())),
                 own: own.is_some(),
                 default_value: option.current.clone().into(),
                 choices,
@@ -727,11 +721,11 @@ fn choose_agent_option(desk: Desk, option: &SharedString, value: &SharedString) 
 }
 
 fn agent_menu_title(desk: Desk) -> SharedString {
-    SharedString::from(if desk.current().open_session().is_some() {
-        "For this session"
+    if desk.current().open_session().is_some() {
+        tr("app.sessions_composer.for_this_session")
     } else {
-        "For the next session"
-    })
+        tr("app.sessions_composer.for_the_next_session")
+    }
 }
 
 fn phone_folders_subtitle(desk: Desk) -> Option<SharedString> {
@@ -740,7 +734,7 @@ fn phone_folders_subtitle(desk: Desk) -> Option<SharedString> {
         return None;
     }
     let summary = match session.projects.as_slice() {
-        [] => "No folder".to_owned(),
+        [] => tr_string("app.sessions_feed.no_folder"),
         [only] => only.clone(),
         [first, rest @ ..] => format!("{first} +{}", rest.len()),
     };
@@ -783,7 +777,7 @@ fn agent(desk: Desk) -> impl IntoElement {
     let title = move || agent_menu_title(desk);
     let named = move || active_composer_agent(desk).name;
     let agent = move || match named() {
-        name if name.is_empty() => SharedString::from("Agent"),
+        name if name.is_empty() => tr("app.sessions_composer.agent"),
         name => name,
     };
     let pick_model = move |agent_key: &SharedString, option_key: &SharedString, model_key: &SharedString| {
@@ -900,7 +894,7 @@ fn sidecar_option_choices(
     let mut out = Vec::with_capacity(opt.choices.len() + 1);
     out.push(SidecarOptionChoice {
         key: SharedString::default(),
-        name: SharedString::from("Default"),
+        name: tr("common.default"),
         about: SharedString::from(default_name),
         chosen: selected.is_none(),
     });
@@ -949,7 +943,7 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
             let model_label = move || {
                 let (sel_model, sel_effort) = draft_cfg.with(|d| (d.model.clone(), d.effort.clone()));
                 active.with(|p| {
-                    let Some(p) = p.as_ref() else { return SharedString::from("Default") };
+                    let Some(p) = p.as_ref() else { return tr("common.default") };
                     let model_name = match sel_model.as_deref() {
                         Some(m) => OptionKind::Model.display_name(&p.agent.options, Some(m)),
                         None => p
@@ -959,7 +953,7 @@ fn sidecar_route_pill(desk: Desk) -> impl IntoElement {
                             .find(|o| o.kind() == Some(OptionKind::Model))
                             .map(|o| active_option_name(o, &[]))
                             .filter(|name| !name.is_empty())
-                            .unwrap_or_else(|| "Default".to_owned()),
+                            .unwrap_or_else(|| tr_string("common.default")),
                     };
                     let effort_name = match sel_effort.as_deref() {
                         Some(e) => OptionKind::Effort.display_name(&p.agent.options, Some(e)),
@@ -1123,7 +1117,7 @@ pub(super) fn bar(
     let voice_level = signal(0.0_f32);
     let remote_holding = signal(false);
     let remote_hands_free = signal(false);
-    let remote_source: Signal<Option<&'static str>> = signal(None);
+    let remote_source: Signal<Option<SharedString>> = signal(None);
     let remote_draft_ready: Signal<Option<RemoteDraftKind>> = signal(None);
     let auto_send_seq = signal(0_u64);
     let auto_send_pending = signal(false);
@@ -1367,7 +1361,7 @@ pub(super) fn bar(
 
                 match voice::start_pcm_stream(16_000.0, fwd_rx) {
                     Ok(events) => {
-                        remote_source.set(Some(mic_label));
+                        remote_source.set(Some(said(mic_label)));
                         drive_voice(events, prefix.clone(), true, run_id);
                         voice_owner.run(|| {
                             drop(spawn(async move {
@@ -1385,7 +1379,7 @@ pub(super) fn bar(
                                     *id
                                 });
                                 if let Ok(mac_events) = voice::start() {
-                                    remote_source.set(Some("Mac mic"));
+                                    remote_source.set(Some(tr("app.sessions_composer.mac_mic")));
                                     drive_voice(mac_events, prefix, true, fallback_id);
                                 }
                             }));
@@ -1400,7 +1394,7 @@ pub(super) fn bar(
 
             match voice::start() {
                 Ok(events) => {
-                    remote_source.set(Some("Mac mic"));
+                    remote_source.set(Some(tr("app.sessions_composer.mac_mic")));
                     drive_voice(events, prefix, true, run_id);
                 }
                 Err(why) => {
@@ -1460,16 +1454,16 @@ pub(super) fn bar(
                 let status_text = move || -> SharedString {
                     if let Some(src) = remote_source.get() {
                         if remote_hands_free.get() {
-                            SharedString::from(format!("Listening ({src}) \u{00b7} Tap Mic to finish"))
+                            tr_args("app.sessions_composer.listening_src_tap_mic_to_finish", &[("src", &src)])
                         } else {
-                            SharedString::from(format!("Listening ({src}) \u{00b7} Release Mic to finish"))
+                            tr_args("app.sessions_composer.listening_src_release_mic_to_finish", &[("src", &src)])
                         }
                     } else if auto_send_pending.get() {
                         crate::i18n::tr("composer.dictation.sending")
                     } else if remote_draft_ready.get() == Some(RemoteDraftKind::Predicted) {
-                        SharedString::from("Suggested \u{00b7} Tap OK to send")
+                        tr("app.sessions_composer.suggested_tap_ok_to_send")
                     } else {
-                        SharedString::from("Dictated \u{00b7} Tap OK to send")
+                        tr("app.sessions_composer.dictated_tap_ok_to_send")
                     }
                 };
                 let is_live = move || remote_source.get().is_some() || auto_send_pending.get();
@@ -1520,7 +1514,11 @@ pub(super) fn bar(
                                 desk.drafts().draft().set(String::new());
                             };
                             button(Variant::Ghost, ButtonSize::Xs, move || {
-                                SharedString::from(if auto_send_pending.get() { "Cancel" } else { "Discard" })
+                                if auto_send_pending.get() {
+                                    tr("common.cancel")
+                                } else {
+                                    tr("app.sessions_composer.discard")
+                                }
                             })
                             .on_press(cancel_voice)
                             .nav_focus_scoped(NavZone::Session, 1, 80, false, move || {

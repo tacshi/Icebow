@@ -1,3 +1,5 @@
+use crate::i18n::l;
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, Key};
@@ -63,9 +65,13 @@ pub(crate) fn stop_all(desk: Desk) {
 pub(crate) fn button_name(desk: Desk) -> SharedString {
     let hosts = screen_hosts(desk);
     if hosts.iter().any(|host| host.asking()) {
-        if hosts.len() > 1 { "Screen: a computer is asking".into() } else { "Screen: its system is asking".into() }
+        if hosts.len() > 1 {
+            tr("app.screens_looking.screen_a_computer_is_asking")
+        } else {
+            tr("app.sessions_bars.screen_its_system_is_asking")
+        }
     } else {
-        "Screen".into()
+        tr("app.screens_looking.screen")
     }
 }
 
@@ -86,7 +92,11 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
             let asking = move || host.asking();
             let is_current = move || active.is_none() && desk.current() == host;
             let spoken = move || {
-                if asking() { SharedString::from(format!("{}, its system is asking", name())) } else { name() }
+                if asking() {
+                    tr_args("app.screens_looking.name_its_system_is_asking", &[("name", &name())])
+                } else {
+                    name()
+                }
             };
             let row_num = idx.get_untracked().min(u8::MAX as usize) as u8;
             let pick_host = move || {
@@ -119,11 +129,11 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
                         .items_center()
                         .gap_1()
                         .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Attention)))
-                        .child(label("Asking", Type::Micro).text_color(|| ink(Ink::Attention)))
+                        .child(label(Tr("app.screens_looking.asking"), Type::Micro).text_color(|| ink(Ink::Attention)))
                 }))
                 .child(when(
                     move || !asking() && is_current(),
-                    || label("Current", Type::Micro).text_color(|| theme().muted_foreground),
+                    || label(Tr("app.screens_looking.current"), Type::Micro).text_color(|| theme().muted_foreground),
                 ))
                 .child(when(
                     move || chosen,
@@ -149,7 +159,12 @@ fn host_list(desk: Desk, active: Option<Host>, listed: Signal<bool>) -> impl Fn(
                     .bg(|| theme().popover)
                     .text_color(|| theme().popover_foreground)
                     .shadow_lg()
-                    .child(label("Screen", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                    .child(
+                        label(Tr("app.screens_looking.screen"), Type::Meta)
+                            .px_2()
+                            .py_1()
+                            .text_color(|| theme().muted_foreground),
+                    )
                     .child(each(computers, |host: &Host| host.key(), row))
             },
         )
@@ -251,7 +266,9 @@ fn host_control(desk: Desk, active: Host) -> impl IntoElement {
         let listed = signal(false);
         let trigger = picker_button(move || listed.get())
             .test_id("switch-screen-host")
-            .accessibility_label(move || Some(SharedString::from(format!("Screen computer: {}", active_name()))))
+            .accessibility_label(move || {
+                Some(tr_args("app.screens_looking.screen_computer_name", &[("name", &active_name())]))
+            })
             .child(host_glyph(active))
             .child(
                 label(active_name, Type::Step)
@@ -272,14 +289,14 @@ fn host_control(desk: Desk, active: Host) -> impl IntoElement {
                 let entries = screen_hosts(desk)
                     .into_iter()
                     .map(|host| MenuButtonItem::new(host.key(), host_action_name(host)).checked(host == active));
-                vec![MenuButtonItem::section("Screen", entries).single_selection(true)]
+                vec![MenuButtonItem::section(tr("app.screens_looking.screen"), entries).single_selection(true)]
             };
             let pick_by_key = move |key: &str| {
                 if let Some(target) = untracked(|| screen_hosts(desk)).into_iter().find(|h| h.key().as_ref() == key) {
                     look_at(desk, target);
                 }
             };
-            let spoken = move || SharedString::from(format!("Screen computer: {}", active_name()));
+            let spoken = move || tr_args("app.screens_looking.screen_computer_name", &[("name", &active_name())]);
             return system_menu(spoken, items, pick_by_key, trigger).min_w(px(0.0)).flex_shrink(1.0).into_element();
         }
         animate_popover(
@@ -312,7 +329,7 @@ fn screen_status(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> 
         if let Some(why) = looking().refused() {
             return why;
         }
-        format!("Asking for a picture of {}\u{2026}", host.computer_name()).into()
+        tr_args("app.screens_looking.asking_for_a_picture_of_name", &[("name", &host.computer_name())])
     };
     when(
         move || refused() || loading(),
@@ -334,7 +351,7 @@ fn screen_status(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> 
                         .text_color(|| theme().muted_foreground),
                 )
                 .child(when(refused, move || {
-                    button(Variant::Default, Size::Sm, "Try again")
+                    button(Variant::Default, Size::Sm, Tr("common.try_again"))
                         .test_id("screen-try-again")
                         .on_press(move || host.look_at_screen())
                         .nav_focus_in_trap(1, 10, true, move || {
@@ -413,8 +430,13 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .child(when(
                     move || looking().asked() && !looking().locked() && sees(),
                     move || {
-                        let words =
-                            move || SharedString::from(if looking().whole() { "The question" } else { "Whole screen" });
+                        let words = move || {
+                            if looking().whole() {
+                                tr("app.screens_looking.the_question")
+                            } else {
+                                tr("app.screens_looking.whole_screen")
+                            }
+                        };
                         button(Variant::Default, Size::Sm, words)
                             .on_press(move || {
                                 remote_controls.reset_zoom(host);
@@ -435,7 +457,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 .child(when(
                     move || is_desktop() && sees() && !looking().locked(),
                     move || {
-                        small_icon_button(Icon::Keyboard, || "Text & keys".into())
+                        small_icon_button(Icon::Keyboard, || tr("app.screens_looking.text_keys"))
                             .test_id("screen-toggle-controls")
                             .selected(move || controls_open.get())
                             .style_when(
@@ -454,7 +476,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                     move || controls_guide_button(looking, remote_controls),
                 ))
                 .child(when(sees, move || {
-                    small_icon_button(Icon::Expand, || "Full screen".into())
+                    small_icon_button(Icon::Expand, || tr("app.screens_looking.full_screen"))
                         .on_press(move || full.set(true))
                         .nav_focus_in_trap(0, 60, false, move || {
                             full.set(true);
@@ -503,9 +525,9 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                         move || face.setup.get(),
                         move || {
                             let field = secret_field(
-                                "Password for Face ID",
-                                "Computer password",
-                                || "Save",
+                                "app.screens_looking.password_for_face_id",
+                                tr_string("app.screens_looking.computer_password"),
+                                || "common.save",
                                 || true,
                                 true,
                                 None,
@@ -513,7 +535,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                                 None::<fn()>,
                             );
                             view().flex_row().items_center().justify_center().gap_2().w_full().child(field).child(
-                                button(Variant::Default, Size::Sm, "Cancel")
+                                button(Variant::Default, Size::Sm, Tr("common.cancel"))
                                     .on_press(move || face.setup.set(false))
                                     .nav_focus_in_trap(2, 40, false, move || {
                                         face.setup.set(false);
@@ -531,7 +553,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                                 .child(when(
                                     move || face.kept.get(),
                                     move || {
-                                        button(Variant::Default, Size::Sm, "Forget password")
+                                        button(Variant::Default, Size::Sm, Tr("app.screens_looking.forget_password"))
                                             .on_press(move || face.forget())
                                             .nav_focus_in_trap(2, 40, false, move || {
                                                 face.forget();
@@ -542,12 +564,21 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                                 .child(when(
                                     move || !face.kept.get(),
                                     move || {
-                                        button(Variant::Default, Size::Sm, "Save password for Face ID")
-                                            .on_press(move || face.setup.set(true))
-                                            .nav_focus_in_trap(2, 40, false, move || {
+                                        button(
+                                            Variant::Default,
+                                            Size::Sm,
+                                            Tr("app.screens_looking.save_password_for_face_id"),
+                                        )
+                                        .on_press(move || face.setup.set(true))
+                                        .nav_focus_in_trap(
+                                            2,
+                                            40,
+                                            false,
+                                            move || {
                                                 face.setup.set(true);
                                                 true
-                                            })
+                                            },
+                                        )
                                     },
                                 ))
                         },
@@ -589,7 +620,7 @@ fn viewer(desk: Desk, host: Host) -> impl IntoElement {
                 ));
             result_frame_with(
                 Icon::Screen,
-                "Screen",
+                tr("app.screens_looking.screen"),
                 "",
                 Some(middle),
                 move || host.stop_looking(),
@@ -616,21 +647,22 @@ fn typed_in(
     let locked = computed(move || looking().locked());
     let shown = move || looking().refused().is_none() && (locked.get() || (is_desktop() && controls_open.get()));
     when(shown, move || {
-        let name = move || host.host_name().unwrap_or_else(|| "The computer".into());
-        let lock_heading = move || -> SharedString { format!("{} is locked", name()).into() };
+        let name = move || host.host_name().unwrap_or_else(|| tr("app.screens_looking.the_computer"));
+        let lock_heading =
+            move || -> SharedString { tr_args("app.screens_looking.name_is_locked", &[("name", &name())]) };
         let is_locked = move || locked.get();
         let invites = move || {
             if locked.get() {
-                "Its password".to_owned()
+                tr_string("app.screens_looking.its_password")
             } else if !remote_controls.modifiers().is_empty() {
-                "Type a key for shortcut\u{2026}".to_owned()
+                tr_string("app.looking_controls.type_a_key_for_shortcut")
             } else {
-                format!("Type on {}\u{2026}", name())
+                tr_args_string("app.screens_looking.type_on_name", &[("name", &name())])
             }
         };
-        let acts = move || if locked.get() { "Unlock" } else { "Type it" };
+        let acts = move || if locked.get() { "app.screens_looking.unlock" } else { "app.screens_looking.type_it" };
         let field = secret_field_with_focus(
-            "Type on the computer",
+            "app.screens_looking.type_on_the_computer",
             invites,
             acts,
             is_locked,
@@ -662,7 +694,7 @@ fn typed_in(
         let paste_btn = when(
             move || !locked.get(),
             move || {
-                icon_button(Icon::ClipboardPaste, "Paste clipboard to remote computer")
+                icon_button(Icon::ClipboardPaste, l("app.looking.paste_to_remote"))
                     .test_id("screen-quick-paste")
                     .on_press(move || host.paste_local_clipboard_to_screen(true))
                     .nav_focus_in_trap(2, 30, false, move || {
@@ -674,7 +706,7 @@ fn typed_in(
         let copy_btn = when(
             move || !locked.get(),
             move || {
-                icon_button(Icon::Copy, "Copy from remote computer clipboard")
+                icon_button(Icon::Copy, l("app.looking.copy_from_remote"))
                     .test_id("screen-quick-copy")
                     .on_press(move || host.pull_remote_clipboard(true))
                     .nav_focus_in_trap(2, 31, false, move || {
@@ -710,9 +742,9 @@ fn typed_in(
             move || {
                 let text = move || -> SharedString {
                     if remote_controls.is_right_click_armed() {
-                        "Next click will right-click".into()
+                        tr("app.screens_looking.next_click_will_right_click")
                     } else {
-                        "Click, drag, right-click, scroll, pinch to zoom, or press shortcuts directly".into()
+                        tr("app.screens_looking.click_drag_right_click_scroll_pinch_to_z")
                     }
                 };
                 label(text, Type::Micro).text_center().text_color(|| theme().muted_foreground)
@@ -721,7 +753,7 @@ fn typed_in(
         let face_id = when(
             move || face.kept.get() && locked.get(),
             move || {
-                button(Variant::Primary, Size::Sm, "Unlock with Face ID")
+                button(Variant::Primary, Size::Sm, Tr("app.screens_looking.unlock_with_face_id"))
                     .on_press(move || face.unlock())
                     .nav_focus_in_trap(4, 10, true, move || {
                         face.unlock();
@@ -733,7 +765,7 @@ fn typed_in(
             move || unlock::keeps() && !face.kept.get() && locked.get(),
             move || {
                 check_option(
-                    "Save password for Face ID",
+                    tr("app.screens_looking.save_password_for_face_id"),
                     move || face.remember.get(),
                     move |checked| face.remember.set(checked),
                 )
@@ -891,7 +923,7 @@ fn full_screen(
                 .child(when(
                     move || is_desktop() && !looking().locked(),
                     move || {
-                        icon_button(Icon::ClipboardPaste, "Paste clipboard")
+                        icon_button(Icon::ClipboardPaste, l("app.looking.paste_clipboard"))
                             .bg(|| nsh_base::theme().card)
                             .shadow_lg()
                             .on_press(move || host.paste_local_clipboard_to_screen(true))
@@ -904,7 +936,7 @@ fn full_screen(
                 .child(when(
                     move || is_desktop() && !looking().locked(),
                     move || {
-                        icon_button(Icon::Copy, "Copy remote clipboard")
+                        icon_button(Icon::Copy, l("app.looking.copy_remote"))
                             .bg(|| nsh_base::theme().card)
                             .shadow_lg()
                             .on_press(move || host.pull_remote_clipboard(true))
@@ -917,7 +949,7 @@ fn full_screen(
                 .child(when(
                     move || is_desktop() && !looking().locked(),
                     move || {
-                        icon_button(Icon::Keyboard, "Text & keys")
+                        icon_button(Icon::Keyboard, l("app.looking.text_and_keys"))
                             .bg(|| nsh_base::theme().card)
                             .shadow_lg()
                             .on_press(move || full_controls.update(|open| *open = !*open))
@@ -930,16 +962,17 @@ fn full_screen(
                 .child(when(
                     move || !is_desktop() && !looking().locked(),
                     move || {
-                        icon_button(Icon::About, "How to control").bg(|| nsh_base::theme().card).shadow_lg().on_press(
-                            move || {
+                        icon_button(Icon::About, l("app.looking.how_to_control"))
+                            .bg(|| nsh_base::theme().card)
+                            .shadow_lg()
+                            .on_press(move || {
                                 remote_controls.toggle_guide();
                                 haptic(Haptic::Selection);
-                            },
-                        )
+                            })
                     },
                 ))
                 .child(
-                    icon_button(Icon::Shrink, "Leave full screen")
+                    icon_button(Icon::Shrink, l("app.looking.leave_full_screen"))
                         .bg(|| nsh_base::theme().card)
                         .shadow_lg()
                         .on_press(leave)
@@ -948,7 +981,7 @@ fn full_screen(
                             true
                         }),
                 );
-            filling("The computer\u{2019}s screen", corner_tools, body, leave)
+            filling("app.screens_looking.the_computers_screen", corner_tools, body, leave)
         },
     )
 }
@@ -1007,7 +1040,9 @@ impl FaceId {
         let Some(computer) = self.host.host_id().map(|id| id.0) else { return };
         let face = *self;
         spawn(async move {
-            match off_thread(move || unlock::recall(&computer, "Unlock your computer")).await {
+            match off_thread(move || unlock::recall(&computer, &tr_string("app.screens_looking.unlock_your_computer")))
+                .await
+            {
                 Some(Ok(Some(password))) => {
                     if face.host.looking().is_some() {
                         face.host.send_screen_input([Call::Type { text: password }, plain_press(Key::Return)]);

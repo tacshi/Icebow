@@ -125,11 +125,11 @@ impl Bars {
         let host = move || desk.current();
         let actions = move || self.computer_actions();
         let name = move || {
-            SharedString::from(if looking::any_asking(desk) {
-                "Computer tools: a computer is asking"
+            if looking::any_asking(desk) {
+                tr("app.sessions_bars.computer_tools_a_computer_is_asking")
             } else {
-                "Computer tools"
-            })
+                tr("app.sessions_bars.computer_tools")
+            }
         };
         let stage = desk.stage();
         BarButton::menu("computer-tools", Icon::Computer, "monochrome:display", name, actions)
@@ -147,12 +147,16 @@ impl Bars {
         let mut items = Vec::with_capacity(screens.len() + 2);
         if screens.len() == 1 {
             let target = screens[0];
-            let label = if target.asking() { "Screen: its system is asking" } else { "Screen" };
+            let label = if target.asking() {
+                tr("app.sessions_bars.screen_its_system_is_asking")
+            } else {
+                tr("app.sessions_bars.screen")
+            };
             items.push(BarAction {
                 key: "look-at-screen".into(),
                 icon: Icon::Screen,
                 symbol: screen_symbol(target),
-                name: label.into(),
+                name: label,
                 checked: false,
                 press: Rc::new(move || looking::look_at(desk, target)),
             });
@@ -162,7 +166,7 @@ impl Bars {
                     key: format!("look-at-screen:{}", target.key()).into(),
                     icon: Icon::Screen,
                     symbol: screen_symbol(target),
-                    name: format!("Screen \u{00b7} {}", looking::host_action_name(target)).into(),
+                    name: tr_args("app.sessions_bars.screen_name", &[("name", &looking::host_action_name(target))]),
                     checked: false,
                     press: Rc::new(move || looking::look_at(desk, target)),
                 });
@@ -218,7 +222,7 @@ impl Bars {
             items
         };
         let stage = desk.stage();
-        BarButton::menu("session-more", Icon::More, "ellipsis", || "More".into(), actions)
+        BarButton::menu("session-more", Icon::More, "ellipsis", || tr("app.sessions_bars.more"), actions)
             .waiting(move || looking::any_asking(desk), "ellipsis")
             .badge(move || looking::any_asking(desk).then_some(SharedString::default()))
             .open_while(move || stage.is_open() || looking::active_host(desk).is_some(), "ellipsis")
@@ -290,10 +294,10 @@ impl Bars {
         let Self { desk, rex, .. } = self;
         let is_filtered = move || rex.filter() == rex::RexFilter::Active || rex.hide_empty();
         let spoken = move || match (rex.filter() == rex::RexFilter::Active, rex.hide_empty()) {
-            (false, false) => SharedString::from("Filter Rex"),
-            (true, false) => SharedString::from("Filter Rex, Active only"),
-            (false, true) => SharedString::from("Filter Rex, Hiding empty sessions"),
-            (true, true) => SharedString::from("Filter Rex, Active only, Hiding empty sessions"),
+            (false, false) => tr("app.sessions_bars.filter_rex"),
+            (true, false) => tr("app.sessions_bars.filter_rex_active_only"),
+            (false, true) => tr("app.sessions_bars.filter_rex_hiding_empty_sessions"),
+            (true, true) => tr("app.sessions_bars.filter_rex_active_only_hiding_empty_sess"),
         };
         BarButton::menu("rex-filter", Icon::Filter, "line.3.horizontal.decrease", spoken, move || {
             let servers = rex::collect_rex_servers(desk);
@@ -309,7 +313,7 @@ impl Bars {
                     key: "rex-filter-all".into(),
                     icon: Icon::Filter,
                     symbol: "line.3.horizontal.decrease",
-                    name: "All".into(),
+                    name: tr("app.sessions_bars.all"),
                     checked: !active_only,
                     press: Rc::new(move || rex.set_filter(rex::RexFilter::All)),
                 },
@@ -327,7 +331,7 @@ impl Bars {
                     key: "rex-toggle-empty".into(),
                     icon: Icon::Filter,
                     symbol: "eye.slash",
-                    name: "Hide empty sessions".into(),
+                    name: tr("app.sessions_bars.hide_empty_sessions"),
                     checked: hide_empty,
                     press: Rc::new(move || rex.toggle_hide_empty()),
                 });
@@ -430,7 +434,11 @@ impl Bars {
     pub(super) fn pane(self) -> PageBar {
         let desk = self.desk;
         let named = move || {
-            SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" })
+            if desk.side() {
+                tr("app.sessions_bars.hide_the_list_of_sessions")
+            } else {
+                tr("app.sessions_bars.show_the_list_of_sessions")
+            }
         };
         let toggle =
             BarButton::new("toggle-sessions", Icon::Sidebar, "sidebar.left", named, move || desk.set_side(None));
@@ -520,7 +528,7 @@ impl Bars {
             "refresh-rex",
             Icon::Refresh,
             "arrow.clockwise",
-            || "Refresh Rex".into(),
+            || tr("app.sessions_bars.refresh_rex"),
             move || rex_open.refresh_active(),
         );
         let actions = move || {
@@ -531,7 +539,7 @@ impl Bars {
                     key: "rex-new-tab".into(),
                     icon: Icon::Plus,
                     symbol: "plus",
-                    name: "New tab".into(),
+                    name: tr("app.sessions_bars.new_tab"),
                     checked: false,
                     press: Rc::new(move || {
                         rex_open.add_pane(icebow_proto::RexAddMode::Window);
@@ -541,7 +549,7 @@ impl Bars {
                     key: "rex-continue".into(),
                     icon: Icon::MessageForward,
                     symbol: "arrow.up.right.square",
-                    name: "Continue in Icebow".into(),
+                    name: tr("app.sessions_bars.continue_in_icebow"),
                     checked: false,
                     press: Rc::new(move || {
                         rex_open.continue_active_in_icebow(desk);
@@ -552,7 +560,7 @@ impl Bars {
                 key: "rex-new-session".into(),
                 icon: Icon::RexNew,
                 symbol: &REX_NEW,
-                name: "New Rex session".into(),
+                name: tr("app.sessions_bars.new_rex_session"),
                 checked: false,
                 press: Rc::new(move || start_new_rex(desk, rex_open)),
             });
@@ -561,7 +569,7 @@ impl Bars {
                     key: "rex-close-tab".into(),
                     icon: Icon::Close,
                     symbol: "xmark",
-                    name: "Close tab".into(),
+                    name: tr("app.sessions_bars.close_tab"),
                     checked: false,
                     press: Rc::new(move || {
                         rex_open.close_active_pane(desk);
@@ -570,7 +578,13 @@ impl Bars {
             }
             items
         };
-        let more = BarButton::menu("rex-page-actions", Icon::More, "ellipsis", || "Rex actions".into(), actions);
+        let more = BarButton::menu(
+            "rex-page-actions",
+            Icon::More,
+            "ellipsis",
+            || tr("app.sessions_bars.rex_actions"),
+            actions,
+        );
         PageBar::titled(move || rex_open.bar_title().unwrap_or_else(|| BarTitle::plain("Rex"))).trail([refresh, more])
     }
 }

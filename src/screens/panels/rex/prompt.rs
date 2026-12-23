@@ -6,6 +6,7 @@
 //! non-binary TUI selectors.
 
 use super::title_case_token;
+use crate::i18n::{tr_args_string, tr_string};
 
 /// Exact PTY input action triggered by a verified confirmation button.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,18 +220,18 @@ pub(super) fn attention_caption(
     let kind = program_kind.map(str::trim).filter(|k| !k.is_empty());
     let detail = program_detail.map(str::trim).filter(|d| !d.is_empty());
     match (mode, kind, detail) {
-        (BlockedMode::Auth, _, Some(d)) => format!("Authentication \u{00b7} {d}"),
-        (BlockedMode::Auth, _, None) => "Authentication needed".to_owned(),
+        (BlockedMode::Auth, _, Some(d)) => tr_args_string("app.rex_prompt.authentication_d", &[("d", &d)]),
+        (BlockedMode::Auth, _, None) => tr_string("app.rex_prompt.authentication_needed"),
         (BlockedMode::VerifiedChoices { .. }, Some(k), Some(d)) => format!("{} \u{00b7} {d}", title_case_token(k)),
         (BlockedMode::VerifiedChoices { .. }, Some(k), None) => format!("{} \u{00b7} Confirm", title_case_token(k)),
         (BlockedMode::VerifiedChoices { .. }, None, Some(d)) => d.to_owned(),
-        (BlockedMode::VerifiedChoices { .. }, None, None) => "Confirm action".to_owned(),
+        (BlockedMode::VerifiedChoices { .. }, None, None) => tr_string("app.rex_prompt.confirm_action"),
         (BlockedMode::OpenReply, Some(k), Some(d)) if k.eq_ignore_ascii_case("permission") => {
-            format!("Needs reply \u{00b7} {d}")
+            tr_args_string("app.rex_prompt.needs_reply_d", &[("d", &d)])
         }
         (BlockedMode::OpenReply, Some(k), Some(d)) => format!("{} \u{00b7} {d}", title_case_token(k)),
         (BlockedMode::OpenReply, None, Some(d)) => d.to_owned(),
-        (BlockedMode::OpenReply, _, None) => "Waiting for reply".to_owned(),
+        (BlockedMode::OpenReply, _, None) => tr_string("app.rex_prompt.waiting_for_reply"),
     }
 }
 
@@ -559,7 +560,7 @@ fn parse_bottom_tui_selector(lines: &[String]) -> Option<Vec<PromptOption>> {
             let key_label = opt.number.to_string();
             let delta = idx as isize - selected_idx as isize;
             PromptOption {
-                spoken: format!("Option {}: {}", opt.number, opt.label),
+                spoken: tr_args_string("app.rex_prompt.option_n_label", &[("n", &opt.number), ("label", &opt.label)]),
                 label: short,
                 key_label,
                 is_primary: idx == selected_idx,
@@ -587,15 +588,15 @@ fn parse_literal_yes_no(lines: &[String], detail: Option<&str>) -> Option<Vec<Pr
     Some(vec![
         PromptOption {
             key_label: "yes".to_owned(),
-            label: "Send yes".to_owned(),
-            spoken: "Send yes and press Enter".to_owned(),
+            label: tr_string("app.rex_prompt.send_yes"),
+            spoken: tr_string("app.rex_prompt.send_yes_and_press_enter"),
             is_primary: false,
             action: PromptAction::Raw("yes\r".to_owned()),
         },
         PromptOption {
             key_label: "no".to_owned(),
-            label: "Send no".to_owned(),
-            spoken: "Send no and press Enter".to_owned(),
+            label: tr_string("app.rex_prompt.send_no"),
+            spoken: tr_string("app.rex_prompt.send_no_and_press_enter"),
             is_primary: false,
             action: PromptAction::Raw("no\r".to_owned()),
         },
@@ -624,15 +625,15 @@ fn parse_classic_yn(line: &str) -> Option<Vec<PromptOption>> {
     Some(vec![
         PromptOption {
             key_label: "y".to_owned(),
-            label: "Send y".to_owned(),
-            spoken: "Send y and press Enter".to_owned(),
+            label: tr_string("app.rex_prompt.send_y"),
+            spoken: tr_string("app.rex_prompt.send_y_and_press_enter"),
             is_primary: yes_default,
             action: PromptAction::Raw("y\r".to_owned()),
         },
         PromptOption {
             key_label: "n".to_owned(),
-            label: "Send n".to_owned(),
-            spoken: "Send n and press Enter".to_owned(),
+            label: tr_string("app.rex_prompt.send_n"),
+            spoken: tr_string("app.rex_prompt.send_n_and_press_enter"),
             is_primary: false,
             action: PromptAction::Raw("n\r".to_owned()),
         },

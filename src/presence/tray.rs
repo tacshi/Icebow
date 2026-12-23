@@ -6,6 +6,7 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+use crate::i18n::tr_string;
 use std::path::PathBuf;
 #[cfg(any(target_os = "macos", windows))]
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -219,14 +220,14 @@ fn quota_summary(agent: &AgentOffer, now_ms: f64) -> Option<TrayQuota> {
     let summary = if quota.is_spent_for(model) {
         if let Some(binding) = quota.binding_window_for(model).filter(|w| w.resets_at_ms > 0) {
             let left = timeline::resets_in(now_ms, binding.resets_at_ms);
-            if left == "now" { "0%".to_owned() } else { format!("0% \u{00b7} {left}") }
+            if left == tr_string("app.time.now") { "0%".to_owned() } else { format!("0% \u{00b7} {left}") }
         } else {
             "0%".to_owned()
         }
     } else if let Some(window) = quota.summary_window() {
         if window.resets_at_ms > 0 {
             let left = timeline::resets_in(now_ms, window.resets_at_ms);
-            if left == "now" {
+            if left == tr_string("app.time.now") {
                 format!("{}%", window.remaining_pct)
             } else {
                 format!("{}% \u{00b7} {left}", window.remaining_pct)
@@ -236,7 +237,7 @@ fn quota_summary(agent: &AgentOffer, now_ms: f64) -> Option<TrayQuota> {
         }
     } else if let Some(credits) = &quota.credits {
         if credits.unlimited {
-            "Unlimited".to_owned()
+            tr_string("app.presence.unlimited")
         } else if !credits.balance.is_empty() {
             credits.balance.clone()
         } else {

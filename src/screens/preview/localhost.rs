@@ -6,6 +6,7 @@
 //! the message explicitly attributes the link to a paired computer — resolves the matching paired
 //! host using message/session context plus loopback port probing over `icebow-link`.
 
+use crate::i18n::tr_string;
 use icebow_client::{PortProbe, PortProber};
 use icebow_proto::SessionId;
 use nsh_core::prelude::*;
@@ -16,6 +17,7 @@ use crate::{
     timeline::{Block, Entry},
 };
 
+/// What a computer with no name of its own is called, which names no computer in particular.
 const FALLBACK_NAMES: &[&str] = &["your host", "another computer"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +87,8 @@ fn usable_name(name: &str) -> Option<String> {
         return None;
     }
     let lower = trimmed.to_lowercase();
-    if FALLBACK_NAMES.contains(&lower.as_str()) {
+    let said = [tr_string("settings.workspace.your_host"), tr_string("app.preview_localhost.another_computer")];
+    if FALLBACK_NAMES.contains(&lower.as_str()) || said.iter().any(|name| name.to_lowercase() == lower) {
         return None;
     }
     Some(lower)

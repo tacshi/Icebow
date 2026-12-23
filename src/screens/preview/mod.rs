@@ -5,6 +5,7 @@
 //! `icebow-link` tunneling for paired remote hosts, interactive "Pick Element → Chat" quoting,
 //! console/network error capture, and host-initiated agent DOM inspection/actions.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, time::Duration};
 
 use icebow_proto::{PreviewActKind, PreviewCommand, PreviewFocus, Quote, parse_loopback_http_url};
@@ -924,14 +925,14 @@ impl Surface for PreviewSurface {
             stage
                 .opened_preview()
                 .map(|p| SharedString::from(display_url_for_bar(&p.logical_url)))
-                .unwrap_or_else(|| SharedString::from("Preview"))
+                .unwrap_or_else(|| tr("common.preview"))
         });
 
         SurfaceSpec {
             id: SurfaceId::preview(),
             scope: SurfaceScope::Host,
             title,
-            close_label: computed(|| SharedString::from("Close preview")),
+            close_label: computed(|| tr("app.screens_preview.close_preview")),
             icon: Icon::Globe,
             symbol: "globe",
             min_width: 360.0,
@@ -968,9 +969,7 @@ impl Surface for PreviewSurface {
                     }
                 }
                 None => {
-                    error_msg.set(Some(
-                        "Enter a loopback URL (e.g. localhost:5173), port (:3000), or relative path (/app).".to_owned(),
-                    ));
+                    error_msg.set(Some(tr_string("app.screens_preview.enter_a_loopback_url_e_g_localhost_5173")));
                 }
             }
         };
@@ -984,7 +983,7 @@ impl Surface for PreviewSurface {
             }
         };
         let back_btn = compact_nav(
-            small_icon_button(Icon::ArrowLeft, || "Back".into())
+            small_icon_button(Icon::ArrowLeft, || tr("app.screens_preview.back"))
                 .disabled(move || !can_go_back.get())
                 .on_press(move || web_ref.go_back())
                 .nav_focus_scoped_when(
@@ -1001,7 +1000,7 @@ impl Surface for PreviewSurface {
         );
 
         let fwd_btn = compact_nav(
-            small_icon_button(Icon::ArrowRight, || "Forward".into())
+            small_icon_button(Icon::ArrowRight, || tr("app.screens_preview.forward"))
                 .disabled(move || !can_go_forward.get())
                 .on_press(move || web_ref.go_forward())
                 .nav_focus_scoped_when(
@@ -1039,7 +1038,11 @@ impl Surface for PreviewSurface {
         };
         let reload_btn = compact_nav(
             small_icon_button(Icon::Refresh, move || {
-                if loading.get() { "Stop loading".into() } else { "Reload preview".into() }
+                if loading.get() {
+                    tr("app.screens_preview.stop_loading")
+                } else {
+                    tr("app.screens_preview.reload_preview")
+                }
             })
             .on_press(do_reload)
             .nav_focus_scoped(NavZone::Stage, 0, 30, true, move || {
@@ -1062,7 +1065,7 @@ impl Surface for PreviewSurface {
             .placeholder("localhost:5173")
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
-            .label("Preview address")
+            .label(Tr("app.screens_preview.preview_address"))
             .auto_correct(false)
             .test_id("preview-url-bar")
             .value(move || bar_text.get())
@@ -1131,11 +1134,11 @@ impl Surface for PreviewSurface {
                 })
                 .hit_slop(EdgeInsets::all(px(if is_desktop() { 3.0 } else { 10.0 })))
                 .accessibility_label(move || {
-                    Some(SharedString::from(if picking.get() {
-                        "Cancel element picker"
+                    Some(if picking.get() {
+                        tr("app.screens_preview.cancel_element_picker")
                     } else {
-                        "Pick an element to quote in chat"
-                    }))
+                        tr("app.screens_preview.pick_an_element_to_quote_in_chat")
+                    })
                 })
                 .test_id("preview-pick-element")
                 .on_press(toggle_pick)
@@ -1176,9 +1179,9 @@ impl Surface for PreviewSurface {
                                         Some(role) => {
                                             let Some(ph) = untracked(|| desk.resolve_sidecar_parent_host(host, &role))
                                             else {
-                                                host.say(
-                                                    "Main runs on another computer this device can't reach right now.",
-                                                );
+                                                host.say(tr(
+                                                    "app.sessions_beside.main_runs_on_another_computer_this_devic",
+                                                ));
                                                 return;
                                             };
                                             (ph, role.parent)
@@ -1207,10 +1210,10 @@ impl Surface for PreviewSurface {
                     .duration(INSTANT)
                     .hover(|s| s.bg(|| theme().destructive.opacity(0.24)))
                     .accessibility_label(move || {
-                        Some(SharedString::from(format!(
-                            "Quote {} preview console errors into chat",
-                            error_count.get()
-                        )))
+                        Some(tr_args(
+                            "app.screens_preview.quote_n_preview_console_errors_into_chat",
+                            &[("n", &error_count.get())],
+                        ))
                     })
                     .test_id("preview-errors-badge")
                     .on_press(quote_errors)
@@ -1244,7 +1247,7 @@ impl Surface for PreviewSurface {
                 }
             }
         };
-        let external_btn = small_icon_button(Icon::External, || SharedString::from("Open in system browser"))
+        let external_btn = small_icon_button(Icon::External, || tr("app.screens_preview.open_in_system_browser"))
             .test_id("preview-open-external")
             .on_press(open_external)
             .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
@@ -1472,7 +1475,7 @@ impl Surface for PreviewSurface {
                                 .flex_1(),
                         )
                         .child(
-                            button(Variant::Default, Size::Sm, "Reload")
+                            button(Variant::Default, Size::Sm, Tr("app.screens_preview.reload"))
                                 .on_press(move || {
                                     error_msg.set(None);
                                     web_ref.reload();
@@ -1508,7 +1511,7 @@ impl Surface for PreviewSurface {
                             {
                                 web_ref.stop_loading();
                                 loading.set(false);
-                                error_msg.set(Some("Blocked navigation outside the allowed preview origin.".to_owned()));
+                                error_msg.set(Some(tr_string("app.screens_preview.blocked_navigation_outside_the_allowed_p")));
                                 stage.update_preview_navigation(open.logical_url, "about:blank".to_owned());
                                 target_url.set("about:blank".to_owned());
                             }
@@ -1535,7 +1538,7 @@ impl Surface for PreviewSurface {
                                     web_ref.stop_loading();
                                     loading.set(false);
                                     error_msg
-                                        .set(Some("Blocked navigation outside the allowed preview origin.".to_owned()));
+                                        .set(Some(tr_string("app.screens_preview.blocked_navigation_outside_the_allowed_p")));
                                     stage.update_preview_navigation(open.logical_url, "about:blank".to_owned());
                                     target_url.set("about:blank".to_owned());
                                 }
@@ -1608,7 +1611,7 @@ impl Surface for PreviewSurface {
                         })
                         .on_unavailable(move |msg: &str| {
                             loading.set(false);
-                            let text = format!("WebView unavailable: {msg}");
+                            let text = tr_args_string("app.screens_preview.webview_unavailable_msg", &[("msg", &msg)]);
                             error_msg.set(Some(text.clone()));
                             untracked(|| {
                                 if let Some(req_id) = stage.take_pending_preview_open_request()
@@ -1620,7 +1623,7 @@ impl Surface for PreviewSurface {
                         })
                         .on_process_terminated(move |msg: &str| {
                             loading.set(false);
-                            error_msg.set(Some(format!("Preview process ended: {msg}")));
+                            error_msg.set(Some(tr_args_string("app.screens_preview.preview_process_ended_msg", &[("msg", &msg)])));
                         })
                         .on_message(move |raw: &str| {
                             let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return };
@@ -1651,7 +1654,7 @@ impl Surface for PreviewSurface {
                                                         desk.resolve_sidecar_parent_host(open.host, &role)
                                                     }) else {
                                                         open.host.say(
-                                                            "Main runs on another computer this device can't reach right now.",
+                                                            tr("app.sessions_beside.main_runs_on_another_computer_this_devic"),
                                                         );
                                                         return;
                                                     };

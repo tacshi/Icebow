@@ -61,7 +61,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             move || {
                 view().pb_2().child(
                     row_button(Tr("common.try_again"), false)
-                        .accessibility_label(|| Some("Try starting local host again".into()))
+                        .accessibility_label(|| Some(tr("app.settings_general.try_starting_local_host_again")))
                         .on_press(move || desk.start_host())
                         .nav_focus_in_trap(2, 10, false, move || {
                             desk.start_host();
@@ -87,7 +87,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
     let host_rows = own.map(|own| {
         let name = move || own.settings().map(|settings| SharedString::from(settings.name)).unwrap_or_default();
         let name_field = quiet_kept_field(
-            "Computer name",
+            tr("app.settings_general.computer_name"),
             name,
             Tr("settings.general.computer_name.placeholder"),
             false,
@@ -115,7 +115,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
         let machine_note =
             move || own.settings().map(|settings| SharedString::from(settings.machine.note)).unwrap_or_default();
         let note_field = quiet_kept_field(
-            "Note for agents",
+            tr("app.settings_general.note_for_agents"),
             machine_note,
             Tr("settings.general.hardware.placeholder"),
             false,
@@ -154,7 +154,7 @@ fn this_computer_group(desk: Desk, own: Option<Host>) -> Option<impl IntoElement
             ("always", None, Tr("settings.general.keep_awake.always")),
         ];
         let sleep_control = segmented(
-            "Keep awake",
+            "app.settings_general.keep_awake",
             SegmentedStyle::Standard,
             modes,
             move || keep_awake().as_str(),
@@ -310,7 +310,7 @@ fn local_editor_row(desk: Desk, own: Option<Host>) -> impl IntoElement {
                 .placeholder(Tr("settings.general.editor.name_placeholder"))
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
-                .label("Editor name")
+                .label(tr("app.settings_general.editor_name"))
                 .flex_1()
                 .min_w(px(0.0))
                 .h(px(34.0))
@@ -541,6 +541,20 @@ pub(super) fn general(desk: Desk, own: Option<Host>) -> impl IntoElement {
 
     push_row(language_row(desk).into_element());
 
+    push_row(
+        setting(
+            Tr("settings.general.notifications.title"),
+            Tr("settings.general.notifications.about"),
+            toggle(
+                Tr("settings.general.notifications.title"),
+                move || prefs.notifications(),
+                move |on| prefs.set_notifications(on),
+            ),
+            false,
+        )
+        .into_element(),
+    );
+
     if has_tray {
         let row_key = if os() == Os::MacOs { "settings.general.tray.macos" } else { "settings.general.tray.windows" };
         push_row(
@@ -617,7 +631,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
     let theme_row = setting(
         Tr("settings.appearance.light_or_dark"),
         "",
-        segmented("Theme", SegmentedStyle::Standard, looks, chosen, choose),
+        segmented("app.settings_general.theme", SegmentedStyle::Standard, looks, chosen, choose),
         crate::ui::compact(),
     );
     let accent_row = when(
@@ -641,7 +655,7 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         Tr("settings.appearance.text_size.title"),
         "",
         segmented(
-            "Text size",
+            "app.settings_general.text_size",
             SegmentedStyle::Standard,
             sizes,
             move || prefs.text_size().key(),
@@ -657,33 +671,25 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
                 .py_3()
                 .gap_2p5()
                 .child(label(Tr("settings.appearance.app_icon"), Type::Body).font_weight(FontWeight::MEDIUM))
-                .child(swatches("App icon", icons, move || prefs.icon().key(), choose)),
+                .child(swatches("app.settings_general.app_icon", icons, move || prefs.icon().key(), choose)),
         )
     });
 
-    let notif_row = setting(
-        Tr("settings.appearance.notifications.title"),
-        Tr("settings.appearance.notifications.about"),
-        toggle(
-            Tr("settings.appearance.notifications.title"),
-            move || prefs.notifications(),
-            move |on| prefs.set_notifications(on),
-        ),
-        false,
-    );
     let quota_row = quota_strip_hideable().then(|| {
-        view().child(rule()).child(setting(
-            Tr("settings.appearance.quota_strip.title"),
-            Tr("settings.appearance.quota_strip.about"),
-            toggle(
+        view()
+            .child(setting(
                 Tr("settings.appearance.quota_strip.title"),
-                move || prefs.quota_strip(),
-                move |shown| prefs.set_quota_strip(shown),
-            ),
-            false,
-        ))
+                Tr("settings.appearance.quota_strip.about"),
+                toggle(
+                    Tr("settings.appearance.quota_strip.title"),
+                    move || prefs.quota_strip(),
+                    move |shown| prefs.set_quota_strip(shown),
+                ),
+                false,
+            ))
+            .child(rule())
     });
-    let cursor_blink_row = view().child(rule()).child(setting(
+    let cursor_blink_row = view().child(setting(
         Tr("settings.appearance.cursor_blink.title"),
         Tr("settings.appearance.cursor_blink.about"),
         toggle(
@@ -713,6 +719,6 @@ pub(super) fn appearance(desk: Desk) -> impl IntoElement {
         ))
         .child(group_of(
             Tr("settings.appearance.interface"),
-            view().child(notif_row).child(quota_row).child(cursor_blink_row).child(cmd_key_row),
+            view().child(quota_row).child(cursor_blink_row).child(cmd_key_row),
         ))
 }

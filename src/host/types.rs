@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_args_string, tr_string};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -31,14 +32,14 @@ pub(crate) fn device_name() -> String {
     icebow_link::machine_name().unwrap_or_else(|| fallback_device_name().to_owned())
 }
 
-pub(super) fn this_computer() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "This Mac"
+pub(super) fn this_computer() -> SharedString {
+    tr(if cfg!(target_os = "macos") {
+        "app.host_types.this_mac"
     } else if cfg!(windows) {
-        "This PC"
+        "app.host_types.this_pc"
     } else {
-        "This computer"
-    }
+        "app.host_types.this_computer"
+    })
 }
 
 pub(crate) fn this_device() -> &'static str {
@@ -82,7 +83,7 @@ pub(super) fn from_home(path: &str, home: &str) -> String {
 pub(super) fn folder_name(file: &std::path::Path) -> String {
     file.parent()
         .and_then(|folder| folder.file_name())
-        .map_or_else(|| "this device".to_owned(), |folder| folder.to_string_lossy().into_owned())
+        .map_or_else(|| tr_string("app.host_types.this_device"), |folder| folder.to_string_lossy().into_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,10 +235,13 @@ pub(super) fn updated(before: &[AgentOffer], now: &[AgentOffer]) -> String {
     }
     match brought_agent_versions(before, now).as_slice() {
         [] if now.iter().all(|agent| agent.version.is_empty()) => {
-            "Icebow has installed no agents here to update. Install one in Settings, under Agent.".to_owned()
+            tr_string("app.host_types.icebow_has_installed_no_agents_here_to_u")
         }
-        [] => "The agents Icebow installed are up to date.".to_owned(),
-        brought => format!("Updated {}.", brought.join(" and ")),
+        [] => tr_string("app.host_types.the_agents_icebow_installed_are_up_to_da"),
+        brought => tr_args_string(
+            "app.host_types.updated_agents",
+            &[("agents", &brought.join(&tr_string("app.host_types.and_separator")))],
+        ),
     }
 }
 

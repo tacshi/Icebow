@@ -6,6 +6,7 @@
 //!   aligned inset hairline dividers, `"No tabs"` empty capsule, dark `>_` terminal / agent icon
 //!   squircle, single-line inline primary + path metadata, OSC 7501 status, and touch swipe actions.
 
+use crate::i18n::{Tr, tr, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
@@ -98,16 +99,16 @@ pub fn rex_filter_button(
 ) -> AnyElement {
     let is_filtered = move || active_only() || hide_empty();
     let spoken = move || match (active_only(), hide_empty()) {
-        (false, false) => SharedString::from("Filter Rex"),
-        (true, false) => SharedString::from("Filter Rex, Active only"),
-        (false, true) => SharedString::from("Filter Rex, Hiding empty sessions"),
-        (true, true) => SharedString::from("Filter Rex, Active only, Hiding empty sessions"),
+        (false, false) => tr("app.widgets_rex.filter_rex"),
+        (true, false) => tr("app.widgets_rex.filter_rex_active_only"),
+        (false, true) => tr("app.widgets_rex.filter_rex_hiding_empty_sessions"),
+        (true, true) => tr("app.widgets_rex.filter_rex_active_only_hiding_empty_sess"),
     };
     let tip = move || match (active_only(), hide_empty()) {
-        (false, false) => SharedString::from("Filter Rex"),
-        (true, false) => SharedString::from("Filter Rex \u{00b7} Active"),
-        (false, true) => SharedString::from("Filter Rex \u{00b7} Hiding empty"),
-        (true, true) => SharedString::from("Filter Rex \u{00b7} Active & hiding empty"),
+        (false, false) => tr("app.widgets_rex.filter_rex"),
+        (true, false) => tr("app.widgets_rex.filter_rex_active"),
+        (false, true) => tr("app.widgets_rex.filter_rex_hiding_empty"),
+        (true, true) => tr("app.widgets_rex.filter_rex_active_hiding_empty"),
     };
 
     let dot = when(is_filtered, || {
@@ -138,14 +139,14 @@ pub fn rex_filter_button(
             spoken,
             move || {
                 let active_title = match active_count() {
-                    0 => "Active".to_owned(),
-                    n => format!("Active ({n})"),
+                    0 => tr_string("app.widgets_rex.active"),
+                    n => tr_args_string("app.widgets_rex.active_n", &[("n", &n)]),
                 };
                 let mut sections = vec![
                     MenuButtonItem::section(
-                        "Show",
+                        tr("common.show"),
                         vec![
-                            MenuButtonItem::new("all", "All").checked(!active_only()),
+                            MenuButtonItem::new("all", tr("app.widgets_rex.all")).checked(!active_only()),
                             MenuButtonItem::new("active", active_title).checked(active_only()),
                         ],
                     )
@@ -154,7 +155,10 @@ pub fn rex_filter_button(
                 if empty_count() > 0 || hide_empty() {
                     sections.push(MenuButtonItem::section(
                         "",
-                        vec![MenuButtonItem::new("hide-empty", "Hide empty sessions").checked(hide_empty())],
+                        vec![
+                            MenuButtonItem::new("hide-empty", tr("app.widgets_rex.hide_empty_sessions"))
+                                .checked(hide_empty()),
+                        ],
                     ));
                 }
                 sections
@@ -203,7 +207,7 @@ pub fn rex_filter_button(
         .child(when(move || !open.get(), move || hint_on(tip, Placement::Bottom)));
 
     let make_row = move |id: &'static str,
-                         caption: &'static str,
+                         caption: SharedString,
                          checked: Rc<dyn Fn() -> bool>,
                          count: Option<Rc<dyn Fn() -> usize>>,
                          order: u16,
@@ -233,7 +237,10 @@ pub fn rex_filter_button(
         nsh_base::button()
             .test_id(id)
             .selected(move || checked_sel())
-            .accessibility_label(move || Some(SharedString::from(caption)))
+            .accessibility_label({
+                let caption = caption.clone();
+                move || Some(caption.clone())
+            })
             .w_full()
             .flex_row()
             .items_center()
@@ -288,7 +295,7 @@ pub fn rex_filter_button(
             move || {
                 let all_item = make_row(
                     "rex-filter-all",
-                    "All",
+                    tr("app.widgets_rex.all"),
                     Rc::new(move || !active_only()),
                     None,
                     10,
@@ -297,7 +304,7 @@ pub fn rex_filter_button(
                 );
                 let active_item = make_row(
                     "rex-filter-active",
-                    "Active",
+                    tr("app.widgets_rex.active"),
                     Rc::new(active_only),
                     Some(Rc::new(active_count)),
                     20,
@@ -307,7 +314,7 @@ pub fn rex_filter_button(
                 let empty_section = when(show_empty_row, move || {
                     let item = make_row(
                         "rex-toggle-empty",
-                        "Hide empty sessions",
+                        tr("app.widgets_rex.hide_empty_sessions"),
                         Rc::new(hide_empty),
                         None,
                         30,
@@ -330,7 +337,7 @@ pub fn rex_filter_button(
                     .bg(|| theme().popover)
                     .shadow_lg()
                     .child(
-                        label("Show", Type::Micro)
+                        label(Tr("common.show"), Type::Micro)
                             .font_weight(STRONG)
                             .px_2p5()
                             .pt_1()
@@ -527,9 +534,9 @@ pub fn rex_session_header<A>(
         .focus_visible(focus_ring)
         .accessibility_label(move || {
             Some(SharedString::from(if expanded() {
-                format!("Collapse {}", name())
+                tr_args_string("app.widgets_rex.collapse_name", &[("name", &name())])
             } else {
-                format!("Expand {}", name())
+                tr_args_string("app.widgets_rex.expand_name", &[("name", &name())])
             }))
         })
         .on_press(move || {
@@ -572,7 +579,7 @@ pub fn rex_pill_card<M>(content: impl IntoChild<M>) -> View {
 }
 
 /// Quiet single-row pill card shown when a Rex session has no open tabs (`"No tabs"`).
-pub fn rex_empty_pill(says: &'static str) -> View {
+pub fn rex_empty_pill(says: impl IntoReactive<SharedString>) -> View {
     let touch = !is_desktop();
     let (min_h, step) = if touch { (50.0, Type::Body) } else { (36.0, Type::Meta) };
     rex_pill_card(
@@ -881,7 +888,7 @@ pub fn rex_tab_row(
         let ack_test_id = format!("{key}-ack");
         let ack_side = tokens::small().min(min_h - 4.0);
         let ack_btn = when(can_ack, move || {
-            small_icon_button_sized(Icon::Settle, ack_side, || "Acknowledge".into())
+            small_icon_button_sized(Icon::Settle, ack_side, || tr("app.widgets_rex.acknowledge"))
                 .absolute()
                 .top(px((min_h - ack_side) / 2.0))
                 .right(px(6.0))

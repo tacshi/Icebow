@@ -731,8 +731,9 @@ impl ConnectorsState {
                     Duration::from_secs(20),
                 )?;
                 let auth_val = raw.get("auth").cloned().unwrap_or(raw);
-                serde_json::from_value::<StartedConnectorAuth>(auth_val)
-                    .map_err(|why| format!("Unexpected sign-in response: {why}"))
+                serde_json::from_value::<StartedConnectorAuth>(auth_val).map_err(|why| {
+                    tr_args_string("app.settings_sessions.unexpected_sign_in_response_why", &[("why", &why)])
+                })
             })
             .await;
             if self.modal_seq.try_get() != Some(seq) {

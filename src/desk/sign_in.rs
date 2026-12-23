@@ -2,6 +2,7 @@
 //! or when the computer signing in is another one). The screen that started a sign-in waits for
 //! its `state`; the link goes to it, so whatever happens next shows where the person is looking.
 
+use crate::i18n::{tr_args_string, tr_string};
 use std::collections::HashSet;
 
 use nsh_core::prelude::*;
@@ -92,9 +93,9 @@ pub(super) fn parse(link: &str) -> Option<SignInLink> {
 /// What the person reads when a sign-in link came back without a code.
 pub(crate) fn refused(error: &str) -> String {
     match error {
-        "access_denied" => "Sign-in was cancelled.".to_owned(),
-        "no_code" => "The browser came back without a sign-in code. Try again.".to_owned(),
-        other => format!("Sign-in did not finish ({other}). Try again."),
+        "access_denied" => tr_string("app.desk_sign_in.sign_in_was_cancelled"),
+        "no_code" => tr_string("app.desk_sign_in.the_browser_came_back_without_a_sign_in"),
+        other => tr_args_string("app.desk_sign_in.sign_in_did_not_finish_error_try_again", &[("error", &other)]),
     }
 }
 

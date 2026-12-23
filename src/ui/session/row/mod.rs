@@ -1,3 +1,6 @@
+use crate::i18n::tr;
+use crate::i18n::tr_args;
+use crate::i18n::tr_args_string;
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::SessionState;
@@ -46,14 +49,14 @@ pub struct SidecarRowBadge {
 impl SidecarRowBadge {
     pub(super) fn spoken(&self) -> SharedString {
         let what = match self.state {
-            SidecarRowState::Attention => "needs you",
-            SidecarRowState::Working => "working",
-            SidecarRowState::Unread => "new reply",
+            SidecarRowState::Attention => tr("app.session_row.needs_you"),
+            SidecarRowState::Working => tr("app.row.working"),
+            SidecarRowState::Unread => tr("app.session_row.new_reply"),
         };
         if self.count > 1 {
-            SharedString::from(format!("{} sidecars {what}", self.count))
+            tr_args("app.row.sidecars", &[("count", &self.count), ("what", &what)])
         } else {
-            SharedString::from(format!("@{} sidecar {what}", self.handle))
+            tr_args("app.row.sidecar", &[("name", &self.handle), ("what", &what)])
         }
     }
 }
@@ -103,7 +106,7 @@ const ID_COPIED_FOR: Duration = Duration::from_secs(2);
 /// The project a row names: its first folder, and how many more it works in.
 pub(super) fn project_line(folders: &[SharedString]) -> SharedString {
     match folders {
-        [] => "Chat".into(),
+        [] => tr("app.session_row.chat"),
         [only] => only.clone(),
         [first, more @ ..] => format!("{first} +{}", more.len()).into(),
     }
@@ -124,26 +127,29 @@ pub(super) fn custom_worktree_branch(face: &Face) -> Option<SharedString> {
 /// state, as the row shows them, rather than every word on it run together.
 fn row_name(face: &Face) -> SharedString {
     let project = format!("{} {}", project_line(&face.folders), face.id);
-    let branch = face.worktree_branch.as_deref().map(|b| format!("branch {b}")).unwrap_or_default();
+    let branch =
+        face.worktree_branch.as_deref().map(|b| tr_args_string("app.row.branch", &[("name", &b)])).unwrap_or_default();
     let from = face.from.as_ref().map_or("", |origin| origin.spoken.as_str());
-    let holds = if face.holds.is_empty() { String::new() } else { format!("holds {}", face.holds) };
-    let pinned = if face.pinned { "pinned" } else { "" };
-    let muted = if face.muted { "muted" } else { "" };
-    let beside = if face.beside { "open beside" } else { "" };
-    let quiet = if face.quiet { "quiet" } else { "" };
+    let holds =
+        if face.holds.is_empty() { String::new() } else { tr_args_string("app.row.holds", &[("what", &face.holds)]) };
+    let pinned = if face.pinned { tr("app.row.pinned") } else { SharedString::default() };
+    let muted = if face.muted { tr("app.row.muted") } else { SharedString::default() };
+    let beside = if face.beside { tr("app.session_row.open_beside") } else { SharedString::default() };
+    let quiet = if face.quiet { tr("app.row.quiet") } else { SharedString::default() };
     let sidecar = face.sidecar.as_ref().map(SidecarRowBadge::spoken).unwrap_or_default();
+    let spoken = spoken(face.state);
     let parts = [
         face.title.as_str(),
         project.trim(),
         branch.as_str(),
         from,
         holds.as_str(),
-        spoken(face.state),
-        quiet,
+        spoken.as_str(),
+        quiet.as_str(),
         sidecar.as_str(),
-        pinned,
-        beside,
-        muted,
+        pinned.as_str(),
+        beside.as_str(),
+        muted.as_str(),
     ];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ").into()
 }
@@ -287,15 +293,15 @@ fn fold_toggle_button(key: &str, fold: SessionFold, fingers: bool) -> impl IntoE
             .test_id(&toggle_key.get())
             .accessibility_label(move || {
                 let n = count_for_label();
-                let verb = if expanded_for_label() { "Hide" } else { "Show" };
-                let noun = if n == 1 { "sub-session" } else { "sub-sessions" };
+                let verb = if expanded_for_label() { tr("common.hide") } else { tr("common.show") };
+                let noun = tr(if n == 1 { "app.row.sub_session" } else { "app.row.sub_sessions" });
                 let note = if expanded_for_label() {
-                    ""
+                    SharedString::default()
                 } else {
                     match tone_for_label() {
-                        SessionFoldTone::Attention => ", needs attention",
-                        SessionFoldTone::Live => ", working",
-                        SessionFoldTone::Neutral => "",
+                        SessionFoldTone::Attention => tr("app.session_row.needs_attention"),
+                        SessionFoldTone::Live => tr("app.row.live_note"),
+                        SessionFoldTone::Neutral => SharedString::default(),
                     }
                 };
                 Some(SharedString::from(format!("{verb} {n} {noun}{note}")))
@@ -425,7 +431,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 .child(title_row)
                 .child(sub_line);
             let settle = when(settles, move || {
-                small_icon_button(Icon::Settle, || "Settle".into())
+                small_icon_button(Icon::Settle, || tr("app.session_row.settle"))
                     .absolute()
                     .top(px(head / 2.0 - 4.0))
                     .right(px(4.0))
@@ -788,7 +794,7 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
             .text_color(|| theme().muted_foreground);
 
         let active_state = move || match state() {
-            SessionState::Waiting => Some((SharedString::from("Needs"), true)),
+            SessionState::Waiting => Some((tr("app.session_row.needs"), true)),
             SessionState::Running => {
                 let (when, quiet) = face.with(|f| (f.when.clone(), f.quiet));
                 (!when.is_empty()).then_some((when, quiet))

@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
 
 fn normalize_checkout_path(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
@@ -38,7 +39,7 @@ fn session_places_for(
             false
         };
         let path = if project.managed {
-            SharedString::from(format!("Managed copy on {}", host.computer_name()))
+            tr_args("app.composer_places.managed_copy_on_name", &[("name", &host.computer_name())])
         } else {
             host.written(&project.path)
         };
@@ -142,7 +143,7 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                 key: project.id.0.into(),
                 name: project.name.into(),
                 path: if project.managed {
-                    SharedString::from(format!("Managed copy on {}", host.computer_name()))
+                    tr_args("app.composer_places.managed_copy_on_name", &[("name", &host.computer_name())])
                 } else {
                     host.written(&project.path)
                 },
@@ -304,14 +305,14 @@ pub(super) fn where_to_work(desk: Desk) -> impl IntoElement {
                     let requested = current.next_agent().or_else(|| desk.synced_default_agent());
                     let routed = desk.routed_host_for(requested.as_deref()).unwrap_or(current);
                     let name = if routed.connected() {
-                        SharedString::from(format!("Auto \u{00b7} {}", routed.computer_name()))
+                        tr_args("app.composer_places.auto_name", &[("name", &routed.computer_name())])
                     } else {
-                        SharedString::from("Auto")
+                        tr("common.auto")
                     };
                     let says = if routed.connected() {
-                        SharedString::from("Best health, load & quota")
+                        tr("app.composer_places.best_health_load_quota")
                     } else {
-                        SharedString::from("Waiting for an online computer")
+                        tr("app.composer_places.waiting_for_an_online_computer")
                     };
                     list.insert(
                         0,
@@ -410,24 +411,40 @@ pub(super) fn branch_menu(desk: Desk) -> AnyElement {
         let checked_out = known().and_then(|known| known.current);
         checked_out.or_else(|| host().chosen_branch().map(|branch| branch.to_string())).unwrap_or_default()
     };
-    let trunk = move || known().and_then(|known| known.trunk).unwrap_or_else(|| "the trunk".to_owned());
+    let trunk =
+        move || known().and_then(|known| known.trunk).unwrap_or_else(|| tr_string("app.composer_places.the_trunk"));
     let choice = move |key: String, title: String, about: String, enabled: bool| {
         let chosen = branching_of(&key).as_ref() == Some(&host().branching());
         BranchChoice { key: key.into(), title: title.into(), about: about.into(), chosen, enabled }
     };
     let ways = move || {
-        let apart = || "In a folder of its own".to_owned();
+        let apart = || tr_string("app.composer_places.in_a_folder_of_its_own");
         let here_about = if known().is_some_and(|known| known.dirty) {
-            "In the folder itself \u{b7} uncommitted changes".to_owned()
+            tr_string("app.composer_places.in_the_folder_itself_uncommitted_changes")
         } else {
-            "In the folder itself".to_owned()
+            tr_string("app.composer_places.in_the_folder_itself")
         };
         let mut ways = vec![
-            choice(FROM_TRUNK.to_owned(), format!("A new branch from {}", trunk()), apart(), true),
-            choice(HERE.to_owned(), format!("Here, on {}", current()), here_about, true),
+            choice(
+                FROM_TRUNK.to_owned(),
+                tr_args_string("app.composer_places.a_new_branch_from_name", &[("name", &trunk())]),
+                apart(),
+                true,
+            ),
+            choice(
+                HERE.to_owned(),
+                tr_args_string("app.composer_places.here_on_name", &[("name", &current())]),
+                here_about,
+                true,
+            ),
         ];
         if known().is_some_and(|known| known.own_work) {
-            ways.push(choice(FROM_CURRENT.to_owned(), format!("A new branch from {}", current()), apart(), true));
+            ways.push(choice(
+                FROM_CURRENT.to_owned(),
+                tr_args_string("app.composer_places.a_new_branch_from_name", &[("name", &current())]),
+                apart(),
+                true,
+            ));
         }
         ways
     };
@@ -437,7 +454,8 @@ pub(super) fn branch_menu(desk: Desk) -> AnyElement {
             let here = known.local.iter().find(|local| local.name == branch);
             here.and_then(|local| local.checked_out.as_deref()).map(|folder| host().written(folder))
         };
-        let in_folder = |folder: SharedString| format!("Checked out in {folder}");
+        let in_folder =
+            |folder: SharedString| tr_args_string("app.composer_places.checked_out_in_folder", &[("folder", &folder)]);
         let mut shown: Vec<String> = known.current.iter().cloned().collect();
         let mut others = Vec::new();
         for pull in &known.pulls {
@@ -448,7 +466,7 @@ pub(super) fn branch_menu(desk: Desk) -> AnyElement {
             let (key, title) =
                 (format!("{prefix}{}:{}", pull.number, pull.branch), format!("#{} {}", pull.number, pull.title));
             let (about, enabled) = if pull.fork {
-                (format!("Fork \u{b7} pr/{}", pull.number), true)
+                (tr_args_string("app.composer_places.fork_pr_number", &[("number", &pull.number)]), true)
             } else {
                 (taken(&pull.branch).map_or_else(|| pull.branch.clone(), in_folder), taken(&pull.branch).is_none())
             };
@@ -464,7 +482,12 @@ pub(super) fn branch_menu(desk: Desk) -> AnyElement {
         }
         let remote = known.remote.iter().filter(|branch| !shown.contains(&branch.name));
         others.extend(remote.map(|branch| {
-            choice(format!("{BRANCH}{}", branch.name), branch.name.clone(), "On the remote".to_owned(), true)
+            choice(
+                format!("{BRANCH}{}", branch.name),
+                branch.name.clone(),
+                tr_string("app.composer_places.on_the_remote"),
+                true,
+            )
         }));
         others
     };
@@ -480,17 +503,29 @@ pub(super) fn branch_menu(desk: Desk) -> AnyElement {
     let says = move || {
         SharedString::from(match host().branching() {
             Branching::Here => current(),
-            Branching::New { from: base } => format!("New from {}", from(base)),
-            Branching::Existing { branch } => format!("Carry on {branch}"),
+            Branching::New { from: base } => {
+                tr_args_string("app.composer_places.new_from_name", &[("name", &from(base))])
+            }
+            Branching::Existing { branch } => {
+                tr_args_string("app.composer_places.carry_on_branch", &[("branch", &branch)])
+            }
             Branching::PullRequest { number, .. } => format!("PR #{number}"),
         })
     };
     let spoken = move || {
         SharedString::from(match host().branching() {
-            Branching::Here => format!("Branch: {}, in the folder itself", current()),
-            Branching::New { from: base } => format!("Branch: a new one from {}, in a folder of its own", from(base)),
-            Branching::Existing { branch } => format!("Branch: carry on {branch}, in a folder of its own"),
-            Branching::PullRequest { number, .. } => format!("Pull request #{number}, in a folder of its own"),
+            Branching::Here => {
+                tr_args_string("app.composer_places.branch_name_in_the_folder_itself", &[("name", &current())])
+            }
+            Branching::New { from: base } => {
+                tr_args_string("app.composer_places.branch_a_new_one_from_name_in_a_folder_o", &[("name", &from(base))])
+            }
+            Branching::Existing { branch } => {
+                tr_args_string("app.composer_places.branch_carry_on_branch_in_a_folder_of_it", &[("branch", &branch)])
+            }
+            Branching::PullRequest { number, .. } => {
+                tr_args_string("app.composer_places.pull_request_number_in_a_folder_of_its_o", &[("number", &number)])
+            }
         })
     };
     BranchMenu { ways, others, on_take: take, on_open: move || host().look_branches() }.build(says, spoken)

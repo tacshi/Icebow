@@ -1,6 +1,7 @@
 //! Settings pages for host-scoped workspace configuration (Instructions, Permissions, Projects)
 //! and shared helpers used across settings views.
 
+use crate::i18n::tr_string;
 use std::time::Duration;
 
 use icebow_proto::{Call, ForgeKind, ManagedProjectStatus, Permissions, Project, ProjectId};
@@ -14,7 +15,7 @@ use super::{
 use crate::{
     desk::Desk,
     host::Host,
-    i18n::{Tr, tr, tr_args, tr_args_string},
+    i18n::{Tr, said, tr, tr_args, tr_args_string},
     ui::{
         Allowance, FolderBrowser, Icon, Kept, Listing, NavFocusable, Pick, Projects, Size, Type, Variant, allowances,
         button, file_size, forge_tile, group_of, habits, kept_words, label, note, row_button, scope_pick, setting,
@@ -59,7 +60,7 @@ pub(super) fn per_computer(
     };
     let which = when(
         move || computers().len() > 1,
-        move || scope_pick("Computer", Icon::Computer, all, move || shown.get().key(), choose),
+        move || scope_pick("app.settings_workspace.computer", Icon::Computer, all, move || shown.get().key(), choose),
     );
     view().child(which).child(dynamic(move || {
         let host = shown.get();
@@ -75,11 +76,20 @@ pub(super) fn offline_sync_note(desk: Desk) -> impl IntoElement {
                 let names = sync::offline_computers(desk);
                 let joined = match names.as_slice() {
                     [] => return SharedString::default(),
-                    [one] => format!("Changes will sync to {one} when it reconnects."),
-                    [a, b] => format!("Changes will sync to {a} and {b} when they reconnect."),
+                    [one] => tr_args_string(
+                        "app.settings_workspace.changes_will_sync_to_one_when_it_reconne",
+                        &[("one", one)],
+                    ),
+                    [a, b] => tr_args_string(
+                        "app.settings_workspace.changes_will_sync_to_a_and_b_when_they_r",
+                        &[("a", a), ("b", b)],
+                    ),
                     many => {
                         let list = many.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
-                        format!("Changes will sync to {list} when they reconnect.")
+                        tr_args_string(
+                            "app.settings_workspace.changes_will_sync_to_list_when_they_reco",
+                            &[("list", &list)],
+                        )
                     }
                 };
                 SharedString::from(joined)
@@ -134,7 +144,7 @@ pub(super) fn instructions(desk: Desk, _open: Open) -> impl IntoElement {
     };
     let all = move || {
         let own_words = kept_words(
-            "Your own words".into(),
+            tr("app.settings_workspace.your_own_words"),
             own,
             SharedString::default,
             Tr("settings.instructions.own_words_placeholder"),
@@ -163,8 +173,8 @@ pub(super) fn allowances_of(stand: &Permissions, changes: bool) -> Vec<Allowance
         let plain = !permission.title.is_empty();
         Allowance {
             key: permission.id.clone().into(),
-            name: if plain { &permission.title } else { &permission.name }.clone().into(),
-            about: permission.about.clone().into(),
+            name: said(if plain { &permission.title } else { &permission.name }),
+            about: said(&permission.about),
             known_as: if plain {
                 tr_args("settings.permissions.macos_calls", &[("name", &permission.name)])
             } else {
@@ -212,7 +222,9 @@ pub(super) fn permissions(host: Host) -> impl IntoElement {
             view()
                 .gap_2()
                 .child(note(says))
-                .child(allowances("Permissions", all, move |key: &SharedString| guiding.start(host, key)))
+                .child(allowances("app.line_sidecar.permissions", all, move |key: &SharedString| {
+                    guiding.start(host, key)
+                }))
                 .child(when(guided, || note(Tr("settings.permissions.macos_hint"))))
                 .child(when(elsewhere, move || note(whose))),
         ),
@@ -227,31 +239,38 @@ fn managed_loss_summary(status: &ManagedProjectStatus) -> String {
     let mut parts = Vec::new();
     if status.worktrees > 0 {
         parts.push(if status.worktrees == 1 {
-            "1 worktree".to_owned()
+            tr_string("app.settings_workspace.1_worktree")
         } else {
-            format!("{} worktrees", status.worktrees)
+            tr_args_string("app.settings_workspace.count_worktrees", &[("count", &status.worktrees)])
         });
     }
     if status.dirty_worktrees > 0 {
-        parts.push("uncommitted edits".to_owned());
+        parts.push(tr_string("app.settings_workspace.uncommitted_edits"));
     }
     if status.unpushed_commits > 0 {
         parts.push(if status.unpushed_commits == 1 {
-            "1 unpushed commit".to_owned()
+            tr_string("app.settings_workspace.1_unpushed_commit")
         } else {
-            format!("{} unpushed commits", status.unpushed_commits)
+            tr_args_string("app.settings_workspace.count_unpushed_commits", &[("count", &status.unpushed_commits)])
         });
     }
     if status.stashes > 0 {
-        parts.push(if status.stashes == 1 { "1 stash".to_owned() } else { format!("{} stashes", status.stashes) });
+        parts.push(if status.stashes == 1 {
+            tr_string("app.settings_workspace.1_stash")
+        } else {
+            tr_args_string("app.settings_workspace.count_stashes", &[("count", &status.stashes)])
+        });
     }
     match parts.len() {
         0 => String::new(),
-        1 => format!("{} will be deleted.", parts[0]),
-        2 => format!("{} and {} will be deleted.", parts[0], parts[1]),
+        1 => tr_args_string("app.settings_workspace.one_will_be_deleted", &[("one", &parts[0])]),
+        2 => tr_args_string("app.settings_workspace.a_and_b_will_be_deleted", &[("a", &parts[0]), ("b", &parts[1])]),
         _ => {
             let last = parts.pop().unwrap_or_default();
-            format!("{}, and {last} will be deleted.", parts.join(", "))
+            tr_args_string(
+                "app.settings_workspace.list_and_last_will_be_deleted",
+                &[("list", &parts.join(", ")), ("last", &last)],
+            )
         }
     }
 }
@@ -302,7 +321,9 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
             let start_nav = start_confirm.clone();
             return row_button(Tr("common.remove_ellipsis"), true)
                 .disabled(move || !host.connected())
-                .accessibility_label(move || Some(SharedString::from(format!("Remove managed copy of {}", name()))))
+                .accessibility_label(move || {
+                    Some(tr_args("app.settings_workspace.remove_managed_copy_of_name", &[("name", &name())]))
+                })
                 .on_press(start_confirm.clone())
                 .nav_focus_in_scope_when(
                     2,
@@ -329,7 +350,9 @@ fn managed_repo_row(host: Host, project: ReadSignal<Project>) -> impl IntoElemen
             });
         let delete = button(Variant::Danger, Size::Sm, Tr("settings.projects.delete_local_copy"))
             .disabled(move || !host.connected() || active_blocked)
-            .accessibility_label(move || Some(SharedString::from(format!("Delete local copy of {}", name()))))
+            .accessibility_label(move || {
+                Some(tr_args("app.settings_workspace.delete_local_copy_of_name", &[("name", &name())]))
+            })
             .on_press(move || {
                 host.remove_managed_project(&id_act, needs_force);
                 confirming.set(false);

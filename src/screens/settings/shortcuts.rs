@@ -1,6 +1,7 @@
 //! Settings → Shortcuts: keybinding profiles (Default plus presets contributed by enabled
 //! input plugins), couch mode, card badge visibility, and live keyboard + plugin trigger editor.
 
+use crate::i18n::l;
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
@@ -41,7 +42,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                     }
                     untracked(|| {
                         segmented(
-                            "Shortcut profile",
+                            "app.settings_general.shortcut_profile",
                             SegmentedStyle::Standard,
                             presets,
                             move || {
@@ -60,7 +61,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                         .into_element()
                     })
                 });
-                let preset_about = move || SharedString::from(kb.effective_preset_about());
+                let preset_about = move || kb.effective_preset_about();
                 setting(Tr("settings.shortcuts.preset"), preset_about, preset_control, false)
             },
         );
@@ -100,7 +101,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
         (BadgeMode::Off.key(), None, Tr("settings.general.keep_awake.off")),
     ];
     let badge_control = segmented(
-        "Card button badges",
+        "app.settings_general.card_button_badges",
         SegmentedStyle::Standard,
         badge_options,
         move || kb.badge_mode().key(),
@@ -124,7 +125,11 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
             .child(setting(
                 Tr("settings.shortcuts.couch.title"),
                 Tr("settings.shortcuts.couch.about"),
-                toggle("Couch / remote mode", move || kb.couch_mode(), move |on| kb.set_couch_mode(on)),
+                toggle(
+                    l("app.settings_general.couch_remote_mode"),
+                    move || kb.couch_mode(),
+                    move |on| kb.set_couch_mode(on),
+                ),
                 false,
             ))
             .child(rule())
@@ -132,7 +137,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                 Tr("settings.shortcuts.arrival_guard.title"),
                 Tr("settings.shortcuts.arrival_guard.about"),
                 toggle(
-                    "Arrival safety guard",
+                    l("app.settings_general.arrival_safety_guard"),
                     move || kb.arrival_guard_ms() > 0,
                     move |on| kb.set_arrival_guard_ms(if on { 300 } else { 0 }),
                 ),
@@ -160,7 +165,7 @@ pub(crate) fn shortcuts_view(kb: crate::keybindings::Keybindings, plugins: Optio
                 .placeholder(Tr("settings.shortcuts.filter_placeholder"))
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
-                .label("Filter shortcuts")
+                .label(tr("app.settings_general.filter_shortcuts"))
                 .test_id("shortcuts-filter")
                 .flex_1()
                 .min_w(px(0.0))

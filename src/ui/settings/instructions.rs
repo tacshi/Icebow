@@ -1,6 +1,7 @@
 //! Foldable agent instruction lists: editable habit templates (with restore menu) and
 //! read-only workings reference items.
 
+use crate::i18n::{Tr, said, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::Instruction;
@@ -26,11 +27,15 @@ use crate::{
 /// Scope and word count shown on the compact second line of an instruction row.
 fn piece_meta(piece: &Instruction) -> SharedString {
     let words = piece.yours.as_deref().unwrap_or(&piece.icebows).split_whitespace().count();
-    let count = if words == 1 { "1 word".to_owned() } else { format!("{words} words") };
+    let count = if words == 1 {
+        tr_string("app.settings_instructions.1_word")
+    } else {
+        tr_args_string("app.settings_instructions.words_words", &[("words", &words)])
+    };
     if piece.goes_to.is_empty() {
         SharedString::from(count)
     } else {
-        SharedString::from(format!("{} \u{b7} {count}", piece.goes_to))
+        SharedString::from(format!("{} \u{b7} {count}", said(&piece.goes_to)))
     }
 }
 
@@ -52,7 +57,7 @@ pub fn habits(
     };
     let empty = when(
         move || active().is_empty(),
-        || view().py_3().child(note("All templates removed. Restore any of them below.")),
+        || view().py_3().child(note(tr("app.settings_instructions.all_templates_removed_restore_any_of_the"))),
     );
     let restore = when(
         move || !removed().is_empty(),
@@ -75,7 +80,7 @@ fn habit(
     on_delete: impl Fn(&str) + Copy + 'static,
 ) -> View {
     let id = stored(piece.with_untracked(|piece| piece.id.clone()));
-    let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
+    let name = said(&piece.with_untracked(|piece| piece.name.clone()));
     let text = move |part: fn(&Instruction) -> String| move || SharedString::from(piece.with(part));
     let off = move || piece.with(|piece| piece.off);
     let opened = computed(move || open.with(|open| open.as_deref() == Some(id.get().as_str())));
@@ -83,7 +88,11 @@ fn habit(
     let spoken = {
         let name = name.clone();
         move || {
-            let state = if opened.get() { "Hide details" } else { "Show details" };
+            let state = if opened.get() {
+                tr("app.settings_instructions.hide_details")
+            } else {
+                tr("app.settings_instructions.show_details")
+            };
             Some(SharedString::from(format!("{name}. {state}")))
         }
     };
@@ -101,8 +110,14 @@ fn habit(
                 .max_w(relative(1.0))
                 .style_when(off, |s| s.text_color(|| theme().muted_foreground)),
         )
-        .child(when(move || !off() && piece.with(|piece| piece.yours.is_some()), || pill("Yours", false)))
-        .child(when(move || !off() && piece.with(|piece| piece.moved), || pill("Updated", false)));
+        .child(when(
+            move || !off() && piece.with(|piece| piece.yours.is_some()),
+            || pill(Tr("app.settings_instructions.yours"), false),
+        ))
+        .child(when(
+            move || !off() && piece.with(|piece| piece.moved),
+            || pill(Tr("app.settings_instructions.updated"), false),
+        ));
     let meta =
         label(move || piece.with(piece_meta), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
     let fold = nsh_base::button()
@@ -123,7 +138,7 @@ fn habit(
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon_of(chevron, 14.0)))
         .child(view().flex_1().min_w(px(0.0)).gap_0p5().child(title).child(meta));
     let switch = view().flex_shrink_0().pl_2().child(toggle(
-        format!("Use {}", name),
+        tr_args_string("app.settings_instructions.use_name", &[("name", &name)]),
         move || !off(),
         move |on| {
             if !on && opened.get_untracked() {
@@ -156,7 +171,7 @@ fn habit(
                         .rounded(|| tokens::corner(Corner::Medium))
                         .bg(|| tokens::ink(Ink::AttentionWash))
                         .child(label(
-                            "Icebow\u{2019}s own words for this changed since you put yours in their place. They now say:",
+                            Tr("app.settings_instructions.icebows_own_words_for_this_changed_since"),
                             Type::Step,
                         ))
                         .child(
@@ -166,7 +181,7 @@ fn habit(
                         )
                         .child(
                             view().flex_row().child(
-                                row_button("Keep mine", false)
+                                row_button(Tr("app.settings_instructions.keep_mine"), false)
                                     .on_press(move || on_keep(&id.get(), mine()))
                                     .nav_focus_in_scope(2, 120, false, move || {
                                         on_keep(&id.get(), mine());
@@ -177,7 +192,7 @@ fn habit(
                 },
             );
             let icebows = text(|piece| piece.icebows.clone());
-            let delete = row_button("Delete", true)
+            let delete = row_button(Tr("app.settings_instructions.delete"), true)
                 .on_press(move || {
                     open.set(None);
                     on_delete(&id.get());
@@ -191,7 +206,7 @@ fn habit(
                 name.clone(),
                 kept,
                 icebows,
-                "Empty turns it off.",
+                tr_string("app.settings_instructions.empty_turns_it_off"),
                 move |words| on_keep(&id.get(), words),
                 delete,
             );
@@ -217,7 +232,7 @@ fn restore_templates(
     let listed = signal(false);
     let trigger_text = move || {
         let count = removed().len();
-        SharedString::from(format!("Restore removed ({count})"))
+        tr_args("app.settings_instructions.restore_removed_count", &[("count", &count)])
     };
     let spoken = trigger_text;
     let trigger = nsh_base::button()
@@ -247,9 +262,9 @@ fn restore_templates(
             let list = removed();
             let many = list.len() > 1;
             let mut entries: Vec<MenuButtonItem> =
-                list.into_iter().map(|piece| MenuButtonItem::new(piece.id, piece.name)).collect();
+                list.into_iter().map(|piece| MenuButtonItem::new(piece.id, said(&piece.name))).collect();
             if many {
-                entries.push(MenuButtonItem::new("*", "Restore all"));
+                entries.push(MenuButtonItem::new("*", tr("app.settings_instructions.restore_all")));
             }
             entries
         };
@@ -258,7 +273,7 @@ fn restore_templates(
     let list = move || {
         let item_row = move |piece: ReadSignal<Instruction>, _| {
             let id = stored(piece.with_untracked(|p| p.id.clone()));
-            let name = move || SharedString::from(piece.with(|p| p.name.clone()));
+            let name = move || said(&piece.with(|p| p.name.clone()));
             nsh_base::button()
                 .flex_row()
                 .items_center()
@@ -271,7 +286,9 @@ fn restore_templates(
                 .ease_out()
                 .hover(|s| s.bg(|| theme().muted))
                 .focus_visible(focus_ring)
-                .accessibility_label(move || Some(SharedString::from(format!("Restore {}", name()))))
+                .accessibility_label(move || {
+                    Some(tr_args("app.settings_instructions.restore_name", &[("name", &name())]))
+                })
                 .on_press(move || {
                     listed.set(false);
                     on_restore(&id.get());
@@ -298,7 +315,7 @@ fn restore_templates(
                         .ease_out()
                         .hover(|s| s.bg(|| theme().muted))
                         .focus_visible(focus_ring)
-                        .accessibility_label("Restore all")
+                        .accessibility_label(tr("app.settings_instructions.restore_all"))
                         .on_press(move || {
                             listed.set(false);
                             on_restore("*");
@@ -308,7 +325,10 @@ fn restore_templates(
                             on_restore("*");
                             true
                         })
-                        .child(label("Restore all", Type::Step).font_weight(FontWeight::MEDIUM)),
+                        .child(
+                            label(Tr("app.settings_instructions.restore_all"), Type::Step)
+                                .font_weight(FontWeight::MEDIUM),
+                        ),
                 )
             },
         );
@@ -367,13 +387,17 @@ pub fn workings(all: impl Fn() -> Vec<Instruction> + Copy + 'static) -> View {
     let open: Signal<Option<String>> = signal(None);
     let row = move |piece: ReadSignal<Instruction>, at: ReadSignal<usize>| {
         let id = stored(piece.with_untracked(|piece| piece.id.clone()));
-        let name = SharedString::from(piece.with_untracked(|piece| piece.name.clone()));
+        let name = said(&piece.with_untracked(|piece| piece.name.clone()));
         let opened = computed(move || open.with(|open| open.as_deref() == Some(id.get().as_str())));
         let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
         let spoken = {
             let name = name.clone();
             move || {
-                let state = if opened.get() { "Hide details" } else { "Show details" };
+                let state = if opened.get() {
+                    tr("app.settings_instructions.hide_details")
+                } else {
+                    tr("app.settings_instructions.show_details")
+                };
                 Some(SharedString::from(format!("{name}. {state}")))
             }
         };

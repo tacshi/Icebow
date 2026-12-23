@@ -1,3 +1,4 @@
+use crate::i18n::tr_string;
 mod activity;
 mod canvas;
 mod github;
@@ -57,8 +58,8 @@ pub(in crate::screens) fn resolve_rex_host_presentation(
         return (raw_label.to_owned(), raw_icon.map(ToOwned::to_owned), false);
     }
     let clean_computer = computer_display.trim();
-    let usable_computer =
-        !clean_computer.is_empty() && (!elsewhere || !clean_computer.eq_ignore_ascii_case("Your host"));
+    let usable_computer = !clean_computer.is_empty()
+        && (!elsewhere || !clean_computer.eq_ignore_ascii_case(&tr_string("settings.workspace.your_host")));
     let display_label = if usable_computer
         && icebow_proto::rex_label_is_default_for_local_machine(raw_label, raw_endpoint, machine_names)
     {

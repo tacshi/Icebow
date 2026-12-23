@@ -4,6 +4,7 @@
 //! where the chat is hidden a strip beneath the Canvas says so. What did not arrive is always shown,
 //! with why, until it is retried or dismissed.
 
+use crate::i18n::{tr, tr_args_string, tr_string};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Call, SessionId};
@@ -62,7 +63,7 @@ impl CanvasSends {
     /// Sends `payload` and tells `pulse` whether it arrived.
     pub(super) fn send(&self, payload: Value, pulse: impl FnOnce(bool) + 'static) {
         if format_canvas_sent_preview(&payload).is_empty() {
-            self.refuse(payload, "There was nothing in it to send.");
+            self.refuse(payload, tr("app.canvas_send_feedback.there_was_nothing_in_it_to_send"));
             return pulse(false);
         }
         let call = Call::CanvasEvent {
@@ -84,7 +85,7 @@ impl CanvasSends {
             let outcome = match answer {
                 Some(Ok(_)) => Ok(()),
                 Some(Err(why)) => Err(why),
-                None => Err("Sending did not finish.".to_owned()),
+                None => Err(tr_string("app.canvas_send_feedback.sending_did_not_finish")),
             };
             pulse(outcome.is_ok());
             if outcome.is_ok() && !is_desktop() {
@@ -96,7 +97,9 @@ impl CanvasSends {
                 }
                 _ => {
                     if let Err(why) = outcome {
-                        sends.host.say(format!("Couldn\u{2019}t send to chat. {why}"));
+                        sends
+                            .host
+                            .say(tr_args_string("app.canvas_send_feedback.couldnt_send_to_chat_why", &[("why", &why)]));
                     }
                 }
             }
@@ -107,7 +110,7 @@ impl CanvasSends {
         let quote = format_canvas_send_quote(&self.id, &payload);
         let active = untracked(|| self.host.open_session());
         let (Some(quote), Some(active)) = (quote, active) else {
-            self.refuse(payload, "Open the session it is for, then try again.");
+            self.refuse(payload, tr("app.canvas_send_feedback.open_the_session_it_is_for_then_try_agai"));
             return false;
         };
         if let Some((_, notice)) = self.notice {
@@ -121,13 +124,15 @@ impl CanvasSends {
         true
     }
 
-    fn refuse(&self, payload: Value, why: &'static str) {
+    fn refuse(&self, payload: Value, why: SharedString) {
         match self.notice {
             Some((owner, notice)) => {
                 let seq = begin_canvas_send(notice, payload.clone());
-                settle_canvas_send(owner, notice, seq, payload, Err(why.to_owned()), SENT_NOTICE_DURATION);
+                settle_canvas_send(owner, notice, seq, payload, Err(why.to_string()), SENT_NOTICE_DURATION);
             }
-            None => self.host.say(format!("Couldn\u{2019}t send to chat. {why}")),
+            None => {
+                self.host.say(tr_args_string("app.canvas_send_feedback.couldnt_send_to_chat_why", &[("why", &why)]))
+            }
         }
     }
 }
@@ -207,9 +212,7 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
     let SentStripProps { notice, presentation, on_back_to_chat, on_retry } = props;
     let chat_hidden = computed(move || matches!(presentation.get(), Presentation::Full | Presentation::Sheet));
 
-    let is_failed = move || {
-        notice.try_get().flatten().is_some_and(|now| matches!(now.delivery, Delivery::Failed(_)))
-    };
+    let is_failed = move || notice.try_get().flatten().is_some_and(|now| matches!(now.delivery, Delivery::Failed(_)));
     let is_sending = move || notice.try_get().flatten().is_some_and(|now| now.delivery == Delivery::Sending);
 
     when(
@@ -219,12 +222,10 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
             let back_press = Rc::clone(&on_back_to_chat);
             let back_nav = Rc::clone(&on_back_to_chat);
             let on_retry = Rc::clone(&on_retry);
-            let title = move || {
-                SharedString::from(match (is_failed(), is_sending()) {
-                    (true, _) => "Not sent",
-                    (_, true) => "Sending\u{2026}",
-                    _ => "Sent to chat",
-                })
+            let title = move || match (is_failed(), is_sending()) {
+                (true, _) => tr("app.canvas_send_feedback.not_sent"),
+                (_, true) => tr("app.canvas_send_feedback.sending"),
+                _ => tr("app.canvas_send_feedback.sent_to_chat"),
             };
             let count_text = move || {
                 let count = notice.try_get().flatten().map_or(0, |now| now.count);
@@ -337,7 +338,7 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
                         .child(when(is_failed, move || {
                             let press = retry.clone();
                             let nav = retry.clone();
-                            icon_text_button(Variant::Default, back_size, Icon::Refresh, "Retry")
+                            icon_text_button(Variant::Default, back_size, Icon::Refresh, tr("common.retry"))
                                 .test_id("canvas-sent-retry")
                                 .on_press(press)
                                 .nav_focus_scoped(NavZone::Stage, 2, 10, false, move || {
@@ -350,21 +351,32 @@ pub(super) fn build_sent_strip(props: SentStripProps) -> impl IntoElement {
                             move || {
                                 let press = Rc::clone(&back_press);
                                 let nav = Rc::clone(&back_nav);
-                                icon_text_button(Variant::Default, back_size, Icon::Chat, "Back to chat")
-                                    .test_id("canvas-sent-back-to-chat")
-                                    .on_press(move || {
-                                        notice.set(None);
-                                        press();
-                                    })
-                                    .nav_focus_scoped(NavZone::Stage, 2, 10, false, move || {
+                                icon_text_button(
+                                    Variant::Default,
+                                    back_size,
+                                    Icon::Chat,
+                                    tr("app.canvas_send_feedback.back_to_chat"),
+                                )
+                                .test_id("canvas-sent-back-to-chat")
+                                .on_press(move || {
+                                    notice.set(None);
+                                    press();
+                                })
+                                .nav_focus_scoped(
+                                    NavZone::Stage,
+                                    2,
+                                    10,
+                                    false,
+                                    move || {
                                         notice.set(None);
                                         nav();
                                         true
-                                    })
+                                    },
+                                )
                             },
                         ))
                         .child(
-                            small_icon_button(Icon::Close, || SharedString::from("Dismiss sent notice"))
+                            small_icon_button(Icon::Close, || tr("app.canvas_send_feedback.dismiss_sent_notice"))
                                 .test_id("canvas-sent-dismiss")
                                 .on_press(move || notice.set(None))
                                 .nav_focus_scoped(NavZone::Stage, 2, 20, false, move || {

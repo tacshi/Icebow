@@ -1,4 +1,6 @@
 use super::*;
+use crate::i18n::Tr;
+use crate::i18n::tr;
 
 pub(super) const INBOX: f32 = 320.0;
 
@@ -91,7 +93,7 @@ where
         .flex_1()
         .min_h(px(0.0))
         .test_id("inbox")
-        .label("Sessions")
+        .label(Tr("app.layout_lists.sessions"))
         .child(ends().px_2().pb_1().child(groups).child(folds));
     let body = match on_pull_command {
         Some(on_pull) => pull_command_wrap(list, on_pull).into_element(),
@@ -137,7 +139,7 @@ where
     runs_underneath(scrolled);
     let list = scrolling()
         .test_id("feed")
-        .label("Sessions")
+        .label(Tr("app.layout_lists.sessions"))
         .element_ref(&scrolled)
         .fading_edge_length(touch_bottom_fade)
         .child(list.child(measure().child(groups)).child(measure().child(folds)));
@@ -165,7 +167,7 @@ pub fn column_list_with_pull<H, G, D>(
     column_list_inner(head, groups, folds, Some(on_pull_command))
 }
 
-const SEARCHES: &str = "Search sessions";
+const SEARCHES: &str = "app.keybindings_catalog.search_sessions";
 
 /// The frame of a field that searches a list, its glyph first.
 fn search_frame() -> View {
@@ -219,7 +221,7 @@ fn escape_ends(on_end: impl Fn() + 'static) -> impl Fn(&str) {
 }
 
 fn stop_searching(on_end: impl Fn() + Copy + 'static) -> ButtonElement {
-    small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || "Stop searching".into())
+    small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || tr("app.layout_lists.stop_searching"))
         .on_press(on_end)
         .nav_focus_in_scope(1, 50, false, move || {
             on_end();
@@ -240,8 +242,15 @@ pub fn search_field(
         .bg(|| theme().card)
         .focus_within(|s| s.border_color(|| theme().ring))
         .child(
-            search_input(at, crate::i18n::Tr("common.search"), SEARCHES, typed, on_type, escape_ends(on_end))
-                .auto_focus(true),
+            search_input(
+                at,
+                crate::i18n::Tr("common.search"),
+                crate::i18n::l(SEARCHES),
+                typed,
+                on_type,
+                escape_ends(on_end),
+            )
+            .auto_focus(true),
         )
         .child(stop_searching(on_end))
 }
@@ -273,7 +282,7 @@ pub fn side_search_with(
 /// is pointed at or typed in. Its cross, there while something is typed, clears it.
 pub fn quiet_search(
     at: ElementRef,
-    named: &'static str,
+    named: impl IntoReactive<SharedString>,
     typed: impl Fn() -> String + Copy + 'static,
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,
@@ -285,7 +294,7 @@ pub fn quiet_search(
 /// it takes the keyboard as it comes when `takes`.
 pub fn keyed_search(
     at: ElementRef,
-    named: &'static str,
+    named: impl IntoReactive<SharedString>,
     typed: impl Fn() -> String + Copy + 'static,
     on_type: impl Fn(String) + 'static,
     on_end: impl Fn() + Copy + 'static,

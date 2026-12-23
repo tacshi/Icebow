@@ -4,6 +4,7 @@
 mod command;
 mod icon;
 mod seen;
+use crate::i18n::{said, tr_args_string, verb};
 pub(super) use command::command_summary;
 use seen::Sight;
 
@@ -185,6 +186,30 @@ fn looks_like_file_path(path: &str) -> bool {
     has_ext || EXTENSIONLESS_FILES.contains(&name)
 }
 
+/// A step's words as shown: the host's own sentences, and the verb of a command, search or
+/// fetch it named, in the person's language; what the agent wrote stays as written.
+fn step_words(text: &str, detail: Option<&StepDetail>) -> SharedString {
+    let kind = detail.and_then(|d| d.kind);
+    let command = detail.and_then(|d| d.command.as_deref()).map(str::trim);
+    if let Some(run) = text.strip_prefix("Run ")
+        && let Some(command) = command
+        && command.split_whitespace().take(2).eq(run.split_whitespace().take(2))
+    {
+        return tr_args("app.step.run_command", &[("command", &run)]);
+    }
+    if let Some(query) = text.strip_prefix("Search ")
+        && kind == Some(StepKind::Search)
+    {
+        return tr_args("app.step_command.search_query", &[("query", &query)]);
+    }
+    if let Some(url) = text.strip_prefix("Fetch ")
+        && url.starts_with("http")
+    {
+        return tr_args("app.step.fetch_url", &[("url", &url)]);
+    }
+    said(text)
+}
+
 fn leading_verb(text: &str) -> Option<&str> {
     let (first, rest) = text.split_once(' ')?;
     (!rest.trim().is_empty() && FILE_VERBS.contains(&first)).then_some(first)
@@ -330,8 +355,8 @@ fn failure_badge(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> im
     let says = move || -> SharedString {
         let Some(detail) = detail() else { return SharedString::default() };
         match (detail.exit_code, detail.status) {
-            (Some(code), _) if code != 0 => format!("exit {code}").into(),
-            (_, StepStatus::Failed) => "failed".into(),
+            (Some(code), _) if code != 0 => tr_args("app.turn_step.exit_code", &[("code", &code)]),
+            (_, StepStatus::Failed) => tr("app.turn_step.failed"),
             _ => SharedString::default(),
         }
     };
@@ -353,7 +378,7 @@ fn file_chip_button(
     let full_path = move || parts().map(|p| p.full_path).unwrap_or_default();
     let spoken = move || -> Option<SharedString> {
         let p = parts()?;
-        let does = if matches!(sight(), Sight::Seen(..)) { "Look at" } else { "Open" };
+        let does = if matches!(sight(), Sight::Seen(..)) { tr("app.turn_step.look_at") } else { tr("common.open") };
         Some(match p.lines {
             Some(lines) => SharedString::from(format!("{does} {} {}", p.display, lines)),
             None => SharedString::from(format!("{does} {}", p.display)),
@@ -706,7 +731,9 @@ fn prompt_drawer(detail: impl Fn() -> Option<StepDetail> + Copy + 'static) -> Vi
             let question_text = move || SharedString::from(item.with(|(_, qa)| qa.question.clone()));
             let answer_text = move || SharedString::from(item.with(|(_, qa)| qa.answer.clone()));
             let has_ans = move || !answer_text().trim().is_empty();
-            let empty_ans = move || SharedString::from(if skipped() { "Skipped" } else { "No answer" });
+            let empty_ans = move || {
+                if skipped() { tr("app.turn_step.skipped") } else { tr("app.turn_step.no_answer") }
+            };
             view()
                 .w_full()
                 .gap_1()
@@ -823,11 +850,12 @@ pub(super) fn seen_step_row(
         }
         let whole = words();
         let (head, added, removed) = split_step_changes(&whole);
-        if added.is_some() || removed.is_some() { SharedString::from(head.to_owned()) } else { whole }
+        let head = if added.is_some() || removed.is_some() { head } else { &whole };
+        step_words(head, detail().as_ref())
     };
 
     let row_body = when(has_file, move || {
-        let verb = move || file_parts.get().map(|p| p.verb).unwrap_or_default();
+        let verb = move || file_parts.get().map(|p| verb(&p.verb)).unwrap_or_default();
         let toggle_diff = when(expandable, move || {
             let spoken = move || {
                 let open = expanded();
@@ -915,12 +943,18 @@ pub(super) fn seen_step_row(
                     .and_then(|d| d.computer)
                     .map(|c| c.trim().to_owned())
                     .filter(|c| !c.is_empty())
-                    .map(|c| format!(" on {c}"))
+                    .map(|c| tr_args_string("app.turn_step.on_computer", &[("computer", &c)]))
                     .unwrap_or_default();
                 Some(SharedString::from(if expanded() {
-                    format!("{text}{where_on}. Hide details")
+                    tr_args_string(
+                        "app.turn_step.textwhere_on_hide_details",
+                        &[("text", &text), ("where_on", &where_on)],
+                    )
                 } else {
-                    format!("{text}{where_on}. Show details")
+                    tr_args_string(
+                        "app.turn_step.textwhere_on_show_details",
+                        &[("text", &text), ("where_on", &where_on)],
+                    )
                 }))
             };
             let row_h = step_row_height();

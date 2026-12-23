@@ -373,7 +373,7 @@ fn terminal_tab_dock_inner(
         let pill_inset = metrics.pill_inset;
         let list = tabs()
             .orientation(Some(Axis::Horizontal))
-            .accessibility_label(list_label)
+            .accessibility_label(crate::i18n::tr_or_literal(list_label))
             .indicator_style(move |s| {
                 s.top(px(pill_inset))
                     .bottom(px(pill_inset))
@@ -398,7 +398,7 @@ fn terminal_tab_dock_inner(
             .flex_shrink(1.0)
             .min_w(px(0.0))
             .h(px(metrics.height))
-            .label(list_label)
+            .label(crate::i18n::tr_or_literal(list_label))
             .child(list);
 
         frosted_interactive(
@@ -433,7 +433,7 @@ fn terminal_tab_dock_inner(
             .focus_visible(focus_ring)
             .disabled(adding)
             .disabled_style(|s| s.opacity(0.45))
-            .accessibility_label(add_label)
+            .accessibility_label(crate::i18n::tr_or_literal(add_label))
             .test_id(add_test_id)
             .on_press(on_add)
             .child(icon(Icon::Plus, metrics.add_icon_size));

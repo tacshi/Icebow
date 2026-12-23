@@ -1,3 +1,5 @@
+use crate::i18n::said;
+use crate::i18n::{Tr, tr, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::AgentQuota;
@@ -485,8 +487,8 @@ where
                 let star_selected = move || starred.get() && query.with(|q| q.trim().is_empty());
                 let star_btn = rail_tile(
                     star_selected,
-                    || SharedString::from("Pinned models"),
-                    || SharedString::from("Pinned models"),
+                    || tr("app.line_agent.pinned_models"),
+                    || tr("app.line_agent.pinned_models"),
                     move || {
                         query.set(String::new());
                         starred.update(|on| *on = !*on);
@@ -560,7 +562,7 @@ where
                     .style_when(star_selected, |s| {
                         s.bg(|| theme().card).border_color(|| theme().border).text_color(|| theme().foreground)
                     })
-                    .accessibility_label("Pinned models")
+                    .accessibility_label(tr("app.line_agent.pinned_models"))
                     .on_press(move || {
                         query.set(String::new());
                         starred.update(|on| *on = !*on);
@@ -653,7 +655,7 @@ where
                                     .duration(motion::INSTANT)
                                     .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
                                     .focus_visible(focus_ring)
-                                    .accessibility_label("Clear search")
+                                    .accessibility_label(tr("app.line_agent.clear_search"))
                                     .on_press(move || {
                                         query.set(String::new());
                                         search_ref.focus();
@@ -703,10 +705,10 @@ where
                                     _ => {}
                                 }
                             })
-                            .placeholder("Search models\u{2026}")
+                            .placeholder(tr_string("app.line_agent.search_models"))
                             .placeholder_color(|| color(theme().muted_foreground))
                             .caret_color(|| color(theme().ring))
-                            .label("Search models")
+                            .label(Tr("app.line_agent.search_models_2"))
                             .auto_correct(false)
                             .flex_1()
                             .min_w(px(0.0))
@@ -770,13 +772,13 @@ where
                     if !query.with(|q| q.trim().is_empty()) {
                         let count = entries.with(Vec::len);
                         return SharedString::from(match count {
-                            0 => "No matches".to_owned(),
+                            0 => tr_string("app.line_agent.no_matches"),
                             1 => "1 model".to_owned(),
                             n => format!("{n} models"),
                         });
                     }
                     if starred.get() {
-                        return SharedString::from("Pinned");
+                        return tr("app.line_agent.pinned");
                     }
                     agent()
                 };
@@ -850,7 +852,7 @@ where
                             }),
                     )
                     .child(when(show_default, || {
-                        label("Default", Type::Micro).flex_shrink_0().text_color(|| theme().muted_foreground)
+                        label(Tr("common.default"), Type::Micro).flex_shrink_0().text_color(|| theme().muted_foreground)
                     }));
 
                 let words =
@@ -939,12 +941,18 @@ where
                         .focus_visible(focus_ring)
                         .accessibility_label(move || {
                             entry.with(|e| {
-                                let verb = if e.pinned { "Unpin" } else { "Pin" };
+                                let verb = if e.pinned { tr("app.line_agent.unpin") } else { tr("app.line_agent.pin") };
                                 Some(SharedString::from(format!("{verb} {}", e.name)))
                             })
                         })
                         .child(hint_on(
-                            move || SharedString::from(if is_pinned() { "Unpin model" } else { "Pin model" }),
+                            move || {
+                                if is_pinned() {
+                                    tr("app.line_agent.unpin_model")
+                                } else {
+                                    tr("app.line_agent.pin_model")
+                                }
+                            },
                             Placement::Top,
                         ))
                         .on_press(do_pin)
@@ -984,11 +992,11 @@ where
                 move || {
                     let message = move || {
                         if !query.with(|q| q.trim().is_empty()) {
-                            SharedString::from("No matching models.")
+                            tr("app.line_agent.no_matching_models")
                         } else if starred.get() {
-                            SharedString::from("Star a model to keep it here across providers.")
+                            tr("app.line_agent.star_a_model_to_keep_it_here_across_prov")
                         } else {
-                            SharedString::from("This agent hasn\u{2019}t listed any models yet.")
+                            tr("app.line_agent.this_agent_hasnt_listed_any_models_yet")
                         }
                     };
                     view()
@@ -1009,7 +1017,7 @@ where
                 },
             );
 
-            let model_list = scroll().max_h(px(MODELS_MAX_H)).label("Models").child(
+            let model_list = scroll().max_h(px(MODELS_MAX_H)).label(Tr("app.line_agent.models")).child(
                 view()
                     .px_1p5()
                     .pt_1p5()
@@ -1026,7 +1034,8 @@ where
                 move || !compact() && has_reasoning(),
                 move || {
                     let opt = move || reasoning_of(&all()).cloned();
-                    let header_name = move || opt().map(|o| o.name).unwrap_or_else(|| SharedString::from("Reasoning"));
+                    let header_name =
+                        move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.reasoning"));
                     let model_short = move || {
                         let current = model();
                         if current.is_empty() {
@@ -1091,7 +1100,7 @@ where
                             .child(when(
                                 move || is_default() && !is_chosen(),
                                 || {
-                                    label("Default", Type::Micro)
+                                    label(Tr("common.default"), Type::Micro)
                                         .flex_shrink_0()
                                         .text_color(|| theme().muted_foreground)
                                 },
@@ -1146,7 +1155,7 @@ where
                         .border_color(|| theme().border)
                         .child(header)
                         .child(
-                            scroll().max_h(px(MODELS_MAX_H)).label("Reasoning").child(
+                            scroll().max_h(px(MODELS_MAX_H)).label(Tr("app.line_agent.reasoning")).child(
                                 view().p_1p5().gap_0p5().child(each(choices, |p: &Pick| p.key.clone(), choice_row)),
                             ),
                         )
@@ -1158,7 +1167,8 @@ where
                 move || compact() && has_reasoning(),
                 move || {
                     let opt = move || reasoning_of(&all()).cloned();
-                    let header_name = move || opt().map(|o| o.name).unwrap_or_else(|| SharedString::from("Reasoning"));
+                    let header_name =
+                        move || opt().map(|o| said(&o.name)).unwrap_or_else(|| tr("app.line_agent.reasoning"));
                     let choices = move || opt().map(|o| o.choices).unwrap_or_default();
                     let pill = move |one: ReadSignal<Pick>, _| {
                         let value = stored(one.with_untracked(|p| p.key.clone()));
@@ -1219,12 +1229,17 @@ where
                     out.push(FooterOption {
                         is_mode: true,
                         key: m.key.clone(),
-                        name: m.name.clone(),
+                        name: said(&m.name),
                         choices: m.choices.clone(),
                     });
                 }
                 for extra in extras_of(&options) {
-                    out.push(FooterOption { is_mode: false, key: extra.key, name: extra.name, choices: extra.choices });
+                    out.push(FooterOption {
+                        is_mode: false,
+                        key: extra.key,
+                        name: said(&extra.name),
+                        choices: extra.choices,
+                    });
                 }
                 out
             });
@@ -1551,7 +1566,7 @@ pub(super) fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) 
             if taker.quota_note.is_empty() { item } else { item.subtitle(taker.quota_note.clone()) }
         };
         let agents = takers.iter().map(agent);
-        items.push(MenuButtonItem::section("Which agent", agents).single_selection(true));
+        items.push(MenuButtonItem::section(tr("app.line_agent.which_agent"), agents).single_selection(true));
     }
     if !options.is_empty() {
         let option = |option: &Choosable| {
@@ -1559,7 +1574,7 @@ pub(super) fn agent_items(takers: &[Taker], title: &str, options: &[Choosable]) 
                 let id = format!("{}{PART}{}", option.key, choice.key);
                 MenuButtonItem::new(id, choice.name.clone()).checked(choice.key == option.chosen)
             };
-            MenuButtonItem::submenu(option.name.clone(), option.choices.iter().map(choice))
+            MenuButtonItem::submenu(said(&option.name), option.choices.iter().map(choice))
                 .subtitle(option.says.clone())
                 .single_selection(true)
         };

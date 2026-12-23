@@ -1,3 +1,4 @@
+use crate::i18n::tr_args_string;
 use std::{rc::Rc, sync::OnceLock};
 
 use icebow_proto::{Quote, SessionId, SessionState};
@@ -336,7 +337,7 @@ fn parse_pr_watch(body: &str) -> AutomatedNotice {
     }
 
     let subject = pr.as_ref().map(|num| SharedString::from(format!("PR #{num}")));
-    let pr_label = pr.as_ref().map_or_else(|| "This PR".to_owned(), |num| format!("PR #{num}"));
+    let pr_label = pr.as_ref().map_or_else(|| tr_string("app.turn_notice.this_pr"), |num| format!("PR #{num}"));
 
     let event_count = usize::from(has_ci) + usize::from(has_conflict) + usize::from(comment_count.is_some());
 
@@ -345,13 +346,17 @@ fn parse_pr_watch(body: &str) -> AutomatedNotice {
     } else if event_count > 1 {
         let mut labels = Vec::new();
         if has_ci {
-            labels.push("CI failed".to_owned());
+            labels.push(tr_string("app.turn_notice.ci_failed"));
         }
         if has_conflict {
-            labels.push("merge conflicts".to_owned());
+            labels.push(tr_string("app.turn_notice.merge_conflicts"));
         }
         if let Some(n) = comment_count {
-            labels.push(if n == 1 { "1 review comment".to_owned() } else { format!("{n} review comments") });
+            labels.push(if n == 1 {
+                tr_string("app.turn_notice.1_review_comment")
+            } else {
+                tr_args_string("app.turn_notice.n_review_comments", &[("n", &n)])
+            });
         }
         let tone = if has_ci {
             Tone::Destructive
@@ -360,33 +365,43 @@ fn parse_pr_watch(body: &str) -> AutomatedNotice {
         } else {
             Tone::Live
         };
-        let badge = if has_ci { "CI failed" } else { "Merge conflict" };
-        (tone, Some(SharedString::from(badge)), format!("{pr_label}: {}", labels.join(" · ")))
+        let badge = if has_ci { tr("app.turn_notice.ci_failed") } else { tr("app.turn_notice.merge_conflict") };
+        (tone, Some(badge), format!("{pr_label}: {}", labels.join(" · ")))
     } else if has_ci {
         let summary = match ci_checks {
-            Some(checks) => format!("CI failed on {pr_label}: {checks}"),
-            None => format!("CI failed on {pr_label}"),
+            Some(checks) => tr_args_string(
+                "app.turn_notice.ci_failed_on_pr_label_checks",
+                &[("pr_label", &pr_label), ("checks", &checks)],
+            ),
+            None => tr_args_string("app.turn_notice.ci_failed_on_pr_label", &[("pr_label", &pr_label)]),
         };
-        (Tone::Destructive, Some(SharedString::from("CI failed")), summary)
+        (Tone::Destructive, Some(tr("app.turn_notice.ci_failed")), summary)
     } else if has_conflict {
         let summary = match conflict_base {
-            Some(base) => format!("{pr_label} has merge conflicts with {base}"),
-            None => format!("{pr_label} has merge conflicts"),
+            Some(base) => tr_args_string(
+                "app.turn_notice.pr_label_has_merge_conflicts_with_base",
+                &[("pr_label", &pr_label), ("base", &base)],
+            ),
+            None => tr_args_string("app.turn_notice.pr_label_has_merge_conflicts", &[("pr_label", &pr_label)]),
         };
-        (Tone::Attention, Some(SharedString::from("Merge conflict")), summary)
+        (Tone::Attention, Some(tr("app.turn_notice.merge_conflict")), summary)
     } else {
         let n = comment_count.unwrap_or(1);
-        let badge = if n == 1 { "1 comment".to_owned() } else { format!("{n} comments") };
-        let summary = if n == 1 {
-            format!("1 new review comment on {pr_label}")
+        let badge = if n == 1 {
+            tr_string("app.turn_notice.1_comment")
         } else {
-            format!("{n} new review comments on {pr_label}")
+            tr_args_string("app.turn_notice.n_comments", &[("n", &n)])
+        };
+        let summary = if n == 1 {
+            tr_args_string("app.turn_notice.1_new_review_comment_on_pr_label", &[("pr_label", &pr_label)])
+        } else {
+            tr_args_string("app.turn_notice.n_new_review_comments_on_pr_label", &[("n", &n), ("pr_label", &pr_label)])
         };
         (Tone::Live, Some(SharedString::from(badge)), summary)
     };
 
     AutomatedNotice {
-        source: SharedString::from("PR Watch"),
+        source: tr("app.turn_notice.pr_watch"),
         subject,
         badge,
         summary: SharedString::from(summary),

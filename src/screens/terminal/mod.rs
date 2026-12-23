@@ -1,3 +1,5 @@
+use crate::i18n::tr_string;
+use crate::i18n::{Tr, tr, tr_args};
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use icebow_proto::{Quote, SessionId, Shell};
@@ -180,9 +182,9 @@ pub(crate) const KEY: &str = "terminal-button";
 
 pub(crate) fn name(stage: Stage, shells: Shells) -> SharedString {
     match (stage.is_surface_open(&SurfaceId::terminal()), shells.count()) {
-        (true, _) | (false, 0) => "Terminal".into(),
-        (false, 1) => "Terminal: 1 shell running".into(),
-        (false, n) => format!("Terminal: {n} shells running").into(),
+        (true, _) | (false, 0) => tr("app.screens_terminal.terminal"),
+        (false, 1) => tr("app.screens_terminal.terminal_1_shell_running"),
+        (false, n) => tr_args("app.screens_terminal.terminal_n_shells_running", &[("n", &n)]),
     }
 }
 
@@ -221,7 +223,7 @@ fn tab(
     let close = move || {
         let down = close_down_for_btn.clone();
         let up = close_down_for_btn.clone();
-        small_icon_button(Icon::Close, || "Close this tab".into())
+        small_icon_button(Icon::Close, || tr("app.screens_terminal.close_this_tab"))
             .size(px(20.0))
             .on_press_down(move || down.set(true))
             .on_press_up(move || up.set(false))
@@ -274,10 +276,10 @@ fn tab(
                     }
                 })
                 .auto_focus(true)
-                .placeholder("Tab label")
+                .placeholder(tr_string("app.screens_terminal.tab_label"))
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
-                .label("Tab label")
+                .label(Tr("app.screens_terminal.tab_label"))
                 .w(px(110.0))
                 .h(px(HEAD - 12.0))
                 .text_size(px(12.0))
@@ -342,7 +344,11 @@ fn tab(
         .style_when(is_dragging_this, |s| s.opacity(0.55).cursor(Cursor::Grabbing))
         .accessibility_label(move || {
             let label = title();
-            Some(if is_local() { SharedString::from(format!("{label}, local shell")) } else { label })
+            Some(if is_local() {
+                tr_args("app.screens_terminal.label_local_shell", &[("label", &label)])
+            } else {
+                label
+            })
         })
         .on_press(move || {
             if press_suppress.replace(false) {
@@ -378,7 +384,7 @@ fn tab(
                     .py(px(1.0))
                     .rounded(|| corner(Corner::Small))
                     .bg(|| theme().muted)
-                    .child(label("Local", Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(label(Tr("app.screens_terminal.local"), Type::Micro).text_color(|| theme().muted_foreground))
             },
         ))
         .child(when(move || !pinned() && !editing.get(), close));
@@ -432,10 +438,10 @@ fn tab(
     let menu_items = move || {
         let mut items = Vec::new();
         if !selected() {
-            items.push(("split-right", SharedString::from("Move to split right")));
-            items.push(("split-down", SharedString::from("Move to split down")));
+            items.push(("split-right", tr("app.screens_terminal.move_to_split_right")));
+            items.push(("split-down", tr("app.screens_terminal.move_to_split_down")));
         }
-        items.push(("close", SharedString::from("Close tab")));
+        items.push(("close", tr("app.screens_terminal.close_tab")));
         items
     };
     let on_menu_select = move |key: &str| match key {
@@ -545,7 +551,7 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
                             .bg(|| theme().card)
                             .shadow_lg()
                             .child(
-                                label("Agents of other sessions", Type::Meta)
+                                label(Tr("app.screens_terminal.agents_of_other_sessions"), Type::Meta)
                                     .px_2()
                                     .py_1p5()
                                     .text_color(|| theme().muted_foreground),
@@ -564,12 +570,13 @@ fn elsewhere(host: Host, visit: Rc<dyn Fn(&SessionId)>) -> impl IntoElement {
             .rounded(|| corner(Corner::Small))
             .text_color(|| theme().muted_foreground)
             .hover(|s| s.text_color(|| theme().foreground).bg(|| theme().muted))
-            .accessibility_label(|| Some("Agents of other sessions".into()))
+            .accessibility_label(|| Some(tr("app.screens_terminal.agents_of_other_sessions")))
             .child(icon_of(|| Icon::Agent, 12.0))
             .child(label(count, Type::Meta));
         if !is_desktop() {
             let items = move || agent_items(&agents(), |agent| agent_name(host, agent));
-            return system_menu(|| "Agents of other sessions".into(), items, open, trigger).into_element();
+            return system_menu(|| tr("app.screens_terminal.agents_of_other_sessions"), items, open, trigger)
+                .into_element();
         }
         let trigger = trigger.nav_focus_scoped(NavZone::Stage, 0, 480, false, move || {
             listed.update(|open| *open = !*open);
@@ -609,7 +616,7 @@ fn agent_name(host: Host, agent: &Shell) -> SharedString {
 fn agent_items(agents: &[Shell], name: impl Fn(&Shell) -> SharedString) -> Vec<MenuButtonItem> {
     let item =
         |agent: &Shell| agent.session.as_ref().map(|session| MenuButtonItem::new(session.0.clone(), name(agent)));
-    vec![MenuButtonItem::section("Agents of other sessions", agents.iter().filter_map(item))]
+    vec![MenuButtonItem::section(tr("app.screens_terminal.agents_of_other_sessions"), agents.iter().filter_map(item))]
 }
 
 /// Picker at the leading end of the terminal bar so the person can open or switch to a shell on
@@ -629,7 +636,8 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
         let chosen = move || active.get() == host;
         let name = move || host.computer_name();
         let here = move || host.connected();
-        let state = move || -> SharedString { if here() { SharedString::default() } else { "Away".into() } };
+        let state =
+            move || -> SharedString { if here() { SharedString::default() } else { tr("app.screens_terminal.away") } };
         let on_pick = on_pick_row.clone();
         let on_pick_remote = on_pick.clone();
         crate::ui::pressable()
@@ -687,7 +695,12 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
                             .border_color(|| theme().border)
                             .bg(|| theme().card)
                             .shadow_lg()
-                            .child(label("Computer", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                            .child(
+                                label(Tr("app.screens_terminal.computer"), Type::Meta)
+                                    .px_2()
+                                    .py_1()
+                                    .text_color(|| theme().muted_foreground),
+                            )
                             .child(each(computers, |host: &Host| host.key(), row.clone()))
                     },
                 )
@@ -706,7 +719,9 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
             .bg(|| theme().muted.opacity(0.6))
             .text_color(|| theme().foreground)
             .hover(|s| s.bg(|| theme().muted))
-            .accessibility_label(move || Some(SharedString::from(format!("Terminal computer: {}", active_name()))))
+            .accessibility_label(move || {
+                Some(tr_args("app.screens_terminal.terminal_computer_name", &[("name", &active_name())]))
+            })
             .child(view().flex_shrink_0().child(icon_of(move || Icon::Computer, if desktop { 12.0 } else { 14.0 })))
             .child(
                 label(active_name, if desktop { Type::Meta } else { Type::Step })
@@ -728,9 +743,10 @@ fn machine_picker(desk: Desk, active: Memo<Host>, on_pick: Rc<dyn Fn(Host)>) -> 
                     let label = if host.connected() { name } else { format!("{name} (Away)").into() };
                     MenuButtonItem::new(host.key(), label).checked(host == current)
                 });
-                vec![MenuButtonItem::section("Computer", entries).single_selection(true)]
+                vec![MenuButtonItem::section(tr("app.screens_terminal.computer"), entries).single_selection(true)]
             };
-            return system_menu(|| "Choose computer".into(), items, pick_by_key, trigger).into_element();
+            return system_menu(|| tr("app.screens_terminal.choose_computer"), items, pick_by_key, trigger)
+                .into_element();
         }
         let trigger = trigger.nav_focus_scoped(NavZone::Stage, 0, 10, false, move || {
             listed.update(|open| *open = !*open);
@@ -767,39 +783,48 @@ fn mobile_terminal_action_items(shells: Shells) -> Vec<MenuButtonItem> {
     let can_open = shells.can_open_shell();
     let mut actions = Vec::new();
     if can_open {
-        actions.push(MenuButtonItem::new("act:new", "New shell").icon("plus").svg(Icon::Plus.bar_symbol()));
         actions.push(
-            MenuButtonItem::new("act:split-right", "Split right")
+            MenuButtonItem::new("act:new", tr("app.screens_terminal.new_shell"))
+                .icon("plus")
+                .svg(Icon::Plus.bar_symbol()),
+        );
+        actions.push(
+            MenuButtonItem::new("act:split-right", tr("app.screens_terminal.split_right"))
                 .icon("rectangle.split.2x1")
                 .svg(Icon::SideBySide.bar_symbol()),
         );
         actions.push(
-            MenuButtonItem::new("act:split-down", "Split down")
+            MenuButtonItem::new("act:split-down", tr("app.screens_terminal.split_down"))
                 .icon("rectangle.split.1x2")
                 .svg(Icon::Stacked.bar_symbol()),
         );
     }
     if can_float {
         actions.push(
-            MenuButtonItem::new("act:float", if is_floating { "Dock pane" } else { "Float pane" })
-                .icon("macwindow.on.rectangle")
-                .svg(Icon::FloatPane.bar_symbol()),
+            MenuButtonItem::new(
+                "act:float",
+                if is_floating { tr("app.screens_terminal.dock_pane") } else { tr("app.screens_terminal.float_pane") },
+            )
+            .icon("macwindow.on.rectangle")
+            .svg(Icon::FloatPane.bar_symbol()),
         );
     }
     if is_split && !is_floating {
         actions.push(
-            MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" })
-                .icon(if is_zoomed {
-                    "arrow.down.right.and.arrow.up.left"
-                } else {
-                    "arrow.up.left.and.arrow.down.right"
-                })
-                .svg(if is_zoomed { Icon::Shrink.bar_symbol() } else { Icon::Expand.bar_symbol() }),
+            MenuButtonItem::new(
+                "act:zoom",
+                if is_zoomed { tr("app.screens_terminal.restore_split") } else { tr("app.screens_terminal.zoom_pane") },
+            )
+            .icon(if is_zoomed { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" })
+            .svg(if is_zoomed { Icon::Shrink.bar_symbol() } else { Icon::Expand.bar_symbol() }),
         );
     }
     if !active_pinned && !heads.is_empty() {
         actions.push(
-            MenuButtonItem::new("act:close", "Close tab").icon("xmark").svg(Icon::Close.bar_symbol()).destructive(true),
+            MenuButtonItem::new("act:close", tr("app.screens_terminal.close_tab"))
+                .icon("xmark")
+                .svg(Icon::Close.bar_symbol())
+                .destructive(true),
         );
     }
     actions
@@ -847,7 +872,7 @@ fn leading_bar(
                 };
                 let active_title = move || -> SharedString {
                     let shown = shells.shown_tab();
-                    titles.with(|all| all.get(shown).cloned()).unwrap_or_else(|| "Terminal".into())
+                    titles.with(|all| all.get(shown).cloned()).unwrap_or_else(|| tr("app.screens_terminal.terminal"))
                 };
                 let menu_items = move || {
                     let heads = shells.heads();
@@ -856,13 +881,21 @@ fn leading_bar(
                     let mut sections = Vec::new();
                     if !heads.is_empty() {
                         let tab_entries = heads.iter().enumerate().map(|(i, _)| {
-                            let label_text =
-                                all_titles.get(i).cloned().unwrap_or_else(|| format!("Shell {}", i + 1).into());
+                            let label_text = all_titles
+                                .get(i)
+                                .cloned()
+                                .unwrap_or_else(|| tr_args("app.screens_terminal.shell_n", &[("n", &(i + 1))]));
                             MenuButtonItem::new(format!("tab:{i}"), label_text).checked(i == shown)
                         });
-                        sections.push(MenuButtonItem::section("Shells", tab_entries).single_selection(true));
+                        sections.push(
+                            MenuButtonItem::section(tr("app.screens_terminal.shells"), tab_entries)
+                                .single_selection(true),
+                        );
                     }
-                    sections.push(MenuButtonItem::section("Actions", mobile_terminal_action_items(shells)));
+                    sections.push(MenuButtonItem::section(
+                        tr("app.screens_terminal.actions"),
+                        mobile_terminal_action_items(shells),
+                    ));
                     sections
                 };
                 let trigger = view()
@@ -889,7 +922,7 @@ fn leading_bar(
                             .child(icon_of(|| Icon::ChevronDown, 12.0)),
                     );
                 system_menu(
-                    move || SharedString::from(format!("Shell: {}", active_title())),
+                    move || tr_args("app.screens_terminal.shell_name", &[("name", &active_title())]),
                     menu_items,
                     move |picked| handle_mobile_terminal_action(shells, start(), picked),
                     trigger,
@@ -915,7 +948,7 @@ fn leading_bar(
         .fading_edge_length(|| nsh_core::FadingEdge::both(px(16.0)))
         .flex_shrink(1.0)
         .min_w(px(0.0))
-        .label("Shells")
+        .label(Tr("app.screens_terminal.shells"))
         .child(dynamic(move || {
             let host = active_host.get();
             untracked(|| {
@@ -926,7 +959,7 @@ fn leading_bar(
                 let shown = move || shells.shown_tab();
                 base_tabs()
                     .orientation(Some(Axis::Horizontal))
-                    .accessibility_label("Shells")
+                    .accessibility_label(tr("app.screens_terminal.shells"))
                     .indicator_style(|s| {
                         s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted)
                     })
@@ -943,7 +976,10 @@ fn leading_bar(
         }));
     let add_btn = small_icon_button(
         Icon::Plus,
-        crate::ui::action_tooltip(|| "New shell".into(), crate::keybindings::ActionId::TerminalNewTab),
+        crate::ui::action_tooltip(
+            || tr("app.screens_terminal.new_shell"),
+            crate::keybindings::ActionId::TerminalNewTab,
+        ),
     )
     .size(px(26.0))
     .flex_shrink_0()
@@ -1001,8 +1037,13 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
                             .text_color(|| theme().muted_foreground)
                             .child(icon_of(|| Icon::More, 18.0));
                         system_menu(
-                            || "Terminal actions".into(),
-                            move || vec![MenuButtonItem::section("Terminal", mobile_terminal_action_items(shells))],
+                            || tr("app.screens_terminal.terminal_actions"),
+                            move || {
+                                vec![MenuButtonItem::section(
+                                    tr("app.screens_terminal.terminal"),
+                                    mobile_terminal_action_items(shells),
+                                )]
+                            },
                             move |picked| handle_mobile_terminal_action(shells, start(), picked),
                             trigger,
                         )
@@ -1013,7 +1054,7 @@ fn tools_bar(desk: Desk, active_host: Memo<Host>, visit: Rc<dyn Fn(&SessionId)>)
             },
         );
         let tablet_add = when(panes, move || {
-            sized_icon_button(Icon::Plus, 18.0, 36.0, 4.0, || "New shell".into())
+            sized_icon_button(Icon::Plus, 18.0, 36.0, 4.0, || tr("app.screens_terminal.new_shell"))
                 .test_id("terminal-tab-add")
                 .disabled(move || !active_host.get().shells().can_open_shell())
                 .on_press(move || {
@@ -1080,8 +1121,8 @@ impl Surface for TerminalSurface {
         SurfaceSpec {
             id: SurfaceId::terminal(),
             scope: SurfaceScope::Host,
-            title: computed(|| SharedString::from("Terminal")),
-            close_label: computed(|| SharedString::from("Hide the terminal")),
+            title: computed(|| tr("app.screens_terminal.terminal")),
+            close_label: computed(|| tr("app.screens_terminal.hide_the_terminal")),
             icon: Icon::Terminal,
             symbol: "terminal",
             min_width: 320.0,

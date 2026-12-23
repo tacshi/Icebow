@@ -1,5 +1,6 @@
 //! Styled NSH `ui` primitives for GitHub pull requests, issues, checks, review threads, and search.
 
+use crate::i18n::{Tr, tr, tr_args, tr_string};
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, DiffDecoration, DiffLayout, DiffViewEvent, diff_view, input, tab, tabs, theme};
@@ -151,7 +152,7 @@ fn gh_status_with(glyph: View, says: impl Into<SharedString>, then: Option<Share
 pub fn gh_merge_summary(says: impl Fn() -> SharedString + Copy + 'static, short_sha: SharedString) -> View {
     let spoken = {
         let sha = short_sha.clone();
-        move || SharedString::from(format!("{} at commit {sha}. Refuses if a newer commit lands first.", says()))
+        move || tr_args("app.ui_github.what_at_commit_sha_refuses_if_a_newer_co", &[("what", &says()), ("sha", &sha)])
     };
     view()
         .flex_row()
@@ -228,7 +229,7 @@ pub fn gh_meta_pill(text: impl Into<SharedString>) -> View {
 /// Inline button text for opening a session linked to a pull request or issue.
 pub fn gh_session_link(id: impl Into<SharedString>) -> ButtonElement {
     let id: SharedString = id.into();
-    let spoken = SharedString::from(format!("Open session {id}"));
+    let spoken = tr_args("app.ui_github.open_session_id", &[("id", &id)]);
     let reach = if is_desktop() { 0.0 } else { 12.0 };
     nsh_base::button()
         .flex_row()
@@ -358,7 +359,7 @@ pub fn is_safe_http_url(url: &str) -> bool {
 pub fn gh_detail_head(glyph: Icon, tone: GitHubTone, title: SharedString, of: SharedString, url: String) -> View {
     let shows = is_safe_http_url(&url).then(|| {
         let url_nav = url.clone();
-        small_icon_button(Icon::External, || "Open on GitHub".into())
+        small_icon_button(Icon::External, || tr("app.ui_github.open_on_github"))
             .on_press(move || {
                 if is_safe_http_url(&url) {
                     drop(open_url(url.clone()));
@@ -457,7 +458,7 @@ pub fn gh_check_row(
 pub struct GhDetailTab {
     pub key: &'static str,
     pub glyph: Icon,
-    pub label: &'static str,
+    pub label: SharedString,
     pub badge: Option<(SharedString, GitHubTone)>,
 }
 
@@ -491,7 +492,7 @@ fn gh_detail_tabs_with_remote(
         let on = move || chosen() == key;
         let spoken = match &item.badge {
             Some((b, _)) if !b.is_empty() => SharedString::from(format!("{}, {b}", item.label)),
-            _ => SharedString::from(item.label),
+            _ => item.label.clone(),
         };
         let badge = item.badge.map(|(text, tone)| {
             view()
@@ -527,7 +528,11 @@ fn gh_detail_tabs_with_remote(
                     .items_center()
                     .gap_1p5()
                     .child(icon(item.glyph, 14.0))
-                    .child(label(item.label, Type::Step).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
+                    .child(
+                        label(item.label.clone(), Type::Step)
+                            .number_of_lines(1)
+                            .style_when(on, |s| s.font_weight(STRONG)),
+                    )
                     .child(badge),
             )
             .child(indicator);
@@ -544,7 +549,7 @@ fn gh_detail_tabs_with_remote(
     };
     let strip = tabs()
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label("Pull request sections")
+        .accessibility_label(tr("app.ui_github.pull_request_sections"))
         .min_w(relative(1.0))
         .max_w(px(GH_READING))
         .self_center()
@@ -563,7 +568,8 @@ fn gh_detail_tabs_with_remote(
 /// One conversation comment card inside a pull request or issue detail view, holding a rendered
 /// Markdown body.
 pub fn gh_comment_card(author: String, age: String, body: View) -> View {
-    let who = SharedString::from(if author.is_empty() { "Comment".to_owned() } else { format!("@{author}") });
+    let who =
+        SharedString::from(if author.is_empty() { tr_string("app.ui_github.comment") } else { format!("@{author}") });
     let when_label = (!age.is_empty()).then(|| {
         let age = SharedString::from(age);
         label(move || age.clone(), Type::Micro).tabular_nums().text_color(|| theme().muted_foreground).flex_shrink_0()
@@ -611,16 +617,20 @@ pub fn gh_review_thread_card(
     let where_text = match line {
         Some(l) if !path.is_empty() => format!("{path}:{l}"),
         _ if !path.is_empty() => path,
-        _ => "Review thread".to_owned(),
+        _ => tr_string("app.ui_github.review_thread"),
     };
     let file_icon = Icon::of_file(&where_text);
     let where_s = SharedString::from(where_text);
-    let resolved_pill = resolved.then(|| gh_meta_pill("Resolved"));
+    let resolved_pill = resolved.then(|| gh_meta_pill(tr("app.ui_github.resolved")));
     let body_rows: Vec<View> = entries
         .into_iter()
         .enumerate()
         .map(|(idx, (author, age, body))| {
-            let who = SharedString::from(if author.is_empty() { "Reviewer".to_owned() } else { format!("@{author}") });
+            let who = SharedString::from(if author.is_empty() {
+                tr_string("app.ui_github.reviewer")
+            } else {
+                format!("@{author}")
+            });
             let when_label = (!age.is_empty()).then(|| {
                 let age = SharedString::from(age);
                 label(move || age.clone(), Type::Micro)
@@ -701,13 +711,14 @@ pub fn gh_check_log_row(
         let name = name.clone();
         let state = state.clone();
         move || {
-            let verb = if expanded() { "Hide failure logs" } else { "View failure logs" };
+            let verb =
+                if expanded() { tr("app.ui_github.hide_failure_logs") } else { tr("app.ui_github.view_failure_logs") };
             SharedString::from(format!("{name}: {state}. {verb}"))
         }
     };
     let external = is_safe_http_url(&url).then(|| {
         let url_nav = url.clone();
-        small_icon_button(Icon::External, || "Open check on GitHub".into())
+        small_icon_button(Icon::External, || tr("app.ui_github.open_check_on_github"))
             .on_press(move || {
                 if is_safe_http_url(&url) {
                     drop(open_url(url.clone()));
@@ -756,19 +767,23 @@ pub fn gh_check_log_row(
             GhCheckLogState::Idle | GhCheckLogState::Loading => view()
                 .px_3()
                 .py_3()
-                .child(label("Loading failure logs\u{2026}", Type::Meta).text_color(|| theme().muted_foreground))
+                .child(
+                    label(Tr("app.ui_github.loading_failure_logs"), Type::Meta).text_color(|| theme().muted_foreground),
+                )
                 .into_element(),
             GhCheckLogState::Loaded(text) => {
                 let copy_text = text.clone();
                 let copy_text_nav = text.clone();
-                let copy_label = move || if copied.get() { "Copied" } else { "Copy log" };
+                let copy_label = move || if copied.get() { tr("common.copied") } else { tr("app.ui_github.copy_log") };
                 let bar = view()
                     .flex_row()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
-                        label("Failure log", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
+                        label(Tr("app.ui_github.failure_log"), Type::Micro)
+                            .font_weight(STRONG)
+                            .text_color(|| theme().muted_foreground),
                     )
                     .child(
                         button(Variant::Default, Size::Sm, copy_label)
@@ -788,15 +803,15 @@ pub fn gh_check_log_row(
                 .p_3()
                 .gap_2()
                 .child(label(move || why.clone(), Type::Meta).text_pretty().text_color(|| theme().muted_foreground))
-                .child(button(Variant::Default, Size::Sm, "Retry").self_start().on_press(on_retry).nav_focus_in_scope(
-                    2,
-                    25,
-                    false,
-                    move || {
-                        on_retry();
-                        true
-                    },
-                ))
+                .child(
+                    button(Variant::Default, Size::Sm, Tr("common.retry"))
+                        .self_start()
+                        .on_press(on_retry)
+                        .nav_focus_in_scope(2, 25, false, move || {
+                            on_retry();
+                            true
+                        }),
+                )
                 .into_element(),
         });
         view()
@@ -856,7 +871,7 @@ pub fn gh_file_diff_card(
     let spoken = {
         let path = path.clone();
         move || {
-            let verb = if expanded() { "Collapse diff" } else { "Expand diff" };
+            let verb = if expanded() { tr("app.ui_github.collapse_diff") } else { tr("app.ui_github.expand_diff") };
             SharedString::from(format!("{path}, +{additions} -{deletions}. {verb}"))
         }
     };
@@ -920,7 +935,7 @@ pub fn gh_file_diff_card(
                 .px_3()
                 .py_3()
                 .child(
-                    label("Diff not available (binary or large file).", Type::Meta)
+                    label(Tr("app.ui_github.diff_not_available_binary_or_large_file"), Type::Meta)
                         .text_color(|| theme().muted_foreground),
                 )
                 .into_element()
@@ -973,7 +988,7 @@ pub fn gh_comment_composer(
     on_submit: impl Fn() + Copy + 'static,
 ) -> View {
     let can_send = move || !disabled() && !posting() && !value().trim().is_empty();
-    let says = move || if posting() { "Posting\u{2026}" } else { "Comment" };
+    let says = move || tr(if posting() { "app.github_view.posting" } else { "app.ui_github.comment" });
     let field = input()
         .multiline(true)
         .w_full()
@@ -983,10 +998,10 @@ pub fn gh_comment_composer(
         .py_2p5()
         .value(value)
         .readonly(posting)
-        .placeholder("Leave a comment\u{2026}")
+        .placeholder(tr_string("app.ui_github.leave_a_comment"))
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label("Leave a comment")
+        .label(Tr("app.ui_github.leave_a_comment_2"))
         .on_change(move |text: &str| on_change(text.to_owned()))
         .text_size(|| px(if tokens::fingers() { 16.0 } else { 14.0 }));
     let bar = view()
@@ -999,7 +1014,7 @@ pub fn gh_comment_composer(
         .border_t_1()
         .border_color(|| theme().border)
         .bg(|| theme().muted.opacity(0.25))
-        .child(label("Markdown supported", Type::Micro).text_color(|| theme().muted_foreground))
+        .child(label(Tr("app.ui_github.markdown_supported"), Type::Micro).text_color(|| theme().muted_foreground))
         .child(
             button(Variant::Primary, Size::Sm, says)
                 .disabled(move || !can_send())
@@ -1076,7 +1091,7 @@ pub fn gh_section_toggle(
 /// Styled search input for the GitHub browser.
 pub fn gh_search_input(
     value: impl Fn() -> String + Copy + 'static,
-    placeholder: &'static str,
+    placeholder: String,
     on_change: impl Fn(String) + 'static,
     on_submit: impl Fn() + 'static,
     on_clear: impl Fn() + Copy + 'static,
@@ -1084,7 +1099,7 @@ pub fn gh_search_input(
     let clear = when(
         move || !value().is_empty(),
         move || {
-            small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || "Clear filter".into())
+            small_icon_button_sized(Icon::Close, tokens::control() - 6.0, || tr("app.ui_github.clear_filter"))
                 .on_press(on_clear)
                 .nav_focus_in_scope(0, 50, false, move || {
                     on_clear();
@@ -1116,10 +1131,10 @@ pub fn gh_search_input(
                 .min_w(px(0.0))
                 .h_full()
                 .value(value)
-                .placeholder(placeholder)
+                .placeholder(placeholder.clone())
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
-                .label(placeholder)
+                .label(placeholder.clone())
                 .return_key_type(ReturnKeyType::Search)
                 .auto_correct(false)
                 .on_change(move |text: &str| on_change(text.to_owned()))
@@ -1172,13 +1187,13 @@ mod tests {
                         GhDetailTab {
                             key: "conversation",
                             glyph: Icon::Comment,
-                            label: "Conversation",
+                            label: "Conversation".into(),
                             badge: Some(("3".into(), GitHubTone::Neutral)),
                         },
                         GhDetailTab {
                             key: "checks",
                             glyph: Icon::Check,
-                            label: "Checks",
+                            label: "Checks".into(),
                             badge: Some(("1 failed".into(), GitHubTone::Danger)),
                         },
                     ],
@@ -1326,7 +1341,7 @@ mod tests {
             view().w_full().p_4().child(
                 gh_search_input(
                     move || query.get(),
-                    "Filter pull requests",
+                    "Filter pull requests".into(),
                     move |next| query.set(next),
                     || {},
                     move || query.set(String::new()),

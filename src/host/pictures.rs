@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::{tr, tr_args_string, tr_string};
 
 pub(super) fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -114,8 +115,12 @@ fn encode_rgb_png(rgb: &[u8], out_w: u32, out_h: u32) -> Result<Vec<u8>, String>
     let mut encoder = png::Encoder::new(&mut png_bytes, out_w, out_h);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|why| format!("Could not encode PNG: {why}"))?;
-    writer.write_image_data(rgb).map_err(|why| format!("Could not write PNG: {why}"))?;
+    let mut writer = encoder
+        .write_header()
+        .map_err(|why| tr_args_string("app.host_pictures.could_not_encode_png_why", &[("why", &why)]))?;
+    writer
+        .write_image_data(rgb)
+        .map_err(|why| tr_args_string("app.host_pictures.could_not_write_png_why", &[("why", &why)]))?;
     drop(writer);
     Ok(png_bytes)
 }
@@ -126,18 +131,19 @@ fn svg_to_png(svg_bytes: &[u8], bg: [u8; 3]) -> Result<Vec<u8>, String> {
     const SCALE: f32 = 3.0;
     const PAD_PT: f32 = 24.0;
     const MAX_SIDE: u32 = 8192;
-    let raster = nsh_core::svg::rasterize_scaled(svg_bytes, SCALE)
-        .map_err(|why| format!("That sketch could not be rendered as PNG: {why}"))?;
+    let raster = nsh_core::svg::rasterize_scaled(svg_bytes, SCALE).map_err(|why| {
+        tr_args_string("app.host_pictures.that_sketch_could_not_be_rendered_as_png", &[("why", &why)])
+    })?;
     let pad = (PAD_PT * SCALE).round() as u32;
     let out_w = raster.width.saturating_add(pad * 2);
     let out_h = raster.height.saturating_add(pad * 2);
     if out_w > MAX_SIDE || out_h > MAX_SIDE {
-        return Err("That sketch is too large to render as PNG.".to_owned());
+        return Err(tr_string("app.host_pictures.that_sketch_is_too_large_to_render_as_pn"));
     }
     let len = (out_w as usize)
         .checked_mul(out_h as usize)
         .and_then(|px| px.checked_mul(3))
-        .ok_or_else(|| "That sketch is too large to render as PNG.".to_owned())?;
+        .ok_or_else(|| tr_string("app.host_pictures.that_sketch_is_too_large_to_render_as_pn"))?;
     let mut rgb = vec![0u8; len];
     composite_rgba_over_bg(
         &raster.pixels,
@@ -224,13 +230,14 @@ fn read_picture_source_bytes(src: &str, max_bytes: usize) -> Result<Vec<u8>, Str
     if src.starts_with("http://") {
         icebow_client::fetch_bytes(src, max_bytes)
     } else if let Some(path) = local_file_path(src) {
-        let meta = std::fs::metadata(&path).map_err(|_| "That picture is no longer on this computer.".to_owned())?;
+        let meta = std::fs::metadata(&path)
+            .map_err(|_| tr_string("app.host_pictures.that_picture_is_no_longer_on_this_comput"))?;
         if meta.len() > max_bytes as u64 {
-            return Err("That picture is too large.".to_owned());
+            return Err(tr_string("app.host_pictures.that_picture_is_too_large"));
         }
-        std::fs::read(&path).map_err(|_| "That picture could not be read.".to_owned())
+        std::fs::read(&path).map_err(|_| tr_string("app.host_pictures.that_picture_could_not_be_read"))
     } else {
-        Err("That picture cannot be read from this address.".to_owned())
+        Err(tr_string("app.host_pictures.that_picture_cannot_be_read_from_this_ad"))
     }
 }
 
@@ -240,9 +247,10 @@ pub(super) fn picture_bytes(src: &str, bg: [u8; 3]) -> Result<(Vec<u8>, &'static
         return Ok((svg_to_png(&svg_bytes, bg)?, "png"));
     }
     if src.starts_with("data:") {
-        let (mime, bytes) = decode_data_uri(src).ok_or_else(|| "That picture could not be read.".to_owned())?;
+        let (mime, bytes) =
+            decode_data_uri(src).ok_or_else(|| tr_string("app.host_pictures.that_picture_could_not_be_read"))?;
         if !mime.starts_with("image/") {
-            return Err("That file is not a picture.".to_owned());
+            return Err(tr_string("app.host_pictures.that_file_is_not_a_picture"));
         }
         return Ok((bytes, ext_for_mime(mime)));
     }
@@ -250,7 +258,9 @@ pub(super) fn picture_bytes(src: &str, bg: [u8; 3]) -> Result<(Vec<u8>, &'static
     if nsh_core::svg::sniff(&bytes) {
         return Ok((svg_to_png(&bytes, bg)?, "png"));
     }
-    let ext = ext_for_mime(sniff_image_mime(&bytes).ok_or_else(|| "That picture format is not supported.".to_owned())?);
+    let ext = ext_for_mime(
+        sniff_image_mime(&bytes).ok_or_else(|| tr_string("app.host_pictures.that_picture_format_is_not_supported"))?,
+    );
     Ok((bytes, ext))
 }
 
@@ -261,9 +271,9 @@ pub(super) fn picture_data_uri(src: &str, bg: [u8; 3]) -> Result<String, String>
         return Ok(data_uri("image/png", &png));
     }
     if src.starts_with("data:") {
-        let (mime, _) = decode_data_uri(src).ok_or_else(|| "That picture could not be copied.".to_owned())?;
+        let (mime, _) = decode_data_uri(src).ok_or_else(|| tr_string("app.host.that_picture_could_not_be_copied"))?;
         if !mime.starts_with("image/") {
-            return Err("That file is not a picture.".to_owned());
+            return Err(tr_string("app.host_pictures.that_file_is_not_a_picture"));
         }
         return Ok(src.to_owned());
     }
@@ -272,6 +282,68 @@ pub(super) fn picture_data_uri(src: &str, bg: [u8; 3]) -> Result<String, String>
 }
 
 impl Host {
+    /// Copies the picture at `src` to the system clipboard, calling `on_copied` once written.
+    /// Inline SVG sketches are rasterized to PNG on the current card background so pasting works everywhere.
+    pub(crate) fn copy_picture(&self, src: SharedString, on_copied: Rc<dyn Fn()>) {
+        if cfg!(target_os = "android") {
+            self.say(tr("app.host.copying_pictures_is_not_supported_on_and"));
+            return;
+        }
+        let host = *self;
+        let src = src.to_string();
+        let bg = card_rgb();
+        self.task(async move {
+            match off_thread(move || picture_data_uri(&src, bg)).await {
+                Some(Ok(uri)) => {
+                    set_clipboard_image(uri);
+                    on_copied();
+                }
+                Some(Err(why)) => host.say(why),
+                None => host.say(tr("app.host.that_picture_could_not_be_copied")),
+            }
+        });
+    }
+
+    fn write_downloaded_picture(name: &str, src: &str, bg: [u8; 3]) -> Result<(PathBuf, String), String> {
+        let (bytes, ext) = picture_bytes(src, bg)?;
+        let folder = downloads();
+        std::fs::create_dir_all(&folder)
+            .map_err(|why| tr_args_string("app.host.could_not_prepare_downloads_folder_why", &[("why", &why)]))?;
+        let file_name = unique_file_name(&folder, &picture_file_name(name, ext));
+        let place = folder.join(&file_name);
+        std::fs::write(&place, bytes)
+            .map_err(|why| tr_args_string("app.host.that_picture_could_not_be_saved_why", &[("why", &why)]))?;
+        Ok((place, file_name))
+    }
+
+    /// Saves the picture (or sketch, rasterized to PNG) at `src` to downloads and, on mobile,
+    /// opens the system share sheet so it can be saved to Photos or Files.
+    pub(crate) fn save_picture(&self, name: SharedString, src: SharedString, on_saved: Rc<dyn Fn()>) {
+        let host = *self;
+        let name = name.to_string();
+        let src = src.to_string();
+        let bg = card_rgb();
+        self.task(async move {
+            let saved = off_thread(move || Self::write_downloaded_picture(&name, &src, bg)).await;
+            match saved {
+                Some(Ok((place, file_name))) => {
+                    if cfg!(any(target_os = "ios", target_os = "android")) {
+                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
+                        on_saved();
+                    } else {
+                        on_saved();
+                        host.say(tr_args_string(
+                            "app.host.saved_file_to_folder",
+                            &[("file", &file_name), ("folder", &folder_name(&place))],
+                        ));
+                    }
+                }
+                Some(Err(why)) => host.say(why),
+                None => host.say(tr("app.host.that_picture_could_not_be_saved")),
+            }
+        });
+    }
+
     /// Reads `path`, a linked file of `session` (such as an Antigravity artifact or handed-over
     /// file), to display, open, or download in Icebow.
     pub(crate) fn read_file(&self, session: &SessionId, path: &str) {
@@ -288,7 +360,7 @@ impl Host {
             self.read_file_in_flight.with(|n| *n = n.saturating_add(1));
         } else {
             self.opened_file.set(None);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -343,7 +415,7 @@ impl Host {
         self.pending_artifact_open.replace(Some((session.clone(), query)));
         if !self.ask(Call::ListArtifacts { session: session.clone() }) {
             self.pending_artifact_open.replace(None);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -375,7 +447,7 @@ impl Host {
             None | Some(Saved::Failed) => {}
         }
         let Some(from) = open.from.filter(|_| !loaded.download.is_empty()) else {
-            self.say("This host does not support downloading that file.");
+            self.say(tr("app.host_pictures.this_host_does_not_support_downloading_t"));
             return;
         };
         let host = *self;

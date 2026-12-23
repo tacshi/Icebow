@@ -2,6 +2,7 @@
 //! session's folders) hosted as a Right Stage [`Surface`], docking beside the conversation on
 //! desktop, expanding to full window on demand, and presenting as a sheet on phones.
 
+use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
 use std::{path::Path, rc::Rc, time::Duration};
 
 use icebow_proto::{HandedFile, Quote, ShownFile};
@@ -189,7 +190,7 @@ fn header_subtitle(name: &str, place: &str, lines: Option<(u32, u32)>, size: Opt
 
 fn file_kind_label(name: &str) -> SharedString {
     let Some(ext) = Path::new(name).extension().and_then(|ext| ext.to_str()).filter(|ext| !ext.is_empty()) else {
-        return "Binary file".into();
+        return tr("app.panels_file.binary_file");
     };
     let lower = ext.to_ascii_lowercase();
     let upper = ext.to_ascii_uppercase();
@@ -204,11 +205,11 @@ fn file_kind_label(name: &str) -> SharedString {
         "xls" | "xlsx" | "numbers" | "ods" => format!("{upper} spreadsheet"),
         "ppt" | "pptx" | "key" | "odp" => format!("{upper} presentation"),
         "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" => format!("{upper} archive"),
-        "dmg" | "iso" => format!("{upper} disk image"),
+        "dmg" | "iso" => tr_args_string("app.panels_file.upper_disk_image", &[("upper", &upper)]),
         "ttf" | "otf" | "woff" | "woff2" => format!("{upper} font"),
         "sqlite" | "db" | "parquet" => format!("{upper} database"),
         _ if ext.len() <= 8 && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => format!("{upper} file"),
-        _ => "Binary file".to_owned(),
+        _ => tr_string("app.panels_file.binary_file"),
     };
     label.into()
 }
@@ -220,19 +221,21 @@ fn binary_meta_line(name: &str, bytes: u64) -> SharedString {
 
 fn saved_status_note(name: &str, saved: Option<&Saved>) -> Option<SharedString> {
     match saved {
-        Some(Saved::Saving) => Some("Downloading\u{2026}".into()),
+        Some(Saved::Saving) => Some(tr("app.panels_file.downloading")),
         Some(Saved::At(place)) => {
             let folder = place
                 .parent()
                 .and_then(|dir| dir.file_name())
-                .map_or_else(|| "this device".to_owned(), |dir| dir.to_string_lossy().into_owned());
+                .map_or_else(|| tr_string("app.panels_file.this_device"), |dir| dir.to_string_lossy().into_owned());
             let saved_name = place.file_name().map(|n| n.to_string_lossy().into_owned());
             Some(match saved_name.filter(|saved| saved != name) {
-                Some(saved) => format!("Saved to {folder} as {saved}.").into(),
-                None => format!("Saved to {folder}.").into(),
+                Some(saved) => {
+                    tr_args("app.panels_file.saved_to_folder_as_saved", &[("folder", &folder), ("saved", &saved)])
+                }
+                None => tr_args("app.panels_file.saved_to_folder", &[("folder", &folder)]),
             })
         }
-        Some(Saved::Failed) => Some("Could not download this file. Try again.".into()),
+        Some(Saved::Failed) => Some(tr("app.panels_file.could_not_download_this_file_try_again")),
         None => None,
     }
 }
@@ -311,14 +314,14 @@ fn after_quote(ctx: SurfaceContext) {
 /// Tooltip/label describing how a file on `host` will open on this desktop.
 fn remote_open_label(prefs: Prefs, host: Host) -> SharedString {
     if !host.elsewhere() || !is_desktop() {
-        return "Open in editor".into();
+        return tr("app.panels_file.open_in_editor");
     }
     let editor = prefs.remote_editor();
     let has_ssh = host.host_id().and_then(|id| prefs.ssh_host(&id.0)).is_some();
     let can_ssh = has_ssh && (editor != RemoteEditor::Custom || !prefs.custom_editor_uri().trim().is_empty());
     match (editor, can_ssh) {
-        (RemoteEditor::LocalCopy, _) | (_, false) => "Open local copy".into(),
-        (_, true) => format!("Open in {} (SSH)", prefs.remote_editor_name()).into(),
+        (RemoteEditor::LocalCopy, _) | (_, false) => tr("app.panels_file.open_local_copy"),
+        (_, true) => tr_args("app.panels_file.open_in_editor_ssh", &[("editor", &prefs.remote_editor_name())]),
     }
 }
 
@@ -351,7 +354,7 @@ fn image_preview_stage(
                 return;
             }
             loading.set(false);
-            on_failed(SharedString::from("Could not preview this image here. Try again or download it instead."));
+            on_failed(tr("app.panels_file.could_not_preview_this_image_here_try_ag"));
         });
     let canvas = nsh_base::button()
         .flex_1()
@@ -361,7 +364,7 @@ fn image_preview_stage(
         .items_center()
         .justify_center()
         .disabled(move || loading.get())
-        .accessibility_label(move || Some(SharedString::from(format!("Zoom {}", name()))))
+        .accessibility_label(move || Some(tr_args("app.panels_file.zoom_name", &[("name", &name())])))
         .on_press(on_zoom)
         .nav_focus_ring_scoped_when(
             NavZone::Stage,
@@ -375,7 +378,7 @@ fn image_preview_stage(
             },
         )
         .child(picture);
-    let spinner = when(move || loading.get(), || waiting("Loading image\u{2026}"));
+    let spinner = when(move || loading.get(), || waiting(tr("app.panels_file.loading_image")));
     view().flex_1().min_h(px(0.0)).w_full().relative().test_id("image-preview").child(canvas).child(spinner)
 }
 
@@ -391,7 +394,7 @@ fn image_preview_view(
             .map(|url| url_with_retry(url, retry))
             .unwrap_or_default()
     };
-    let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("Image"));
+    let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| tr("app.panels_file.image"));
     let on_zoom = move || {
         if let Some((host, open)) = untracked(open)
             && let Some(url) = image_preview_url(&host, &open)
@@ -458,27 +461,27 @@ fn pdf_preview_view(
                 return;
             }
             loading.set(false);
-            on_failed(SharedString::from("Could not preview this PDF here. Download or open it instead."));
+            on_failed(tr("app.panels_file.could_not_preview_this_pdf_here_download"));
         })
         .on_unavailable(move |_: &str| {
             loading.set(false);
-            on_failed(SharedString::from("PDF preview is unavailable on this device. Download or open it instead."));
+            on_failed(tr("app.panels_file.pdf_preview_is_unavailable_on_this_devic"));
         })
         .on_process_terminated(move |_: &str| {
             loading.set(false);
-            on_failed(SharedString::from("PDF preview stopped unexpectedly. Try again or download it instead."));
+            on_failed(tr("app.panels_file.pdf_preview_stopped_unexpectedly_try_aga"));
         });
-    let spinner = when(move || loading.get(), || waiting("Loading PDF\u{2026}"));
+    let spinner = when(move || loading.get(), || waiting(tr("app.panels_file.loading_pdf")));
     view().flex_1().min_h(px(0.0)).w_full().relative().test_id("pdf-preview").child(web).child(spinner)
 }
 
 fn binary_file_view(
     open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'static,
-    pdf_opt_in: impl Fn() -> Option<(&'static str, Icon)> + Copy + 'static,
+    pdf_opt_in: impl Fn() -> Option<(SharedString, Icon)> + Copy + 'static,
     pdf_note: impl Fn() -> Option<SharedString> + Copy + 'static,
     on_preview: impl Fn() + Copy + 'static,
 ) -> impl IntoElement {
-    let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"));
+    let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| tr("app.files_changes.file"));
     let meta = move || -> SharedString {
         open()
             .and_then(|(_, open)| open.loaded.map(|loaded| binary_meta_line(&loaded.name, loaded.bytes)))
@@ -507,9 +510,7 @@ fn binary_file_view(
             return Some(note_text);
         }
         if is_desktop() && !safe_open() {
-            return Some(
-                "Executable files are not opened directly from Icebow. Show in folder or download to inspect.".into(),
-            );
+            return Some(tr("app.panels_file.executable_files_are_not_opened_directly"));
         }
         None
     };
@@ -522,194 +523,198 @@ fn binary_file_view(
         .border_1()
         .border_color(|| theme().border)
         .child(icon_of(move || Icon::of_file(&name()), 28.0));
-    let actions =
-        dynamic(move || {
-            let state = saved();
-            let local = is_local();
-            let safe = safe_open();
-            let downloadable = can_download();
-            let phone = cfg!(any(target_os = "ios", target_os = "android"));
-            let saving = matches!(state, Some(Saved::Saving));
-            let has_saved = matches!(state, Some(Saved::At(_)));
-            let failed = matches!(state, Some(Saved::Failed));
-            let preview_action = pdf_opt_in();
-            untracked(move || {
-                let mut row = view().flex_row().flex_wrap().items_center().justify_center().gap_2().pt_2();
-                if let Some((says, glyph)) = preview_action {
-                    row =
-                        row.child(
-                            icon_text_button(Variant::Soft, Size::Md, glyph, says)
-                                .on_press(on_preview)
-                                .nav_focus_scoped(NavZone::Stage, 1, 10, false, move || {
-                                    on_preview();
-                                    true
-                                }),
-                        );
-                }
-                if phone {
-                    if saving {
-                        row = row.child(
-                            icon_text_button(Variant::Soft, Size::Md, Icon::Download, "Downloading\u{2026}")
-                                .disabled(true),
-                        );
-                    } else if has_saved {
-                        row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Share, "Share").on_press(
-                            move || {
-                                if let Some((host, _)) = untracked(open) {
-                                    host.save_opened_file(false);
-                                }
-                            },
-                        ));
-                    } else if downloadable {
-                        let says = if failed { "Try again" } else { "Download" };
-                        row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Download, says).on_press(
-                            move || {
-                                if let Some((host, _)) = untracked(open) {
-                                    host.save_opened_file(false);
-                                }
-                            },
-                        ));
-                    }
-                    return row.into_element();
-                }
-                if local {
-                    if safe {
-                        row = row.child(
-                            icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open")
-                                .on_press(move || {
-                                    if let Some((host, _)) = untracked(open) {
-                                        host.open_opened_file();
-                                    }
-                                })
-                                .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
-                                    if let Some((host, _)) = untracked(open) {
-                                        host.open_opened_file();
-                                    }
-                                    true
-                                }),
-                        );
-                    }
-                    if downloadable {
-                        let (glyph, says) = if saving {
-                            (Icon::Download, "Downloading\u{2026}")
-                        } else if has_saved {
-                            (Icon::Check, "Show saved")
-                        } else if failed {
-                            (Icon::Download, "Try again")
-                        } else {
-                            (Icon::Download, "Download")
-                        };
-                        row = row.child(
-                            icon_text_button(Variant::Soft, Size::Md, glyph, says)
-                                .disabled(saving)
-                                .on_press(move || {
-                                    if let Some((host, _)) = untracked(open) {
-                                        host.save_opened_file(false);
-                                    }
-                                })
-                                .nav_focus_scoped_when(
-                                    NavZone::Stage,
-                                    1,
-                                    30,
-                                    false,
-                                    move || !saving,
-                                    move || {
-                                        if let Some((host, _)) = untracked(open) {
-                                            host.save_opened_file(false);
-                                        }
-                                        true
-                                    },
-                                ),
-                        );
-                    }
-                    let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
+    let actions = dynamic(move || {
+        let state = saved();
+        let local = is_local();
+        let safe = safe_open();
+        let downloadable = can_download();
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        let saving = matches!(state, Some(Saved::Saving));
+        let has_saved = matches!(state, Some(Saved::At(_)));
+        let failed = matches!(state, Some(Saved::Failed));
+        let preview_action = pdf_opt_in();
+        untracked(move || {
+            let mut row = view().flex_row().flex_wrap().items_center().justify_center().gap_2().pt_2();
+            if let Some((says, glyph)) = preview_action {
+                row = row.child(
+                    icon_text_button(Variant::Soft, Size::Md, glyph, says).on_press(on_preview).nav_focus_scoped(
+                        NavZone::Stage,
+                        1,
+                        10,
+                        false,
+                        move || {
+                            on_preview();
+                            true
+                        },
+                    ),
+                );
+            }
+            if phone {
+                if saving {
                     row = row.child(
-                        icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder")
-                            .on_press(move || {
-                                if let Some((host, _)) = untracked(open) {
-                                    host.reveal_opened_file();
-                                }
-                            })
-                            .nav_focus_scoped(NavZone::Stage, 1, 40, !safe, move || {
-                                if let Some((host, _)) = untracked(open) {
-                                    host.reveal_opened_file();
-                                }
-                                true
-                            }),
-                    );
-                } else if saving {
-                    row = row.child(
-                        icon_text_button(Variant::Soft, Size::Md, Icon::Download, "Downloading\u{2026}").disabled(true),
+                        icon_text_button(Variant::Soft, Size::Md, Icon::Download, tr("app.panels_file.downloading"))
+                            .disabled(true),
                     );
                 } else if has_saved {
-                    if safe {
-                        row = row.child(
-                            icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open")
-                                .on_press(move || {
-                                    if let Some((host, _)) = untracked(open) {
-                                        host.open_opened_file();
-                                    }
-                                })
-                                .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
-                                    if let Some((host, _)) = untracked(open) {
-                                        host.open_opened_file();
-                                    }
-                                    true
-                                }),
-                        );
-                    }
-                    let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
                     row = row.child(
-                        icon_text_button(reveal_variant, Size::Md, Icon::Folder, "Show in folder")
+                        icon_text_button(Variant::Primary, Size::Md, Icon::Share, tr("app.files_handed.share"))
                             .on_press(move || {
                                 if let Some((host, _)) = untracked(open) {
-                                    host.reveal_opened_file();
+                                    host.save_opened_file(false);
                                 }
-                            })
-                            .nav_focus_scoped(NavZone::Stage, 1, 40, !safe, move || {
-                                if let Some((host, _)) = untracked(open) {
-                                    host.reveal_opened_file();
-                                }
-                                true
                             }),
                     );
                 } else if downloadable {
-                    if safe {
-                        row = row.child(
-                            icon_text_button(Variant::Primary, Size::Md, Icon::External, "Open")
-                                .on_press(move || {
-                                    if let Some((host, _)) = untracked(open) {
-                                        host.open_opened_file();
-                                    }
-                                })
-                                .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
-                                    if let Some((host, _)) = untracked(open) {
-                                        host.open_opened_file();
-                                    }
-                                    true
-                                }),
-                        );
-                    }
-                    let dl_variant = if safe { Variant::Soft } else { Variant::Primary };
-                    let says = if failed { "Try again" } else { "Download" };
+                    let says = if failed { tr("common.try_again") } else { tr("app.panels_file.download") };
+                    row = row.child(icon_text_button(Variant::Primary, Size::Md, Icon::Download, says).on_press(
+                        move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.save_opened_file(false);
+                            }
+                        },
+                    ));
+                }
+                return row.into_element();
+            }
+            if local {
+                if safe {
                     row = row.child(
-                        icon_text_button(dl_variant, Size::Md, Icon::Download, says)
+                        icon_text_button(Variant::Primary, Size::Md, Icon::External, tr("common.open"))
                             .on_press(move || {
                                 if let Some((host, _)) = untracked(open) {
-                                    host.save_opened_file(false);
+                                    host.open_opened_file();
                                 }
                             })
-                            .nav_focus_scoped(NavZone::Stage, 1, 30, !safe, move || {
+                            .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
                                 if let Some((host, _)) = untracked(open) {
-                                    host.save_opened_file(false);
+                                    host.open_opened_file();
                                 }
                                 true
                             }),
                     );
                 }
-                row.into_element()
-            })
-        });
+                if downloadable {
+                    let (glyph, says) = if saving {
+                        (Icon::Download, tr("app.panels_file.downloading"))
+                    } else if has_saved {
+                        (Icon::Check, tr("app.panels_file.show_saved"))
+                    } else if failed {
+                        (Icon::Download, tr("common.try_again"))
+                    } else {
+                        (Icon::Download, tr("app.panels_file.download"))
+                    };
+                    row = row.child(
+                        icon_text_button(Variant::Soft, Size::Md, glyph, says)
+                            .disabled(saving)
+                            .on_press(move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.save_opened_file(false);
+                                }
+                            })
+                            .nav_focus_scoped_when(
+                                NavZone::Stage,
+                                1,
+                                30,
+                                false,
+                                move || !saving,
+                                move || {
+                                    if let Some((host, _)) = untracked(open) {
+                                        host.save_opened_file(false);
+                                    }
+                                    true
+                                },
+                            ),
+                    );
+                }
+                let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
+                row = row.child(
+                    icon_text_button(reveal_variant, Size::Md, Icon::Folder, tr("app.files_handed.show_in_folder"))
+                        .on_press(move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.reveal_opened_file();
+                            }
+                        })
+                        .nav_focus_scoped(NavZone::Stage, 1, 40, !safe, move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.reveal_opened_file();
+                            }
+                            true
+                        }),
+                );
+            } else if saving {
+                row = row.child(
+                    icon_text_button(Variant::Soft, Size::Md, Icon::Download, tr("app.panels_file.downloading"))
+                        .disabled(true),
+                );
+            } else if has_saved {
+                if safe {
+                    row = row.child(
+                        icon_text_button(Variant::Primary, Size::Md, Icon::External, tr("common.open"))
+                            .on_press(move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.open_opened_file();
+                                }
+                            })
+                            .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.open_opened_file();
+                                }
+                                true
+                            }),
+                    );
+                }
+                let reveal_variant = if safe { Variant::Soft } else { Variant::Primary };
+                row = row.child(
+                    icon_text_button(reveal_variant, Size::Md, Icon::Folder, tr("app.files_handed.show_in_folder"))
+                        .on_press(move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.reveal_opened_file();
+                            }
+                        })
+                        .nav_focus_scoped(NavZone::Stage, 1, 40, !safe, move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.reveal_opened_file();
+                            }
+                            true
+                        }),
+                );
+            } else if downloadable {
+                if safe {
+                    row = row.child(
+                        icon_text_button(Variant::Primary, Size::Md, Icon::External, tr("common.open"))
+                            .on_press(move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.open_opened_file();
+                                }
+                            })
+                            .nav_focus_scoped(NavZone::Stage, 1, 20, true, move || {
+                                if let Some((host, _)) = untracked(open) {
+                                    host.open_opened_file();
+                                }
+                                true
+                            }),
+                    );
+                }
+                let dl_variant = if safe { Variant::Soft } else { Variant::Primary };
+                let says = if failed { tr("common.try_again") } else { tr("app.panels_file.download") };
+                row = row.child(
+                    icon_text_button(dl_variant, Size::Md, Icon::Download, says)
+                        .on_press(move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.save_opened_file(false);
+                            }
+                        })
+                        .nav_focus_scoped(NavZone::Stage, 1, 30, !safe, move || {
+                            if let Some((host, _)) = untracked(open) {
+                                host.save_opened_file(false);
+                            }
+                            true
+                        }),
+                );
+            }
+            row.into_element()
+        })
+    });
     let card = view()
         .w_full()
         .max_w(px(BINARY_CARD))
@@ -774,32 +779,26 @@ fn seen_tools(desk: Desk, open: impl Fn() -> Option<(Host, OpenedFile)> + Copy +
             view()
                 .flex_row()
                 .child(
-                    small_icon_button(Icon::ChevronLeft, || "Previous picture".into()).on_press(back).nav_focus_scoped(
-                        NavZone::Stage,
-                        0,
-                        380,
-                        false,
-                        move || {
+                    small_icon_button(Icon::ChevronLeft, || tr("app.panels_file.previous_picture"))
+                        .on_press(back)
+                        .nav_focus_scoped(NavZone::Stage, 0, 380, false, move || {
                             back();
                             true
-                        },
-                    ),
+                        }),
                 )
-                .child(small_icon_button(Icon::ChevronRight, || "Next picture".into()).on_press(on).nav_focus_scoped(
-                    NavZone::Stage,
-                    0,
-                    390,
-                    false,
-                    move || {
-                        on();
-                        true
-                    },
-                ))
+                .child(
+                    small_icon_button(Icon::ChevronRight, || tr("app.panels_file.next_picture"))
+                        .on_press(on)
+                        .nav_focus_scoped(NavZone::Stage, 0, 390, false, move || {
+                            on();
+                            true
+                        }),
+                )
         }))
         .child(when(
             move || file().is_some(),
             move || {
-                small_icon_button(Icon::File, || "Open the file as it is now".into())
+                small_icon_button(Icon::File, || tr("app.panels_file.open_the_file_as_it_is_now"))
                     .on_press(open_file)
                     .nav_focus_scoped(NavZone::Stage, 0, 395, false, move || {
                         open_file();
@@ -844,7 +843,7 @@ fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'st
         let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
         bytes <= MAX_AUTO_PDF_PREVIEW || allow_large.get()
     };
-    let preview_opt_in = move || -> Option<(&'static str, Icon)> {
+    let preview_opt_in = move || -> Option<(SharedString, Icon)> {
         let (host, open) = open()?;
         let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
         let max_auto = if image_preview_url(&host, &open).is_some() {
@@ -855,9 +854,9 @@ fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'st
             return None;
         };
         if preview_error.with(Option::is_some) {
-            return Some(("Try preview again", Icon::Refresh));
+            return Some((tr("app.panels_file.try_preview_again"), Icon::Refresh));
         }
-        (bytes > max_auto).then_some(("Preview", Icon::Eye))
+        (bytes > max_auto).then_some((tr("common.preview"), Icon::Eye))
     };
     let preview_note = move || -> Option<SharedString> {
         if let Some(err) = preview_error.get() {
@@ -867,11 +866,11 @@ fn non_text_file_view(open: impl Fn() -> Option<(Host, OpenedFile)> + Copy + 'st
         let bytes = open.loaded.as_ref().map_or(0, |loaded| loaded.bytes);
         if image_preview_url(&host, &open).is_some() {
             return (bytes > MAX_AUTO_IMAGE_PREVIEW)
-                .then(|| "Large images are not loaded automatically. Preview here or download.".into());
+                .then(|| tr("app.panels_file.large_images_are_not_loaded_automaticall"));
         }
         if supports_inline_pdf_preview() && pdf_preview_url(&open).is_some() {
             return (bytes > MAX_AUTO_PDF_PREVIEW)
-                .then(|| "Large PDFs are not loaded automatically. Preview here or download.".into());
+                .then(|| tr("app.panels_file.large_pdfs_are_not_loaded_automatically"));
         }
         None
     };
@@ -903,9 +902,9 @@ impl Surface for FileSurface {
             id: SurfaceId::file(),
             scope: SurfaceScope::Host,
             title: computed(move || {
-                stage.opened_file().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"))
+                stage.opened_file().map(|(_, open)| open.name).unwrap_or_else(|| tr("app.files_changes.file"))
             }),
-            close_label: computed(|| SharedString::from("Close file")),
+            close_label: computed(|| tr("app.sessions_files.close_file")),
             icon: Icon::File,
             symbol: "doc.text",
             min_width: 380.0,
@@ -919,17 +918,18 @@ impl Surface for FileSurface {
     fn header_leading(&self, _ctx: SurfaceContext) -> Option<AnyElement> {
         let stage = self.desk.stage();
         let open = move || stage.opened_file();
-        let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| SharedString::from("File"));
+        let name = move || open().map(|(_, open)| open.name).unwrap_or_else(|| tr("app.files_changes.file"));
         let subtitle = move || -> SharedString {
             let Some((host, open)) = open() else { return SharedString::default() };
-            let Some(loaded) = open.loaded else { return "Opening\u{2026}".into() };
+            let Some(loaded) = open.loaded else { return tr("app.sessions_feed.opening") };
             let place = host.written(&loaded.path);
             let size = is_non_text_file(&loaded).then_some(loaded.bytes).filter(|&bytes| bytes > 0);
             match &open.seen {
-                Some(seen) => {
-                    format!("As seen at this step \u{00b7} {} of {} \u{00b7} {place}", seen.at + 1, seen.all.len())
-                        .into()
-                }
+                Some(seen) => tr_args_string(
+                    "app.panels_file.as_seen_at_this_step_at_of_of_place",
+                    &[("at", &(seen.at + 1)), ("of", &seen.all.len()), ("place", &place)],
+                )
+                .into(),
                 None => header_subtitle(&open.name, &place, loaded.lines, size),
             }
         };
@@ -1020,7 +1020,7 @@ impl Surface for FileSurface {
                         host.run(&open.session, file.text.into());
                     }
                 };
-                small_icon_button(Icon::Run, || "Run".into()).on_press(do_run).nav_focus_scoped(
+                small_icon_button(Icon::Run, || tr("app.panels_file.run")).on_press(do_run).nav_focus_scoped(
                     NavZone::Stage,
                     0,
                     400,
@@ -1066,7 +1066,7 @@ impl Surface for FileSurface {
                 };
                 small_icon_button_of(
                     move || if copied.get() { Icon::Check } else { Icon::Copy },
-                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
+                    move || if copied.get() { tr("common.copied") } else { tr("common.copy") },
                 )
                 .on_press(do_copy)
                 .nav_focus_scoped(NavZone::Stage, 0, 420, false, move || {
@@ -1099,11 +1099,11 @@ impl Surface for FileSurface {
                         _ => Icon::Download,
                     },
                     move || match saved_state() {
-                        Some(Saved::Saving) => "Downloading\u{2026}".into(),
-                        Some(Saved::At(_)) if phone => "Share".into(),
-                        Some(Saved::At(_)) => "Show saved file".into(),
-                        Some(Saved::Failed) => "Download failed \u{2014} try again".into(),
-                        None => "Download".into(),
+                        Some(Saved::Saving) => tr("app.panels_file.downloading"),
+                        Some(Saved::At(_)) if phone => tr("app.files_handed.share"),
+                        Some(Saved::At(_)) => tr("app.panels_file.show_saved_file"),
+                        Some(Saved::Failed) => tr("app.panels_file.download_failed_try_again"),
+                        None => tr("app.panels_file.download"),
                     },
                 )
                 .disabled(move || matches!(saved_state(), Some(Saved::Saving)))
@@ -1136,16 +1136,12 @@ impl Surface for FileSurface {
                         host.reveal_opened_file();
                     }
                 };
-                small_icon_button(Icon::Folder, || "Show in folder".into()).on_press(do_reveal).nav_focus_scoped(
-                    NavZone::Stage,
-                    0,
-                    460,
-                    false,
-                    move || {
+                small_icon_button(Icon::Folder, || tr("app.files_handed.show_in_folder"))
+                    .on_press(do_reveal)
+                    .nav_focus_scoped(NavZone::Stage, 0, 460, false, move || {
                         do_reveal();
                         true
-                    },
-                )
+                    })
             },
         );
         let open_editor = when(
@@ -1197,13 +1193,13 @@ impl Surface for FileSurface {
                 };
                 small_icon_button(Icon::External, move || {
                     let Some((host, open)) = open() else {
-                        return "Open in editor".into();
+                        return tr("app.panels_file.open_in_editor");
                     };
                     if open.loaded.is_some_and(|loaded| is_non_text_file(&loaded)) {
                         if !host.elsewhere() || matches!(saved_state(), Some(Saved::At(_))) {
-                            "Open".into()
+                            tr("common.open")
                         } else {
-                            "Download and open".into()
+                            tr("app.panels_file.download_and_open")
                         }
                     } else {
                         remote_open_label(desk.prefs(), host)
@@ -1245,7 +1241,10 @@ impl Surface for FileSurface {
         let stage = desk.stage();
         let open = move || stage.opened_file();
         let is_full = move || ctx.presentation.get() == Presentation::Full;
-        let waits = when(move || open().is_some_and(|(_, open)| open.loaded.is_none()), || waiting("Opening\u{2026}"));
+        let waits = when(
+            move || open().is_some_and(|(_, open)| open.loaded.is_none()),
+            || waiting(tr("app.sessions_feed.opening")),
+        );
         let content = when(
             move || open().is_some_and(|(_, open)| open.loaded.is_some()),
             move || {
@@ -1256,7 +1255,7 @@ impl Surface for FileSurface {
                 let cut = move || {
                     when(
                         move || open().and_then(|(_, open)| open.loaded).is_some_and(|loaded| loaded.cut),
-                        || note("Only the start of this file shows here: the rest is too long to show at once."),
+                        || note(tr("app.panels_file.only_the_start_of_this_file_shows_here_t")),
                     )
                 };
                 when(is_non_text, move || non_text_file_view(open)).otherwise(move || {
@@ -1350,12 +1349,20 @@ impl Surface for FileSurface {
                             let quote = when(
                                 move || selection.with(|words| !words.is_empty()) && replying.with(Option::is_none),
                                 move || {
-                                    small_icon_button(Icon::Quote, || "Quote this and say something about it".into())
-                                        .on_press(move || replying.set(Some(selection.get_untracked())))
-                                        .nav_focus_scoped(NavZone::Stage, 3, 10, false, move || {
+                                    small_icon_button(Icon::Quote, || {
+                                        tr("app.panels_file.quote_this_and_say_something_about_it")
+                                    })
+                                    .on_press(move || replying.set(Some(selection.get_untracked())))
+                                    .nav_focus_scoped(
+                                        NavZone::Stage,
+                                        3,
+                                        10,
+                                        false,
+                                        move || {
                                             replying.set(Some(selection.get_untracked()));
                                             true
-                                        })
+                                        },
+                                    )
                                 },
                             );
                             let reply = when(

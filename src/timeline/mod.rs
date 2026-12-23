@@ -1,5 +1,6 @@
 pub(crate) mod naming;
 
+use crate::i18n::{said, tr_args, tr_args_string, tr_string};
 use std::collections::BTreeMap;
 
 use icebow_client::{By, Step};
@@ -646,9 +647,9 @@ impl Work {
         }
         if let Some(busy) = self.busy.as_deref() {
             if self.waiting_step().is_some() && !busy.trim_start().starts_with("Waiting ") {
-                return Some(format!("Waiting on {}", busy.trim()).into());
+                return Some(tr_args("app.step.waiting_on_what", &[("what", &said(busy.trim()))]));
             }
-            return Some(busy.to_owned().into());
+            return Some(said(busy));
         }
         self.going().or_else(|| self.going_todos())
     }
@@ -669,7 +670,7 @@ impl Work {
         if rest == 0 {
             Some(first.text.clone().into())
         } else {
-            Some(format!("{} in progress \u{00b7} {}", rest + 1, first.text).into())
+            Some(tr_args("app.step.count_in_progress_task", &[("count", &(rest + 1)), ("task", &first.text)]))
         }
     }
 
@@ -711,8 +712,8 @@ impl Work {
             return None;
         }
         match self.entries.last()? {
-            Entry::Step { text, times: 1, .. } => Some(text.clone()),
-            Entry::Step { text, times, .. } => Some(format!("{text} \u{00d7}{times}").into()),
+            Entry::Step { text, times: 1, .. } => Some(said(text)),
+            Entry::Step { text, times, .. } => Some(format!("{} \u{00d7}{times}", said(text)).into()),
             Entry::Moment { .. } | Entry::Note(_) | Entry::Picture(_) | Entry::Todos(_) | Entry::Proposal(_) => None,
         }
     }
@@ -837,12 +838,12 @@ pub(crate) fn glimpse(steps: &[Step], live: bool, busy: Option<&str>) -> Glimpse
     let turn = steps.iter().rposition(|step| step.by == By::Person).map_or(steps, |at| &steps[at + 1..]);
     let (doing, doing_kind) = if live {
         if let Some(busy) = busy {
-            (Some(busy.to_owned().into()), None)
+            (Some(said(busy)), None)
         } else {
             match turn.last() {
                 Some(step) if step.by == By::Agent => {
                     let kind = step.detail.as_ref().and_then(|d| infer_doing_kind(&step.text, d));
-                    (Some(step.text.clone().into()), kind)
+                    (Some(said(&step.text)), kind)
                 }
                 _ => (None, None),
             }
@@ -911,10 +912,10 @@ fn plain(text: &str) -> String {
 pub(crate) fn ago(now_ms: f64, then_ms: u64) -> String {
     let minutes = ((now_ms - then_ms as f64) / 60_000.0).max(0.0) as u64;
     match minutes {
-        0 => "Just now".into(),
-        1..=59 => format!("{minutes} min ago"),
-        60..=1439 => format!("{} h ago", minutes / 60),
-        _ => format!("{} d ago", minutes / 1440),
+        0 => tr_string("app.time.just_now"),
+        1..=59 => tr_args_string("app.time.minutes_ago", &[("n", &minutes)]),
+        60..=1439 => tr_args_string("app.time.hours_ago", &[("n", &(minutes / 60))]),
+        _ => tr_args_string("app.time.days_ago", &[("n", &(minutes / 1440))]),
     }
 }
 
@@ -923,7 +924,7 @@ pub(crate) fn ago(now_ms: f64, then_ms: u64) -> String {
 pub(crate) fn brief(now_ms: f64, then_ms: u64) -> String {
     let minutes = ((now_ms - then_ms as f64) / 60_000.0).max(0.0) as u64;
     match minutes {
-        0 => "now".into(),
+        0 => tr_string("app.time.now"),
         1..=59 => format!("{minutes}m"),
         60..=1439 => format!("{}h", minutes / 60),
         _ => format!("{}d", minutes / 1440),
@@ -944,7 +945,7 @@ pub(crate) fn lasted(ms: u64) -> String {
 pub(crate) fn resets_in(now_ms: f64, at_ms: u64) -> String {
     let left_ms = (at_ms as f64) - now_ms;
     if left_ms <= 0.0 {
-        return "now".to_owned();
+        return tr_string("app.time.now");
     }
     let total_secs = (left_ms / 1000.0).ceil() as u64;
     if total_secs < 60 {

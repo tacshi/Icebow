@@ -12,6 +12,7 @@ pub(crate) mod sidecars;
 pub(crate) mod sign_in;
 mod tsnet;
 
+use crate::i18n::tr;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -1459,9 +1460,7 @@ impl Desk {
                     self.request_quota();
                 } else if let Some(sign_in) = sign_in::parse(&link) {
                     if !self.sign_ins.arrive(sign_in) {
-                        self.current().say(
-                            "That sign-in link is no longer waited for. Start again from Settings \u{2192} Connectors.",
-                        );
+                        self.current().say(tr("app.desk.that_sign_in_link_is_no_longer_waited_fo"));
                     }
                 } else {
                     self.first().opened(link);

@@ -4,6 +4,7 @@
 //! opened via "Open beside") alongside the primary conversation, with inline approvals/requests,
 //! a compact reply bar, and a one-click swap to the main pane.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, SessionId, SessionState, SessionSummary, SidecarAccess};
@@ -116,7 +117,7 @@ impl Surface for SessionSurface {
             scope: SurfaceScope::Host,
             title: computed(move || {
                 beside_summary(desk).map_or_else(
-                    || SharedString::from("Session"),
+                    || tr("app.sessions_beside.session"),
                     |(_, s)| {
                         if let Some(role) = &s.role {
                             return role.label.clone().into();
@@ -128,9 +129,9 @@ impl Surface for SessionSurface {
             }),
             close_label: computed(move || {
                 if beside_summary(desk).is_some_and(|(_, s)| s.role.is_some()) {
-                    SharedString::from("Close sidecar")
+                    tr("app.sessions_beside.close_sidecar")
                 } else {
-                    SharedString::from("Close side session")
+                    tr("app.sessions_beside.close_side_session")
                 }
             }),
             icon: Icon::SideBySide,
@@ -176,7 +177,7 @@ impl Surface for SessionSurface {
         };
         let title = move || {
             beside_summary(desk).map_or_else(
-                || SharedString::from("Session"),
+                || tr("app.sessions_beside.session"),
                 |(_, s)| {
                     if let Some(role) = &s.role {
                         return role.label.clone().into();
@@ -203,7 +204,7 @@ impl Surface for SessionSurface {
                     if t.is_empty() { p.id.0 } else { t.to_owned() }
                 })
                 .unwrap_or_else(|| role.parent.0.clone());
-            SharedString::from(format!("Sidecar for {parent_name}"))
+            tr_args("app.sessions_beside.sidecar_for_parent_name", &[("parent_name", &parent_name)])
         };
         let mut header = view()
             .flex_row()
@@ -291,7 +292,7 @@ impl Surface for SessionSurface {
                             });
                             let sid = child_for_access.get();
                             if !host.ask(Call::SetSidecarAccess { session: sid, access: next, retry }) {
-                                host.say("The host did not hear that.");
+                                host.say(tr("common.host_did_not_hear"));
                             }
                         },
                     }
@@ -309,12 +310,12 @@ impl Surface for SessionSurface {
                         .text_color(|| theme().foreground)
                         .hover(|s| s.bg(|| theme().muted))
                         .test_id("stage-role-reset")
-                        .accessibility_label(|| Some(SharedString::from("Reset sidecar for a fresh start")))
+                        .accessibility_label(|| Some(tr("app.sessions_beside.reset_sidecar_for_a_fresh_start")))
                         .on_press(move || {
                             let Some(parent_host) =
                                 untracked(|| desk.resolve_sidecar_parent_host(host, &sidecar_press))
                             else {
-                                host.say("Main runs on another computer this device can't reach right now.");
+                                host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
                                 return;
                             };
                             desk.reset_sidecar(parent_host, &parent, &agent, host, &child_for_reset);
@@ -322,13 +323,13 @@ impl Surface for SessionSurface {
                         .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                             let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &sidecar_nav))
                             else {
-                                host.say("Main runs on another computer this device can't reach right now.");
+                                host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
                                 return false;
                             };
                             desk.reset_sidecar(parent_host, &parent_remote, &agent_remote, host, &child_for_reset_nav);
                             true
                         })
-                        .child(label("Reset", Type::Meta).font_weight(STRONG));
+                        .child(label(Tr("common.reset"), Type::Meta).font_weight(STRONG));
                     view().flex_row().items_center().gap_1p5().child(access_picker).child(reset_btn).into_element()
                 } else {
                     crate::ui::pressable()
@@ -344,14 +345,14 @@ impl Surface for SessionSurface {
                         .text_color(|| theme().foreground)
                         .hover(|s| s.bg(|| theme().muted))
                         .test_id("stage-session-swap")
-                        .accessibility_label(|| Some(SharedString::from("Swap with main session")))
+                        .accessibility_label(|| Some(tr("app.sessions_beside.swap_with_main_session")))
                         .on_press(move || swap_beside(desk))
                         .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                             swap_beside(desk);
                             true
                         })
                         .child(icon_of(|| Icon::ChevronLeft, 12.0))
-                        .child(label("Main", Type::Meta).font_weight(STRONG))
+                        .child(label(Tr("app.sessions_beside.main"), Type::Meta).font_weight(STRONG))
                         .into_element()
                 }
             })
@@ -411,7 +412,7 @@ impl Surface for SessionSurface {
                                     access: SidecarAccess::Workspace,
                                     retry: true,
                                 }) {
-                                    host.say("The host did not hear that.");
+                                    host.say(tr("common.host_did_not_hear"));
                                 }
                             },
                             on_dismiss: move || {
@@ -426,8 +427,17 @@ impl Surface for SessionSurface {
                 let id_for_placeholder = stored(id.clone());
                 let reply_placeholder = computed(move || {
                     role_meta
-                        .with(|meta| meta.as_ref().map(|sidecar| format!("Reply to @{}\u{2026}", sidecar.handle)))
-                        .unwrap_or_else(|| format!("Message {}\u{2026}", id_for_placeholder.with(|sid| sid.0.clone())))
+                        .with(|meta| {
+                            meta.as_ref().map(|sidecar| {
+                                tr_args_string("app.sessions_beside.reply_to_name", &[("name", &sidecar.handle)])
+                            })
+                        })
+                        .unwrap_or_else(|| {
+                            tr_args_string(
+                                "app.sessions_beside.message_name",
+                                &[("name", &id_for_placeholder.with(|sid| sid.0.clone()))],
+                            )
+                        })
                 });
                 let reply = compact_reply_bar(desk, host, id, move || reply_placeholder.get());
                 view()
@@ -507,9 +517,15 @@ fn sidecar_switcher(
                         .test_id(&format!("stage-sidecar-tab-{handle}"))
                         .accessibility_label(move || {
                             if unread() && !is_active {
-                                Some(SharedString::from(format!("Switch sidecar to @{handle_for_a11y}, new reply")))
+                                Some(tr_args(
+                                    "app.sessions_beside.switch_sidecar_to_handle_new_reply",
+                                    &[("handle", &handle_for_a11y)],
+                                ))
                             } else {
-                                Some(SharedString::from(format!("Switch sidecar to @{handle_for_a11y}")))
+                                Some(tr_args(
+                                    "app.sessions_beside.switch_sidecar_to_handle",
+                                    &[("handle", &handle_for_a11y)],
+                                ))
                             }
                         })
                         .on_press(move || {
@@ -596,7 +612,7 @@ pub(super) fn compact_reply_bar(
         .placeholder(placeholder)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label("Reply to side session")
+        .label(Tr("app.sessions_beside.reply_to_side_session"))
         .return_key_type(ReturnKeyType::Send)
         .flex_1()
         .min_w(px(0.0))
@@ -619,7 +635,7 @@ pub(super) fn compact_reply_bar(
                     .text_color(|| theme().foreground)
                     .hover(|s| s.bg(|| theme().destructive).text_color(|| theme().primary_foreground))
                     .test_id("stage-session-stop")
-                    .accessibility_label(|| Some(SharedString::from("Stop side session")))
+                    .accessibility_label(|| Some(tr("app.sessions_beside.stop_side_session")))
                     .on_press(move || host.stop(&id_get()))
                     .nav_focus_scoped(NavZone::Stage, 3, 20, false, move || {
                         host.stop(&id_get());
@@ -645,7 +661,7 @@ pub(super) fn compact_reply_bar(
                     )
                     .disabled(!has_text)
                     .test_id("stage-session-send")
-                    .accessibility_label(|| Some(SharedString::from("Send to side session")))
+                    .accessibility_label(|| Some(tr("app.sessions_beside.send_to_side_session")))
                     .on_press(submit)
                     .nav_focus_scoped_when(
                         NavZone::Stage,

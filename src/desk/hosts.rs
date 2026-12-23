@@ -1,6 +1,7 @@
 //! Local host daemon lifecycle, peer computer discovery, pairing, reachability sync, and
 //! opening remote files in local editors.
 
+use crate::i18n::{tr, tr_args_string, tr_string};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -93,19 +94,21 @@ fn daemon() -> Option<PathBuf> {
 
 fn keep_host_running() -> Result<(), String> {
     let Some(program) = daemon() else {
-        return Err("Icebow could not find its host. Installing Icebow again puts it back.".to_owned());
+        return Err(tr_string("app.desk_hosts.icebow_could_not_find_its_host_installin"));
     };
     let mut start = std::process::Command::new(&program);
     start.arg("start").stdin(std::process::Stdio::null());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut start, CREATE_NO_WINDOW);
-    let told = start.output().map_err(|why| format!("Its program could not be run: {why}."))?;
+    let told = start
+        .output()
+        .map_err(|why| tr_args_string("app.desk_hosts.its_program_could_not_be_run_why", &[("why", &why)]))?;
     if told.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&told.stderr);
     let why = said.trim().trim_start_matches("icebowd: ");
-    Err(if why.is_empty() { "It stopped as soon as it started.".to_owned() } else { why.to_owned() })
+    Err(if why.is_empty() { tr_string("app.desk_hosts.it_stopped_as_soon_as_it_started") } else { why.to_owned() })
 }
 
 fn stop_host_running() {
@@ -192,7 +195,7 @@ impl Desk {
         let own_host_sig = self.own_host;
         starting.set(asked.clone());
         let asks = async move {
-            let cut_short = || Err("Starting it was cut short.".to_owned());
+            let cut_short = || Err(tr_string("app.desk_hosts.starting_it_was_cut_short"));
             let started = off_thread(keep_host_running).await.unwrap_or_else(cut_short);
             let still_current = || {
                 own_sig.get_untracked()
@@ -216,7 +219,7 @@ impl Desk {
             timer(HOST_ANSWERS).await;
             if still_current() && !own.connected() {
                 starting.set(Starting::Failed {
-                    why: "It was started, and has not answered.".to_owned(),
+                    why: tr_string("app.desk_hosts.it_was_started_and_has_not_answered"),
                     retry_at: Instant::now() + host_retry_delay(attempts),
                     attempts: attempts.saturating_add(1),
                 });
@@ -386,9 +389,10 @@ impl Desk {
             .hosts
             .with_untracked(|all| all.iter().skip(1).copied().filter(|host| host.paired() == Some(false)).collect());
         for host in let_go {
-            let name = host.host_name_kept().unwrap_or_else(|| "A computer".into());
+            let name = host.host_name_kept().unwrap_or_else(|| tr("app.desk_hosts.a_computer"));
             self.remove(&host);
-            self.current().say(format!("{name} no longer shares its sessions with this device."));
+            self.current()
+                .say(tr_args_string("app.desk_hosts.name_no_longer_shares_its_sessions_with", &[("name", &name)]));
         }
         if !self.own.get_untracked() {
             self.client_tsnet.sync_allowed_targets();
@@ -482,7 +486,7 @@ impl Desk {
     fn introduce(&self, via: Host, computer: Computer, first: bool) {
         let (desk, home, own, asker, called) =
             (*self, self.home.get(), self.own.get_untracked(), via.asker(), device_name());
-        let vouches = via.host_name_kept().unwrap_or_else(|| "The computer this device sees".into());
+        let vouches = via.host_name_kept().unwrap_or_else(|| tr("app.desk_hosts.the_computer_this_device_sees"));
         let target_id = computer.id.clone();
         let meets = async move {
             let name = computer.name.clone();
@@ -496,12 +500,14 @@ impl Desk {
                 Some(Ok(joined)) => {
                     desk.look_async().await;
                     if !joined.pending && first {
-                        desk.current().say(format!("This device now sees {name} too."));
+                        desk.current()
+                            .say(tr_args_string("app.desk_hosts.this_device_now_sees_name_too", &[("name", &name)]));
                     }
                 }
-                Some(Err(why)) if first => {
-                    desk.current().say(format!("{vouches} could not add {name} to this device: {why}"))
-                }
+                Some(Err(why)) if first => desk.current().say(tr_args_string(
+                    "app.desk_hosts.vouches_could_not_add_name_to_this_devic",
+                    &[("vouches", &vouches), ("name", &name), ("why", &why)],
+                )),
                 _ => {}
             }
         };
@@ -582,11 +588,11 @@ impl Desk {
                         desk.pinned_offline.replace(None);
                         desk.shown.set(paired.folder.clone());
                     }
-                    let name = paired.name.unwrap_or_else(|| "The other computer".to_owned());
+                    let name = paired.name.unwrap_or_else(|| tr_string("app.desk_hosts.the_other_computer"));
                     let says = if hosts {
-                        format!("{name} and this computer now see each other\u{2019}s sessions.")
+                        tr_args_string("app.desk_hosts.name_and_this_computer_now_see_each_othe", &[("name", &name)])
                     } else {
-                        format!("This device now sees {name}.")
+                        tr_args_string("app.desk_hosts.this_device_now_sees_name", &[("name", &name)])
                     };
                     desk.current().say(says);
                     joined();
@@ -596,7 +602,7 @@ impl Desk {
                     desk.current().say(why);
                 }
                 None => {
-                    let why = "That computer could not be added.".to_owned();
+                    let why = tr_string("app.desk_hosts.that_computer_could_not_be_added");
                     desk.pairing_error.set(Some(why.clone()));
                     desk.current().say(why);
                 }
@@ -652,7 +658,9 @@ impl Desk {
                 drop(spawn(async move {
                     match off_thread(move || write_local_copy(&cache_root, &computer, &path, &text)).await {
                         Some(Ok(local)) => drop(open_path(local)),
-                        Some(Err(why)) => host.say(format!("Could not save local copy: {why}")),
+                        Some(Err(why)) => {
+                            host.say(tr_args_string("app.desk_hosts.could_not_save_local_copy_why", &[("why", &why)]))
+                        }
                         None => {}
                     }
                 }));

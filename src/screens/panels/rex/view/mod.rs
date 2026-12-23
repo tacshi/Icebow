@@ -4,6 +4,7 @@
 
 mod chrome;
 
+use crate::i18n::{Tr, tr};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -825,8 +826,8 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                 move || windows_dock_tabs.get(),
                 move || active_win_idx.get(),
                 move || adding_pane.get(),
-                "Session windows",
-                "New tab",
+                "app.rex_view.session_windows",
+                "app.sessions_bars.new_tab",
                 "rex-pane-add",
                 on_select,
                 on_active,
@@ -1151,7 +1152,7 @@ fn phone_rex_pane(
         .line_height(px(17.0))
         .cursor_class("bg-foreground/60")
         .cursor_blink(crate::prefs::terminal_cursor_blink)
-        .accessibility_label("Rex terminal")
+        .accessibility_label(tr("app.rex_split.rex_terminal"))
         .test_id(&term_test_id)
         .flex_1()
         .min_w(px(0.0))
@@ -1222,7 +1223,7 @@ fn phone_rex_pane(
             let retry_key = overlay_key.clone();
             return Some(
                 view().absolute().inset(px(0.0)).items_center().justify_center().bg(|| theme().background).child(
-                    empty_state_with_action(err, "Reconnect", move || {
+                    empty_state_with_action(err, tr("common.reconnect"), move || {
                         host.rex_refresh_stream(
                             retry_key.0.clone(),
                             retry_key.1.clone(),
@@ -1242,7 +1243,8 @@ fn phone_rex_pane(
                     .justify_center()
                     .pointer_events(PointerEvents::None)
                     .child(
-                        label("Connecting to Rex terminal\u{2026}", Type::Meta).text_color(|| theme().muted_foreground),
+                        label(Tr("app.rex_split.connecting_to_rex_terminal"), Type::Meta)
+                            .text_color(|| theme().muted_foreground),
                     ),
             );
         }
@@ -1529,8 +1531,8 @@ fn mobile_single_pane_pager(
         move || dock_tabs.get(),
         move || active_index.get(),
         move || adding_pane.get(),
-        "Session panes",
-        "New tab",
+        "app.rex_view.session_panes",
+        "app.sessions_bars.new_tab",
         "rex-pane-add",
         on_select,
         on_active,

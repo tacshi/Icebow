@@ -357,6 +357,10 @@ A step that looked at a picture none was kept of says `no copy kept`, and pressi
 
 Icebow ships bundled locale catalogs in `locales/` (`en`, `zh-Hans`, `zh-Hant`, `ja`, `ko`, `fr`, `es`) integrated with NSH's reactive `i18n` layer (`set_locale`, `Translations`, native menu localization, and CJK text-shaping locale). The `Language` picker sits at the top of `Settings → General → App` on every platform (desktop, tablet, and phone), showing each explicit language in its own native name alongside a localized subtitle when it differs, plus `System` to follow the OS language. Changing the language updates all reactive labels, segmented controls, tabs, tray/Dock menus, and native Edit/Window menus in place without losing state or restarting.
 
+Sentences the host writes in English (step notes, live status, request cards, permission and instruction names, common agent option words) are matched against the `host.*` catalog entries and said in the chosen language at display time (`said()` in `src/prefs/i18n/host_words.rs`), so sessions kept before follow the language too. Text written by people or agents, instruction bodies sent to agents, and prompts and replies addressed to agents stay as written.
+
+The `Notifications` switch sits in `Settings → General → App`, below `Language`, on every platform.
+
 ## Motion inventory
 
 | Change | Tool & tokens | Reduced motion |

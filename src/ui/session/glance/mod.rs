@@ -187,7 +187,7 @@ pub fn glance<K, E>(
     tiles: impl Fn() -> Vec<K> + Copy + 'static,
     open: impl Fn() -> Option<K> + Copy + 'static,
     tile: impl Fn(K, Spot) -> E + Copy + 'static,
-    none: (&'static str, &'static str),
+    none: (SharedString, SharedString),
 ) -> View
 where
     K: Clone + PartialEq + Eq + Hash + 'static,
@@ -348,8 +348,8 @@ where
         let grid = view().grid().grid_template_columns(COLUMNS).p(px(PAD)).gap(px(GAP)).element_ref(&laid).child(rows);
         let scroll =
             scroll().flex_1().on_scroll(move |scroll: &ScrollEvent| scrolled.set(scroll.offset.y.0)).child(grid);
-        let (title, words) = none;
-        let empty = when(move || tiles().is_empty(), move || notice(title, words, None::<View>));
+        let (title, words) = none.clone();
+        let empty = when(move || tiles().is_empty(), move || notice(title.clone(), words.clone(), None::<View>));
         view().absolute().inset_0().bind_motion(&sinking).test_id("glance").child(scroll).child(empty)
     };
     view().flex_1().min_h(px(0.0)).relative().child(pane).child(when(move || shown.get(), layer))

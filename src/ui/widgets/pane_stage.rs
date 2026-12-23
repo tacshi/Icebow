@@ -3,6 +3,8 @@
 //! overlays, minimized docks, 5-zone drag-to-rearrange, split dividers, and 60fps resize clipping
 //! stay identical by construction.
 
+use crate::i18n::tr;
+use crate::i18n::tr_args_string;
 use std::{cell::Cell, rc::Rc};
 
 use nsh_base::theme;
@@ -98,13 +100,13 @@ pub enum PaneDropZone {
 }
 
 impl PaneDropZone {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> SharedString {
         match self {
-            Self::Left => "Split left",
-            Self::Right => "Split right",
-            Self::Top => "Split top",
-            Self::Bottom => "Split bottom",
-            Self::Swap => "Swap panes",
+            Self::Left => tr("app.widgets_pane_stage.split_left"),
+            Self::Right => tr("app.widgets_pane_stage.split_right"),
+            Self::Top => tr("app.widgets_pane_stage.split_top"),
+            Self::Bottom => tr("app.widgets_pane_stage.split_bottom"),
+            Self::Swap => tr("app.widgets_pane_stage.swap_panes"),
         }
     }
 }
@@ -349,7 +351,7 @@ pub fn pane_actions_view(
                 .style_when(move || !is_focused(), |s| s.opacity(0.65).group_hover(|g| g.opacity(1.0)))
                 .child(extra)
                 .child(
-                    pane_header_icon_button(Icon::Minus, || "Minimize floating pane".into())
+                    pane_header_icon_button(Icon::Minus, || tr("app.widgets_pane_stage.minimize_floating_pane"))
                         .test_id(ids.minimize.as_ref())
                         .on_press(move || on_minimize())
                         .nav_focus_scoped(nav_zone, 1, 140, false, move || {
@@ -358,7 +360,7 @@ pub fn pane_actions_view(
                         }),
                 )
                 .child(
-                    pane_header_icon_button(Icon::FloatPane, || "Dock pane".into())
+                    pane_header_icon_button(Icon::FloatPane, || tr("app.widgets_pane_stage.dock_pane"))
                         .rounded_full()
                         .bg(|| theme().ring.opacity(0.16))
                         .text_color(|| theme().ring)
@@ -393,7 +395,7 @@ pub fn pane_actions_view(
                             let can_close_remote = can_close_remote.clone();
                             pane_header_icon_button(
                                 Icon::Close,
-                                action_tooltip(|| "Close this pane".into(), ActionId::CloseFocused),
+                                action_tooltip(|| tr("app.widgets_pane_stage.close_this_pane"), ActionId::CloseFocused),
                             )
                             .test_id(close_id.as_ref())
                             .on_press(move || on_close())
@@ -425,7 +427,7 @@ pub fn pane_actions_view(
                 .child(
                     pane_header_icon_button(
                         Icon::Shrink,
-                        action_tooltip(|| "Restore split".into(), ActionId::StageZoomTerminal),
+                        action_tooltip(|| tr("app.widgets_pane_stage.restore_split"), ActionId::StageZoomTerminal),
                     )
                     .rounded_full()
                     .bg(|| theme().ring.opacity(0.16))
@@ -453,7 +455,7 @@ pub fn pane_actions_view(
                             let can_close_remote = can_close_remote.clone();
                             pane_header_icon_button(
                                 Icon::Close,
-                                action_tooltip(|| "Close this pane".into(), ActionId::CloseFocused),
+                                action_tooltip(|| tr("app.widgets_pane_stage.close_this_pane"), ActionId::CloseFocused),
                             )
                             .test_id(close_id.as_ref())
                             .on_press(move || on_close())
@@ -519,7 +521,7 @@ pub fn pane_actions_view(
                             let on_float = on_float.clone();
                             let on_float_remote = on_float_remote.clone();
                             let can_float_remote = can_float_remote.clone();
-                            pane_header_icon_button(Icon::FloatPane, || "Float pane".into())
+                            pane_header_icon_button(Icon::FloatPane, || tr("app.widgets_pane_stage.float_pane"))
                                 .test_id(float_id.as_ref())
                                 .on_press(move || on_float())
                                 .nav_focus_scoped_when(
@@ -552,7 +554,10 @@ pub fn pane_actions_view(
                             let can_zoom_remote = can_zoom_remote.clone();
                             pane_header_icon_button(
                                 Icon::Expand,
-                                action_tooltip(|| "Zoom this pane".into(), ActionId::StageZoomTerminal),
+                                action_tooltip(
+                                    || tr("app.widgets_pane_stage.zoom_this_pane"),
+                                    ActionId::StageZoomTerminal,
+                                ),
                             )
                             .test_id(zoom_id.as_ref())
                             .on_press(move || on_zoom())
@@ -573,7 +578,7 @@ pub fn pane_actions_view(
                 .child(
                     pane_header_icon_button(
                         Icon::SideBySide,
-                        action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal),
+                        action_tooltip(|| tr("app.widgets_pane_stage.split_right"), ActionId::StageSplitTerminal),
                     )
                     .disabled(move || !can_split_r())
                     .test_id(ids.split_right.as_ref())
@@ -593,7 +598,7 @@ pub fn pane_actions_view(
                 .child(
                     pane_header_icon_button(
                         Icon::Stacked,
-                        action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown),
+                        action_tooltip(|| tr("app.widgets_pane_stage.split_down"), ActionId::StageSplitTerminalDown),
                     )
                     .disabled(move || !can_split_d())
                     .test_id(ids.split_down.as_ref())
@@ -626,7 +631,7 @@ pub fn pane_actions_view(
                             let can_close_remote = can_close_remote.clone();
                             pane_header_icon_button(
                                 Icon::Close,
-                                action_tooltip(|| "Close this pane".into(), ActionId::CloseFocused),
+                                action_tooltip(|| tr("app.widgets_pane_stage.close_this_pane"), ActionId::CloseFocused),
                             )
                             .test_id(close_id.as_ref())
                             .on_press(move || on_close())
@@ -743,7 +748,10 @@ pub fn pane_minimized_floating_bar(
                                             left: px(0.0),
                                         })
                                         .text_color(|| theme().foreground)
-                                        .accessibility_label(format!("Restore floating pane {title_shared}"))
+                                        .accessibility_label(tr_args_string(
+                                            "app.widgets_pane_stage.restore_floating_pane_name",
+                                            &[("name", &title_shared)],
+                                        ))
                                         .test_id(chip.restore_test_id.as_ref())
                                         .on_press(move || restore_cb(id_restore.clone()))
                                         .nav_focus_scoped(nav_zone, 4, 10, false, move || {
@@ -766,7 +774,7 @@ pub fn pane_minimized_floating_bar(
                                 .child({
                                     let close_cb_remote = close_cb.clone();
                                     let id_close_remote = id_close.clone();
-                                    small_icon_button(Icon::Close, || "Close this pane".into())
+                                    small_icon_button(Icon::Close, || tr("app.widgets_pane_stage.close_this_pane"))
                                         .size(px(close_side))
                                         .rounded_full()
                                         .hit_slop(EdgeInsets::all(px(close_slop)))
@@ -798,7 +806,7 @@ pub fn pane_drop_preview_overlay(
         let top = py0 * sz.height.0 + pad;
         let w = (pw * sz.width.0 - pad * 2.0).max(0.0);
         let h = (ph * sz.height.0 - pad * 2.0).max(0.0);
-        let caption = SharedString::from(preview.zone.label());
+        let caption = preview.zone.label();
 
         Some(
             view()

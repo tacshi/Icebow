@@ -3,6 +3,8 @@
 //! - [`agent_split`]: a rail of agents beside the chosen one's header and settings, or a strip of
 //!   them above it on a narrow window (Settings → Agents).
 
+use crate::i18n::tr_string;
+use crate::i18n::{Tr, tr, tr_args_string};
 use icebow_proto::AgentQuota;
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -53,9 +55,13 @@ impl AgentRow {
             .collect();
         if let Some(quota) = &self.quota {
             let left = glance_text_for(quota, &self.model);
-            said.push(if left.ends_with('%') { format!("{left} quota left") } else { format!("quota {left}") });
+            said.push(if left.ends_with('%') {
+                tr_args_string("app.widgets_agents.left_quota_left", &[("left", &left)])
+            } else {
+                tr_args_string("app.agents.quota", &[("left", &left)])
+            });
         }
-        let usual = if self.usual { ", new sessions start with it" } else { "" };
+        let usual = if self.usual { tr_string("app.widgets_agents.new_sessions_start_with_it") } else { String::new() };
         SharedString::from(format!("{}{usual}. {state}", said.join(", ").trim_end_matches('.')))
     }
 }
@@ -89,8 +95,8 @@ fn named(agent: impl Fn() -> AgentRow + Copy + 'static, size: Type) -> View {
                     .text_color(|| theme().muted_foreground)
             },
         ))
-        .child(when(move || agent().usual, || pill("Default", false)))
-        .child(when(move || agent().disabled, || pill("Off", true)))
+        .child(when(move || agent().usual, || pill(Tr("common.default"), false)))
+        .child(when(move || agent().disabled, || pill(Tr("common.off"), true)))
 }
 
 /// A computer's agents, a row each: its name and version, where it comes from, what it waits to
@@ -126,8 +132,12 @@ pub fn agent_list<B: IntoElement + 'static>(
             when(move || !tokens::compact() && row().quota.is_some(), move || view().pr_1().child(glance()));
         let chevron = move || if opened.get() { Icon::ChevronDown } else { Icon::ChevronRight };
         let spoken = move || {
-            let state = if opened.get() { "Hide its settings" } else { "Show its settings" };
-            Some(agent.with(|agent| agent.spoken(state)))
+            let state = if opened.get() {
+                tr("app.widgets_agents.hide_its_settings")
+            } else {
+                tr("app.widgets_agents.show_its_settings")
+            };
+            Some(agent.with(|agent| agent.spoken(&state)))
         };
         let head = nsh_base::button()
             .flex_1()
@@ -244,8 +254,12 @@ pub fn agent_split<B: IntoElement + 'static>(
         let key = stored(agent.with_untracked(|agent| agent.key.clone()));
         let is_chosen = computed(move || chosen_key.get() == key.get());
         let spoken = move || {
-            let state = if is_chosen.get() { "Selected" } else { "Show its settings" };
-            Some(agent.with(|agent| agent.spoken(state)))
+            let state = if is_chosen.get() {
+                tr("app.widgets_agents.selected")
+            } else {
+                tr("app.widgets_agents.show_its_settings")
+            };
+            Some(agent.with(|agent| agent.spoken(&state)))
         };
         nsh_base::button()
             .flex_row()
@@ -284,8 +298,8 @@ pub fn agent_split<B: IntoElement + 'static>(
                     .number_of_lines(1)
                     .style_when(off(agent), |s| s.text_color(|| theme().muted_foreground)),
             )
-            .child(when(move || agent.with(|agent| agent.usual), || pill("Default", false)))
-            .child(when(off(agent), || pill("Off", true)))
+            .child(when(move || agent.with(|agent| agent.usual), || pill(Tr("common.default"), false)))
+            .child(when(off(agent), || pill(Tr("common.off"), true)))
     };
     let rail_item = move |agent: ReadSignal<AgentRow>, _| {
         let marks = view()
@@ -294,8 +308,8 @@ pub fn agent_split<B: IntoElement + 'static>(
             .min_w(px(0.0))
             .overflow_hidden()
             .gap_1p5()
-            .child(when(move || agent.with(|agent| agent.usual), || pill("Default", false)))
-            .child(when(off(agent), || pill("Off", true)))
+            .child(when(move || agent.with(|agent| agent.usual), || pill(Tr("common.default"), false)))
+            .child(when(off(agent), || pill(Tr("common.off"), true)))
             .child(dynamic(move || {
                 let current = agent.get();
                 untracked(|| current.glance())
@@ -350,8 +364,8 @@ pub fn agent_split<B: IntoElement + 'static>(
                 |s| s.bg(|| tokens::ink(Ink::Selection)).text_color(|| theme().foreground),
             )
             .selected(move || adding.get())
-            .accessibility_label("Add another agent")
-            .child(hint_on("Add another agent", Placement::Bottom))
+            .accessibility_label(tr("app.widgets_agents.add_another_agent"))
+            .child(hint_on(tr("app.widgets_agents.add_another_agent"), Placement::Bottom))
             .on_press(move || picked.set(add().key))
             .nav_focus_in_trap(2, 49, false, move || {
                 picked.set(add().key);
@@ -397,7 +411,11 @@ pub fn agent_split<B: IntoElement + 'static>(
             .pl_2()
             .pr_0p5()
             .py_0p5()
-            .child(label("Agents", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground))
+            .child(
+                label(Tr("app.widgets_agents.agents"), Type::Micro)
+                    .font_weight(STRONG)
+                    .text_color(|| theme().muted_foreground),
+            )
             .child(add_button().size(px(side)).hit_slop(EdgeInsets {
                 top: px(slop),
                 right: px(slop),
@@ -450,7 +468,13 @@ pub fn agent_split<B: IntoElement + 'static>(
     let switch = move || {
         when(
             move || row().toggleable,
-            move || toggle("Use in Icebow", move || !row().disabled, move |on| on_toggle(&chosen_key.get(), on)),
+            move || {
+                toggle(
+                    tr("app.widgets_agents.use_in_icebow"),
+                    move || !row().disabled,
+                    move |on| on_toggle(&chosen_key.get(), on),
+                )
+            },
         )
     };
     let glyph = move || {

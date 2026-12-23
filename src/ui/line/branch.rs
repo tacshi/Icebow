@@ -1,3 +1,5 @@
+use crate::i18n::l;
+use crate::i18n::tr;
 use std::rc::Rc;
 
 use nsh_base::{MenuButtonItem, PopoverEvent, popover, theme};
@@ -15,8 +17,8 @@ use crate::{
     },
 };
 
-const HEADING: &str = "Where the work goes";
-const CARRY_ON: &str = "Carry on a branch";
+const HEADING: &str = "app.line_branch.where_the_work_goes";
+const CARRY_ON: &str = "app.line_branch.carry_on_a_branch";
 const CARRIED_MOST: f32 = 320.0;
 
 /// One place the next session's work can go: here, on a new branch, or on a branch there already,
@@ -102,15 +104,15 @@ where
         let top = move || {
             let carry = move || {
                 row()
-                    .accessibility_label(CARRY_ON)
+                    .accessibility_label(l(CARRY_ON))
                     .on_press(move || within.set(true))
                     .nav_focus_scoped(NavZone::Session, 250, 0, false, move || {
                         within.set(true);
                         true
                     })
                     .child(words(
-                        || SharedString::from(format!("{CARRY_ON}\u{2026}")),
-                        || SharedString::from("In a folder of its own"),
+                        || SharedString::from(format!("{}\u{2026}", tr(CARRY_ON))),
+                        || tr("app.line_branch.in_a_folder_of_its_own"),
                     ))
                     .child(
                         view()
@@ -121,23 +123,23 @@ where
             };
             view()
                 .gap_0p5()
-                .child(heading(HEADING))
+                .child(heading(l(HEADING)))
                 .child(each(ways, key, choice))
                 .child(when(move || !others().is_empty(), carry))
         };
         let carried = move || {
             let back = row()
-                .accessibility_label("Back to where the work goes")
+                .accessibility_label(tr("app.line_branch.back_to_where_the_work_goes"))
                 .on_press(move || within.set(false))
                 .nav_focus_scoped(NavZone::Session, 0, 0, false, move || {
                     within.set(false);
                     true
                 })
                 .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Back, 14.0)))
-                .child(label(CARRY_ON, Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground));
+                .child(label(l(CARRY_ON), Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground));
             let all = scroll()
                 .max_h(px(CARRIED_MOST))
-                .label(CARRY_ON)
+                .label(tr(CARRY_ON))
                 .child(view().gap_0p5().child(each(others, key, choice)));
             view().gap_0p5().child(back).child(all)
         };
@@ -213,9 +215,9 @@ fn way_items(ways: &[BranchChoice], others: &[BranchChoice]) -> Vec<MenuButtonIt
     };
     let mut items: Vec<MenuButtonItem> = ways.iter().map(item).collect();
     if !others.is_empty() {
-        items.push(MenuButtonItem::submenu(CARRY_ON, others.iter().map(item)).single_selection(true));
+        items.push(MenuButtonItem::submenu(tr(CARRY_ON), others.iter().map(item)).single_selection(true));
     }
-    vec![MenuButtonItem::section(HEADING, items).single_selection(true)]
+    vec![MenuButtonItem::section(tr(HEADING), items).single_selection(true)]
 }
 
 #[cfg(test)]
@@ -236,7 +238,7 @@ mod tests {
     fn the_system_menu_offers_each_way_in_one_section_and_ticks_the_one_chosen() {
         let ways = [way("here", "Here, on main", false), way("trunk", "A new branch from main", true)];
         let [section] = way_items(&ways, &[]).try_into().expect("one section");
-        assert_eq!(section.label, HEADING);
+        assert_eq!(section.label, tr(HEADING));
         assert!(section.inline && section.single_selection);
         assert_eq!(section.items.iter().map(|item| item.checked).collect::<Vec<_>>(), [Some(false), Some(true)]);
         assert_eq!(section.items[1].id, "trunk");
@@ -251,7 +253,7 @@ mod tests {
         ];
         let [section] = way_items(&ways, &others).try_into().expect("one section");
         let [_, carried] = section.items.as_slice() else { panic!("the ways, then the branches: {:?}", section.items) };
-        assert_eq!(carried.label, CARRY_ON);
+        assert_eq!(carried.label, tr(CARRY_ON));
         assert_eq!(carried.items.iter().map(|item| item.disabled).collect::<Vec<_>>(), [false, true]);
     }
 }

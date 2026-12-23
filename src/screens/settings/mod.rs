@@ -81,14 +81,14 @@ fn parts(desk: Desk) -> Vec<Part> {
         "settings.nav.general",
         Icon::Sliders,
         None,
-        "general language locale i18n english chinese japanese korean french spanish 语言 語言 言語 언어 langue idioma local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon spelling grammar writing local editor ssh downloads files saved folder",
+        "general language locale i18n english chinese japanese korean french spanish 语言 語言 言語 언어 langue idioma local host client remote mode computer name machine hardware gpu specs note sleep keep awake power menu bar tray icon notifications alerts push spelling grammar writing local editor ssh downloads files saved folder",
     ));
     parts.push(part(
         APPEARANCE,
         "settings.nav.appearance",
         Icon::Contrast,
         None,
-        "appearance theme light dark system app icon look colours notifications alerts push quota strip usage terminal cursor blink text size",
+        "appearance theme light dark system app icon look colours quota strip usage terminal cursor blink text size",
     ));
     if is_desktop() {
         parts.push(part(

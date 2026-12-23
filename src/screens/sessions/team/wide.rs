@@ -1,6 +1,7 @@
 //! The Team panel filling the window: the board and the members in a side list, and the one chosen
 //! beside it.
 
+use crate::i18n::{Tr, tr, tr_string};
 use icebow_proto::{SessionId, TeamMember, TeamMemberState, TeamSnapshot};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -60,12 +61,12 @@ impl Standing {
         }
     }
 
-    fn name(self) -> &'static str {
+    fn name(self) -> SharedString {
         match self {
-            Self::NeedsYou => "Needs you",
-            Self::Working => "Working",
-            Self::Failed => "Failed",
-            Self::Done => "Done",
+            Self::NeedsYou => tr("app.glance_tile.needs_you"),
+            Self::Working => tr("app.glance_tile.working"),
+            Self::Failed => tr("app.sessions_team.failed"),
+            Self::Done => tr("common.done"),
         }
     }
 
@@ -194,7 +195,7 @@ impl Wide {
                 scroll()
                     .flex_1()
                     .min_h(px(0.0))
-                    .label("Team")
+                    .label(Tr("app.sessions_team.team"))
                     .child(view().p_2().gap_0p5().child(self.board_row()).child(list)),
             )
             .child(grip)
@@ -204,7 +205,7 @@ impl Wide {
         let newest = move || {
             self.team.with(|team| {
                 let post = team.as_ref().and_then(|(_, snap)| snap.posts.last());
-                post.map_or("No posts yet".into(), |post| {
+                post.map_or(tr("app.team_wide.no_posts_yet"), |post| {
                     let line = post.body.lines().find(|line| !line.trim().is_empty()).unwrap_or_default();
                     SharedString::from(line.trim().to_owned())
                 })
@@ -239,12 +240,18 @@ impl Wide {
                     .items_center()
                     .justify_between()
                     .gap_1p5()
-                    .child(label("Board", Type::Step).font_weight(FontWeight::MEDIUM))
+                    .child(label(Tr("app.sessions_team.board"), Type::Step).font_weight(FontWeight::MEDIUM))
                     .child(count),
             )
             .child(label(newest, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground));
         let row = self
-            .row("team-side-board".into(), "Board".into(), 0, move || self.on_board(), move || self.choose_board())
+            .row(
+                "team-side-board".into(),
+                tr("app.sessions_team.board"),
+                0,
+                move || self.on_board(),
+                move || self.choose_board(),
+            )
             .child(mark)
             .child(words);
         view().child(row)
@@ -281,10 +288,10 @@ impl Wide {
     fn member_row(self, member: &TeamMember, order: u16) -> View {
         let asked = member.request_title.as_deref().filter(|title| !title.trim().is_empty());
         let doing = asked.or(Some(member.activity.as_str()).filter(|line| !line.trim().is_empty()));
-        let doing = doing.unwrap_or_else(|| member_state_label(member.state)).to_owned();
+        let doing = doing.map_or_else(|| member_state_label(member.state).to_string(), str::to_owned);
         let quiet = |line: String| label(line, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
         let title = member_display_name(member);
-        let spoken = format!("{title}, {}", member_state_label(member.state));
+        let spoken = SharedString::from(format!("{title}, {}", member_state_label(member.state)));
         let session = member.session.clone();
         let target = focus_on(member);
         let row = self
@@ -311,14 +318,13 @@ impl Wide {
     fn row(
         self,
         test_id: String,
-        spoken: String,
+        spoken: SharedString,
         order: u16,
         chosen: impl Fn() -> bool + Clone + 'static,
         choose: impl Fn() + Clone + 'static,
     ) -> nsh_base::ButtonElement {
         let press = choose.clone();
         let shown = chosen.clone();
-        let spoken = SharedString::from(spoken);
         pressable()
             .w_full()
             .flex_row()
@@ -359,19 +365,19 @@ impl Wide {
         });
         let title = move || {
             let name = member.with(|member| member.as_ref().map(|(_, m)| member_display_name(m)));
-            SharedString::from(name.unwrap_or_else(|| "Board".to_owned()))
+            SharedString::from(name.unwrap_or_else(|| tr_string("app.sessions_team.board")))
         };
         let under = move || -> SharedString {
             member.with(|member| match member {
                 Some((_, m)) => format!("@{} \u{00b7} {}", m.session.0, member_subtitle(m)).into(),
-                None => "Everyone on the team sees these posts".into(),
+                None => tr("app.team_wide.everyone_on_the_team_sees_these_posts"),
             })
         };
         let state = dynamic(move || {
             let Some((host, m)) = member.get() else { return view().into_element() };
             let session = m.session.clone();
             let stop = (m.host.is_none() && member_is_active(m.state)).then(|| {
-                button(Variant::Default, Size::Sm, "Stop")
+                button(Variant::Default, Size::Sm, Tr("app.ui_line.stop"))
                     .test_id("team-side-stop")
                     .on_press(move || host.stop(&session))
             });
@@ -380,7 +386,7 @@ impl Wide {
                 .flex_shrink_0()
                 .items_center()
                 .gap_2()
-                .child(chip(member_state_label(m.state).into()))
+                .child(chip(member_state_label(m.state)))
                 .children(stop)
                 .into_element()
         });
@@ -423,7 +429,7 @@ mod tests {
         done.state = TeamMemberState::Waiting;
         members.insert(0, done);
         let listed: Vec<_> = standings(&members).iter().map(|(under, of)| (under.name(), of.len())).collect();
-        assert_eq!(listed, [("Needs you", 1), ("Working", 1), ("Done", 1)]);
+        assert_eq!(listed, [("Needs you".into(), 1), ("Working".into(), 1), ("Done".into(), 1)]);
     }
 
     #[test]

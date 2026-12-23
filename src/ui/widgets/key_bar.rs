@@ -1,3 +1,5 @@
+use crate::i18n::Tr;
+use crate::i18n::tr;
 use nsh_base::{ButtonElement, MenuButtonItem, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -37,14 +39,17 @@ pub fn key_button(caption: &'static str, name: &'static str, monospace: bool) ->
     let face = if monospace {
         mono(caption, Type::Step).font_weight(FontWeight::MEDIUM).number_of_lines(1)
     } else {
-        label(caption, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1)
+        label(crate::i18n::tr_or_literal(caption), Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1)
     };
-    keycap_base(34.0).px_2p5().accessibility_label(name).child(face)
+    keycap_base(34.0).px_2p5().accessibility_label(move || Some(crate::i18n::tr_or_literal(name))).child(face)
 }
 
 /// A compact vector-icon keycap inside the floating mobile terminal pill (e.g. `⎋`, `⇥`).
 pub fn key_icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
-    keycap_base(32.0).px_2().accessibility_label(name).child(icon(glyph, 15.0))
+    keycap_base(32.0)
+        .px_2()
+        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
+        .child(icon(glyph, 15.0))
 }
 
 /// A sticky vector-icon modifier keycap (`⌃`, `⌥`, `⇧`, `⌘`) whose filled primary pill and
@@ -56,7 +61,7 @@ pub fn key_icon_toggle_button(
 ) -> ButtonElement {
     keycap_base(32.0)
         .px_2()
-        .accessibility_label(name)
+        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .selected(armed)
         .style_when(armed, |s| s.bg(|| theme().primary).text_color(|| theme().primary_foreground))
         .child(icon(glyph, 15.0))
@@ -71,10 +76,12 @@ pub fn key_toggle_button(
 ) -> ButtonElement {
     keycap_base(38.0)
         .px_2p5()
-        .accessibility_label(name)
+        .accessibility_label(move || Some(crate::i18n::tr_or_literal(name)))
         .selected(armed)
         .style_when(armed, |s| s.bg(|| theme().primary).text_color(|| theme().primary_foreground))
-        .child(label(caption, Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1))
+        .child(
+            label(crate::i18n::tr_or_literal(caption), Type::Meta).font_weight(FontWeight::MEDIUM).number_of_lines(1),
+        )
 }
 
 /// A standalone floating circular glass/frosted action button beside the terminal key pill
@@ -127,7 +134,8 @@ pub fn key_attach_menu_button(
         .child(dynamic(move || {
             if uploading() { status::muted_ring(14.0).into_element() } else { icon(Icon::Attach, 15.0).into_element() }
         }));
-    let trigger = system_menu(|| "Attach or paste".into(), items, on_select, face).test_id("terminal-key-bar-attach");
+    let trigger = system_menu(|| tr("app.widgets_key_bar.attach_or_paste"), items, on_select, face)
+        .test_id("terminal-key-bar-attach");
     view().flex_row().items_center().child(trigger).child(key_bar_divider())
 }
 
@@ -307,7 +315,7 @@ pub fn key_direction_wheel(
         // touch never reorders native subviews mid-gesture.
         .z_index(10)
         .accessible(true)
-        .label("Direction wheel, drag or tap to move cursor")
+        .label(Tr("app.widgets_key_bar.direction_wheel_drag_or_tap_to_move_curs"))
         .test_id("terminal-direction-wheel")
         .child(dial)
         .child(indicator)
@@ -392,7 +400,7 @@ where
         .min_w(px(0.0))
         .h_full()
         .keyboard_taps(KeyboardTaps::Always)
-        .label("Terminal keys")
+        .label(Tr("app.widgets_key_bar.terminal_keys"))
         .child(
             view()
                 .flex_row()

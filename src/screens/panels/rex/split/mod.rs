@@ -6,6 +6,7 @@
 
 mod chrome;
 
+use crate::i18n::{Tr, tr};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -544,7 +545,7 @@ fn rex_split_pane(
         .line_height(px(17.0))
         .cursor_class("bg-foreground/60")
         .cursor_blink(crate::prefs::terminal_cursor_blink)
-        .accessibility_label("Rex terminal")
+        .accessibility_label(tr("app.rex_split.rex_terminal"))
         .test_id(&focused_test_id)
         .absolute()
         .top_0()
@@ -615,7 +616,7 @@ fn rex_split_pane(
             let retry_key = overlay_key.clone();
             return Some(
                 view().absolute().inset(px(0.0)).items_center().justify_center().bg(|| theme().background).child(
-                    empty_state_with_action(err, "Reconnect", move || {
+                    empty_state_with_action(err, tr("common.reconnect"), move || {
                         host.rex_refresh_stream(
                             retry_key.0.clone(),
                             retry_key.1.clone(),
@@ -635,7 +636,8 @@ fn rex_split_pane(
                     .justify_center()
                     .pointer_events(PointerEvents::None)
                     .child(
-                        label("Connecting to Rex terminal\u{2026}", Type::Meta).text_color(|| theme().muted_foreground),
+                        label(Tr("app.rex_split.connecting_to_rex_terminal"), Type::Meta)
+                            .text_color(|| theme().muted_foreground),
                     ),
             );
         }
@@ -671,7 +673,7 @@ fn rex_split_pane(
                 )
                 .child({
                     let retry_key_nav = retry_key.clone();
-                    button(Variant::Default, if is_desktop() { Size::Xs } else { Size::Sm }, "Reconnect")
+                    button(Variant::Default, if is_desktop() { Size::Xs } else { Size::Sm }, tr("common.reconnect"))
                         .on_press(move || {
                             host.rex_refresh_stream(
                                 retry_key.0.clone(),

@@ -4,6 +4,8 @@
 //! and insert shell-quoted absolute paths at the terminal cursor without auto-pressing Enter so users
 //! can review or pass them directly to shell commands and CLI coding agents.
 
+use crate::i18n::tr_string;
+use crate::i18n::{tr, tr_args_string};
 use std::rc::Rc;
 
 use nsh_core::{element::desktop::MenuItem, file_dialog::OpenDialog, prelude::*};
@@ -61,7 +63,7 @@ pub(crate) fn paste_clipboard(host: Host, on_paste: Rc<dyn Fn(&str)>) {
     host.spawn_task(async move {
         let text = clipboard_text().await;
         if text.is_empty() {
-            host.say("Clipboard is empty.");
+            host.say(tr("app.terminal_upload.clipboard_is_empty"));
             return;
         }
         on_paste(&text);
@@ -84,7 +86,9 @@ pub(crate) fn upload_and_insert(
             TerminalUploadSource::Files => {
                 pick_paths(OpenDialog::files().multiple(true).title("Upload files to terminal").button_label("Upload"))
                     .await
-                    .map_err(|why| format!("The file chooser could not open: {why}"))
+                    .map_err(|why| {
+                        tr_args_string("app.terminal_upload.the_file_chooser_could_not_open_why", &[("why", &why)])
+                    })
             }
         };
         let files = match picked {
@@ -110,7 +114,7 @@ pub(crate) fn upload_and_insert(
                     return;
                 }
                 None => {
-                    host.say("The file could not be uploaded.");
+                    host.say(tr("app.terminal_upload.the_file_could_not_be_uploaded"));
                     return;
                 }
             }
@@ -134,17 +138,26 @@ pub(crate) fn terminal_selection_menu(
 ) -> Vec<MenuItem> {
     let mut items = Vec::new();
     if let Some(on_quote) = quote {
-        items.push(MenuItem::new("Quote").on_select(move || on_quote()));
+        items.push(MenuItem::new(tr_string("app.terminal_stage.quote")).on_select(move || on_quote()));
     }
-    items.push(MenuItem::new("Paste").symbol("doc.on.clipboard").on_select(move || paste()));
+    items.push(
+        MenuItem::new(tr_string("app.terminal_keys.paste")).symbol("doc.on.clipboard").on_select(move || paste()),
+    );
     if upload_photo.is_some() || upload_files.is_some() {
         items.push(MenuItem::separator());
         if let Some(on_photo) = upload_photo {
-            items
-                .push(MenuItem::new("Upload Photo\u{2026}").symbol("photo.on.rectangle").on_select(move || on_photo()));
+            items.push(
+                MenuItem::new(tr_string("app.terminal_upload.upload_photo"))
+                    .symbol("photo.on.rectangle")
+                    .on_select(move || on_photo()),
+            );
         }
         if let Some(on_files) = upload_files {
-            items.push(MenuItem::new("Upload File\u{2026}").symbol("paperclip").on_select(move || on_files()));
+            items.push(
+                MenuItem::new(tr_string("app.terminal_upload.upload_file"))
+                    .symbol("paperclip")
+                    .on_select(move || on_files()),
+            );
         }
     }
     items

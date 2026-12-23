@@ -3,6 +3,7 @@
 //! session; Glance pressed again, Escape or Back goes back to what the pane showed, which stays
 //! under it as it was. A computer's, while the list of sessions has room beside the pane.
 
+use crate::i18n::{tr, tr_string};
 use std::{cell::Cell, collections::HashMap, path::PathBuf};
 
 use icebow_proto::{CiState, SessionId, SessionState, SessionSummary};
@@ -96,8 +97,13 @@ pub(super) fn button(desk: Desk, on_sidebar: impl Fn() -> bool + Copy + 'static)
     when(
         move || show.get(),
         move || {
-            let base =
-                move || SharedString::from(if desk.glancing() { "Close Glance" } else { "Glance at the sessions" });
+            let base = move || {
+                if desk.glancing() {
+                    tr("app.sessions_glance.close_glance")
+                } else {
+                    tr("app.sessions_glance.glance_at_the_sessions")
+                }
+            };
             let name = action_tooltip(base, ActionId::NavGlance);
             let toggle_glance = move || desk.set_glancing(!untracked(|| desk.glancing()));
             let trigger = sidebar_icon_button(Icon::Glance, name, on_sidebar);
@@ -141,7 +147,7 @@ pub(super) fn title(desk: Desk) -> SharedString {
 fn at_work_line(working: usize, needing: usize) -> String {
     let need = if needing == 1 { "needs" } else { "need" };
     match (working, needing) {
-        (0, 0) => "Nothing at work".to_owned(),
+        (0, 0) => tr_string("app.sessions_glance.nothing_at_work"),
         (working, 0) => format!("{working} working"),
         (0, needing) => format!("{needing} {need} you"),
         (working, needing) => format!("{working} working \u{00b7} {needing} {need} you"),
@@ -193,7 +199,8 @@ pub(super) fn over(desk: Desk, rex_open: rex::Open, pane: impl IntoElement) -> V
             });
         }
     });
-    let none = ("Nothing at work", "Icebow and Rex sessions that work or need you show here as tiles.");
+    let none =
+        (tr("app.sessions_glance.nothing_at_work"), tr("app.sessions_glance.icebow_and_rex_sessions_that_work_or_nee"));
     glance(
         move || desk.glancing(),
         pane,
@@ -326,7 +333,7 @@ fn rex_glanced_from_parts(
                 id: SharedString::default(),
                 worktree_branch: None,
                 from: None,
-                title: "Rex session".into(),
+                title: tr("app.sessions_glance.rex_session"),
                 computer: computer_name,
                 remote: several_hosts,
                 agents: Vec::new(),
@@ -341,7 +348,7 @@ fn rex_glanced_from_parts(
                 sidecar: None,
             },
             glimpse: Glimpse::default(),
-            asks: Some("Blocked".into()),
+            asks: Some(tr("app.sessions_glance.blocked")),
             pull: Some("Rex".into()),
         };
     };
@@ -360,15 +367,15 @@ fn rex_glanced_from_parts(
     let (face_state, doing, asks, pull) = match state_kind {
         rex::RexRowState::Blocked => {
             let (_, _, badge_text) = primary.map_or_else(
-                || (Icon::Eye, None, "Blocked".to_owned()),
+                || (Icon::Eye, None, tr_string("app.sessions_glance.blocked")),
                 |p| rex::status_badge(&p.program_state, &p.program_kind),
             );
             let ask = detail.unwrap_or_else(|| badge_text.clone());
             (SessionState::Waiting, None, Some(SharedString::from(ask)), Some(SharedString::from(badge_text)))
         }
         rex::RexRowState::Error => {
-            let ask = detail.unwrap_or_else(|| "Error".to_owned());
-            (SessionState::Waiting, None, Some(SharedString::from(ask)), Some(SharedString::from("Error")))
+            let ask = detail.unwrap_or_else(|| tr_string("common.error"));
+            (SessionState::Waiting, None, Some(SharedString::from(ask)), Some(tr("common.error")))
         }
         rex::RexRowState::Working => (SessionState::Running, detail.map(SharedString::from), None, None),
         rex::RexRowState::Done | rex::RexRowState::Idle => (SessionState::Done, None, None, None),
@@ -417,11 +424,11 @@ fn asks(session: &SessionSummary) -> Option<SharedString> {
         return Some(request.title.clone().into());
     }
     match session.ci.as_ref().map(|ci| ci.state) {
-        Some(CiState::Offered) => Some("Watch the CI of this push?".into()),
-        Some(CiState::PrOffered) => Some("Open a pull request for this branch?".into()),
+        Some(CiState::Offered) => Some(tr("app.sessions_feed.watch_the_ci_of_this_push")),
+        Some(CiState::PrOffered) => Some(tr("app.sessions_feed.open_a_pull_request_for_this_branch")),
         _ => {
             let offers = session.pr_watch.as_ref().is_some_and(|watch| watch.pending_offer.is_some());
-            offers.then(|| "Its pull request needs you".into())
+            offers.then(|| tr("app.sessions_glance.its_pull_request_needs_you"))
         }
     }
 }

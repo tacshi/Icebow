@@ -4,6 +4,7 @@
 //! - [`quota_glance_for`]: compact inline bar + percentage for Settings rows and the Line's Agent menu.
 //! - [`quota_details`]: full per-window breakdown with reset countdowns and tickets for Settings.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{AgentQuota, QuotaCredits, QuotaWindow, ResetTickets};
@@ -125,7 +126,7 @@ pub struct QuotaEntry {
 /// What the strip shows for a quota-supported agent whose reading hasn't arrived or failed to load.
 const UNKNOWN: &str = "\u{2014}";
 /// The expanded strip's note for such an agent.
-const UNKNOWN_NOTE: &str = "Couldn\u{2019}t load quota yet. Refresh to try again.";
+const UNKNOWN_NOTE: &str = "app.widgets_quota.couldnt_load_quota_yet_refresh_to_try_ag";
 
 /// What a compact glance reads: one window, if any, and whether nothing runs.
 #[derive(Clone, Copy)]
@@ -165,7 +166,7 @@ impl<'a> Glance<'a> {
             return format!("{}%", window.remaining_pct);
         }
         match &self.quota.credits {
-            Some(credits) if credits.unlimited => "Unlimited".to_owned(),
+            Some(credits) if credits.unlimited => tr_string("app.widgets_quota.unlimited"),
             Some(credits) => credits.balance.clone(),
             None => String::new(),
         }
@@ -207,7 +208,7 @@ pub fn quota_subtitle_for(quota: &AgentQuota, model: &str, now_ms: f64) -> Strin
         parts.push(format!("{}% left", binding.remaining_pct));
     } else if let Some(credits) = &quota.credits {
         if credits.unlimited {
-            parts.push("Unlimited".to_owned());
+            parts.push(tr_string("app.widgets_quota.unlimited"));
         } else if !credits.balance.is_empty() {
             parts.push(credits.balance.clone());
         }
@@ -217,8 +218,8 @@ pub fn quota_subtitle_for(quota: &AgentQuota, model: &str, now_ms: f64) -> Strin
         && (spent || binding.remaining_pct <= LOW_THRESHOLD)
     {
         let when = timeline::resets_in(now_ms, binding.resets_at_ms);
-        if when != "now" {
-            parts.push(format!("resets in {when}"));
+        if when != tr_string("app.time.now") {
+            parts.push(tr_args_string("app.widgets_quota.resets_in_when", &[("when", &when)]));
         }
     }
     parts.join(" \u{00b7} ")
@@ -227,8 +228,8 @@ pub fn quota_subtitle_for(quota: &AgentQuota, model: &str, now_ms: f64) -> Strin
 /// Spoken label for one reset-ticket summary (`2 reset tickets`, `1 reset ticket`, `0 reset tickets`).
 pub fn tickets_label(available: u32) -> String {
     match available {
-        1 => "1 reset ticket".to_owned(),
-        n => format!("{n} reset tickets"),
+        1 => tr_string("app.widgets_quota.1_reset_ticket"),
+        n => tr_args_string("app.widgets_quota.n_reset_tickets", &[("n", &n)]),
     }
 }
 
@@ -237,9 +238,9 @@ pub fn reset_phrase(now_ms: f64, resets_at_ms: u64) -> String {
     if resets_at_ms == 0 {
         return String::new();
     }
-    match timeline::resets_in(now_ms, resets_at_ms).as_str() {
-        "now" => "Resetting\u{2026}".to_owned(),
-        left => format!("Resets in {left}"),
+    match timeline::resets_in(now_ms, resets_at_ms) {
+        left if left == tr_string("app.time.now") => tr_string("app.widgets_quota.resetting"),
+        left => tr_args_string("app.widgets_quota.resets_in_left", &[("left", &left)]),
     }
 }
 
@@ -383,7 +384,8 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
         if is_confirming {
             let on_use = on_use.clone();
             let ticket_id = ticket_id.clone();
-            let confirm_label = SharedString::from(format!("Confirm using {spoken_target}"));
+            let confirm_label =
+                tr_args("app.widgets_quota.confirm_using_spoken_target", &[("spoken_target", &spoken_target)]);
             let on_use_nav = on_use.clone();
             let ticket_id_nav = ticket_id.clone();
             return view()
@@ -393,7 +395,7 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
                 .pr_1p5()
                 .flex_shrink_0()
                 .child(
-                    button(Variant::Ghost, Size::Xs, "Cancel")
+                    button(Variant::Ghost, Size::Xs, Tr("common.cancel"))
                         .on_press(move || confirming.set(None))
                         .nav_focus_in_trap(2, 100, false, move || {
                             confirming.set(None);
@@ -401,7 +403,7 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
                         }),
                 )
                 .child(
-                    button(Variant::Primary, Size::Xs, "Confirm")
+                    button(Variant::Primary, Size::Xs, Tr("app.widgets_quota.confirm"))
                         .accessibility_label(confirm_label)
                         .on_press(move || {
                             confirming.set(None);
@@ -417,7 +419,7 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
         }
         let confirm_key_press = confirm_key.clone();
         let confirm_key_nav = confirm_key.clone();
-        let use_label = SharedString::from(format!("Use {spoken_target}"));
+        let use_label = tr_args("app.widgets_quota.use_spoken_target", &[("spoken_target", &spoken_target)]);
         let tear_off = pressable()
             .self_stretch()
             .flex_row()
@@ -440,7 +442,7 @@ fn ticket_stub_trailing(stub: TicketStubAction, active: bool) -> impl IntoElemen
                 confirming.set(Some(confirm_key_nav.clone()));
                 true
             })
-            .child(label("Use", Type::Micro).font_weight(STRONG).number_of_lines(1));
+            .child(label(Tr("app.ui_line.use"), Type::Micro).font_weight(STRONG).number_of_lines(1));
         view()
             .flex_row()
             .items_center()
@@ -532,7 +534,11 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
     };
     let expiry = (next_expires_ms > 0).then(|| {
         let left = timeline::resets_in(now_ms, next_expires_ms);
-        SharedString::from(if left == "now" { "Expiring soon".to_owned() } else { format!("Expires in {left}") })
+        SharedString::from(if left == tr_string("app.time.now") {
+            tr_string("app.widgets_quota.expiring_soon")
+        } else {
+            tr_args_string("app.widgets_quota.expires_in_left", &[("left", &left)])
+        })
     });
     let show_item_rows = detailed
         && tickets.items.iter().any(|item| !item.title.is_empty() || item.expires_at_ms > 0 || !item.id.is_empty());
@@ -568,7 +574,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                     action: action.clone(),
                     confirm_key: "next".to_owned(),
                     ticket_id: None,
-                    spoken_target: "reset ticket".to_owned(),
+                    spoken_target: tr_string("app.widgets_quota.reset_ticket_2"),
                 }),
             );
         }
@@ -626,10 +632,15 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
         .filter(|(_, item)| !item.title.is_empty() || item.expires_at_ms > 0 || !item.id.is_empty())
         .take(4)
         .map(|(idx, item)| {
-            let title = if item.title.is_empty() { "Reset ticket".to_owned() } else { item.title.clone() };
+            let title =
+                if item.title.is_empty() { tr_string("app.widgets_quota.reset_ticket") } else { item.title.clone() };
             let exp = (item.expires_at_ms > 0).then(|| {
                 let left = timeline::resets_in(now_ms, item.expires_at_ms);
-                SharedString::from(if left == "now" { "Expiring".to_owned() } else { format!("Exp. {left}") })
+                SharedString::from(if left == tr_string("app.time.now") {
+                    tr_string("app.widgets_quota.expiring")
+                } else {
+                    tr_args_string("app.widgets_quota.exp_left", &[("left", &left)])
+                })
             });
             let stub = has_any
                 .then(|| {
@@ -640,7 +651,7 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
                             action: action.clone(),
                             confirm_key: key,
                             ticket_id,
-                            spoken_target: format!("reset ticket: {title}"),
+                            spoken_target: tr_args_string("app.widgets_quota.reset_ticket_title", &[("title", &title)]),
                         }
                     })
                 })
@@ -659,11 +670,11 @@ fn tickets_row(tickets: &ResetTickets, now_ms: f64, detailed: bool, use_ticket: 
 
 fn credits_row(credits: &QuotaCredits) -> View {
     let says = if credits.unlimited {
-        "Unlimited credits".to_owned()
+        tr_string("app.widgets_quota.unlimited_credits")
     } else if !credits.balance.is_empty() {
-        format!("Extra credits: {}", credits.balance)
+        tr_args_string("app.widgets_quota.extra_credits_amount", &[("amount", &credits.balance)])
     } else {
-        "Extra credits enabled".to_owned()
+        tr_string("app.widgets_quota.extra_credits_enabled")
     };
     view().child(label(SharedString::from(says), Type::Micro).text_color(|| theme().muted_foreground))
 }
@@ -676,7 +687,8 @@ pub fn quota_details_with(quota: &AgentQuota, now_ms: f64, use_ticket: Option<Us
     let credits = quota.credits.as_ref().map(credits_row);
     let updated = (quota.checked_ms > 0).then(|| {
         let ago = timeline::ago(now_ms, quota.checked_ms).to_lowercase();
-        label(SharedString::from(format!("Updated {ago}")), Type::Micro).text_color(|| theme().muted_foreground)
+        label(tr_args("app.widgets_quota.updated_ago", &[("ago", &ago)]), Type::Micro)
+            .text_color(|| theme().muted_foreground)
     });
     view().gap_2().child(view().gap_2().child(windows)).child(tickets).child(credits).child(updated)
 }
@@ -1077,14 +1089,22 @@ fn entries_summary(entries: &[QuotaEntry]) -> String {
 /// Spoken accessibility label for the phone bottom-capsule Quota button.
 pub fn quota_button_spoken(entries: &[QuotaEntry]) -> SharedString {
     let summary = entries_summary(entries);
-    if summary.is_empty() { SharedString::from("Quota") } else { SharedString::from(format!("Agent quota: {summary}")) }
+    if summary.is_empty() {
+        tr("app.widgets_quota.quota")
+    } else {
+        tr_args("app.widgets_quota.agent_quota_summary", &[("summary", &summary)])
+    }
 }
 
 /// Spoken accessibility summary for the collapsed quota strip header.
 fn strip_spoken(entries: &[QuotaEntry], open: bool) -> SharedString {
     let summary = entries_summary(entries);
-    let toggle = if open { "Hide reset timers and tickets" } else { "Show reset timers and tickets" };
-    SharedString::from(format!("Agent quota: {summary}. {toggle}"))
+    let toggle = if open {
+        tr("app.widgets_quota.hide_reset_timers_and_tickets")
+    } else {
+        tr("app.widgets_quota.show_reset_timers_and_tickets")
+    };
+    tr_args("app.widgets_quota.agent_quota_summary_toggle", &[("summary", &summary), ("toggle", &toggle)])
 }
 
 fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> String {
@@ -1093,7 +1113,7 @@ fn updated_phrase(entries: &[QuotaEntry], now_ms: f64) -> String {
         String::new()
     } else {
         let ago = timeline::ago(now_ms, latest).to_lowercase();
-        format!("Updated {ago}")
+        tr_args_string("app.widgets_quota.updated_ago", &[("ago", &ago)])
     }
 }
 
@@ -1110,7 +1130,7 @@ fn refresh_button(
             spin.stop();
         }
     });
-    small_icon_button(Icon::Refresh, || "Refresh quota".into())
+    small_icon_button(Icon::Refresh, || tr("app.widgets_quota.refresh_quota"))
         .disabled(checking)
         .bind_motion(&spin)
         .on_press(on_refresh)
@@ -1137,8 +1157,10 @@ fn quota_sections(
         let now = now_ms();
         untracked(move || {
             if list.is_empty() {
-                return view()
-                    .child(label("No live quota readings yet.", Type::Meta).text_color(|| theme().muted_foreground));
+                return view().child(
+                    label(Tr("app.widgets_quota.no_live_quota_readings_yet"), Type::Meta)
+                        .text_color(|| theme().muted_foreground),
+                );
             }
             let glyph_size = if spacious { 15.0 } else { 13.0 };
             let blocks: Vec<View> = list
@@ -1171,7 +1193,9 @@ fn quota_sections(
                             let credits = quota.credits.as_ref().map(credits_row);
                             view().gap_1p5().child(windows).child(tickets).child(credits)
                         }
-                        None => view().child(label(UNKNOWN_NOTE, Type::Micro).text_color(|| theme().muted_foreground)),
+                        None => view().child(
+                            label(crate::i18n::l(UNKNOWN_NOTE), Type::Micro).text_color(|| theme().muted_foreground),
+                        ),
                     };
                     view()
                         .gap_1p5()
@@ -1308,7 +1332,7 @@ pub fn quota_strip(
                 let sections = quota_sections(entries, now_ms, false);
                 let updated_text = move || {
                     let phrase = updated_phrase(&entries(), now_ms());
-                    if phrase.is_empty() { SharedString::from("Quota") } else { SharedString::from(phrase) }
+                    if phrase.is_empty() { tr("app.widgets_quota.quota") } else { SharedString::from(phrase) }
                 };
                 let refresh = refresh_button(crate::keybindings::NavZone::Sidebar, checking, on_refresh);
                 let foot = view()
@@ -1328,7 +1352,7 @@ pub fn quota_strip(
                     .child(
                         scroll()
                             .max_h(px(if upward { EXPANDED_MAX_H_DESKTOP } else { EXPANDED_MAX_H_COMPACT }))
-                            .label("Agent quota details")
+                            .label(Tr("app.widgets_quota.agent_quota_details"))
                             .child(view().px_2p5().py_2p5().child(sections)),
                     )
                     .child(foot)

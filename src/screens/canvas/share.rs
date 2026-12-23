@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::{Tr, tr, tr_args_string, tr_string};
 
 pub(super) const COPIED_FLASH: Duration = Duration::from_millis(1600);
 
@@ -122,14 +123,16 @@ fn unique_html_file_name(folder: &Path, name: &str) -> String {
 pub(super) fn folder_name(file: &Path) -> String {
     file.parent()
         .and_then(|folder| folder.file_name())
-        .map_or_else(|| "this device".to_owned(), |folder| folder.to_string_lossy().into_owned())
+        .map_or_else(|| tr_string("app.panels_file.this_device"), |folder| folder.to_string_lossy().into_owned())
 }
 
 pub(super) fn write_canvas_html(folder: &Path, preferred_name: &str, html: &str) -> Result<(PathBuf, String), String> {
-    std::fs::create_dir_all(folder).map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+    std::fs::create_dir_all(folder)
+        .map_err(|why| tr_args_string("app.screens_canvas.could_not_prepare_downloads_folder_why", &[("why", &why)]))?;
     let file_name = unique_html_file_name(folder, &canvas_html_file_name(preferred_name));
     let place = folder.join(&file_name);
-    std::fs::write(&place, html.as_bytes()).map_err(|why| format!("Could not save canvas HTML: {why}"))?;
+    std::fs::write(&place, html.as_bytes())
+        .map_err(|why| tr_args_string("app.canvas_share.could_not_save_canvas_html_why", &[("why", &why)]))?;
     Ok((place, file_name))
 }
 
@@ -149,12 +152,12 @@ pub(super) fn share_canvas(
         let reply = off_thread(move || {
             let raw = asker.ask(call, Duration::from_secs(95))?;
             serde_json::from_value::<CanvasShareResult>(raw)
-                .map_err(|why| format!("Unexpected response from host: {why}"))
+                .map_err(|why| tr_args_string("app.canvas_share.unexpected_response_from_host_why", &[("why", &why)]))
         })
         .await;
         let outcome = match reply {
             Some(result) => result,
-            None => Err("Publishing the canvas did not complete.".to_owned()),
+            None => Err(tr_string("app.canvas_share.publishing_the_canvas_did_not_complete")),
         };
         on_done(outcome);
     });
@@ -185,9 +188,15 @@ pub(super) fn export_canvas_html(
                 } else if open_drop {
                     drop(reveal_path(&place));
                     drop(open_url("https://www.cloudflare.com/drop/"));
-                    host.say(format!("Saved {file_name} \u{2014} drag it onto Cloudflare Drop."));
+                    host.say(tr_args_string(
+                        "app.canvas_share.saved_file_name_drag_it_onto_cloudflare",
+                        &[("file_name", &file_name)],
+                    ));
                 } else {
-                    host.say(format!("Saved {file_name} to {}.", folder_name(&place)));
+                    host.say(tr_args_string(
+                        "app.canvas_share.saved_file_name_to_folder",
+                        &[("file_name", &file_name), ("folder", &folder_name(&place))],
+                    ));
                 }
                 Ok((place, file_name))
             }
@@ -196,7 +205,7 @@ pub(super) fn export_canvas_html(
                 Err(why)
             }
             None => {
-                let msg = "Could not save canvas HTML.".to_owned();
+                let msg = tr_string("app.canvas_share.could_not_save_canvas_html");
                 host.say(msg.clone());
                 Err(msg)
             }
@@ -311,17 +320,20 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                         .flex_1()
                                         .min_w(px(0.0))
                                         .gap_0p5()
-                                        .child(label("Share canvas", Type::Step).font_weight(STRONG))
+                                        .child(
+                                            label(Tr("app.screens_canvas.share_canvas"), Type::Step)
+                                                .font_weight(STRONG),
+                                        )
                                         .child(
                                             label(
-                                                "Publishes a standalone snapshot. Public to anyone with the link for 60 minutes.",
+                                                Tr("app.canvas_share.publishes_a_standalone_snapshot_public_t"),
                                                 Type::Meta,
                                             )
                                             .text_color(|| theme().muted_foreground),
                                         ),
                                 )
                                 .child(
-                                    small_icon_button(Icon::Close, || "Close share panel".into())
+                                    small_icon_button(Icon::Close, || tr("app.canvas_share.close_share_panel"))
                                         .on_press(move || {
                                             let _ = open.try_set(false);
                                         })
@@ -334,11 +346,8 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                         .child(when(
                             move || is_plugin_canvas,
                             || {
-                                label(
-                                    "Plugin canvas: live host actions are disabled in shared snapshots.",
-                                    Type::Micro,
-                                )
-                                .text_color(|| theme().muted_foreground)
+                                label(Tr("app.canvas_share.plugin_canvas_live_host_actions_are_disa"), Type::Micro)
+                                    .text_color(|| theme().muted_foreground)
                             },
                         ))
                         .child(dynamic(move || {
@@ -352,28 +361,28 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                 ShareState::Idle => view()
                                     .gap_1()
                                     .child(
-                                        view()
-                                            .flex_row()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
-                                                icon_text_button(
-                                                    Variant::Primary,
-                                                    Size::Sm,
-                                                    Icon::Globe,
-                                                    "Publish temporary link",
-                                                )
-                                                .on_press(move || publish_now())
-                                                .nav_focus_in_trap(1, 10, true, move || {
+                                        view().flex_row().flex_wrap().items_center().gap_1p5().child(
+                                            icon_text_button(
+                                                Variant::Primary,
+                                                Size::Sm,
+                                                Icon::Globe,
+                                                tr("app.canvas_share.publish_temporary_link"),
+                                            )
+                                            .on_press(move || publish_now())
+                                            .nav_focus_in_trap(
+                                                1,
+                                                10,
+                                                true,
+                                                move || {
                                                     publish_nav();
                                                     true
-                                                }),
+                                                },
                                             ),
+                                        ),
                                     )
                                     .child(
                                         label(
-                                            "Uses Cloudflare Drop via the cf CLI (auto-runs via bunx/npx if not installed).",
+                                            Tr("app.canvas_share.uses_cloudflare_drop_via_the_cf_cli_auto"),
                                             Type::Micro,
                                         )
                                         .text_color(|| theme().muted_foreground),
@@ -387,14 +396,14 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 Variant::Primary,
                                                 Size::Sm,
                                                 Icon::Globe,
-                                                "Publishing\u{2026}",
+                                                tr("app.canvas_share.publishing"),
                                             )
                                             .disabled(|| true),
                                         ),
                                     )
                                     .child(
                                         label(
-                                            "Uploading standalone snapshot. First publish may fetch the cf CLI.",
+                                            Tr("app.canvas_share.uploading_standalone_snapshot_first_publ"),
                                             Type::Micro,
                                         )
                                         .text_color(|| theme().muted_foreground),
@@ -408,9 +417,12 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                     let open_live_nav = shared.url.clone();
                                     let claim = shared.claim_url.clone();
                                     let meta = if shared.runner.is_empty() {
-                                        "Live for ~60 minutes".to_owned()
+                                        tr_string("app.canvas_share.live_for_60_minutes")
                                     } else {
-                                        format!("Live for ~60 minutes \u{b7} via {}", shared.runner)
+                                        tr_args_string(
+                                            "app.canvas_share.live_for_60_minutes_via_via",
+                                            &[("via", &shared.runner)],
+                                        )
                                     };
                                     let claim_btn = claim.filter(|u| crate::ui::is_safe_http_url(u)).map(|claim_url| {
                                         let claim_nav = claim_url.clone();
@@ -418,19 +430,24 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                             Variant::Soft,
                                             Size::Xs,
                                             Icon::External,
-                                            "Claim on Cloudflare",
+                                            tr("app.canvas_share.claim_on_cloudflare"),
                                         )
                                         .on_press(move || {
                                             if crate::ui::is_safe_http_url(&claim_url) {
                                                 drop(open_url(claim_url.clone()));
                                             }
                                         })
-                                        .nav_focus_in_trap(1, 30, false, move || {
-                                            if crate::ui::is_safe_http_url(&claim_nav) {
-                                                drop(open_url(claim_nav.clone()));
-                                            }
-                                            true
-                                        })
+                                        .nav_focus_in_trap(
+                                            1,
+                                            30,
+                                            false,
+                                            move || {
+                                                if crate::ui::is_safe_http_url(&claim_nav) {
+                                                    drop(open_url(claim_nav.clone()));
+                                                }
+                                                true
+                                            },
+                                        )
                                     });
                                     view()
                                         .gap_1p5()
@@ -455,7 +472,11 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                         Variant::Default,
                                                         Size::Xs,
                                                         if copied_url.get() { Icon::Check } else { Icon::Copy },
-                                                        if copied_url.get() { "Copied" } else { "Copy link" },
+                                                        if copied_url.get() {
+                                                            tr("common.copied")
+                                                        } else {
+                                                            tr("app.canvas_share.copy_link")
+                                                        },
                                                     )
                                                     .on_press(move || {
                                                         drop(set_clipboard_text(copy_live.clone()));
@@ -480,27 +501,34 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                     }),
                                                 )
                                                 .child(
-                                                    icon_text_button(Variant::Default, Size::Xs, Icon::External, "Open")
-                                                        .on_press(move || {
-                                                            if crate::ui::is_safe_http_url(&open_live) {
-                                                                drop(open_url(open_live.clone()));
-                                                            }
-                                                        })
-                                                        .nav_focus_in_trap(1, 20, false, move || {
-                                                            if crate::ui::is_safe_http_url(&open_live_nav) {
-                                                                drop(open_url(open_live_nav.clone()));
-                                                            }
-                                                            true
-                                                        }),
+                                                    icon_text_button(
+                                                        Variant::Default,
+                                                        Size::Xs,
+                                                        Icon::External,
+                                                        tr("common.open"),
+                                                    )
+                                                    .on_press(move || {
+                                                        if crate::ui::is_safe_http_url(&open_live) {
+                                                            drop(open_url(open_live.clone()));
+                                                        }
+                                                    })
+                                                    .nav_focus_in_trap(1, 20, false, move || {
+                                                        if crate::ui::is_safe_http_url(&open_live_nav) {
+                                                            drop(open_url(open_live_nav.clone()));
+                                                        }
+                                                        true
+                                                    }),
                                                 )
                                                 .child(claim_btn)
                                                 .child(
-                                                    small_icon_button(Icon::Refresh, || "Publish again".into())
-                                                        .on_press(move || republish_now())
-                                                        .nav_focus_in_trap(1, 40, false, move || {
-                                                            republish_nav();
-                                                            true
-                                                        }),
+                                                    small_icon_button(Icon::Refresh, || {
+                                                        tr("app.canvas_share.publish_again")
+                                                    })
+                                                    .on_press(move || republish_now())
+                                                    .nav_focus_in_trap(1, 40, false, move || {
+                                                        republish_nav();
+                                                        true
+                                                    }),
                                                 ),
                                         )
                                         .child(label(meta, Type::Micro).text_color(|| theme().muted_foreground))
@@ -516,7 +544,7 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                     .child(label(why, Type::Meta).text_color(|| theme().destructive))
                                     .child(
                                         view().flex_row().items_center().gap_1p5().child(
-                                            button(Variant::Default, Size::Xs, "Try again")
+                                            button(Variant::Default, Size::Xs, Tr("common.try_again"))
                                                 .on_press(move || retry_now())
                                                 .nav_focus_in_trap(1, 10, true, move || {
                                                     retry_nav();
@@ -542,34 +570,41 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                                 Variant::Default,
                                                 Size::Sm,
                                                 Icon::Download,
-                                                "Export standalone HTML",
+                                                tr("app.canvas_share.export_standalone_html"),
                                             )
                                             .on_press(move || save_html_press(false))
-                                            .nav_focus_in_trap(2, 10, false, move || {
-                                                save_html_nav(false);
-                                                true
-                                            }),
+                                            .nav_focus_in_trap(
+                                                2,
+                                                10,
+                                                false,
+                                                move || {
+                                                    save_html_nav(false);
+                                                    true
+                                                },
+                                            ),
                                         )
                                         .child(
                                             icon_text_button(
                                                 Variant::Soft,
                                                 Size::Sm,
                                                 Icon::External,
-                                                "Export & open Cloudflare Drop",
+                                                tr("app.canvas_share.export_open_cloudflare_drop"),
                                             )
                                             .on_press(move || open_drop_press(true))
-                                            .nav_focus_in_trap(2, 20, false, move || {
-                                                open_drop_nav(true);
-                                                true
-                                            }),
+                                            .nav_focus_in_trap(
+                                                2,
+                                                20,
+                                                false,
+                                                move || {
+                                                    open_drop_nav(true);
+                                                    true
+                                                },
+                                            ),
                                         ),
                                 )
                                 .child(
-                                    label(
-                                        "No Cloudflare CLI or Node.js needed \u{2014} drag the exported HTML file onto cloudflare.com/drop.",
-                                        Type::Micro,
-                                    )
-                                    .text_color(|| theme().muted_foreground),
+                                    label(tr("app.canvas_share.no_cli_needed"), Type::Micro)
+                                        .text_color(|| theme().muted_foreground),
                                 )
                                 .child(dynamic(move || {
                                     exported.try_get().flatten().map(|snap| {
@@ -580,16 +615,22 @@ pub(super) fn build_share_drawer(props: ShareDrawerProps) -> impl IntoElement {
                                             .justify_between()
                                             .gap_2()
                                             .child(
-                                                label(format!("Saved {}", snap.file_name), Type::Micro)
-                                                    .flex_1()
-                                                    .min_w(px(0.0))
-                                                    .number_of_lines(1)
-                                                    .text_color(|| theme().muted_foreground),
+                                                label(
+                                                    tr_args_string(
+                                                        "app.canvas_share.saved_name",
+                                                        &[("name", &snap.file_name)],
+                                                    ),
+                                                    Type::Micro,
+                                                )
+                                                .flex_1()
+                                                .min_w(px(0.0))
+                                                .number_of_lines(1)
+                                                .text_color(|| theme().muted_foreground),
                                             )
                                             .child(when(is_desktop, move || {
                                                 let reveal_target = reveal_target.clone();
                                                 let reveal_nav = reveal_target.clone();
-                                                button(Variant::Ghost, Size::Xs, "Show")
+                                                button(Variant::Ghost, Size::Xs, Tr("common.show"))
                                                     .on_press(move || {
                                                         drop(reveal_path(reveal_target.clone()));
                                                     })

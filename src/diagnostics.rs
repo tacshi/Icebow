@@ -1,15 +1,15 @@
-use std::{
-    fs::OpenOptions,
-    io::Write as _,
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-};
 #[cfg(any(test, target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::{
     backtrace::{Backtrace, BacktraceStatus},
     cell::Cell,
     panic::PanicHookInfo,
     path::PathBuf,
+};
+use std::{
+    fs::OpenOptions,
+    io::Write as _,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 static ABORT_ON_ENGINE_UNWIND: AtomicBool = AtomicBool::new(false);
@@ -102,7 +102,9 @@ fn format_panic_summary(thread_name: &str, info: &PanicHookInfo<'_>) -> String {
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("Box<dyn Any>");
     match info.location() {
-        Some(loc) => format!("thread '{thread_name}' panicked at {}:{}:{}: {message}", loc.file(), loc.line(), loc.column()),
+        Some(loc) => {
+            format!("thread '{thread_name}' panicked at {}:{}:{}: {message}", loc.file(), loc.line(), loc.column())
+        }
         None => format!("thread '{thread_name}' panicked: {message}"),
     }
 }
@@ -204,9 +206,12 @@ mod tests {
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_clone = Arc::clone(&hits);
         {
-            let _guard = EngineUnwindGuard::with_handler(|| true, move || {
-                hits_clone.fetch_add(1, Ordering::SeqCst);
-            });
+            let _guard = EngineUnwindGuard::with_handler(
+                || true,
+                move || {
+                    hits_clone.fetch_add(1, Ordering::SeqCst);
+                },
+            );
         }
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
@@ -216,9 +221,12 @@ mod tests {
         let armed_hits = Arc::new(AtomicUsize::new(0));
         let armed_clone = Arc::clone(&armed_hits);
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let _guard = EngineUnwindGuard::with_handler(|| true, move || {
-                armed_clone.fetch_add(1, Ordering::SeqCst);
-            });
+            let _guard = EngineUnwindGuard::with_handler(
+                || true,
+                move || {
+                    armed_clone.fetch_add(1, Ordering::SeqCst);
+                },
+            );
             panic!("simulated uncaught engine panic");
         }));
         assert!(res.is_err());
@@ -227,9 +235,12 @@ mod tests {
         let unarmed_hits = Arc::new(AtomicUsize::new(0));
         let unarmed_clone = Arc::clone(&unarmed_hits);
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let _guard = EngineUnwindGuard::with_handler(|| false, move || {
-                unarmed_clone.fetch_add(1, Ordering::SeqCst);
-            });
+            let _guard = EngineUnwindGuard::with_handler(
+                || false,
+                move || {
+                    unarmed_clone.fetch_add(1, Ordering::SeqCst);
+                },
+            );
             panic!("simulated test panic");
         }));
         assert!(res.is_err());
@@ -240,9 +251,12 @@ mod tests {
     fn caught_inner_panic_does_not_drop_outer_guard() {
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_clone = Arc::clone(&hits);
-        let _guard = EngineUnwindGuard::with_handler(|| true, move || {
-            hits_clone.fetch_add(1, Ordering::SeqCst);
-        });
+        let _guard = EngineUnwindGuard::with_handler(
+            || true,
+            move || {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            },
+        );
         let caught = std::panic::catch_unwind(|| panic!("recoverable component panic"));
         assert!(caught.is_err());
         assert_eq!(hits.load(Ordering::SeqCst), 0);

@@ -1,6 +1,7 @@
 //! Reactive keybindings store, scoped action dispatch bus, active card target stack, arrival
 //! safety guard, NSH keyboard bridge, and pluggable input-plugin extension seam.
 
+use crate::i18n::tr;
 use std::{
     cell::Cell,
     collections::HashMap,
@@ -443,14 +444,13 @@ impl Keybindings {
         }
     }
 
-    pub(crate) fn effective_preset_about(self) -> &'static str {
+    pub(crate) fn effective_preset_about(self) -> SharedString {
         let preset = self.preset();
         let presets = self.plugin_presets();
+        let usual = || tr("app.prefs_keybindings.desktop_keyboard_shortcuts");
         match preset {
-            Preset::Default => "Desktop keyboard shortcuts.",
-            Preset::Plugin(ref key) => {
-                presets.iter().find(|p| p.key == key).map_or("Desktop keyboard shortcuts.", |p| p.about)
-            }
+            Preset::Default => usual(),
+            Preset::Plugin(ref key) => presets.iter().find(|p| p.key == key).map_or_else(usual, |p| p.about.into()),
         }
     }
 

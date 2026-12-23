@@ -2,6 +2,8 @@
 //! asks, the person reads it beside the conversation, quotes what they would change, and approves
 //! it or sends it back with revisions; one the session keeps from before opens read-only.
 
+use crate::i18n::tr_string;
+use crate::i18n::{Tr, tr, tr_args};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Request, SessionId};
@@ -38,8 +40,8 @@ fn header_subtitle(plan_title: &str, session_title: &str, awaiting: bool) -> Sha
     let session = session_title.trim();
     let same = session.is_empty() || session == plan_title.trim();
     match (awaiting, same) {
-        (true, true) => SharedString::from("Awaiting approval"),
-        (true, false) => SharedString::from(format!("Awaiting approval \u{b7} {session}")),
+        (true, true) => tr("app.github_detail.awaiting_approval"),
+        (true, false) => tr_args("app.panels_review.awaiting_approval_session", &[("session", &session)]),
         (false, true) => SharedString::default(),
         (false, false) => SharedString::from(session.to_owned()),
     }
@@ -64,10 +66,10 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
             .multiline(true)
             .value(move || draft.get())
             .on_change(move |text: &str| draft.set(text.to_owned()))
-            .placeholder("Say what to change in the plan")
+            .placeholder(tr_string("app.panels_review.say_what_to_change_in_the_plan"))
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
-            .label("What to change in the plan")
+            .label(Tr("app.panels_review.what_to_change_in_the_plan"))
             .max_h(px(160.0))
             .px_3()
             .py_2()
@@ -82,7 +84,7 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
     let docked_hint = when(
         move || !line_hidden() && !saying(),
         || {
-            label("Type changes in the Line, or select text above to quote.", Type::Micro)
+            label(Tr("app.panels_review.type_changes_in_the_line_or_select_text"), Type::Micro)
                 .text_pretty()
                 .text_color(|| theme().muted_foreground)
         },
@@ -99,19 +101,25 @@ fn feedback(desk: Desk, host: Host, ctx: SurfaceContext, session: &SessionId, re
         let revise_remote = revise_click.clone();
         bindable(
             ActionId::CardPrimary,
-            action_button(Variant::Primary, Size::Sm, "Revise the plan", ActionId::CardPrimary, active)
-                .on_press(move || revise_click())
-                .nav_focus_ring_scoped_when(
-                    NavZone::Stage,
-                    3,
-                    10,
-                    true,
-                    || true,
-                    move || {
-                        revise_remote();
-                        true
-                    },
-                ),
+            action_button(
+                Variant::Primary,
+                Size::Sm,
+                tr("app.panels_review.revise_the_plan"),
+                ActionId::CardPrimary,
+                active,
+            )
+            .on_press(move || revise_click())
+            .nav_focus_ring_scoped_when(
+                NavZone::Stage,
+                3,
+                10,
+                true,
+                || true,
+                move || {
+                    revise_remote();
+                    true
+                },
+            ),
         )
     });
     let (choices, handlers) = requests::plan_buttons_bound(
@@ -153,9 +161,9 @@ impl Surface for PlanSurface {
                 stage
                     .opened_plan()
                     .map(|(_, reviewed)| SharedString::from(plan_name(&reviewed.plan)))
-                    .unwrap_or_else(|| SharedString::from("Plan"))
+                    .unwrap_or_else(|| tr("app.panels_review.plan"))
             }),
-            close_label: computed(|| SharedString::from("Close plan")),
+            close_label: computed(|| tr("app.panels_review.close_plan")),
             icon: Icon::Plan,
             symbol: "list.bullet.clipboard",
             min_width: 380.0,
@@ -178,7 +186,7 @@ impl Surface for PlanSurface {
         let name = move || -> SharedString {
             open()
                 .map(|(_, reviewed)| SharedString::from(plan_name(&reviewed.plan)))
-                .unwrap_or_else(|| SharedString::from("Plan"))
+                .unwrap_or_else(|| tr("app.panels_review.plan"))
         };
         let subtitle = move || -> SharedString {
             let Some((host, reviewed)) = open() else { return SharedString::default() };
@@ -238,7 +246,7 @@ impl Surface for PlanSurface {
                 };
                 small_icon_button_of(
                     move || if copied.get() { Icon::Check } else { Icon::Copy },
-                    move || if copied.get() { "Copied".into() } else { "Copy".into() },
+                    move || if copied.get() { tr("common.copied") } else { tr("common.copy") },
                 )
                 .on_press(do_copy)
                 .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
@@ -286,12 +294,11 @@ impl Surface for PlanSurface {
                 let hint = asks.is_some().then(|| {
                     label(
                         || {
-                            SharedString::from(if compact() {
-                                "Select words to quote them and say what to change."
+                            if compact() {
+                                tr("app.panels_review.select_words_to_quote_them_and_say_what")
                             } else {
-                                "Select any words of the plan to quote them and say what to change: its agent plans \
-                                 again with what you say."
-                            })
+                                tr("app.panels_review.select_any_words")
+                            }
                         },
                         Type::Meta,
                     )

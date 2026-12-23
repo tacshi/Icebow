@@ -1,3 +1,4 @@
+use crate::i18n::Tr;
 use nsh_core::HeaderTitleAlign;
 
 use super::*;
@@ -255,7 +256,7 @@ where
                         let status = is_settled.then(|| {
                             view()
                                 .flex_shrink_0()
-                                .child(label("Offline", Type::Meta).text_color(|| theme().muted_foreground))
+                                .child(label(Tr("common.offline"), Type::Meta).text_color(|| theme().muted_foreground))
                         });
                         let row = view()
                             .flex_row()

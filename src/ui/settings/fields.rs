@@ -255,7 +255,7 @@ pub(super) fn masked_secret_field(
             }
             let can_save =
                 move || !busy() && typed.with(|s| !(if trim_input { s.trim().is_empty() } else { s.is_empty() }));
-            let save = button(Variant::Default, Size::Md, "Save")
+            let save = button(Variant::Default, Size::Md, Tr("common.save"))
                 .disabled(move || !can_save())
                 .on_press(commit)
                 .nav_focus_in_scope_when(2, 150, false, can_save, move || {
@@ -265,7 +265,7 @@ pub(super) fn masked_secret_field(
             let cancel = when(
                 move || editing.get(),
                 move || {
-                    row_button("Cancel", false)
+                    row_button(Tr("common.cancel"), false)
                         .on_press(move || {
                             typed.set(String::new());
                             editing.set(false);
@@ -501,16 +501,17 @@ pub(crate) fn text_edit_drawer(
                 on_save(next);
             };
             let header = drawer_header(copy.title, has_kept, copy.saved_hint, copy.unset_hint);
-            let mut field = styled_input(copy.placeholder, field_label())
-                .w_full()
-                .value(move || typed.get())
-                .on_change(move |text: &str| typed.set(text.to_owned()))
-                .on_submit(move |_: &str| commit());
+            let mut field =
+                styled_input(move || crate::i18n::tr_or_literal(copy.placeholder).to_string(), field_label())
+                    .w_full()
+                    .value(move || typed.get())
+                    .on_change(move |text: &str| typed.set(text.to_owned()))
+                    .on_submit(move |_: &str| commit());
             if copy.plain {
                 field = field.auto_capitalize(AutoCapitalize::None).auto_correct(false);
             }
             let clear = when(has_kept, move || {
-                row_button(copy.clear_label, true)
+                row_button(move || crate::i18n::tr_or_literal(copy.clear_label), true)
                     .on_press(move || {
                         close();
                         on_save(String::new());

@@ -104,7 +104,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         };
         let end = if host.elsewhere() {
             let remove = row_button(Tr("common.remove"), true)
-                .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
+                .accessibility_label(move || Some(tr_args("app.settings_paired.remove_name", &[("name", &name())])))
                 .on_press(move || desk.forget(&host))
                 .nav_focus_in_trap(2, 10, false, move || {
                     desk.forget(&host);
@@ -127,12 +127,17 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                             move || editing_row.get(),
                         )
                         .accessibility_label(move || {
-                            let what = if can_unlock { "Face ID unlock password" } else { "SSH host" };
-                            Some(SharedString::from(if editing_row.get() {
-                                format!("Done editing {what} for {}", name())
+                            let what = tr(if can_unlock {
+                                "app.settings_paired.face_id_unlock_password"
                             } else {
-                                format!("Edit {what} for {}", name())
-                            }))
+                                "app.settings_paired.ssh_host"
+                            });
+                            let key = if editing_row.get() {
+                                "app.settings_paired.done_editing_what_for_name"
+                            } else {
+                                "app.settings_paired.edit_what_for_name"
+                            };
+                            Some(tr_args(key, &[("what", &what), ("name", &name())]))
                         })
                         .on_press(toggle)
                         .nav_focus_in_trap(2, 9, false, move || {
@@ -151,7 +156,9 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     move || !host.connected() && desk.start_failed().is_some(),
                     move || {
                         row_button(Tr("common.try_again"), false)
-                            .accessibility_label(move || Some(SharedString::from(format!("Start {}", name()))))
+                            .accessibility_label(move || {
+                                Some(tr_args("app.settings_paired.start_name", &[("name", &name())]))
+                            })
                             .on_press(move || desk.start_host())
                             .nav_focus_in_trap(2, 10, false, move || {
                                 desk.start_host();
@@ -184,7 +191,9 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
         };
         let asks = when(unasked, move || {
             let first = row_button(Tr("settings.paired.ask_me_first"), false)
-                .accessibility_label(move || Some(SharedString::from(format!("Ask me first before asking {}", name()))))
+                .accessibility_label(move || {
+                    Some(tr_args("app.settings_paired.ask_me_first_before_asking_name", &[("name", &name())]))
+                })
                 .on_press(move || {
                     if let Some((host, id)) = desk.own().zip(id.get()) {
                         host.command(Call::Unasked { host: id, unasked: false });
@@ -202,7 +211,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
             let guardrail = own.then(|| {
                 let defaults_only = move || host.settings().is_some_and(|s| s.errand_defaults_only);
                 let control = segmented(
-                    "Agent model choice",
+                    "app.settings_paired.agent_model_choice",
                     SegmentedStyle::Standard,
                     vec![
                         ("any", None, Tr("settings.paired.any_enabled")),
@@ -236,15 +245,15 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                 move || host.has_host(),
                 move || {
                     text_edit_drawer(
-                        || SharedString::from("SSH host"),
+                        || tr("app.settings_paired.ssh_host"),
                         editing_row,
                         ssh_value,
                         TextDrawerCopy {
-                            title: "SSH host",
-                            saved_hint: "Saved",
-                            unset_hint: "Optional",
-                            placeholder: "mac-studio or user@studio.local",
-                            clear_label: "Clear",
+                            title: "app.settings_paired.ssh_host",
+                            saved_hint: "common.saved",
+                            unset_hint: "app.settings_paired.optional",
+                            placeholder: "app.settings_paired.mac_studio_or_user_studio_local",
+                            clear_label: "common.clear",
                             plain: true,
                         },
                         move |ssh| {
@@ -283,17 +292,17 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                         }
                     };
                     secret_edit_drawer(
-                        || SharedString::from("Face ID unlock password"),
+                        || tr("app.settings_paired.face_id_unlock_password"),
                         editing_row,
                         move || unlock_kept.get(),
                         move || unlock_saving.get(),
                         SecretDrawerCopy {
-                            title: "Face ID unlock password",
-                            saved_hint: "Saved in Keychain",
-                            unset_hint: "Optional",
-                            placeholder_unset: "Enter computer password",
-                            placeholder_saved: "Enter new computer password",
-                            clear_label: "Forget",
+                            title: "app.settings_paired.face_id_unlock_password",
+                            saved_hint: "app.settings_paired.saved_in_keychain",
+                            unset_hint: "app.settings_paired.optional",
+                            placeholder_unset: "app.settings_paired.enter_computer_password",
+                            placeholder_saved: "app.settings_paired.enter_new_computer_password",
+                            clear_label: "app.settings_paired.forget",
                             password_autofill: true,
                             trim_input: false,
                         },
@@ -312,7 +321,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                     let max_wakes =
                         move || host.settings().map_or(icebow_proto::DEFAULT_TEAM_MAX_WAKES, |s| s.team_max_wakes);
                     let live_control = segmented(
-                        "Max live sessions per team",
+                        "app.settings_paired.max_live_sessions_per_team",
                         SegmentedStyle::Standard,
                         vec![("4", None, "4"), ("8", None, "8"), ("16", None, "16"), ("32", None, "32")],
                         move || match max_live() {
@@ -324,7 +333,7 @@ fn computers(desk: Desk, open: Open) -> impl IntoElement {
                         move |v| host.set("team_max_live", v),
                     );
                     let wakes_control = segmented(
-                        "Automatic board wakes before pause",
+                        "app.settings_paired.automatic_board_wakes_before_pause",
                         SegmentedStyle::Standard,
                         vec![("12", None, "12"), ("24", None, "24"), ("50", None, "50"), ("100", None, "100")],
                         move || match max_wakes() {

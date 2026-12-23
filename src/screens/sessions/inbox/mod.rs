@@ -2,6 +2,7 @@
 //! person, it is pinned, it works, it is done or settled), and the row that shows it, with what can
 //! be done to it from there.
 
+use crate::i18n::tr_args_string;
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -521,7 +522,7 @@ fn build_inbox(
                     let more_label = Rc::clone(&more_label);
                     view().pt_1().items_center().child(
                         button(Variant::Default, Size::Sm, move || {
-                            SharedString::from(format!("Show {} more", more_label().unwrap_or(0)))
+                            tr_args("app.sessions_inbox.show_n_more", &[("n", &more_label().unwrap_or(0))])
                         })
                         .on_press(move || show_all.set(true)),
                     )
@@ -561,7 +562,7 @@ fn build_inbox(
                                 .items_center()
                                 .gap_2()
                                 .child(view().text_color(|| ink(Ink::Live)).child(icon(Icon::Compose, 14.0)))
-                                .child(label("New session", Type::Step).font_weight(STRONG)),
+                                .child(label(Tr("app.sessions_inbox.new_session"), Type::Step).font_weight(STRONG)),
                         )
                         .child(view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
                             mono("OK", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
@@ -596,7 +597,7 @@ fn build_inbox(
                                 .items_center()
                                 .gap_2()
                                 .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::Folder, 14.0)))
-                                .child(label("New in repo\u{2026}", Type::Step).font_weight(STRONG)),
+                                .child(label(Tr("app.sessions_inbox.new_in_repo"), Type::Step).font_weight(STRONG)),
                         )
                         .child(view().px_1p5().py_0p5().rounded_full().bg(|| theme().muted).child(
                             mono("OK", Type::Micro).font_weight(STRONG).text_color(|| theme().muted_foreground),
@@ -706,9 +707,9 @@ fn build_inbox(
                         label(
                             move || {
                                 if active_filter() {
-                                    SharedString::from("No active Rex tabs")
+                                    tr("app.sessions_inbox.no_active_rex_tabs")
                                 } else {
-                                    SharedString::from("All sessions are empty")
+                                    tr("app.sessions_inbox.all_sessions_are_empty")
                                 }
                             },
                             Type::Meta,
@@ -718,9 +719,9 @@ fn build_inbox(
                     .child(
                         button(Variant::Default, Size::Sm, move || {
                             if active_filter() {
-                                SharedString::from("Show all")
+                                tr("app.sessions_inbox.show_all")
                             } else {
-                                SharedString::from("Show empty")
+                                tr("app.sessions_inbox.show_empty")
                             }
                         })
                         .test_id("rex-filter-reset")
@@ -739,11 +740,11 @@ fn build_inbox(
             move || {
                 let text = move || {
                     if rex_loading.get() {
-                        SharedString::from("Connecting to Rex\u{2026}")
+                        tr("app.sessions_inbox.connecting_to_rex")
                     } else if any_rex_shown(desk) {
-                        SharedString::from("No connected Rex servers")
+                        tr("app.sessions_inbox.no_connected_rex_servers")
                     } else {
-                        SharedString::from("No Rex servers configured")
+                        tr("app.sessions_inbox.no_rex_servers_configured")
                     }
                 };
                 label(text, Type::Meta).px_3p5().py_2().text_color(|| theme().muted_foreground)
@@ -1541,7 +1542,7 @@ pub(super) fn acted_on(
             MUTE | UNMUTE => desk.toggle_mute(&host, &session),
             COPY_ID if !session.0.is_empty() => {
                 drop(set_clipboard_text(session.0.clone()));
-                host.say(format!("Copied {}.", session.0));
+                host.say(tr_args_string("app.sessions_inbox.copied_what", &[("what", &session.0)]));
             }
             _ => {}
         }
@@ -1718,7 +1719,7 @@ pub(super) fn when_line(session: &SessionSummary, now_ms: f64) -> SharedString {
         SessionState::Running if session.active_stall_warning().is_some() => {
             let warn = session.active_stall_warning().unwrap();
             let elapsed = brief(now_ms, warn.since_ms);
-            if elapsed.is_empty() || elapsed == "now" {
+            if elapsed.is_empty() || elapsed == crate::i18n::tr_string("app.time.now") {
                 tr("sessions.status.quiet")
             } else {
                 tr_args("sessions.status.quiet_elapsed", &[("elapsed", &elapsed)])

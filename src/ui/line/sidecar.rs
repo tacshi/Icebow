@@ -2,6 +2,7 @@
 //! `@provider`: `[Model ▾]` (with Effort tucked inside its popover) and `[Read-only ▾]` (with
 //! Context mode tucked inside its popover).
 
+use crate::i18n::{Tr, said, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{SidecarAccess, SidecarContextMode};
@@ -40,26 +41,32 @@ pub struct SidecarOptionChoice {
 
 fn access_item_about(mode: SidecarAccess, remote_mirror_computer: Option<&str>) -> String {
     match mode {
-        SidecarAccess::ReadOnly => "Inspect files, diffs, and web search only".to_owned(),
+        SidecarAccess::ReadOnly => tr_string("app.line_sidecar.inspect_files_diffs_and_web_search_only"),
         SidecarAccess::Workspace => match remote_mirror_computer.map(str::trim).filter(|c| !c.is_empty()) {
-            Some(comp) => format!("Runs on {comp} \u{2014} edits stay on {comp}"),
-            None => "Can edit files and run commands".to_owned(),
+            Some(comp) => {
+                tr_args_string("app.line_sidecar.runs_on_comp_edits_stay_on_comp", &[("comp", &comp), ("comp", &comp)])
+            }
+            None => tr_string("app.line_sidecar.can_edit_files_and_run_commands"),
         },
     }
 }
 
-fn access_choices(remote_mirror_computer: Option<&str>) -> Vec<(SidecarAccess, &'static str, String)> {
+fn access_choices(remote_mirror_computer: Option<&str>) -> Vec<(SidecarAccess, SharedString, String)> {
     [SidecarAccess::ReadOnly, SidecarAccess::Workspace]
         .into_iter()
-        .map(|mode| (mode, mode.label(), access_item_about(mode, remote_mirror_computer)))
+        .map(|mode| (mode, said(mode.label()), access_item_about(mode, remote_mirror_computer)))
         .collect()
 }
 
 const CONTEXT_ITEMS: [(SidecarContextMode, &str, &str); 4] = [
-    (SidecarContextMode::Auto, "Auto", "Diff when dirty, repo when clean"),
-    (SidecarContextMode::DiffAndGoal, "Diff + Goal", "Git diff and session goal"),
-    (SidecarContextMode::RepoOnly, "Repo only", "Workspace folders only"),
-    (SidecarContextMode::RecentSummary, "Recent summary", "Bounded parent chat recap"),
+    (SidecarContextMode::Auto, "common.auto", "app.line_sidecar.diff_when_dirty_repo_when_clean"),
+    (SidecarContextMode::DiffAndGoal, "app.line_sidecar.diff_goal", "app.line_sidecar.git_diff_and_session_goal"),
+    (SidecarContextMode::RepoOnly, "app.line_sidecar.repo_only", "app.line_sidecar.workspace_folders_only"),
+    (
+        SidecarContextMode::RecentSummary,
+        "app.line_sidecar.recent_summary",
+        "app.line_sidecar.bounded_parent_chat_recap",
+    ),
 ];
 
 /// Quiet 2-chip inline routing bar shown at the top of the Line when a draft starts with
@@ -185,9 +192,9 @@ where
 
         let dest_text = move || match remote() {
             Some((computer, _)) if !computer.is_empty() => {
-                SharedString::from(format!("{computer} \u{00b7} Right pane"))
+                tr_args("app.line_sidecar.computer_right_pane", &[("computer", &computer)])
             }
-            _ => SharedString::from("Right pane"),
+            _ => tr("app.line_sidecar.right_pane"),
         };
         let destination = view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(dot()).child(
             label(dest_text, Type::Meta)
@@ -250,7 +257,8 @@ fn build_model_picker(
     on_pick_model: impl Fn(Option<&str>) + Copy + 'static,
     on_pick_effort: impl Fn(Option<&str>) + Copy + 'static,
 ) -> AnyElement {
-    let spoken = move || SharedString::from(format!("Model for @{}: {}", handle(), model_label()));
+    let spoken =
+        move || tr_args("app.line_sidecar.model_for_name_model", &[("name", &handle()), ("model", &model_label())]);
     if !is_desktop() {
         let chip = sidecar_option_chip(model_label, spoken, || false);
         let items = move || model_menu_items(&models(), &efforts());
@@ -352,12 +360,14 @@ fn build_model_picker(
             .child(when(
                 move || has_models,
                 move || {
-                    view().gap_0p5().child(heading("Model")).child(
-                        scroll().max_h(px(model_max_h)).label("Model").child(view().gap_0p5().child(each(
-                            models,
-                            |c: &SidecarOptionChoice| c.key.clone(),
-                            move |c, _| option_row(c, false),
-                        ))),
+                    view().gap_0p5().child(heading(tr("app.line_sidecar.model"))).child(
+                        scroll().max_h(px(model_max_h)).label(Tr("app.line_sidecar.model")).child(
+                            view().gap_0p5().child(each(
+                                models,
+                                |c: &SidecarOptionChoice| c.key.clone(),
+                                move |c, _| option_row(c, false),
+                            )),
+                        ),
                     )
                 },
             ))
@@ -365,10 +375,14 @@ fn build_model_picker(
             .child(when(
                 move || has_efforts,
                 move || {
-                    view().gap_0p5().child(heading("Reasoning effort")).child(
-                        scroll().max_h(px(EFFORT_LIST_MAX_H)).label("Reasoning effort").child(view().gap_0p5().child(
-                            each(efforts, |c: &SidecarOptionChoice| c.key.clone(), move |c, _| option_row(c, true)),
-                        )),
+                    view().gap_0p5().child(heading(tr("app.line_sidecar.reasoning_effort"))).child(
+                        scroll().max_h(px(EFFORT_LIST_MAX_H)).label(Tr("app.line_sidecar.reasoning_effort")).child(
+                            view().gap_0p5().child(each(
+                                efforts,
+                                |c: &SidecarOptionChoice| c.key.clone(),
+                                move |c, _| option_row(c, true),
+                            )),
+                        ),
                     )
                 },
             ));
@@ -414,12 +428,10 @@ fn build_access_picker(
 ) -> AnyElement {
     let text = move || access_chip_text(access(), context_mode());
     let spoken = move || {
-        SharedString::from(format!(
-            "Permissions and context for @{}: {}, {}",
-            handle(),
-            access().label(),
-            context_mode().label()
-        ))
+        tr_args(
+            "app.line_sidecar.permissions_and_context_for_name_access",
+            &[("name", &handle()), ("access", &access().label()), ("context", &context_mode().label())],
+        )
     };
     if !is_desktop() {
         let chip = sidecar_option_chip(text, spoken, || false);
@@ -464,8 +476,15 @@ fn build_access_picker(
                 .selected(chosen)
                 .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                 .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                .accessibility_label(move || {
-                    Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))
+                .accessibility_label({
+                    let title = title.clone();
+                    move || {
+                        Some(if chosen() {
+                            tr_args("app.line_sidecar.title_chosen", &[("title", &title)])
+                        } else {
+                            title.clone()
+                        })
+                    }
                 })
                 .on_press(move || {
                     listed.set(false);
@@ -489,7 +508,7 @@ fn build_access_picker(
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(label(title, Type::Step).number_of_lines(1).style_with(move |s| {
+                        .child(label(title.clone(), Type::Step).number_of_lines(1).style_with(move |s| {
                             if chosen() {
                                 s.font_weight(STRONG).text_color(|| theme().foreground)
                             } else {
@@ -502,13 +521,21 @@ fn build_access_picker(
         });
 
         let context_rows = CONTEXT_ITEMS.into_iter().enumerate().map(move |(idx, (mode, title, about))| {
+            let (title, about) = (tr(title), tr(about));
             let chosen = move || context_mode() == mode;
             row()
                 .selected(chosen)
                 .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                 .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                .accessibility_label(move || {
-                    Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))
+                .accessibility_label({
+                    let title = title.clone();
+                    move || {
+                        Some(if chosen() {
+                            tr_args("app.line_sidecar.title_chosen", &[("title", &title)])
+                        } else {
+                            title.clone()
+                        })
+                    }
                 })
                 .on_press(move || {
                     listed.set(false);
@@ -523,7 +550,7 @@ fn build_access_picker(
                     view()
                         .flex_1()
                         .min_w(px(0.0))
-                        .child(label(title, Type::Step).number_of_lines(1).style_with(move |s| {
+                        .child(label(title.clone(), Type::Step).number_of_lines(1).style_with(move |s| {
                             if chosen() {
                                 s.font_weight(STRONG).text_color(|| theme().foreground)
                             } else {
@@ -537,15 +564,15 @@ fn build_access_picker(
 
         let body = view()
             .gap_0p5()
-            .child(heading("Access"))
+            .child(heading(tr("app.line_sidecar.access")))
             .children(access_rows)
             .child(section_rule())
-            .child(heading("Context packed"))
+            .child(heading(tr("app.line_sidecar.context_packed")))
             .children(context_rows);
 
         card(CARD_W)
             .test_id("sidecar-access-picker")
-            .child(scroll().max_h(px(LIST_MAX_H)).label("Access and context").child(body))
+            .child(scroll().max_h(px(LIST_MAX_H)).label(Tr("app.line_sidecar.access_and_context")).child(body))
     };
 
     super::motion::animate_popover(
@@ -582,7 +609,7 @@ fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoi
     if !efforts.is_empty() {
         sections.push(
             MenuButtonItem::section(
-                "Reasoning effort",
+                tr("app.line_sidecar.reasoning_effort"),
                 efforts.iter().map(|c| {
                     let item = MenuButtonItem::new(format!("effort:{}", c.key), c.name.clone()).checked(c.chosen);
                     if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
@@ -594,7 +621,7 @@ fn model_menu_items(models: &[SidecarOptionChoice], efforts: &[SidecarOptionChoi
     if !models.is_empty() {
         sections.push(
             MenuButtonItem::section(
-                "Model",
+                tr("app.line_sidecar.model"),
                 models.iter().map(|c| {
                     let item = MenuButtonItem::new(format!("model:{}", c.key), c.name.clone()).checked(c.chosen);
                     if c.about.is_empty() { item } else { item.subtitle(c.about.clone()) }
@@ -614,15 +641,16 @@ fn access_menu_items(
     let choices = access_choices(remote_mirror_computer);
     vec![
         MenuButtonItem::section(
-            "Access",
+            tr("app.line_sidecar.access"),
             choices.into_iter().map(|(mode, title, about)| {
                 MenuButtonItem::new(format!("access:{}", mode.as_str()), title).subtitle(about).checked(access == mode)
             }),
         )
         .single_selection(true),
         MenuButtonItem::section(
-            "Context packed",
+            tr("app.line_sidecar.context_packed"),
             CONTEXT_ITEMS.into_iter().map(|(mode, title, about)| {
+                let (title, about) = (tr(title), tr(about));
                 MenuButtonItem::new(format!("context:{}", mode.as_str()), title)
                     .subtitle(about)
                     .checked(context == mode)
@@ -640,7 +668,7 @@ fn live_access_menu_items(
     let choices = access_choices(remote_computer);
     let mut sections = vec![
         MenuButtonItem::section(
-            "Permissions",
+            tr("app.line_sidecar.permissions"),
             choices.into_iter().map(|(mode, title, about)| {
                 MenuButtonItem::new(format!("access:{}", mode.as_str()), title).subtitle(about).checked(access == mode)
             }),
@@ -649,9 +677,9 @@ fn live_access_menu_items(
     ];
     if can_retry {
         sections.push(MenuButtonItem::section(
-            "Recovery",
-            [MenuButtonItem::new("retry:workspace", "Switch to Workspace & retry")
-                .subtitle("Allow edits and commands in place, then retry blocked actions")],
+            tr("app.line_sidecar.recovery"),
+            [MenuButtonItem::new("retry:workspace", tr("app.line_sidecar.switch_to_workspace_retry"))
+                .subtitle(tr("app.line_sidecar.allow_edits_and_commands_in_place_then_r"))],
         ));
     }
     sections
@@ -683,7 +711,7 @@ where
         let spoken = move || {
             let who = handle();
             let who = who.trim_start_matches('@');
-            SharedString::from(format!("Permissions for @{who}: {}", access().label()))
+            tr_args("app.line_sidecar.permissions_for_who_access", &[("who", &who), ("access", &access().label())])
         };
         let scale = press_scale(false);
         let trigger_id = test_id.clone();
@@ -757,8 +785,15 @@ where
                     .selected(chosen)
                     .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
                     .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                    .accessibility_label(move || {
-                        Some(SharedString::from(if chosen() { format!("{title}, chosen") } else { title.to_owned() }))
+                    .accessibility_label({
+                        let title = title.clone();
+                        move || {
+                            Some(if chosen() {
+                                tr_args("app.line_sidecar.title_chosen", &[("title", &title)])
+                            } else {
+                                title.clone()
+                            })
+                        }
                     })
                     .on_press(move || {
                         listed.set(false);
@@ -782,7 +817,7 @@ where
                         view()
                             .flex_1()
                             .min_w(px(0.0))
-                            .child(label(title, Type::Step).number_of_lines(1).style_with(move |s| {
+                            .child(label(title.clone(), Type::Step).number_of_lines(1).style_with(move |s| {
                                 if chosen() {
                                     s.font_weight(STRONG).text_color(|| theme().foreground)
                                 } else {
@@ -801,7 +836,7 @@ where
                     row()
                         .test_id("sidecar-access-retry")
                         .active(|s| s.bg(|| theme().border.opacity(0.45)))
-                        .accessibility_label(|| Some(SharedString::from("Switch to Workspace and retry")))
+                        .accessibility_label(|| Some(tr("app.line_sidecar.switch_to_workspace_and_retry")))
                         .on_press(move || {
                             listed.set(false);
                             on_pick(SidecarAccess::Workspace, true);
@@ -825,13 +860,13 @@ where
                                 .flex_1()
                                 .min_w(px(0.0))
                                 .child(
-                                    label("Workspace & retry", Type::Step)
+                                    label(Tr("app.line_sidecar.workspace_retry"), Type::Step)
                                         .font_weight(STRONG)
                                         .number_of_lines(1)
                                         .text_color(|| theme().foreground),
                                 )
                                 .child(
-                                    label("Allow edits & commands, then retry", Type::Micro)
+                                    label(Tr("app.line_sidecar.allow_edits_commands_then_retry"), Type::Micro)
                                         .number_of_lines(1)
                                         .text_color(|| theme().muted_foreground),
                                 ),
@@ -839,7 +874,11 @@ where
                 )
             });
 
-            let body = view().gap_0p5().child(heading("Permissions")).children(access_rows).child(retry_block);
+            let body = view()
+                .gap_0p5()
+                .child(heading(tr("app.line_sidecar.permissions")))
+                .children(access_rows)
+                .child(retry_block);
             card(CARD_W).test_id(&popover_id).child(body)
         };
 
@@ -894,9 +933,9 @@ where
         let summary = move || {
             let n = count();
             if n <= 1 {
-                SharedString::from("Blocked in Read-only")
+                tr("app.line_sidecar.blocked_in_read_only")
             } else {
-                SharedString::from(format!("Blocked {n} actions in Read-only"))
+                tr_args("app.line_sidecar.blocked_n_actions_in_read_only", &[("n", &n)])
             }
         };
         let detail = move || {
@@ -919,7 +958,7 @@ where
                 label(detail, Type::Micro).flex_1().min_w(px(0.0)).number_of_lines(1).text_color(|| theme().foreground),
             )
             .child(
-                button(Variant::Default, ButtonSize::Sm, || SharedString::from("Allow & retry"))
+                button(Variant::Default, ButtonSize::Sm, || tr("app.line_sidecar.allow_retry"))
                     .test_id("sidecar-blocked-allow-retry")
                     .on_press(on_allow_retry)
                     .nav_focus_scoped(NavZone::Stage, 1, 70, false, move || {
@@ -928,7 +967,7 @@ where
                     }),
             )
             .child(
-                small_icon_button(Icon::Close, || "Dismiss read-only notice".into())
+                small_icon_button(Icon::Close, || tr("app.line_sidecar.dismiss_read_only_notice"))
                     .test_id("sidecar-blocked-dismiss")
                     .on_press(on_dismiss)
                     .nav_focus_scoped(NavZone::Stage, 1, 72, false, move || {

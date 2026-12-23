@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use icebow_proto::{HandedFile, Quote, SessionId};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -43,11 +44,15 @@ impl Surface for HandedSurface {
             scope: SurfaceScope::Host,
             title: computed(move || {
                 let attached = stage.opened_handed_files().is_some_and(|(_, open)| open.attached);
-                SharedString::from(if attached { "Attached" } else { "Handed" })
+                if attached { tr("app.files_folder.attached") } else { tr("app.sessions_composer.handed") }
             }),
             close_label: computed(move || {
                 let attached = stage.opened_handed_files().is_some_and(|(_, open)| open.attached);
-                SharedString::from(if attached { "Close attached files" } else { "Close handed files" })
+                if attached {
+                    tr("app.files_handed.close_attached_files")
+                } else {
+                    tr("app.files_handed.close_handed_files")
+                }
             }),
             icon: Icon::File,
             symbol: "doc",
@@ -73,7 +78,9 @@ impl Surface for HandedSurface {
         let stage = self.desk.stage();
         let attached = move || stage.opened_handed_files().is_some_and(|(_, open)| open.attached);
         let glyph = move || if attached() { Icon::Attach } else { Icon::File };
-        let name = move || SharedString::from(if attached() { "Attached" } else { "Handed" });
+        let name = move || {
+            if attached() { tr("app.files_folder.attached") } else { tr("app.sessions_composer.handed") }
+        };
         Some(
             view()
                 .flex_row()
@@ -113,12 +120,17 @@ impl Surface for HandedSurface {
                             }
                         }
                     };
-                    crate::ui::icon_text_button(Variant::Soft, Size::Xs, Icon::Download, "Save all")
-                        .on_press(save_all)
-                        .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                            save_all();
-                            true
-                        })
+                    crate::ui::icon_text_button(
+                        Variant::Soft,
+                        Size::Xs,
+                        Icon::Download,
+                        tr("app.files_handed.save_all"),
+                    )
+                    .on_press(save_all)
+                    .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
+                        save_all();
+                        true
+                    })
                 },
             )
             .into_element(),
@@ -166,9 +178,9 @@ impl Surface for HandedSurface {
                                     .items_center()
                                     .gap_1p5()
                                     .child(
-                                        button(Variant::Soft, Size::Sm, "Open")
+                                        button(Variant::Soft, Size::Sm, Tr("common.open"))
                                             .accessibility_label(move || {
-                                                Some(SharedString::from(format!("Open {}", name.get())))
+                                                Some(tr_args("app.files_handed.open_name", &[("name", &name.get())]))
                                             })
                                             .on_press(move || host.open_saved(&key.get()))
                                             .nav_focus_scoped(NavZone::Stage, row_num, 10, false, move || {
@@ -177,9 +189,12 @@ impl Surface for HandedSurface {
                                             }),
                                     )
                                     .child(
-                                        small_icon_button(Icon::Folder, || "Show in folder".into())
+                                        small_icon_button(Icon::Folder, || tr("app.files_handed.show_in_folder"))
                                             .accessibility_label(move || {
-                                                Some(SharedString::from(format!("Show in folder {}", name.get())))
+                                                Some(tr_args(
+                                                    "app.files_handed.show_in_folder_name",
+                                                    &[("name", &name.get())],
+                                                ))
                                             })
                                             .on_press(move || host.show_saved(&key.get()))
                                             .nav_focus_scoped(NavZone::Stage, row_num, 20, false, move || {
@@ -190,11 +205,11 @@ impl Surface for HandedSurface {
                                     .into_element();
                             }
                             let says = match &state {
-                                None => "Save",
-                                Some(Saved::Saving) => return note("Saving\u{2026}").into_element(),
-                                Some(Saved::At(_)) if phone => "Share",
-                                Some(Saved::At(_)) => "Show in folder",
-                                Some(Saved::Failed) => "Try again",
+                                None => tr("common.save"),
+                                Some(Saved::Saving) => return note(tr("common.saving")).into_element(),
+                                Some(Saved::At(_)) if phone => tr("app.files_handed.share"),
+                                Some(Saved::At(_)) => tr("app.files_handed.show_in_folder"),
+                                Some(Saved::Failed) => tr("common.try_again"),
                             };
                             let saved = matches!(state, Some(Saved::At(_)));
                             let do_action = move || {
@@ -204,8 +219,11 @@ impl Surface for HandedSurface {
                                     host.save(&key.get());
                                 }
                             };
-                            button(Variant::Soft, Size::Sm, says)
-                                .accessibility_label(move || Some(SharedString::from(format!("{says} {}", name.get()))))
+                            button(Variant::Soft, Size::Sm, says.clone())
+                                .accessibility_label({
+                                    let says = says.clone();
+                                    move || Some(SharedString::from(format!("{says} {}", name.get())))
+                                })
                                 .on_press(do_action)
                                 .nav_focus_scoped(NavZone::Stage, row_num, 10, false, move || {
                                     do_action();
@@ -220,7 +238,10 @@ impl Surface for HandedSurface {
                             Some(Saved::At(place)) => {
                                 let saved = place.file_name().map(|name| name.to_string_lossy().into_owned());
                                 match saved.filter(|saved| *saved != name.get()) {
-                                    Some(saved) => format!("{bytes} \u{00b7} saved as {saved}"),
+                                    Some(saved) => tr_args_string(
+                                        "app.files_handed.bytes_saved_as_saved",
+                                        &[("bytes", &bytes), ("saved", &saved)],
+                                    ),
                                     None => format!("{bytes} \u{00b7} saved"),
                                 }
                             }
@@ -255,7 +276,7 @@ impl Surface for HandedSurface {
                             let shown = picture(address, move || SharedString::from(name.get()));
                             let pressed = crate::ui::pressable()
                                 .accessibility_label(move || {
-                                    Some(SharedString::from(format!("Look at {}", name.get())))
+                                    Some(tr_args("app.files_handed.look_at_name", &[("name", &name.get())]))
                                 })
                                 .on_press(look)
                                 .nav_focus_scoped(NavZone::Stage, row_num, 0, false, move || {
@@ -271,8 +292,11 @@ impl Surface for HandedSurface {
                 let known = |file: &HandedFile| {
                     if file.place.is_empty() { icebow_client::asked_by(file) } else { file.place.clone() }
                 };
-                let waits = when(move || open().is_some_and(|open| open.from.is_none()), || waiting("Opening\u{2026}"));
-                let called = if attached { "Attached" } else { "Files" };
+                let waits = when(
+                    move || open().is_some_and(|open| open.from.is_none()),
+                    || waiting(tr("app.sessions_feed.opening")),
+                );
+                let called = if attached { tr("app.files_folder.attached") } else { tr("app.files_handed.files") };
                 let rows = view()
                     .w_full()
                     .style_when(is_full, |s| s.max_w(px(COLUMN)).self_center().px_5().pt_3().pb_5())
@@ -322,7 +346,7 @@ fn quote_picture(desk: Desk, host: Host, session: SessionId, shot: Shot, field: 
     let (target_host, target_session) = match untracked(|| host.session(&session).and_then(|s| s.role)) {
         Some(role) => {
             let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
-                host.say("Main runs on another computer this device can't reach right now.");
+                host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
                 return;
             };
             (parent_host, role.parent)

@@ -4,6 +4,7 @@ pub(in crate::ui) mod instructions;
 pub(in crate::ui) mod projects;
 pub(in crate::ui) mod rows;
 
+use crate::i18n::l;
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{element::IntoChild, geometry::Axis, keymap::When, prelude::*};
 
@@ -193,7 +194,7 @@ pub fn settings_frame<B>(
         .border_b(px(1.0))
         .border_color(|| theme().border)
         .child(crumbs)
-        .child(icon_button(Icon::Close, "Close Settings").on_press(on_close).nav_focus_in_trap(
+        .child(icon_button(Icon::Close, l("app.ui_settings.close_settings")).on_press(on_close).nav_focus_in_trap(
             0,
             900,
             false,
@@ -359,8 +360,9 @@ fn beside(
     let at = element_ref();
     on_key_with("/", KeyOptions { when: When::NotEditing, ..KeyOptions::default() }, move |_| at.focus());
     let ends = move || typed.set(String::new());
-    let search = quiet_search(at, "Search settings", move || typed.get(), move |text| typed.set(text), ends)
-        .child(when(move || typed.with(String::is_empty), || key_hint("/")));
+    let search =
+        quiet_search(at, Tr("app.ui_settings.search_settings"), move || typed.get(), move |text| typed.set(text), ends)
+            .child(when(move || typed.with(String::is_empty), || key_hint("/")));
     let all = stored(parts);
     let listed = dynamic(move || {
         let _ = nsh_core::element::locale();
@@ -381,7 +383,7 @@ fn beside(
             }
             tabs()
                 .orientation(Some(Axis::Vertical))
-                .accessibility_label("Sections of Settings")
+                .accessibility_label(tr("app.ui_settings.sections_of_settings"))
                 .gap_0p5()
                 .child(rows)
                 .into_element()
@@ -432,7 +434,7 @@ fn across(
 ) -> Scroll {
     let names = tabs()
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label("Sections of Settings")
+        .accessibility_label(tr("app.ui_settings.sections_of_settings"))
         .flex_row()
         .gap_0p5()
         .px(px(tokens::inset() - 6.0))

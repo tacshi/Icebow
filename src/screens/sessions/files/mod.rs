@@ -2,6 +2,7 @@
 //! one surface. A file opened from the folders shows beside the tree while the surface is wide;
 //! while it is narrow, it shows in place of the tree, with a way back to it.
 
+use crate::i18n::{Tr, tr, tr_args_string, tr_string};
 use icebow_proto::SessionId;
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
@@ -102,7 +103,7 @@ impl FilesSurface {
             .border_b_1()
             .border_color(|| theme().border.opacity(0.6))
             .child(
-                small_icon_button(Icon::ChevronLeft, || "Back to files".into())
+                small_icon_button(Icon::ChevronLeft, || tr("app.sessions_files.back_to_files"))
                     .test_id("folder-file-back")
                     .on_press(back)
                     .nav_focus_scoped(NavZone::Stage, 0, 5, false, move || {
@@ -131,7 +132,7 @@ impl FilesSurface {
                     .items_center()
                     .justify_center()
                     .p_4()
-                    .child(note("Pick a file to see it here."))
+                    .child(note(tr("app.sessions_files.pick_a_file_to_see_it_here")))
                     .into_element();
             }
             untracked(|| {
@@ -148,7 +149,7 @@ impl FilesSurface {
                     .child(file.header_leading(ctx))
                     .child(file.header_tools(ctx))
                     .child(
-                        small_icon_button(Icon::Close, || "Close file".into())
+                        small_icon_button(Icon::Close, || tr("app.sessions_files.close_file"))
                             .test_id("folder-file-close")
                             .on_press(close)
                             .nav_focus_scoped(NavZone::Stage, 0, 495, false, move || {
@@ -186,9 +187,15 @@ impl FilesSurface {
     /// changes once it has some (or Changes is currently chosen).
     fn items(changed: u32, chosen: FilesTab) -> Vec<GhDetailTab> {
         let badge = |count: u32| (count > 0).then(|| (SharedString::from(count.to_string()), GitHubTone::Neutral));
-        let mut items = vec![GhDetailTab { key: FOLDER, glyph: Icon::Folder, label: "Folder", badge: None }];
+        let mut items =
+            vec![GhDetailTab { key: FOLDER, glyph: Icon::Folder, label: tr("app.line_along.folder"), badge: None }];
         if changed > 0 || chosen == FilesTab::Changes {
-            items.push(GhDetailTab { key: CHANGES, glyph: Icon::Changes, label: "Changes", badge: badge(changed) });
+            items.push(GhDetailTab {
+                key: CHANGES,
+                glyph: Icon::Changes,
+                label: tr("app.sessions_files.changes"),
+                badge: badge(changed),
+            });
         }
         items
     }
@@ -226,7 +233,7 @@ impl FilesSurface {
                                 .text_color(|| theme().muted_foreground)
                                 .child(icon_of(|| Icon::Folder, 13.0)),
                         )
-                        .child(label("Files", Type::Meta).font_weight(STRONG).flex_shrink_0())
+                        .child(label(Tr("app.line_along.files"), Type::Meta).font_weight(STRONG).flex_shrink_0())
                         .into_element();
                 }
                 let strip = items.into_iter().enumerate().map(|(at, item)| header_tab(item, at, stage, choose));
@@ -237,7 +244,7 @@ impl FilesSurface {
                         scroll().horizontal().child(
                             tabs()
                                 .orientation(Some(Axis::Horizontal))
-                                .accessibility_label("Files sections")
+                                .accessibility_label(tr("app.sessions_files.files_sections"))
                                 .flex_row()
                                 .items_center()
                                 .gap_0p5()
@@ -294,17 +301,22 @@ impl FilesSurface {
                         .text_color(|| theme().foreground)
                         .role(AccessibilityRole::Tab)
                         .selected(|| true)
-                        .accessibility_label(|| Some(SharedString::from("Files")))
+                        .accessibility_label(|| Some(tr("app.line_along.files")))
                         .test_id("stage-tab-files")
                         .on_press(move || stage.focus_surface(SurfaceId::files()))
                         .child(view().flex_shrink_0().child(icon_of(|| Icon::Folder, tab_icon_size)))
-                        .child(label("Files", tab_text_type).number_of_lines(1).flex_shrink(1.0).min_w(px(0.0)))
+                        .child(
+                            label(Tr("app.line_along.files"), tab_text_type)
+                                .number_of_lines(1)
+                                .flex_shrink(1.0)
+                                .min_w(px(0.0)),
+                        )
                         .into_element();
                 }
                 let strip = items.into_iter().enumerate().map(|(at, item)| inline_tab(item, at, stage, choose));
                 tabs()
                     .orientation(Some(Axis::Horizontal))
-                    .accessibility_label("Files sections")
+                    .accessibility_label(tr("app.sessions_files.files_sections"))
                     .test_id("stage-tab-files")
                     .flex_row()
                     .items_center()
@@ -331,7 +343,7 @@ fn header_tab(
     let on = move || key_of(stage.files_tab()) == key;
     let spoken = match &item.badge {
         Some((count, _)) => SharedString::from(format!("{}, {count}", item.label)),
-        None => SharedString::from(item.label),
+        None => item.label.clone(),
     };
     let badge = item.badge.map(|(count, _)| {
         view()
@@ -363,7 +375,7 @@ fn header_tab(
             _ => "files-tab-changes",
         })
         .child(icon(item.glyph, 13.0))
-        .child(label(item.label, Type::Meta).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
+        .child(label(item.label.clone(), Type::Meta).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
         .child(badge)
         .nav_focus_scoped(NavZone::Stage, 0, 10 + at as u16, false, move || {
             choose(key);
@@ -388,7 +400,7 @@ fn inline_tab(
     let v_slop = if desktop { 0.0 } else { 7.0 };
     let spoken = match &item.badge {
         Some((count, _)) => SharedString::from(format!("{}, {count}", item.label)),
-        None => SharedString::from(item.label),
+        None => item.label.clone(),
     };
     let badge = item.badge.map(|(count, _)| {
         view()
@@ -421,7 +433,7 @@ fn inline_tab(
             _ => "files-tab-changes",
         })
         .child(icon(item.glyph, icon_sz))
-        .child(label(item.label, text_ty).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
+        .child(label(item.label.clone(), text_ty).number_of_lines(1).style_when(on, |s| s.font_weight(STRONG)))
         .child(badge)
         .nav_focus_scoped(NavZone::Stage, 0, 150 + at as u16, false, move || {
             choose(key);
@@ -437,8 +449,8 @@ impl Surface for FilesSurface {
         SurfaceSpec {
             id: SurfaceId::files(),
             scope: SurfaceScope::Host,
-            title: computed(|| SharedString::from("Files")),
-            close_label: computed(|| SharedString::from("Close files")),
+            title: computed(|| tr("app.line_along.files")),
+            close_label: computed(|| tr("app.sessions_files.close_files")),
             icon: Icon::Folder,
             symbol: "folder",
             min_width: 380.0,
@@ -477,7 +489,7 @@ impl Surface for FilesSurface {
                         .min_w(px(0.0))
                         .items_center()
                         .child(
-                            small_icon_button(Icon::ChevronLeft, || "Back to files".into())
+                            small_icon_button(Icon::ChevronLeft, || tr("app.sessions_files.back_to_files"))
                                 .test_id("folder-file-back")
                                 .on_press(back)
                                 .nav_focus_scoped(NavZone::Stage, 0, 5, false, move || {
@@ -609,9 +621,9 @@ pub(super) fn buttons(desk: Desk, field: LineField) -> impl IntoElement {
     let base_name = move || {
         let count = changed_count(desk);
         SharedString::from(match count {
-            0 => "Files".to_owned(),
-            1 => "Changes: 1 file".to_owned(),
-            count => format!("Changes: {count} files"),
+            0 => tr_string("app.line_along.files"),
+            1 => tr_string("app.sessions_files.changes_1_file"),
+            count => tr_args_string("app.sessions_files.changes_count_files", &[("count", &count)]),
         })
     };
     let files = move || {
@@ -635,9 +647,9 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
     let name = move || {
         let count = changed_count(desk);
         SharedString::from(match count {
-            0 => "Files".to_owned(),
-            1 => "Files: 1 changed".to_owned(),
-            count => format!("Files: {count} changed"),
+            0 => tr_string("app.line_along.files"),
+            1 => tr_string("app.sessions_files.files_1_changed"),
+            count => tr_args_string("app.sessions_files.files_count_changed", &[("count", &count)]),
         })
     };
     BarButton::new("files-button", Icon::Folder, "folder", name, move || {

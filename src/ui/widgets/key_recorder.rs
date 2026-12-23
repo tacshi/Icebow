@@ -1,6 +1,7 @@
 //! Inline Quick-Bind modal opened by right-clicking any bindable button ("Bind key…"), plus
 //! the reusable live key + plugin trigger recorder control shared with Settings → Shortcuts.
 
+use crate::i18n::{Tr, tr, tr_args_string};
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -72,7 +73,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         if let Some((_, prompt)) = kb.active_recorder_hint() {
             SharedString::from(prompt)
         } else {
-            SharedString::from("Press any key\u{2026}")
+            tr("app.widgets_key_recorder.press_any_key")
         }
     };
     let prompt_icon = move || {
@@ -96,7 +97,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         .bg(|| crate::ui::ink(Ink::LiveWash))
         .test_id("key-recorder")
         .accessible(true)
-        .label("Press any key to bind. Press Escape to cancel.")
+        .label(Tr("app.widgets_key_recorder.press_any_key_to_bind_press_escape_to_ca"))
         .child(
             view()
                 .flex_row()
@@ -119,7 +120,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                 ),
         )
         .child(
-            button(Variant::Ghost, Size::Xs, "Cancel")
+            button(Variant::Ghost, Size::Xs, Tr("common.cancel"))
                 .test_id("key-recorder-cancel")
                 .on_press(move || {
                     pending.set(PendingCapture::None);
@@ -140,8 +141,11 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         PendingCapture::Conflict { binding, conflicts } => {
             let current_os = try_os().unwrap_or(Os::Windows);
             let shown = kb.format_binding(&binding, current_os);
-            let names: Vec<&str> = conflicts.iter().map(|a| a.label()).collect();
-            let msg = format!("{shown} is already bound to {}.", names.join(", "));
+            let names: Vec<SharedString> = conflicts.iter().map(|a| a.label()).collect();
+            let msg = tr_args_string(
+                "app.widgets_key_recorder.shown_is_already_bound_to_other",
+                &[("shown", &shown), ("other", &names.join(", "))],
+            );
             let b_replace = binding.clone();
             let b_replace_nav = binding.clone();
             let b_keep = binding.clone();
@@ -163,7 +167,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                             .justify_end()
                             .gap_1p5()
                             .child(
-                                button(Variant::Default, Size::Xs, "Keep both")
+                                button(Variant::Default, Size::Xs, Tr("app.widgets_key_recorder.keep_both"))
                                     .on_press(move || {
                                         let _ = pending.try_set(PendingCapture::None);
                                         kb.add_binding(action, b_keep.clone(), false);
@@ -177,7 +181,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                                     }),
                             )
                             .child(
-                                button(Variant::Primary, Size::Xs, "Replace")
+                                button(Variant::Primary, Size::Xs, Tr("app.widgets_key_recorder.replace"))
                                     .on_press(move || {
                                         let _ = pending.try_set(PendingCapture::None);
                                         kb.add_binding(action, b_replace.clone(), true);
@@ -205,7 +209,9 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
         let bindings = kb.bindings_for(action);
         untracked(|| {
             if bindings.is_empty() {
-                return label("Unbound", Type::Micro).text_color(|| theme().muted_foreground).into_element();
+                return label(Tr("app.widgets_key_recorder.unbound"), Type::Micro)
+                    .text_color(|| theme().muted_foreground)
+                    .into_element();
             }
             let chips: Vec<View> = bindings
                 .into_iter()
@@ -216,9 +222,9 @@ pub(crate) fn binding_chips(kb: Keybindings, action: ActionId) -> impl IntoEleme
                     let remove_target = binding.clone();
                     let remove_target_nav = binding;
                     let spoken = SharedString::from(if is_plugin {
-                        format!("Remove button {display}")
+                        tr_args_string("app.widgets_key_recorder.remove_button_display", &[("display", &display)])
                     } else {
-                        format!("Remove {display}")
+                        tr_args_string("app.widgets_key_recorder.remove_display", &[("display", &display)])
                     });
                     let remove_btn = nsh_base::button()
                         .size(px(16.0))
@@ -314,102 +320,101 @@ pub(crate) fn quick_bind_overlay(kb: Keybindings) -> impl IntoElement {
                     .style_when(move || !is_open(), |s| s.pointer_events(PointerEvents::None))
                     .on_press(close);
 
-                let content =
-                    dynamic(move || {
-                        let action = last_action.get();
-                        untracked(|| {
-                            let head = view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    view()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .gap_0p5()
-                                        .child(label(action.label(), Type::Body).font_weight(STRONG))
-                                        .child(
-                                            label(action.description(), Type::Micro)
-                                                .text_pretty()
-                                                .text_color(|| theme().muted_foreground),
-                                        ),
-                                )
-                                .child(
-                                    small_icon_button(Icon::Close, || "Close".into())
-                                        .on_press(close)
-                                        .nav_focus_in_trap(0, 100, false, move || {
-                                            close();
-                                            true
-                                        }),
-                                );
+                let content = dynamic(move || {
+                    let action = last_action.get();
+                    untracked(|| {
+                        let head = view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                view()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .gap_0p5()
+                                    .child(label(action.label(), Type::Body).font_weight(STRONG))
+                                    .child(
+                                        label(action.description(), Type::Micro)
+                                            .text_pretty()
+                                            .text_color(|| theme().muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                small_icon_button(Icon::Close, || tr("common.close"))
+                                    .on_press(close)
+                                    .nav_focus_in_trap(0, 100, false, move || {
+                                        close();
+                                        true
+                                    }),
+                            );
 
-                            let current_row = view()
-                                .gap_1()
-                                .child(
-                                    label("Current bindings", Type::Micro)
-                                        .font_weight(STRONG)
-                                        .text_color(|| theme().muted_foreground),
-                                )
-                                .child(binding_chips(kb, action));
+                        let current_row = view()
+                            .gap_1()
+                            .child(
+                                label(Tr("app.widgets_key_recorder.current_bindings"), Type::Micro)
+                                    .font_weight(STRONG)
+                                    .text_color(|| theme().muted_foreground),
+                            )
+                            .child(binding_chips(kb, action));
 
-                            let footer = view()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .pt_1()
-                                .child(
-                                    button(Variant::Ghost, Size::Xs, "All shortcuts\u{2026}")
-                                        .on_press(move || kb.open_shortcuts_settings())
-                                        .nav_focus_in_trap(3, 10, false, move || {
-                                            kb.open_shortcuts_settings();
-                                            true
-                                        }),
-                                )
-                                .child(
-                                    view()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(when(
-                                            move || kb.is_customized(action),
-                                            move || {
-                                                button(Variant::Default, Size::Xs, "Reset")
-                                                    .on_press(move || kb.reset_action(action))
-                                                    .nav_focus_in_trap(3, 20, false, move || {
-                                                        kb.reset_action(action);
-                                                        true
-                                                    })
-                                            },
-                                        ))
-                                        .child(
-                                            button(Variant::Default, Size::Xs, "Done")
-                                                .on_press(close)
-                                                .nav_focus_in_trap(3, 30, true, move || {
-                                                    close();
+                        let footer = view()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                button(Variant::Ghost, Size::Xs, Tr("app.widgets_key_recorder.all_shortcuts"))
+                                    .on_press(move || kb.open_shortcuts_settings())
+                                    .nav_focus_in_trap(3, 10, false, move || {
+                                        kb.open_shortcuts_settings();
+                                        true
+                                    }),
+                            )
+                            .child(
+                                view()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(when(
+                                        move || kb.is_customized(action),
+                                        move || {
+                                            button(Variant::Default, Size::Xs, Tr("common.reset"))
+                                                .on_press(move || kb.reset_action(action))
+                                                .nav_focus_in_trap(3, 20, false, move || {
+                                                    kb.reset_action(action);
                                                     true
-                                                }),
-                                        ),
-                                );
+                                                })
+                                        },
+                                    ))
+                                    .child(
+                                        button(Variant::Default, Size::Xs, Tr("common.done"))
+                                            .on_press(close)
+                                            .nav_focus_in_trap(3, 30, true, move || {
+                                                close();
+                                                true
+                                            }),
+                                    ),
+                            );
 
-                            view()
-                                .w_full()
-                                .max_w(px(420.0))
-                                .p_4()
-                                .gap_3()
-                                .rounded(|| corner(Corner::Largest))
-                                .border_1()
-                                .border_color(|| theme().border)
-                                .bg(|| theme().card)
-                                .shadow_2xl()
-                                .test_id("quick-bind-dialog")
-                                .child(head)
-                                .child(when(is_open, move || key_recorder(kb, action, close)))
-                                .child(current_row)
-                                .child(footer)
-                        })
-                    });
+                        view()
+                            .w_full()
+                            .max_w(px(420.0))
+                            .p_4()
+                            .gap_3()
+                            .rounded(|| corner(Corner::Largest))
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .bg(|| theme().card)
+                            .shadow_2xl()
+                            .test_id("quick-bind-dialog")
+                            .child(head)
+                            .child(when(is_open, move || key_recorder(kb, action, close)))
+                            .child(current_row)
+                            .child(footer)
+                    })
+                });
 
                 let center = view()
                     .absolute()

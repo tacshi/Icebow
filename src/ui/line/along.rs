@@ -1,3 +1,5 @@
+use crate::i18n::l;
+use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, popover, theme};
@@ -54,7 +56,8 @@ impl Along {
     /// ending names it, and its size, when known.
     pub fn file(key: SharedString, name: SharedString, bytes: Option<u64>, shown: Shown) -> Along {
         let ending = std::path::Path::new(name.as_str()).extension();
-        let kind = ending.map_or_else(|| "File".to_owned(), |ending| ending.to_string_lossy().to_uppercase());
+        let kind =
+            ending.map_or_else(|| tr_string("app.line_along.file"), |ending| ending.to_string_lossy().to_uppercase());
         let under = match bytes {
             Some(bytes) => format!("{kind} \u{00b7} {}", file_size(bytes)),
             None => kind,
@@ -64,7 +67,7 @@ impl Along {
 
     /// A folder going along with what is said, or sent with it.
     pub fn folder(key: SharedString, name: SharedString) -> Along {
-        Along { key, name, under: "Folder".into(), shown: Shown::Folder }
+        Along { key, name, under: tr("app.line_along.folder"), shown: Shown::Folder }
     }
 
     /// A file picked directly on a remote host computer (staged without upload).
@@ -78,29 +81,33 @@ impl Along {
 
     /// A folder picked directly on a remote host computer.
     pub fn remote_folder(key: SharedString, name: SharedString, host: &str) -> Along {
-        let under = if host.is_empty() { "Folder".to_owned() } else { format!("Folder \u{00b7} {host}") };
+        let under = if host.is_empty() {
+            tr_string("app.line_along.folder")
+        } else {
+            tr_args_string("app.line_along.folder_host", &[("host", &host)])
+        };
         Along { key, name, under: under.into(), shown: Shown::Folder }
     }
 
     /// A file or folder currently uploading to a remote host.
     pub fn uploading(key: SharedString, name: SharedString) -> Along {
-        Along { key, name, under: "Uploading\u{2026}".into(), shown: Shown::Uploading }
+        Along { key, name, under: tr("app.line_along.uploading"), shown: Shown::Uploading }
     }
 
     /// A pending attachment placeholder awaiting metadata from the host.
     pub fn pending(key: SharedString, name: Option<SharedString>) -> Along {
-        Along { key, name: name.unwrap_or_default(), under: "Loading\u{2026}".into(), shown: Shown::Pending }
+        Along { key, name: name.unwrap_or_default(), under: tr("app.line_along.loading"), shown: Shown::Pending }
     }
 
     /// What a screen reader says of it: going along with what is said, or `sent` with it.
     fn says(&self, sent: bool) -> SharedString {
         match (&self.shown, sent) {
-            (Shown::Uploading, _) => format!("Uploading: {}", self.name).into(),
-            (Shown::Pending, _) if self.name.is_empty() => "Loading attachment".into(),
-            (Shown::Pending, _) => format!("Loading: {}", self.name).into(),
-            (Shown::Session, _) => format!("Pointed at: {}", self.name).into(),
-            (_, false) => format!("Attached: {}", self.name).into(),
-            (_, true) => format!("Sent: {}", self.name).into(),
+            (Shown::Uploading, _) => tr_args("app.line_along.uploading_name", &[("name", &self.name)]),
+            (Shown::Pending, _) if self.name.is_empty() => tr("app.line_along.loading_attachment"),
+            (Shown::Pending, _) => tr_args("app.line_along.loading_name", &[("name", &self.name)]),
+            (Shown::Session, _) => tr_args("app.line_along.pointed_at_name", &[("name", &self.name)]),
+            (_, false) => tr_args("app.line_along.attached_name", &[("name", &self.name)]),
+            (_, true) => tr_args("app.line_along.sent_name", &[("name", &self.name)]),
         }
     }
 }
@@ -225,7 +232,7 @@ pub fn along_row(
                 nsh_base::button()
                     .rounded(|| tokens::corner(Corner::Medium))
                     .focus_visible(focus_ring)
-                    .accessibility_label(move || Some(SharedString::from(format!("Look at {}", name()))))
+                    .accessibility_label(move || Some(tr_args("app.line_along.look_at_name", &[("name", &name())])))
                     .on_press(move || on_look(&looked))
                     .nav_focus_scoped(NavZone::Session, 1, 55, false, move || {
                         on_look(&looked_nav);
@@ -237,15 +244,16 @@ pub fn along_row(
             _ => card(thing).pr_7().into_element(),
         });
         let key_nav = key.clone();
-        let off = corner_icon_button(Icon::Close, move || format!("Take off {}", name()).into())
-            .absolute()
-            .top_1()
-            .right_1()
-            .on_press(move || take_off(&key))
-            .nav_focus_scoped(NavZone::Session, 1, 56, false, move || {
-                take_off(&key_nav);
-                true
-            });
+        let off =
+            corner_icon_button(Icon::Close, move || tr_args("app.line_along.take_off_name", &[("name", &name())]))
+                .absolute()
+                .top_1()
+                .right_1()
+                .on_press(move || take_off(&key))
+                .nav_focus_scoped(NavZone::Session, 1, 56, false, move || {
+                    take_off(&key_nav);
+                    true
+                });
         let arrives = motion().entering(motion::along_arrives());
         view()
             .relative()
@@ -283,19 +291,19 @@ pub enum Adding {
     /// Files or folders picked directly on the target remote computer (`name`).
     Computer(SharedString),
     /// Local files on this device, explicitly labeled (e.g. `"On this iPhone"`) alongside `Computer`.
-    DeviceFiles(&'static str),
+    DeviceFiles(SharedString),
     Files,
     Folder,
 }
 
 /// Label for picking local files on this device when shown beside a remote host's file picker.
-pub fn this_device_label() -> &'static str {
+pub fn this_device_label() -> SharedString {
     match (os(), idiom()) {
-        (Os::Ios, nsh_core::platform::Idiom::Phone) => "On this iPhone",
-        (Os::Ios, nsh_core::platform::Idiom::Pad) => "On this iPad",
-        (Os::Android, _) => "On this device",
-        (Os::MacOs, _) => "On this Mac",
-        _ => "On this computer",
+        (Os::Ios, nsh_core::platform::Idiom::Phone) => tr("app.line_along.on_this_iphone"),
+        (Os::Ios, nsh_core::platform::Idiom::Pad) => tr("app.line_along.on_this_ipad"),
+        (Os::Android, _) => tr("app.line_along.on_this_device"),
+        (Os::MacOs, _) => tr("app.line_along.on_this_mac"),
+        _ => tr("app.line_along.on_this_computer"),
     }
 }
 
@@ -320,22 +328,24 @@ impl Adding {
 
     fn name(&self) -> SharedString {
         match self {
-            Adding::Photos => "Photos and videos".into(),
-            Adding::Computer(host) if !host.is_empty() => format!("From {host}\u{2026}").into(),
-            Adding::Computer(_) => "From computer\u{2026}".into(),
-            Adding::DeviceFiles(label) => (*label).into(),
-            Adding::Files => "Files".into(),
-            Adding::Folder => "Folder".into(),
+            Adding::Photos => tr("app.line_along.photos_and_videos"),
+            Adding::Computer(host) if !host.is_empty() => tr_args("app.line_along.from_host", &[("host", &host)]),
+            Adding::Computer(_) => tr("app.line_along.from_computer"),
+            Adding::DeviceFiles(label) => label.clone(),
+            Adding::Files => tr("app.line_along.files"),
+            Adding::Folder => tr("app.line_along.folder"),
         }
     }
 
     fn says(&self) -> SharedString {
         match self {
-            Adding::Photos => "Attach photos and videos".into(),
-            Adding::Computer(host) if !host.is_empty() => format!("Attach files from {host}").into(),
-            Adding::Computer(_) => "Attach files from computer".into(),
-            Adding::DeviceFiles(_) | Adding::Files => "Attach files".into(),
-            Adding::Folder => "Attach a folder".into(),
+            Adding::Photos => tr("app.line_along.attach_photos_and_videos"),
+            Adding::Computer(host) if !host.is_empty() => {
+                tr_args("app.line_along.attach_files_from_host", &[("host", &host)])
+            }
+            Adding::Computer(_) => tr("app.line_along.attach_files_from_computer"),
+            Adding::DeviceFiles(_) | Adding::Files => tr("app.line_along.attach_files"),
+            Adding::Folder => tr("app.line_along.attach_a_folder"),
         }
     }
 
@@ -367,7 +377,7 @@ pub(super) fn added(ways: &[Adding], id: &str) -> Option<Adding> {
 }
 
 fn plus(name: SharedString) -> ButtonElement {
-    let plus = icon_button(Icon::Plus, "Attach").accessibility_label(name);
+    let plus = icon_button(Icon::Plus, l("app.line_along.attach")).accessibility_label(name);
     if tokens::fingers() { plus } else { plus.size(px(LINE_BUTTON)) }
 }
 
@@ -448,7 +458,7 @@ pub fn add_menu(
         _ if matches!(os(), Os::Ios | Os::Android) => untracked(|| {
             let items = move || ways.with(|ways| add_items(ways));
             let add = move |id: &str| ways.with_untracked(|ways| added(ways, id)).into_iter().for_each(on_add);
-            system_menu(|| "Attach".into(), items, add, plus("Attach".into())).into_element()
+            system_menu(|| tr("app.line_along.attach"), items, add, plus(tr("app.line_along.attach"))).into_element()
         }),
         _ => untracked(|| {
             motion::animate_popover(
@@ -463,7 +473,7 @@ pub fn add_menu(
                     .align(Align::Start)
                     .offset(px(8.0))
                     .margin(px(tokens::MARGIN))
-                    .trigger(plus("Attach".into()).selected(move || listed.get()).nav_focus_scoped(
+                    .trigger(plus(tr("app.line_along.attach")).selected(move || listed.get()).nav_focus_scoped(
                         crate::keybindings::NavZone::Session,
                         1,
                         100,
@@ -502,7 +512,7 @@ pub struct Choosing<At, By> {
 }
 
 pub fn offer_list<At, By>(
-    does: &'static str,
+    does: impl Fn() -> SharedString + Copy + 'static,
     offers: impl Fn() -> Vec<Offer> + Copy + 'static,
     choosing: Choosing<At, By>,
     on_pick: impl Fn(&SharedString) + Copy + 'static,
@@ -533,7 +543,7 @@ where
             .style_when(move || at.get() == chosen(), |s| s.bg(|| tokens::ink(Ink::Selection)))
             .focus_visible(focus_ring)
             .accessibility_label(move || {
-                Some(SharedString::from(format!("{does} {}", offer.with(|offer| offer.title.clone()))))
+                Some(SharedString::from(format!("{} {}", does(), offer.with(|offer| offer.title.clone()))))
             })
             .on_press(move || on_pick(&key))
             .nav_focus_scoped(NavZone::Session, 1, 75, false, move || {

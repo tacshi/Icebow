@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
@@ -175,7 +176,7 @@ fn visible_entries(computers: &[Computer], query: &str) -> (Vec<Entry>, Vec<Entr
 
 fn folder_count(count: usize) -> String {
     match count {
-        0 => "No folders".to_owned(),
+        0 => tr_string("app.line_picker.no_folders"),
         1 => "1 folder".to_owned(),
         n => format!("{n} folders"),
     }
@@ -240,7 +241,7 @@ fn switcher(
         .hover(|s| s.bg(|| theme().muted))
         .active(|s| s.bg(|| theme().border.opacity(0.65)))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Switch device, {}", name()))))
+        .accessibility_label(move || Some(tr_args("app.line_picker.switch_device_name", &[("name", &name())])))
         .on_press(move || on_open())
         .nav_focus_scoped(NavZone::Session, 0, 10, false, move || {
             on_open_remote();
@@ -270,7 +271,7 @@ fn switcher(
         .items_center()
         .gap_1()
         .text_color(|| theme().muted_foreground)
-        .child(muted("Switch", Type::Meta))
+        .child(muted(tr("app.line_picker.switch"), Type::Meta))
         .child(icon(Icon::ChevronRight, 14.0));
     switch.justify_between().gap_2().min_h(px(tokens::touch_target())).px_3().child(named).child(switch_to)
 }
@@ -336,7 +337,7 @@ fn selected_pill(
     let (computer_key, place_key) = item.with_untracked(|(c, p)| (c.clone(), p.key.clone()));
     let (computer_key_nav, place_key_nav) = (computer_key.clone(), place_key.clone());
     let name = move || item.with(|(_, p)| p.name.clone());
-    let unselect = move || SharedString::from(format!("Unselect {}", name()));
+    let unselect = move || tr_args("app.line_picker.unselect_name", &[("name", &name())]);
     let desktop = is_desktop();
     let scale = motion::press_scale(false);
     let mut pill = nsh_base::button()
@@ -439,14 +440,18 @@ fn entry_row(
             let toggle_place_remote = place_key.clone();
             let spoken_action = move || {
                 let n = name();
-                SharedString::from(if ticked() { format!("Unselect {n}") } else { format!("Also work in {n}") })
+                SharedString::from(if ticked() {
+                    tr_args_string("app.line_picker.unselect_name", &[("name", &n)])
+                } else {
+                    tr_args_string("app.line_picker.also_work_in_n", &[("n", &n)])
+                })
             };
             let tip = move || {
                 let n = name();
                 SharedString::from(if ticked() {
-                    format!("Unselect {n}")
+                    tr_args_string("app.line_picker.unselect_name", &[("name", &n)])
                 } else {
-                    format!("Also work in {n} ({})", add_shortcut())
+                    tr_args_string("app.line_picker.also_work_in_n_note", &[("n", &n), ("note", &add_shortcut())])
                 })
             };
             let scale = motion::press_scale(true);
@@ -800,7 +805,7 @@ where
                     .gap_2()
                     .px_1p5()
                     .py_1()
-                    .child(muted("Where to work", Type::Meta).font_weight(STRONG))
+                    .child(muted(tr("app.line_picker.where_to_work"), Type::Meta).font_weight(STRONG))
                     .child(when(several, move || switcher(active_name, active_here, open_devices)))
                     .into_element()
             } else {
@@ -818,7 +823,7 @@ where
                 // On a phone the keyboard would cover the list as the sheet opens.
                 view().mx_1().mb_1().child(keyed_search(
                     element_ref(),
-                    "Search folders",
+                    Tr("app.line_picker.search_folders"),
                     typed,
                     on_type,
                     clear_search,
@@ -875,7 +880,12 @@ where
                     view()
                         .gap_0p5()
                         .child(when(move || active_len() > 0, rule))
-                        .child(muted("Other devices", Type::Micro).font_weight(STRONG).px_1p5().py_0p5())
+                        .child(
+                            muted(tr("app.line_picker.other_devices"), Type::Micro)
+                                .font_weight(STRONG)
+                                .px_1p5()
+                                .py_0p5(),
+                        )
                         .child(each(
                             other_entries,
                             |entry: &Entry| entry.id(),
@@ -893,14 +903,14 @@ where
                     let chat_chosen = move || !has_active_chosen() && !has_cloud_chosen();
                     let row = tile_row(
                         glyph_tile(Icon::Agent),
-                        "No project",
-                        muted("Full agent, not tied to a folder", Type::Micro),
+                        tr("app.line_picker.no_project"),
+                        muted(tr("app.line_picker.full_agent_not_tied_to_a_folder"), Type::Micro),
                         tick(chat_chosen),
                     )
                     .test_id("where-just-chat")
                     .selected(chat_chosen)
                     .style_when(chat_chosen, |s| s.bg(|| theme().muted.opacity(0.55)))
-                    .accessibility_label(move || spoken("No project".into(), chat_chosen()))
+                    .accessibility_label(move || spoken(tr("app.line_picker.no_project"), chat_chosen()))
                     .on_press(move || {
                         on_chat();
                         close();
@@ -931,30 +941,38 @@ where
                         .justify_between()
                         .px_1p5()
                         .py_0p5()
-                        .child(muted("Code hosts", Type::Micro).font_weight(STRONG).role(AccessibilityRole::Header))
+                        .child(
+                            muted(tr("app.line_picker.code_hosts"), Type::Micro)
+                                .font_weight(STRONG)
+                                .role(AccessibilityRole::Header),
+                        )
                         .child(when(
                             move || cloud_view.with(|v| !v.loading && !v.searching_remote),
                             move || {
-                                small_icon_button(Icon::Refresh, || "Refresh code host repositories".into()).on_press(
-                                    move || {
-                                        last_remote_query.with(String::clear);
-                                        if let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone())) {
-                                            on_open(true);
-                                        }
-                                    },
-                                )
+                                small_icon_button(Icon::Refresh, || {
+                                    tr("app.line_picker.refresh_code_host_repositories")
+                                })
+                                .on_press(move || {
+                                    last_remote_query.with(String::clear);
+                                    if let Some(on_open) = cloud.with(|c| c.as_ref().map(|p| p.on_open.clone())) {
+                                        on_open(true);
+                                    }
+                                })
                             },
                         ));
                     let status_line = dynamic(move || {
                         let view_state = cloud_view.get();
                         if view_state.loading && view_state.repos.is_empty() {
-                            return muted("Looking up repositories\u{2026}", Type::Micro)
+                            return muted(tr("app.line_picker.looking_up_repositories"), Type::Micro)
                                 .px_1p5()
                                 .py_1()
                                 .into_element();
                         }
                         if view_state.searching_remote {
-                            return muted("Searching code hosts\u{2026}", Type::Micro).px_1p5().py_1().into_element();
+                            return muted(tr("app.line_picker.searching_code_hosts"), Type::Micro)
+                                .px_1p5()
+                                .py_1()
+                                .into_element();
                         }
                         if let Some(err) = view_state.error {
                             return view()
@@ -979,7 +997,7 @@ where
                                                 on_open(true);
                                             }
                                         })
-                                        .child(label("Retry", Type::Micro).font_weight(STRONG)),
+                                        .child(label(Tr("common.retry"), Type::Micro).font_weight(STRONG)),
                                 )
                                 .into_element();
                         }
@@ -1019,15 +1037,14 @@ where
             );
 
             let on = when(several, move || muted(active_name, Type::Meta));
-            let adding =
-                view().child(rule()).child(
-                    tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", on, view())
-                        .on_press(add)
-                        .nav_focus_in_trap(200, 10, false, move || {
-                            add();
-                            true
-                        }),
-                );
+            let adding = view().child(rule()).child(
+                tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), on, view())
+                    .on_press(add)
+                    .nav_focus_in_trap(200, 10, false, move || {
+                        add();
+                        true
+                    }),
+            );
 
             view()
                 .gap_0p5()
@@ -1035,7 +1052,7 @@ where
                 .child(search_bar)
                 .child(selected_strip)
                 .child(
-                    scroll().max_h(px(SECTIONS)).label("Where to work").child(
+                    scroll().max_h(px(SECTIONS)).label(Tr("app.line_picker.where_to_work")).child(
                         view()
                             .gap_0p5()
                             .child(just_chat)
@@ -1067,17 +1084,17 @@ where
                 .ease_out()
                 .hover(|s| s.bg(|| theme().muted))
                 .focus_visible(focus_ring)
-                .accessibility_label("Back to folders")
+                .accessibility_label(tr("app.line_picker.back_to_folders"))
                 .on_press(move || mode.set(Mode::Folders))
                 .nav_focus_scoped(NavZone::Session, 0, 0, false, move || {
                     mode.set(Mode::Folders);
                     true
                 })
                 .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronLeft, 15.0)))
-                .child(label("Devices", Type::Step).font_weight(STRONG));
+                .child(label(Tr("app.line_picker.devices"), Type::Step).font_weight(STRONG));
 
             view().gap_0p5().child(view().flex_row().items_center().child(back)).child(rule()).child(
-                scroll().max_h(px(SECTIONS)).label("Devices").child(view().gap_0p5().child(each(
+                scroll().max_h(px(SECTIONS)).label(Tr("app.line_picker.devices")).child(view().gap_0p5().child(each(
                     computers,
                     |computer: &Computer| computer.key.clone(),
                     move |computer: ReadSignal<Computer>, _| computer_row(computer, pick),
@@ -1171,9 +1188,9 @@ where
 /// device's name when there are several.
 fn empty_says(searching: bool, device: Option<SharedString>) -> SharedString {
     match (searching, device) {
-        (true, _) => "No matching folders.".into(),
-        (false, Some(device)) => format!("No folders on {device} yet.").into(),
-        (false, None) => "No projects yet.".into(),
+        (true, _) => tr("app.line_picker.no_matching_folders"),
+        (false, Some(device)) => tr_args("app.line_picker.no_folders_on_device_yet", &[("device", &device)]),
+        (false, None) => tr("app.line_picker.no_projects_yet"),
     }
 }
 
@@ -1191,14 +1208,12 @@ fn sheet<E: IntoElement>(
         reset();
     };
     // The list of devices has its own way back in the sheet, named Devices.
-    let title = move || {
-        SharedString::from(match mode.get() {
-            Mode::Folders | Mode::Devices => "Where to work",
-            Mode::Browsing => "Add a folder",
-        })
+    let title = move || match mode.get() {
+        Mode::Folders | Mode::Devices => tr("app.line_picker.where_to_work"),
+        Mode::Browsing => tr("app.line_picker.add_a_folder_2"),
     };
     let sheet = move || {
-        let done = BarButton::new("done-choosing", Icon::Check, "checkmark", || "Done".into(), close);
+        let done = BarButton::new("done-choosing", Icon::Check, "checkmark", || tr("common.done"), close);
         let keyboard = || keyboard_height().0 > 0.0;
         let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
             view()
@@ -1247,7 +1262,7 @@ where
         };
         let trigger = machine_chip(active_name, active_here, move || open.get());
         let rows = move || {
-            scroll().max_h(px(SECTIONS)).label("Machines").child(view().gap_0p5().child(each(
+            scroll().max_h(px(SECTIONS)).label(Tr("app.line_picker.machines")).child(view().gap_0p5().child(each(
                 computers,
                 |computer: &Computer| computer.key.clone(),
                 move |computer: ReadSignal<Computer>, _| computer_row(computer, pick),
@@ -1255,10 +1270,11 @@ where
         };
         if !is_desktop() {
             let sheet_view = move || {
-                let done = BarButton::new("done-machine", Icon::Check, "checkmark", || "Done".into(), close);
+                let done = BarButton::new("done-machine", Icon::Check, "checkmark", || tr("common.done"), close);
                 let body =
                     view().flex_1().min_h(px(0.0)).px_safe_area().pb_safe_area().child(view().p_4().child(rows()));
-                let page = stacked("machine", Some(PageBar::new(|| "Machine".into()).trail([done])), || {}, body);
+                let page =
+                    stacked("machine", Some(PageBar::new(|| tr("app.line_picker.machine")).trail([done])), || {}, body);
                 dialog()
                     .presentation(ModalPresentation::FormSheet)
                     .detents(vec![SheetDetent::Medium])
@@ -1294,7 +1310,7 @@ where
                         .border_color(|| theme().border)
                         .bg(|| theme().card)
                         .shadow_lg()
-                        .child(muted("Machine", Type::Meta).font_weight(STRONG).px_1p5().py_1())
+                        .child(muted(tr("app.line_picker.machine"), Type::Meta).font_weight(STRONG).px_1p5().py_1())
                         .child(rows())
                 },
             )
@@ -1338,9 +1354,9 @@ pub fn just_chat_row(
 ) -> AnyElement {
     let under = muted(subtitle, Type::Meta).number_of_lines(1);
     let key_hint = shortcut.map(|s| muted(s, Type::Meta).number_of_lines(1));
-    picked_tile_row(glyph_tile(Icon::Agent), "No project", under, view().child(key_hint), picked)
+    picked_tile_row(glyph_tile(Icon::Agent), tr("app.line_picker.no_project"), under, view().child(key_hint), picked)
         .test_id("just-chat-row")
-        .accessibility_label("No project, full agent")
+        .accessibility_label(tr("app.line_picker.no_project_full_agent"))
         .on_press(on_chat)
         .nav_focus_scoped(NavZone::Session, 1, 10, false, move || {
             on_chat();

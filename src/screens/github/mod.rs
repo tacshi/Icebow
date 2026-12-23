@@ -2,6 +2,8 @@
 //! (*Work on issue*, *Brainstorm / Plan*, *Review PR*, *Carry on / Fix*, *Resolve conflicts*,
 //! `expectedHeadSha`-verified *Merge PR*, and, once merged, *Delete branch* and *Revert*).
 
+use crate::i18n::tr_string;
+use crate::i18n::{Tr, tr, tr_args};
 use std::rc::Rc;
 
 use icebow_proto::{CheckRollup, GitHubKind, Mergeability, ProjectId, PullSummary, ReviewDecision};
@@ -77,7 +79,7 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
                     });
                     let tools = dynamic(move || {
                         (!empty.get()).then(|| {
-                            small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
+                            small_icon_button(Icon::Refresh, || tr("app.screens_github.refresh_github"))
                                 .on_press(move || open.refresh(host))
                                 .nav_focus_in_trap(0, 800, false, move || {
                                     open.refresh(host);
@@ -118,19 +120,16 @@ pub(super) fn screen(host: Host, open: Open) -> impl IntoElement {
 
 fn no_repositories() -> View {
     view().flex_1().items_center().justify_center().px_6().child(
-        label(
-            "No GitHub repositories in this host\u{2019}s projects yet. Add a folder with a GitHub remote in Settings.",
-            Type::Meta,
-        )
-        .text_pretty()
-        .text_color(|| theme().muted_foreground),
+        label(Tr("app.screens_github.no_github_repositories_in_this_hosts_pro"), Type::Meta)
+            .text_pretty()
+            .text_color(|| theme().muted_foreground),
     )
 }
 
 /// Shown in place of the list when this computer's GitHub connector is signed out, instead of the
 /// sign-in hint `gh` itself prints: a button straight to GitHub's sign-in in Settings → Connectors.
 fn not_connected(open: Open) -> AnyElement {
-    let connect = button(Variant::Primary, Size::Md, "Connect GitHub")
+    let connect = button(Variant::Primary, Size::Md, Tr("app.screens_github.connect_github"))
         .test_id("github-connect")
         .on_press(move || open.connect_github())
         .nav_focus_in_scope(2, 10, true, move || {
@@ -139,8 +138,8 @@ fn not_connected(open: Open) -> AnyElement {
         });
     empty_state(
         Icon::PullRequest,
-        "GitHub isn\u{2019}t connected",
-        "Sign in to GitHub on this computer to see its pull requests and issues.",
+        tr("app.screens_github.github_isnt_connected"),
+        tr("app.screens_github.sign_in_to_github_on_this_computer_to_se"),
         Some(connect.into_element()),
     )
 }
@@ -153,7 +152,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
     let all = computed(move || open.is_all_projects());
 
     let state_toggle = segmented(
-        "Item state",
+        "app.screens_github.item_state",
         SegmentedStyle::Standard,
         vec![("open", None, crate::i18n::Tr("github.state.open")), ("all", None, crate::i18n::Tr("palette.scope.all"))],
         move || if open.is_all_states() { "all" } else { "open" },
@@ -161,7 +160,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
     );
     let search = gh_search_input(
         move || query.get(),
-        "Filter\u{2026}",
+        tr_string("app.screens_github.filter"),
         move |text| query.set(text),
         move || open.set_query(host, query.get_untracked()),
         move || {
@@ -188,7 +187,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
         let kind = kind.get();
         let all = all.get();
         if loading && list.is_none() {
-            return quiet("Loading from GitHub\u{2026}");
+            return quiet(tr("app.screens_github.loading_from_github"));
         }
         let Some(list) = list else {
             if signed_out.get() {
@@ -204,7 +203,7 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     .child(label(why, Type::Meta).text_center().text_pretty().text_color(|| theme().muted_foreground))
                     .into_element();
             }
-            return quiet("Could not load GitHub items.");
+            return quiet(tr("app.screens_github.could_not_load_github_items"));
         };
         let quota_note = (!list.note.is_empty()).then(|| {
             let text = SharedString::from(list.note.clone());
@@ -241,7 +240,10 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     let mut pills: Vec<View> =
                         issue.linked_sessions.iter().map(|s| gh_meta_pill(s.0.clone())).collect();
                     pills.extend(issue.labels.iter().take(2).cloned().map(gh_meta_pill));
-                    let spoken = SharedString::from(format!("Issue #{}: {}", issue.number, issue.title));
+                    let spoken = tr_args(
+                        "app.screens_github.issue_number_title",
+                        &[("number", &issue.number), ("title", &issue.title)],
+                    );
                     let selected = is_picked(project.clone(), number);
                     gh_item_row(
                         Icon::Issue,
@@ -275,7 +277,10 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                     if !pull.head_branch.is_empty() {
                         parts.push(pull.head_branch.clone());
                     }
-                    let spoken = SharedString::from(format!("Pull request #{}: {}", pull.number, pull.title));
+                    let spoken = tr_args(
+                        "app.screens_github.pull_request_number_title",
+                        &[("number", &pull.number), ("title", &pull.title)],
+                    );
                     let pills = pull_pills(&pull);
                     let selected = is_picked(project.clone(), number);
                     gh_item_row(
@@ -296,7 +301,11 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
                 .collect()
         };
         if rows.is_empty() {
-            let none = if kind == GitHubKind::Issue { "No matching issues." } else { "No matching pull requests." };
+            let none = if kind == GitHubKind::Issue {
+                tr("app.screens_github.no_matching_issues")
+            } else {
+                tr("app.screens_github.no_matching_pull_requests")
+            };
             return view().w_full().min_w(px(0.0)).gap_3().child(quota_note).child(quiet(none)).into_element();
         }
         view().w_full().min_w(px(0.0)).gap_1().child(quota_note).children(rows).into_element()
@@ -315,33 +324,41 @@ fn list_pane(host: Host, open: Open, chevron: bool) -> View {
 fn pull_pills(pull: &PullSummary) -> Vec<View> {
     let mut pills: Vec<View> = pull.linked_sessions.iter().map(|s| gh_meta_pill(s.0.clone())).collect();
     if pull.draft {
-        pills.push(gh_meta_pill("Draft"));
+        pills.push(gh_meta_pill(tr("app.github_detail.draft")));
     }
     if pull.fork {
-        pills.push(gh_meta_pill("Fork"));
+        pills.push(gh_meta_pill(tr("app.screens_github.fork")));
     }
     if pull.mergeable == Mergeability::Conflicting && pull.state.eq_ignore_ascii_case("open") {
-        pills.push(gh_badge(Icon::Conflict, "Conflicts", GitHubTone::Danger));
+        pills.push(gh_badge(Icon::Conflict, tr("app.screens_github.conflicts"), GitHubTone::Danger));
     }
     match pull.checks {
-        CheckRollup::Failed => pills.push(gh_badge(Icon::Conflict, "Checks failed", GitHubTone::Danger)),
-        CheckRollup::Pending => pills.push(gh_badge(Icon::Arc, "Running", GitHubTone::Warning)),
-        CheckRollup::AwaitingApproval => pills.push(gh_badge(Icon::Eye, "Needs approval", GitHubTone::Warning)),
-        CheckRollup::Passed => pills.push(gh_badge(Icon::Check, "Checks passed", GitHubTone::Success)),
+        CheckRollup::Failed => {
+            pills.push(gh_badge(Icon::Conflict, tr("app.screens_github.checks_failed"), GitHubTone::Danger))
+        }
+        CheckRollup::Pending => pills.push(gh_badge(Icon::Arc, tr("common.running"), GitHubTone::Warning)),
+        CheckRollup::AwaitingApproval => {
+            pills.push(gh_badge(Icon::Eye, tr("app.screens_github.needs_approval"), GitHubTone::Warning))
+        }
+        CheckRollup::Passed => {
+            pills.push(gh_badge(Icon::Check, tr("app.screens_github.checks_passed"), GitHubTone::Success))
+        }
         CheckRollup::None | CheckRollup::Unknown => {}
     }
     match pull.review_decision {
-        ReviewDecision::Approved => pills.push(gh_badge(Icon::Check, "Approved", GitHubTone::Success)),
+        ReviewDecision::Approved => {
+            pills.push(gh_badge(Icon::Check, tr("app.github_detail.approved"), GitHubTone::Success))
+        }
         ReviewDecision::ChangesRequested => {
-            pills.push(gh_badge(Icon::Comment, "Changes requested", GitHubTone::Danger))
+            pills.push(gh_badge(Icon::Comment, tr("app.github_detail.changes_requested"), GitHubTone::Danger))
         }
         _ => {}
     }
     if let Some(ref rev_sha) = pull.reviewed_head_sha {
         if rev_sha == &pull.head_sha {
-            pills.push(gh_meta_pill("Reviewed"));
+            pills.push(gh_meta_pill(tr("app.screens_github.reviewed")));
         } else {
-            pills.push(gh_badge(Icon::Refresh, "New commits", GitHubTone::Accent));
+            pills.push(gh_badge(Icon::Refresh, tr("app.screens_github.new_commits"), GitHubTone::Accent));
         }
     }
     pills
@@ -370,7 +387,7 @@ fn heads(host: Host, open: Open, fill: bool) -> View {
         open.set_kind(host, next);
     };
     let style = if fill { SegmentedStyle::Fill } else { SegmentedStyle::Standard };
-    let tabs = segmented("GitHub kind", style, ways, chosen, on_choose);
+    let tabs = segmented("app.screens_github.github_kind", style, ways, chosen, on_choose);
     view()
         .flex_row()
         .when(!fill, |v| v.flex_wrap())
@@ -401,7 +418,7 @@ fn project_pick(host: Host, open: Open) -> impl IntoElement {
         move || {
             view().min_w(px(0.0)).flex_shrink(1.0).child(pick_one(
                 PickStyle::Standard,
-                || "Project".into(),
+                || tr("app.files_changes.project"),
                 move || projects.get(),
                 chosen,
                 || false,
@@ -427,11 +444,17 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
                 "refresh-github",
                 Icon::Refresh,
                 "arrow.clockwise",
-                || "Refresh GitHub".into(),
+                || tr("app.screens_github.refresh_github"),
                 move || open.refresh(host),
             )
             .shown_when(move || !empty.get()),
-            BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), close_all),
+            BarButton::new(
+                "close-result",
+                Icon::Close,
+                "xmark",
+                || tr("app.screens_github.back_to_sessions"),
+                close_all,
+            ),
         ]
     };
 
@@ -441,7 +464,13 @@ fn touch_sheet(host: Host, open: Open, empty: Memo<bool>) -> impl IntoElement {
                 "toggle-github-list",
                 Icon::Sidebar,
                 "sidebar.left",
-                move || SharedString::from(if list_hidden.get() { "Show GitHub list" } else { "Hide GitHub list" }),
+                move || {
+                    if list_hidden.get() {
+                        tr("app.screens_github.show_github_list")
+                    } else {
+                        tr("app.screens_github.hide_github_list")
+                    }
+                },
                 move || {
                     glides();
                     list_hidden.set(!list_hidden.get());
@@ -607,15 +636,15 @@ fn detail_pane(host: Host, open: Open) -> impl IntoElement {
             return if kind == GitHubKind::Issue {
                 empty_state(
                     Icon::Issue,
-                    "No issue selected",
-                    "Pick one from the list to read it and start a session on it.",
+                    tr("app.screens_github.no_issue_selected"),
+                    tr("app.screens_github.pick_one_from_the_list_to_read_it_and_st"),
                     None,
                 )
             } else {
                 empty_state(
                     Icon::PullRequest,
-                    "No pull request selected",
-                    "Pick one from the list to read it, follow its checks, and review or merge it.",
+                    tr("app.screens_github.no_pull_request_selected"),
+                    tr("app.screens_github.pick_one_from_the_list_to_read_it_follow"),
                     None,
                 )
             };

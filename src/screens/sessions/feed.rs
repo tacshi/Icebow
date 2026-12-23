@@ -1,6 +1,8 @@
 //! Open session conversation feed: timeline rendering, `@mention` resolution, inline CI/PR/failover
 //! offers, sidecar card callbacks, queued messages, and session link routing.
 
+use crate::i18n::said;
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, CiState, SessionId, SessionState, SessionSummary, SidecarAccess, StallWarning};
@@ -27,24 +29,25 @@ use crate::{
 };
 
 pub(super) fn projects_line(projects: &[String]) -> SharedString {
-    if projects.is_empty() { "No folder".into() } else { projects.join(" · ").into() }
+    if projects.is_empty() { tr("app.sessions_feed.no_folder") } else { projects.join(" · ").into() }
 }
 
 fn request_place(desk: Desk, host: Host, projects: &[String]) -> SharedString {
     let folders = projects_line(projects).to_lowercase();
     if !desk.several() {
-        return format!("In {folders}").into();
+        return tr_args("app.sessions_feed.in_folders", &[("folders", &folders)]);
     }
-    let computer = if host.elsewhere() { host.computer_name().to_string() } else { "this computer".to_owned() };
-    format!("On {computer}, in {folders}").into()
+    let computer =
+        if host.elsewhere() { host.computer_name().to_string() } else { tr_string("app.sessions_feed.this_computer") };
+    tr_args("app.sessions_feed.on_computer_in_folders", &[("computer", &computer), ("folders", &folders)])
 }
 
 fn pushed_line(ci: &icebow_proto::Ci) -> SharedString {
     let short: String = ci.commit.chars().take(7).collect();
     if ci.branch.is_empty() {
-        format!("Pushed {short}").into()
+        tr_args("app.sessions_feed.pushed_short", &[("short", &short)])
     } else {
-        format!("Pushed {short} to {}", ci.branch).into()
+        tr_args("app.sessions_feed.pushed_short_to_branch", &[("short", &short), ("branch", &ci.branch)])
     }
 }
 
@@ -121,7 +124,7 @@ pub(super) fn stopped_resume_kind(session: &SessionSummary) -> Option<StoppedRes
 
 fn sentence(words: &str) -> String {
     let words = words.trim();
-    if words.is_empty() || words.ends_with(['.', '!', '?', '\u{2026}']) {
+    if words.is_empty() || words.ends_with(['.', '!', '?', '\u{2026}', '\u{3002}', '\u{ff01}', '\u{ff1f}']) {
         words.to_owned()
     } else {
         format!("{words}.")
@@ -135,63 +138,74 @@ pub(super) fn stopped_line(session: &SessionSummary, now_ms: f64) -> String {
         && let Some(failure) = session.prepare_failure.as_ref()
         && !failure.message.trim().is_empty()
     {
-        return failure.message.trim().to_owned();
+        return said(failure.message.trim()).to_string();
     }
     let Some(recovery) = session.recovery.as_ref().filter(|_| session.state == SessionState::Stopped) else {
-        return session.says.trim().to_owned();
+        return said(session.says.trim()).to_string();
     };
-    let why = sentence(&recovery.why);
+    let why = sentence(&said(&recovery.why));
     if recovery.waits() {
         let left_ms = recovery.retry_ms as f64 - now_ms;
         let when = if left_ms <= 60_000.0 {
-            "in a moment".to_owned()
+            tr_string("app.sessions_feed.in_a_moment")
         } else {
-            format!("in {}", timeline::resets_in(now_ms, recovery.retry_ms))
+            tr_args_string("app.sessions_feed.in_time", &[("time", &timeline::resets_in(now_ms, recovery.retry_ms))])
         };
-        return format!("{why} Icebow retries {when} ({} of {}).", recovery.attempts + 1, recovery.limit);
+        return tr_args_string(
+            "app.sessions_feed.why_icebow_retries_when_n_of_limit",
+            &[("why", &why), ("when", &when), ("n", &(recovery.attempts + 1)), ("limit", &recovery.limit)],
+        );
     }
     if !recovery.given_up {
-        return session.says.trim().to_owned();
+        return said(session.says.trim()).to_string();
     }
     match recovery.attempts {
         0 => why,
-        1 => format!("{why} It stopped again after a retry."),
-        n => format!("{why} It stopped again after {n} retries."),
+        1 => tr_args_string("app.sessions_feed.why_it_stopped_again_after_a_retry", &[("why", &why)]),
+        n => tr_args_string("app.sessions_feed.why_it_stopped_again_after_n_retries", &[("why", &why), ("n", &n)]),
     }
 }
 
 /// Title, badge, and guidance line for an active quiet-turn confirmation banner.
 pub(super) fn stall_warning_copy(warn: &StallWarning, now_ms: f64) -> (String, String, String) {
-    let title = if warn.steered { "No response to your message".to_owned() } else { "Turn has gone quiet".to_owned() };
+    let title = if warn.steered {
+        tr_string("app.sessions_feed.no_response_to_your_message")
+    } else {
+        tr_string("app.sessions_feed.turn_has_gone_quiet")
+    };
     let quiet_for = timeline::brief(now_ms, warn.since_ms);
-    let badge =
-        if quiet_for.is_empty() || quiet_for == "now" { "Quiet".to_owned() } else { format!("Quiet {quiet_for}") };
+    let badge = if quiet_for.is_empty() || quiet_for == tr_string("app.time.now") {
+        tr_string("app.sessions_feed.quiet")
+    } else {
+        tr_args_string("app.sessions_feed.quiet_quiet_for", &[("quiet_for", &quiet_for)])
+    };
     let body = match (warn.steered, warn.checked_in, warn.step.trim()) {
         (true, _, step) if !step.is_empty() => {
-            format!("Still on \u{201c}{step}\u{201d}. Keep waiting, or restart the turn?")
+            tr_args_string("app.sessions_feed.still_on_step_keep_waiting_or_restart_th", &[("step", &step)])
         }
-        (true, _, _) => "The agent has not responded yet. Keep waiting, or restart the turn?".to_owned(),
+        (true, _, _) => tr_string("app.sessions_feed.the_agent_has_not_responded_yet_keep_wai"),
         (false, true, step) if !step.is_empty() => {
-            format!("You asked the agent, still no reply while on \u{201c}{step}\u{201d}. Keep waiting, or restart?")
+            tr_args_string("app.sessions_feed.you_asked_the_agent_still_no_reply_while", &[("step", &step)])
         }
         (false, false, step) if !step.is_empty() => {
-            format!("No progress on \u{201c}{step}\u{201d} yet. Keep waiting, or restart?")
+            tr_args_string("app.sessions_feed.no_progress_on_step_yet_keep_waiting_or", &[("step", &step)])
         }
-        (false, true, _) => {
-            "You asked the agent, but it hasn\u{2019}t replied yet. Keep waiting, or restart?".to_owned()
-        }
-        (false, false, _) => "No progress from the agent yet. Keep waiting, or restart?".to_owned(),
+        (false, true, _) => tr_string("app.sessions_feed.you_asked_the_agent_but_it_hasnt_replied"),
+        (false, false, _) => tr_string("app.sessions_feed.no_progress_from_the_agent_yet_keep_wait"),
     };
     (title, badge, body)
 }
 
 pub(super) fn gave_up_failover_note(agent: &str, primary_name: &str, count: usize) -> String {
-    let head =
-        if agent.is_empty() { "Retrying did not help.".to_owned() } else { format!("Retrying {agent} did not help.") };
-    let tail = if count == 1 {
-        format!("{primary_name} picks up from what came before.")
+    let head = if agent.is_empty() {
+        tr_string("app.sessions_feed.retrying_did_not_help")
     } else {
-        "The next agent picks up from what came before.".to_owned()
+        tr_args_string("app.sessions_feed.retrying_agent_did_not_help", &[("agent", &agent)])
+    };
+    let tail = if count == 1 {
+        tr_args_string("app.sessions_feed.primary_name_picks_up_from_what_came_bef", &[("primary_name", &primary_name)])
+    } else {
+        tr_string("app.sessions_feed.the_next_agent_picks_up_from_what_came_b")
     };
     format!("{head} {tail}")
 }
@@ -205,13 +219,15 @@ pub(super) fn paused_failover_note(
     let reset =
         (paused.until_ms > 0).then(|| timeline::resets_in(now_ms, paused.until_ms)).filter(|left| !left.is_empty());
     let head = match reset {
-        Some(left) => format!("{} resets in {left}.", paused.name),
-        None => format!("{} cannot work right now.", paused.name),
+        Some(left) => {
+            tr_args_string("app.sessions_feed.name_resets_in_left", &[("name", &paused.name), ("left", &left)])
+        }
+        None => tr_args_string("app.sessions_feed.name_cannot_work_right_now", &[("name", &paused.name)]),
     };
     let tail = if count == 1 {
-        format!("{primary_name} picks up from what came before.")
+        tr_args_string("app.sessions_feed.primary_name_picks_up_from_what_came_bef", &[("primary_name", &primary_name)])
     } else {
-        "The next agent picks up from what came before.".to_owned()
+        tr_string("app.sessions_feed.the_next_agent_picks_up_from_what_came_b")
     };
     format!("{head} {tail}")
 }
@@ -470,14 +486,27 @@ fn opened_feed_live(
             let do_watch_nav = do_watch.clone();
             let watch = bindable(
                 ActionId::CardPrimary,
-                action_button(Variant::Primary, Size::Sm, "Watch CI", ActionId::CardPrimary, active)
-                    .on_press(move || {
-                        let _ = do_watch();
-                    })
-                    .nav_focus_ring_scoped_when(NavZone::Session, 10, 20, false, || true, move || do_watch_nav()),
+                action_button(
+                    Variant::Primary,
+                    Size::Sm,
+                    tr("app.sessions_feed.watch_ci"),
+                    ActionId::CardPrimary,
+                    active,
+                )
+                .on_press(move || {
+                    let _ = do_watch();
+                })
+                .nav_focus_ring_scoped_when(
+                    NavZone::Session,
+                    10,
+                    20,
+                    false,
+                    || true,
+                    move || do_watch_nav(),
+                ),
             );
-            let what = "Icebow asks GitHub how its checks went, says if they fail, and offers to fix them.";
-            offer_card("Watch the CI of this push?", pushed, what, watch, move || {
+            let what = tr("app.sessions_feed.icebow_asks_github_how_its_checks_went_s");
+            offer_card(tr("app.sessions_feed.watch_the_ci_of_this_push"), pushed, what, watch, move || {
                 let _ = do_ignore();
             })
         },
@@ -511,14 +540,27 @@ fn opened_feed_live(
             let do_open_nav = do_open.clone();
             let open = bindable(
                 ActionId::CardPrimary,
-                action_button(Variant::Primary, Size::Sm, "Open PR", ActionId::CardPrimary, active)
-                    .on_press(move || {
-                        let _ = do_open();
-                    })
-                    .nav_focus_ring_scoped_when(NavZone::Session, 10, 20, false, || true, move || do_open_nav()),
+                action_button(
+                    Variant::Primary,
+                    Size::Sm,
+                    tr("app.sessions_feed.open_pr"),
+                    ActionId::CardPrimary,
+                    active,
+                )
+                .on_press(move || {
+                    let _ = do_open();
+                })
+                .nav_focus_ring_scoped_when(
+                    NavZone::Session,
+                    10,
+                    20,
+                    false,
+                    || true,
+                    move || do_open_nav(),
+                ),
             );
-            let what = "The agent writes it. Icebow follows its checks, and settles this session once it is merged.";
-            offer_card("Open a pull request for this branch?", pushed, what, open, move || {
+            let what = tr("app.sessions_feed.the_agent_writes_it_icebow_follows_its_c_2");
+            offer_card(tr("app.sessions_feed.open_a_pull_request_for_this_branch"), pushed, what, open, move || {
                 let _ = do_ignore();
             })
         },
@@ -548,7 +590,7 @@ fn opened_feed_live(
                     return false;
                 }
                 if !host.ask(Call::KeepWaiting { session: id() }) {
-                    host.say("The host did not hear that.");
+                    host.say(tr("common.host_did_not_hear"));
                     return false;
                 }
                 busy_action.set(true);
@@ -563,7 +605,7 @@ fn opened_feed_live(
                     return false;
                 }
                 if !host.ask(Call::NudgeQuiet { session: id() }) {
-                    host.say("The host did not hear that.");
+                    host.say(tr("common.host_did_not_hear"));
                     return false;
                 }
                 busy_action.set(true);
@@ -580,7 +622,7 @@ fn opened_feed_live(
                     return false;
                 }
                 if !host.ask(Call::RecoverNow { session: id() }) {
-                    host.say("The host did not hear that.");
+                    host.say(tr("common.host_did_not_hear"));
                     return false;
                 }
                 busy_action.set(true);
@@ -594,7 +636,7 @@ fn opened_feed_live(
             });
             let do_stop = Rc::new(move || {
                 if !host.ask(Call::Stop { session: id() }) {
-                    host.say("The host did not hear that.");
+                    host.say(tr("common.host_did_not_hear"));
                     return false;
                 }
                 true
@@ -639,12 +681,12 @@ fn opened_feed_live(
                 action_button(
                     Variant::Primary,
                     Size::Sm,
-                    || SharedString::from("Keep waiting"),
+                    || tr("app.sessions_feed.keep_waiting"),
                     ActionId::CardPrimary,
                     active,
                 )
                 .test_id("stall-keep-waiting")
-                .accessibility_label(|| Some(SharedString::from("Keep waiting on this turn")))
+                .accessibility_label(|| Some(tr("app.sessions_feed.keep_waiting_on_this_turn")))
                 .disabled(move || busy_action.get())
                 .on_press(move || {
                     let _ = do_keep_waiting();
@@ -666,17 +708,19 @@ fn opened_feed_live(
                     action_button(
                         Variant::Default,
                         Size::Sm,
-                        move || SharedString::from(if asking_agent.get() { "Asking\u{2026}" } else { "Ask agent" }),
+                        move || {
+                            if asking_agent.get() { tr("app.status.asking") } else { tr("app.sessions_feed.ask_agent") }
+                        },
                         ActionId::CardSecondary,
                         active,
                     )
                     .test_id("stall-ask-agent")
                     .accessibility_label(move || {
-                        Some(SharedString::from(if asking_agent.get() {
-                            "Asking agent for status"
+                        Some(if asking_agent.get() {
+                            tr("app.sessions_feed.asking_agent_for_status")
                         } else {
-                            "Ask agent for a status update"
-                        }))
+                            tr("app.sessions_feed.ask_agent_for_a_status_update")
+                        })
                     })
                     .disabled(move || busy_action.get())
                     .on_press(move || {
@@ -693,11 +737,15 @@ fn opened_feed_live(
                 )
             });
             let restart_btn = button(Variant::Default, Size::Sm, move || {
-                SharedString::from(if restarting.get() { "Restarting\u{2026}" } else { "Restart" })
+                if restarting.get() { tr("app.status.restarting") } else { tr("app.sessions_feed.restart") }
             })
             .test_id("stall-restart")
             .accessibility_label(move || {
-                Some(SharedString::from(if restarting.get() { "Restarting quiet turn" } else { "Restart quiet turn" }))
+                Some(if restarting.get() {
+                    tr("app.sessions_feed.restarting_quiet_turn")
+                } else {
+                    tr("app.sessions_feed.restart_quiet_turn")
+                })
             })
             .disabled(move || busy_action.get())
             .on_press(move || {
@@ -711,7 +759,7 @@ fn opened_feed_live(
                 move || !busy_action.get(),
                 move || do_restart_nav(),
             );
-            let stop_btn = button(Variant::Ghost, Size::Sm, "Stop")
+            let stop_btn = button(Variant::Ghost, Size::Sm, Tr("app.sessions_feed.stop"))
                 .test_id("stall-stop")
                 .disabled(move || busy_action.get())
                 .on_press(move || {
@@ -779,7 +827,7 @@ fn opened_feed_live(
                                     return false;
                                 }
                                 if !host.retry_prepare(&id()) {
-                                    host.say("The host did not hear that.");
+                                    host.say(tr("common.host_did_not_hear"));
                                     return false;
                                 }
                                 retrying_prep.set(true);
@@ -804,8 +852,10 @@ fn opened_feed_live(
                             }
                             let mut row = view().flex_row().flex_wrap().items_center().gap_2();
                             if failure.kind == icebow_proto::PrepareFailureKind::Auth {
-                                let forge_name =
-                                    failure.forge.map(icebow_proto::ForgeKind::display_name).unwrap_or("code host");
+                                let forge_name = failure
+                                    .forge
+                                    .map(|forge| SharedString::from(forge.display_name()))
+                                    .unwrap_or_else(|| tr("app.sessions_feed.code_host"));
                                 let target_id: &'static str = match failure.forge {
                                     Some(icebow_proto::ForgeKind::GitHub) => "github",
                                     Some(icebow_proto::ForgeKind::GitLab) => "gitlab",
@@ -813,7 +863,10 @@ fn opened_feed_live(
                                     Some(icebow_proto::ForgeKind::Bitbucket) => "bitbucket",
                                     _ => "",
                                 };
-                                let label_text = format!("Reconnect {forge_name}");
+                                let label_text = tr_args_string(
+                                    "app.sessions_feed.reconnect_forge_name",
+                                    &[("forge_name", &forge_name)],
+                                );
                                 let open_connectors = move || {
                                     if target_id.is_empty() {
                                         gh.settings().open_connectors();
@@ -834,7 +887,7 @@ fn opened_feed_live(
                             if failure.retryable {
                                 let do_retry_nav = do_retry.clone();
                                 let retry_text = move || {
-                                    SharedString::from(if retrying_prep.get() { "Retrying\u{2026}" } else { "Retry" })
+                                    if retrying_prep.get() { tr("app.status.retrying") } else { tr("common.retry") }
                                 };
                                 let retry_btn = icon_action_button(
                                     Variant::Primary,
@@ -846,11 +899,11 @@ fn opened_feed_live(
                                 )
                                 .test_id("prepare-retry")
                                 .accessibility_label(move || {
-                                    Some(SharedString::from(if retrying_prep.get() {
-                                        "Retrying repository fetch"
+                                    Some(if retrying_prep.get() {
+                                        tr("app.sessions_feed.retrying_repository_fetch")
                                     } else {
-                                        "Retry repository fetch"
-                                    }))
+                                        tr("app.sessions_feed.retry_repository_fetch")
+                                    })
                                 })
                                 .disabled(move || retrying_prep.get())
                                 .on_press(move || {
@@ -889,7 +942,7 @@ fn opened_feed_live(
                                 return false;
                             }
                             if !host.ask(Call::Resume { session: id() }) {
-                                host.say("The host did not hear that.");
+                                host.say(tr("common.host_did_not_hear"));
                                 return false;
                             }
                             resuming.set(true);
@@ -901,7 +954,7 @@ fn opened_feed_live(
                         });
                         let do_call_off = Rc::new(move || {
                             if !host.ask(Call::Stop { session: id() }) {
-                                host.say("The host did not hear that.");
+                                host.say(tr("common.host_did_not_hear"));
                                 return false;
                             }
                             true
@@ -919,12 +972,21 @@ fn opened_feed_live(
                             effect(move || active_sig.set(kb.is_active_card(card_id)));
                         }
                         let (idle_text, busy_text, idle_name, busy_name) = if retrying {
-                            ("Retry now", "Retrying\u{2026}", "Retry now", "Retrying")
+                            (
+                                tr("app.sessions_feed.retry_now"),
+                                tr("app.status.retrying"),
+                                tr("app.sessions_feed.retry_now"),
+                                tr("app.sessions_feed.retrying"),
+                            )
                         } else {
-                            ("Resume", "Resuming\u{2026}", "Resume session", "Resuming session")
+                            (
+                                tr("common.resume"),
+                                tr("app.status.resuming"),
+                                tr("app.sessions_feed.resume_session"),
+                                tr("app.sessions_feed.resuming_session"),
+                            )
                         };
-                        let button_text =
-                            move || SharedString::from(if resuming.get() { busy_text } else { idle_text });
+                        let button_text = move || if resuming.get() { busy_text.clone() } else { idle_text.clone() };
                         let do_resume_nav = do_resume.clone();
                         let resume_btn = icon_action_button(
                             variant,
@@ -936,7 +998,7 @@ fn opened_feed_live(
                         )
                         .test_id(if retrying { "retry-now" } else { "resume-session" })
                         .accessibility_label(move || {
-                            Some(SharedString::from(if resuming.get() { busy_name } else { idle_name }))
+                            Some(if resuming.get() { busy_name.clone() } else { idle_name.clone() })
                         })
                         .disabled(move || resuming.get())
                         .on_press(move || {
@@ -966,7 +1028,7 @@ fn opened_feed_live(
                             return resume.into_element();
                         }
                         let do_call_off_nav = do_call_off.clone();
-                        let call_off = button(Variant::Default, Size::Sm, "Don't retry")
+                        let call_off = button(Variant::Default, Size::Sm, Tr("app.sessions_feed.dont_retry"))
                             .test_id("call-off-retry")
                             .disabled(move || resuming.get())
                             .on_press(move || {
@@ -1028,9 +1090,9 @@ fn opened_feed_live(
                 };
                 let primary_name = candidates[0].1.clone();
                 let title = if candidates.len() == 1 {
-                    format!("Continue with {primary_name}?")
+                    tr_args_string("app.sessions_feed.continue_with_primary_name", &[("primary_name", &primary_name)])
                 } else {
-                    "Continue with another agent?".to_owned()
+                    tr_string("app.sessions_feed.continue_with_another_agent")
                 };
                 let what = move || {
                     paused_failover
@@ -1072,10 +1134,19 @@ fn opened_feed_live(
                             handlers.secondary = Some(invoke.clone());
                         }
                         let invoke_nav = invoke.clone();
-                        let btn = action_button(variant, Size::Sm, format!("Continue with {agent_name}"), slot, active)
-                            .on_press(move || {
-                                let _ = invoke();
-                            });
+                        let btn = action_button(
+                            variant,
+                            Size::Sm,
+                            tr_args_string(
+                                "app.sessions_feed.continue_with_agent_name",
+                                &[("agent_name", &agent_name)],
+                            ),
+                            slot,
+                            active,
+                        )
+                        .on_press(move || {
+                            let _ = invoke();
+                        });
                         let order = (20 + index * 10).min(u16::MAX as usize) as u16;
                         let btn = if variant == Variant::Primary {
                             btn.nav_focus_ring_scoped_when(
@@ -1151,7 +1222,7 @@ fn opened_feed_live(
                 let target_host = match remote_host {
                     Some(id) => {
                         let Some(target) = untracked(|| desk.host_by_id(id).filter(|h| h.connected())) else {
-                            host.say("That computer is offline right now.");
+                            host.say(tr("app.sessions_feed.that_computer_is_offline_right_now"));
                             return;
                         };
                         target
@@ -1165,7 +1236,7 @@ fn opened_feed_live(
                     desk.update_sidecar_draft(&agent_id, |d| d.access = access);
                 }
                 if !target_host.ask(Call::SetSidecarAccess { session: child.clone(), access, retry }) {
-                    target_host.say("The host did not hear that.");
+                    target_host.say(tr("common.host_did_not_hear"));
                     return;
                 }
                 if retry {
@@ -1186,7 +1257,7 @@ fn opened_feed_live(
             let parent_host = match role.parent_host.as_ref() {
                 Some(id) => {
                     let Some(parent) = untracked(|| desk.host_by_id(id)) else {
-                        host.say("Main runs on another computer this device can't reach right now.");
+                        host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
                         return;
                     };
                     parent
@@ -1224,7 +1295,7 @@ fn opened_feed_live(
                 let (target_host, target) = match untracked(of).role {
                     Some(role) => {
                         let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
-                            host.say("Main runs on another computer this device can't reach right now.");
+                            host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
                             return;
                         };
                         (parent_host, role.parent)
@@ -1295,9 +1366,9 @@ fn opened_feed_live(
             move || {
                 waiting(move || {
                     if !host.connected() && host.offline_settled() {
-                        SharedString::from("Available when online")
+                        tr("app.sessions_feed.available_when_online")
                     } else {
-                        SharedString::from("Opening\u{2026}")
+                        tr("app.sessions_feed.opening")
                     }
                 })
             },
@@ -1319,17 +1390,17 @@ fn queued(
         move || {
             let heading = move || {
                 if live() {
-                    return SharedString::from("Next, once this turn ends");
+                    return tr("app.sessions_feed.next_once_this_turn_ends");
                 }
                 host.session(&id())
                     .and_then(|s| s.held.into_iter().next()?.error)
                     .map(SharedString::from)
-                    .unwrap_or_else(|| "Waiting to be sent".into())
+                    .unwrap_or_else(|| tr("app.sessions_feed.waiting_to_be_sent"))
             };
             let send = when(
                 move || !live(),
                 move || {
-                    row(button(Variant::Default, Size::Sm, "Send now")
+                    row(button(Variant::Default, Size::Sm, Tr("app.sessions_feed.send_now"))
                         .on_press(move || host.command(Call::Release { session: id() }))
                         .nav_focus_scoped(NavZone::Session, 10, 20, false, move || {
                             host.command(Call::Release { session: id() });

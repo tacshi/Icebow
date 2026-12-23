@@ -5,6 +5,7 @@
 //! status, approval requests, and to-do list), the shared `@mention` board, and one-tap live
 //! drill-down into any member session.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use icebow_proto::{BoardPost, HostId, SessionId, Task, TaskState, TeamMember, TeamMemberState, TeamSnapshot};
 use nsh_base::{input, theme};
 use nsh_core::prelude::*;
@@ -39,15 +40,15 @@ struct FocusedMember {
     host: Option<HostId>,
 }
 
-fn member_state_label(state: TeamMemberState) -> &'static str {
+fn member_state_label(state: TeamMemberState) -> SharedString {
     match state {
-        TeamMemberState::Starting => "Starting",
-        TeamMemberState::Working => "Working",
-        TeamMemberState::NeedsYou => "Needs you",
-        TeamMemberState::Waiting => "Waiting",
-        TeamMemberState::Stopped => "Stopped",
-        TeamMemberState::Failed => "Failed",
-        TeamMemberState::Unknown => "Unknown",
+        TeamMemberState::Starting => tr("app.sessions_team.starting"),
+        TeamMemberState::Working => tr("app.sessions_team.working"),
+        TeamMemberState::NeedsYou => tr("app.sessions_team.needs_you"),
+        TeamMemberState::Waiting => tr("app.sessions_team.waiting"),
+        TeamMemberState::Stopped => tr("common.stopped"),
+        TeamMemberState::Failed => tr("app.sessions_team.failed"),
+        TeamMemberState::Unknown => tr("app.sessions_team.unknown"),
     }
 }
 
@@ -151,21 +152,21 @@ fn member_counts(members: &[TeamMember]) -> (usize, usize, usize, usize) {
 
 fn team_summary_line(members: &[TeamMember]) -> SharedString {
     if members.is_empty() {
-        return "No members yet".into();
+        return tr("app.sessions_team.no_members_yet");
     }
     let (working, needs_you, waiting, stopped) = member_counts(members);
     let mut parts = Vec::new();
     if working > 0 {
-        parts.push(format!("{working} working"));
+        parts.push(tr_args_string("app.sessions_team.n_working", &[("n", &working)]));
     }
     if needs_you > 0 {
-        parts.push(format!("{needs_you} needs you"));
+        parts.push(tr_args_string("app.sessions_team.n_needs_you", &[("n", &needs_you)]));
     }
     if waiting > 0 && parts.is_empty() {
-        parts.push(format!("{waiting} waiting"));
+        parts.push(tr_args_string("app.sessions_team.n_waiting", &[("n", &waiting)]));
     }
     if stopped > 0 && parts.is_empty() {
-        parts.push(format!("{stopped} stopped"));
+        parts.push(tr_args_string("app.sessions_team.n_stopped", &[("n", &stopped)]));
     }
     SharedString::from(parts.join(" \u{00b7} "))
 }
@@ -173,7 +174,7 @@ fn team_summary_line(members: &[TeamMember]) -> SharedString {
 fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<FocusedMember>>) -> AnyElement {
     let post_count = computed(move || TeamSurface::active_team(desk).map_or(0, |(_, s)| s.posts.len()));
     let compact = !fingers();
-    let seg = move |which: TeamTab, title: &'static str, glyph: Icon, idx: u16| {
+    let seg = move |which: TeamTab, title: SharedString, glyph: Icon, idx: u16| {
         let active = move || tab.get() == which;
         pressable()
             .flex_row()
@@ -226,8 +227,8 @@ fn switcher_tab_bar(desk: Desk, tab: Signal<TeamTab>, focused: Signal<Option<Foc
         .p(px(2.0))
         .rounded(|| corner(Corner::Small))
         .bg(|| ink(Ink::Selection))
-        .child(seg(TeamTab::Members, "Team", Icon::People, 0))
-        .child(seg(TeamTab::Board, "Board", Icon::Comment, 1))
+        .child(seg(TeamTab::Members, tr("app.sessions_team.team"), Icon::People, 0))
+        .child(seg(TeamTab::Board, tr("app.sessions_team.board"), Icon::Comment, 1))
         .into_element()
 }
 
@@ -367,15 +368,17 @@ fn roster(
                 let m_host = m.host.clone();
                 let m_title = member_display_name(&m);
                 let test_id = format!("team-attention-{}", m.session.0);
-                let title: SharedString = format!("{m_title} needs your approval").into();
+                let title: SharedString =
+                    tr_args("app.sessions_team.m_title_needs_your_approval", &[("m_title", &m_title)]);
                 let activity: SharedString = m
                     .request_title
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| (!m.activity.trim().is_empty()).then_some(m.activity.as_str()))
-                    .unwrap_or("Waiting for permission")
-                    .to_owned()
-                    .into();
+                    .map_or_else(
+                        || tr("app.sessions_team.waiting_for_permission"),
+                        |line| SharedString::from(line.to_owned()),
+                    );
                 pressable()
                     .w_full()
                     .flex_row()
@@ -394,7 +397,10 @@ fn roster(
                     .hover(|s| s.bg(|| ink(Ink::Attention).opacity(0.18)))
                     .test_id(&test_id)
                     .accessibility_label({
-                        let spoken = format!("Inspect blocked session {m_title}");
+                        let spoken = tr_args_string(
+                            "app.sessions_team.inspect_blocked_session_m_title",
+                            &[("m_title", &m_title)],
+                        );
                         move || Some(SharedString::from(spoken.clone()))
                     })
                     .on_press(move || {
@@ -418,7 +424,11 @@ fn roster(
                                 label(activity, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
                             ),
                     )
-                    .child(label("Inspect", Type::Micro).font_weight(STRONG).text_color(|| ink(Ink::AttentionText)))
+                    .child(
+                        label(Tr("app.sessions_team.inspect"), Type::Micro)
+                            .font_weight(STRONG)
+                            .text_color(|| ink(Ink::AttentionText)),
+                    )
                     .child(icon(Icon::ChevronRight, 13.0))
                     .into_element()
             })
@@ -434,18 +444,18 @@ fn roster(
             .border_1()
             .border_color(|| ink(Ink::Attention).opacity(0.35))
             .child(
-                label(
-                    "Automatic board wakes paused at the host limit. Post on the Board or reply to any team session to resume.",
-                    Type::Micro,
-                )
-                .text_pretty()
-                .text_color(|| ink(Ink::AttentionText)),
+                label(Tr("app.sessions_team.automatic_board_wakes_paused_at_the_host_2"), Type::Micro)
+                    .text_pretty()
+                    .text_color(|| ink(Ink::AttentionText)),
             )
     });
 
     let header_card = {
-        let heading: SharedString =
-            if snap.title.trim().is_empty() { "Team".into() } else { snap.title.trim().to_owned().into() };
+        let heading: SharedString = if snap.title.trim().is_empty() {
+            tr("app.sessions_team.team")
+        } else {
+            snap.title.trim().to_owned().into()
+        };
         let summary_text = team_summary_line(&snap.members);
         view()
             .p_3()
@@ -483,13 +493,11 @@ fn roster(
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| (!m.activity.trim().is_empty()).then_some(m.activity.as_str()))
-                    .unwrap_or_else(|| member_state_label(status))
-                    .to_owned()
-                    .into();
+                    .map_or_else(|| member_state_label(status), |line| SharedString::from(line.to_owned()));
                 let task_list = render_member_tasks(&m.tasks);
                 let can_stop = m.host.is_none() && member_is_active(status);
                 let stop_sid = m.session.clone();
-                let stop_label_text = format!("Stop {m_title}");
+                let stop_label_text = tr_args_string("app.sessions_team.stop_m_title", &[("m_title", &m_title)]);
                 let row_test_id = format!("team-member-{}", m.session.0);
                 let stop_test_id = format!("team-stop-{}", m.session.0);
                 let sid_tag = format!("@{}", m.session.0);
@@ -510,7 +518,10 @@ fn roster(
                     .active(|s| s.bg(|| theme().muted))
                     .test_id(&row_test_id)
                     .accessibility_label({
-                        let spoken = format!("{m_title}, {}, inspect session", member_state_label(status));
+                        let spoken = tr_args_string(
+                            "app.sessions_team.m_title_state_inspect_session",
+                            &[("m_title", &m_title), ("state", &member_state_label(status))],
+                        );
                         move || Some(SharedString::from(spoken.clone()))
                     })
                     .on_press(move || {
@@ -613,7 +624,7 @@ fn roster(
             view()
                 .p_3()
                 .child(
-                    label("No child sessions started yet.", Type::Meta)
+                    label(Tr("app.sessions_team.no_child_sessions_started_yet"), Type::Meta)
                         .text_pretty()
                         .text_color(|| theme().muted_foreground),
                 )
@@ -678,7 +689,7 @@ fn render_board(
                 .border_1()
                 .border_color(|| ink(Ink::Attention).opacity(0.35))
                 .child(
-                    label("Automatic wakes paused at limit. Posting a message here resets the counter.", Type::Micro)
+                    label(Tr("app.sessions_team.automatic_wakes_paused_at_limit_posting"), Type::Micro)
                         .text_pretty()
                         .text_color(|| ink(Ink::AttentionText)),
                 )
@@ -759,10 +770,10 @@ fn render_board(
                                 .border_1()
                                 .border_color(|| theme().border)
                                 .text_color(|| theme().foreground)
-                                .placeholder("Post to board (@session or @all)\u{2026}")
+                                .placeholder(tr_string("app.sessions_team.post_to_board_session_or_all"))
                                 .placeholder_color(|| color(theme().muted_foreground))
                                 .caret_color(|| color(theme().ring))
-                                .label("Post to team board")
+                                .label(tr_string("app.sessions_team.post_to_team_board"))
                                 .return_key_type(ReturnKeyType::Send)
                                 .value(move || draft.get())
                                 .on_change(move |v: &str| draft.set(v.to_owned()))
@@ -770,11 +781,15 @@ fn render_board(
                                 .test_id("team-board-input"),
                         )
                         .child(
-                            button(Variant::Primary, if touch { Size::Md } else { Size::Sm }, "Post")
-                                .disabled(move || draft.with(|d| d.trim().is_empty()))
-                                .test_id("team-board-send")
-                                .accessibility_label(|| Some("Post to team board".into()))
-                                .on_press(send_post),
+                            button(
+                                Variant::Primary,
+                                if touch { Size::Md } else { Size::Sm },
+                                tr("app.sessions_team.post"),
+                            )
+                            .disabled(move || draft.with(|d| d.trim().is_empty()))
+                            .test_id("team-board-send")
+                            .accessibility_label(|| Some("Post to team board".into()))
+                            .on_press(send_post),
                         ),
                 ),
         );
@@ -799,9 +814,9 @@ fn board_posts(posts: &[BoardPost]) -> AnyElement {
             let is_user = post.author == "user";
             let is_system = post.author == "system";
             let author_label: SharedString = if is_user {
-                "You".into()
+                tr("app.sessions_team.you")
             } else if is_system {
-                "Host".into()
+                tr("app.sessions_team.host")
             } else if !post.author_title.trim().is_empty() {
                 format!("{} (@{})", post.author_title.trim(), post.author).into()
             } else {
@@ -856,7 +871,7 @@ fn board_posts(posts: &[BoardPost]) -> AnyElement {
             .p_4()
             .items_center()
             .child(
-                label("Team board is empty. Turn reports, @mentions, and messages you post appear here.", Type::Meta)
+                label(Tr("app.sessions_team.team_board_is_empty_turn_reports_mention"), Type::Meta)
                     .text_pretty()
                     .text_color(|| theme().muted_foreground),
             )
@@ -876,17 +891,26 @@ fn render_unpaired_remote_member(
 ) -> AnyElement {
     let chips = member_meta_chips(member);
     let name = member_display_name(member);
-    let computer_name = if member.computer.trim().is_empty() { "another computer" } else { member.computer.trim() };
-    let note = format!(
-        "{name} (@{}) runs on {computer_name}, which is paired with the root computer. Use the shared Board to @mention this session or pair directly with {computer_name} to stream its live feed.",
-        member.session.0
+    let computer_name = if member.computer.trim().is_empty() {
+        tr_string("app.sessions_team.another_computer")
+    } else {
+        member.computer.trim().to_owned()
+    };
+    let note = tr_args_string(
+        "app.sessions_team.name_id_runs_on_computer_name_which_is_p_2",
+        &[
+            ("name", &name),
+            ("id", &member.session.0),
+            ("computer_name", &computer_name),
+            ("computer_name", &computer_name),
+        ],
     );
     let latest = member
         .request_title
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| (!member.activity.trim().is_empty()).then_some(member.activity.as_str()))
-        .unwrap_or_else(|| member_state_label(member.state))
+        .map_or_else(|| member_state_label(member.state).to_string(), str::to_owned)
         .to_owned();
     view()
         .flex_1()
@@ -920,7 +944,7 @@ fn render_unpaired_remote_member(
                 .child(label(note, Type::Micro).text_pretty().text_color(|| theme().muted_foreground))
                 .child(
                     view().flex_row().pt_1().child(
-                        button(Variant::Default, Size::Sm, "Open Board to @mention")
+                        button(Variant::Default, Size::Sm, Tr("app.sessions_team.open_board_to_mention"))
                             .test_id("team-member-open-board")
                             .on_press(move || {
                                 focused.set(None);
@@ -937,7 +961,9 @@ fn team_title(desk: Desk) -> AnyElement {
     let team = computed(move || TeamSurface::active_team(desk).map(|(_, snap)| snap));
     let title = move || {
         let named = team.with(|team| team.as_ref().map(|snap| snap.title.trim().to_owned()));
-        SharedString::from(named.filter(|title| !title.is_empty()).unwrap_or_else(|| "Team".to_owned()))
+        SharedString::from(
+            named.filter(|title| !title.is_empty()).unwrap_or_else(|| tr_string("app.sessions_team.team")),
+        )
     };
     let summary = move || team.with(|team| team.as_ref().map(|s| team_summary_line(&s.members)).unwrap_or_default());
     view()
@@ -958,8 +984,8 @@ impl Surface for TeamSurface {
         SurfaceSpec {
             id: SurfaceId::team(),
             scope: SurfaceScope::Host,
-            title: computed(move || SharedString::from("Team")),
-            close_label: computed(|| SharedString::from("Close team panel")),
+            title: computed(move || tr("app.sessions_team.team")),
+            close_label: computed(|| tr("app.sessions_team.close_team_panel")),
             icon: Icon::People,
             symbol: "person.2",
             min_width: 360.0,
@@ -1017,7 +1043,7 @@ impl Surface for TeamSurface {
                         .items_center()
                         .gap_1p5()
                         .child(
-                            small_icon_button(Icon::ChevronLeft, || "Back to team".into())
+                            small_icon_button(Icon::ChevronLeft, || tr("app.sessions_team.back_to_team"))
                                 .test_id("team-member-back")
                                 .on_press(move || focused.set(None)),
                         )
@@ -1082,13 +1108,16 @@ impl Surface for TeamSurface {
                     .p_4()
                     .items_center()
                     .justify_center()
-                    .child(label("Loading team\u{2026}", Type::Meta).text_color(|| theme().muted_foreground))
+                    .child(
+                        label(Tr("app.sessions_team.loading_team"), Type::Meta).text_color(|| theme().muted_foreground),
+                    )
                     .into_element(),
                 Shown::Member(host, fm) => {
                     let title = stored(fm.title);
                     let feed = opened_feed(desk, host, fm.session.clone(), field, gh, true);
-                    let reply =
-                        compact_reply_bar(desk, host, fm.session, move || format!("Message {}\u{2026}", title.get()));
+                    let reply = compact_reply_bar(desk, host, fm.session, move || {
+                        tr_args_string("app.sessions_team.message_name", &[("name", &title.get())])
+                    });
                     view().flex_1().min_h(px(0.0)).test_id("team-member-feed").child(feed).child(reply).into_element()
                 }
                 Shown::Unpaired(session) => dynamic(move || {
@@ -1189,8 +1218,8 @@ pub(super) fn toolbar_button(desk: Desk) -> impl IntoElement {
         move || {
             let tip = move || {
                 TeamSurface::active_team(desk).map_or_else(
-                    || SharedString::from("Team"),
-                    |(_, snap)| SharedString::from(format!("Team \u{00b7} {}", team_summary_line(&snap.members))),
+                    || tr("app.sessions_team.team"),
+                    |(_, snap)| tr_args("app.sessions_team.team_n", &[("n", &team_summary_line(&snap.members))]),
                 )
             };
             tool_button(Icon::People, tip, move || stage.is_surface_visible(&SurfaceId::team()))
@@ -1211,8 +1240,8 @@ pub(super) fn bar_button(desk: Desk) -> BarButton {
     let stage = desk.stage();
     let name = move || {
         TeamSurface::active_team(desk).map_or_else(
-            || SharedString::from("Team"),
-            |(_, snap)| SharedString::from(format!("Team: {}", team_summary_line(&snap.members))),
+            || tr("app.sessions_team.team"),
+            |(_, snap)| tr_args("app.sessions_team.team_summary", &[("summary", &team_summary_line(&snap.members))]),
         )
     };
     let needs_you = move || {

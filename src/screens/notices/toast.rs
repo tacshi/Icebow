@@ -1,3 +1,4 @@
+use crate::i18n::tr_string;
 use nsh_core::notifications::Notification;
 use windows::{
     Data::Xml::Dom::XmlDocument,
@@ -33,7 +34,7 @@ fn xml(notice: &Notification, answers: &Answers) -> String {
         format!("<action content=\"{}\" arguments=\"{arguments}\" activationType=\"foreground\"/>", escape(content))
     };
     let (title, body) = (escape(&notice.title), escape(&notice.body));
-    let actions = format!("{}{}", button(ALLOW, &answers.allow), button(DENY, &answers.deny));
+    let actions = format!("{}{}", button(&tr_string(ALLOW), &answers.allow), button(&tr_string(DENY), &answers.deny));
     format!(
         "<toast launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text>\
          </binding></visual><actions>{actions}</actions></toast>",

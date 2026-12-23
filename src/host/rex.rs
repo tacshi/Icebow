@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_string};
 use icebow_proto::{
     Bytes, Call, RexAddMode, RexFloatingLayerInfo, RexHostDetail, RexLayoutNode, RexListSnapshot, RexSplitDirection,
     RexSplitSide, RexWindowInfo,
@@ -848,25 +849,25 @@ pub(crate) type RexWatchWindowTarget = (String, String, String, Vec<String>, Opt
 impl Host {
     pub(crate) fn rex_add_host(&self, label: Option<String>, host: String, port: Option<u16>) {
         if !self.ask(Call::RexAddHost { label, host, port }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
     pub(crate) fn rex_remove_host(&self, id: &str) {
         if !self.ask(Call::RexRemoveHost { id: id.to_owned() }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
     pub(crate) fn rex_set_enabled(&self, id: &str, enabled: bool) {
         if !self.ask(Call::RexSetEnabled { id: id.to_owned(), enabled }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
     pub(crate) fn rex_set_notify_blocked(&self, id: &str, notify_blocked: bool) {
         if !self.ask(Call::RexSetNotifyBlocked { id: id.to_owned(), notify_blocked }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -923,7 +924,7 @@ impl Host {
         if !self.ask(Call::RexList { host }) {
             self.rex.update(|r| {
                 r.list_loading = false;
-                r.list_error = Some("The host did not hear that.".to_owned());
+                r.list_error = Some(tr_string("common.host_did_not_hear"));
             });
         }
     }
@@ -941,7 +942,7 @@ impl Host {
         if !self.ask(Call::RexRead { host, session, block: Some(block), lines }) {
             self.rex.update(|r| {
                 r.pane_loading = false;
-                r.pane_error = Some("The host did not hear that.".to_owned());
+                r.pane_error = Some(tr_string("common.host_did_not_hear"));
             });
         }
     }
@@ -1140,7 +1141,7 @@ impl Host {
             self.rex.update(|r| {
                 r.pane_live = false;
                 r.pane_loading = false;
-                r.pane_error = Some("The host did not hear that.".to_owned());
+                r.pane_error = Some(tr_string("common.host_did_not_hear"));
             });
         } else {
             for (rkey, (cols, rows)) in initial_resizes {
@@ -1289,7 +1290,7 @@ impl Host {
             from_session: None,
             wait_seconds: 0,
         }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1311,7 +1312,7 @@ impl Host {
         self.rex.update(|r| r.adding_pane = true);
         if !self.ask(Call::RexAddPane { host, session, anchor_block, cwd, mode }) {
             self.rex.update(|r| r.adding_pane = false);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1369,7 +1370,7 @@ impl Host {
             });
             if !self.ask(Call::RexResizeSplit { host, session, before_block, after_block, direction, ratio }) {
                 self.rex_pending_ops.with(|pending| pending.remove(op_id));
-                self.say("The host did not hear that.");
+                self.say(tr("common.host_did_not_hear"));
                 self.rex_refresh_list(None);
             }
         }
@@ -1421,7 +1422,7 @@ impl Host {
             if let Some(id) = op_id {
                 self.rex_pending_ops.with(|pending| pending.remove(id));
             }
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1468,7 +1469,7 @@ impl Host {
             if let Some(id) = op_id {
                 self.rex_pending_ops.with(|pending| pending.remove(id));
             }
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1513,7 +1514,7 @@ impl Host {
             if let Some(id) = op_id {
                 self.rex_pending_ops.with(|pending| pending.remove(id));
             }
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1556,7 +1557,7 @@ impl Host {
         });
         if !self.ask(Call::RexFloatPane { host, session, block, bounds }) {
             self.rex_pending_ops.with(|pending| pending.remove(op_id));
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1601,7 +1602,7 @@ impl Host {
             });
             if !self.ask(Call::RexResizeLayer { host, session, layer_id, bounds }) {
                 self.rex_pending_ops.with(|pending| pending.remove(op_id));
-                self.say("The host did not hear that.");
+                self.say(tr("common.host_did_not_hear"));
                 self.rex_refresh_list(None);
             }
         }
@@ -1697,7 +1698,7 @@ impl Host {
         });
         if !self.ask(Call::RexSetLayerState { host, session, layer_id, minimized, focus }) {
             self.rex_pending_ops.with(|pending| pending.remove(op_id));
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1741,7 +1742,7 @@ impl Host {
         });
         if !self.ask(Call::RexClosePane { host, session, block }) {
             self.rex_pending_ops.with(|pending| pending.remove(op_id));
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1764,7 +1765,7 @@ impl Host {
         });
         if !self.ask(Call::RexCloseWindow { host, session, window }) {
             self.rex_pending_ops.with(|pending| pending.remove(op_id));
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1790,7 +1791,7 @@ impl Host {
             });
         }
         if !self.ask(Call::RexRenameSession { host, session, label: trimmed }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1822,7 +1823,7 @@ impl Host {
             self.rex_watch_window(None);
         }
         if !self.ask(Call::RexDeleteSession { host, session }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             self.rex_refresh_list(None);
         }
     }
@@ -1851,7 +1852,7 @@ impl Host {
         if !sent {
             self.rex.update(|r| {
                 r.starting = false;
-                r.start_error = Some("The host did not hear that.".to_owned());
+                r.start_error = Some(tr_string("common.host_did_not_hear"));
             });
         }
     }

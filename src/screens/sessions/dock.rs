@@ -7,6 +7,7 @@
 //! - Collapsed desktop `corner_foot` & Phone/Tablet `capsule`: all enabled dock items collapse
 //!   into a single menu button (`press_single` opens directly when only 1 app is installed).
 
+use crate::i18n::{tr, tr_args};
 use std::rc::Rc;
 
 use icebow_proto::{
@@ -95,7 +96,7 @@ pub(crate) fn aggregate_badge(items: &[PluginDockItem]) -> Option<PluginDockBadg
 pub(crate) fn dock_button_label(item: &PluginDockItem) -> SharedString {
     match item.badge.as_ref().and_then(PluginDockBadge::label) {
         Some(text) if !text.is_empty() => format!("{} ({text})", item.label).into(),
-        Some(_) => format!("{} \u{00b7} new activity", item.label).into(),
+        Some(_) => tr_args("app.sessions_dock.name_new_activity", &[("name", &item.label)]),
         None => SharedString::from(item.label.clone()),
     }
 }
@@ -172,9 +173,11 @@ pub(super) fn side_foot_dock(desk: Desk) -> impl IntoElement {
                     dock_button_label(&p.overflow[0])
                 } else {
                     match aggregate_badge(&p.overflow).and_then(|b| b.label()) {
-                        Some(text) if !text.is_empty() => format!("Plugin apps ({text})").into(),
-                        Some(_) => "Plugin apps \u{00b7} new activity".into(),
-                        None => "Plugin apps".into(),
+                        Some(text) if !text.is_empty() => {
+                            tr_args("app.sessions_dock.plugin_apps_text", &[("text", &text)])
+                        }
+                        Some(_) => tr("app.sessions_dock.plugin_apps_new_activity"),
+                        None => tr("app.sessions_dock.plugin_apps"),
                     }
                 }
             })
@@ -208,9 +211,11 @@ pub(super) fn corner_foot_dock(desk: Desk) -> impl IntoElement {
                         dock_button_label(&items[0])
                     } else {
                         match aggregate_badge(items).and_then(|b| b.label()) {
-                            Some(text) if !text.is_empty() => format!("Plugin apps ({text})").into(),
-                            Some(_) => "Plugin apps \u{00b7} new activity".into(),
-                            None => "Plugin apps".into(),
+                            Some(text) if !text.is_empty() => {
+                                tr_args("app.sessions_dock.plugin_apps_text", &[("text", &text)])
+                            }
+                            Some(_) => tr("app.sessions_dock.plugin_apps_new_activity"),
+                            None => tr("app.sessions_dock.plugin_apps"),
                         }
                     }
                 })
@@ -232,7 +237,7 @@ pub(super) fn mobile_dock_button(desk: Desk) -> BarButton {
     let items_of = move || desk.current().settings().map(|s| enabled_dock_items(&s)).unwrap_or_default();
     let name = move || {
         let items = items_of();
-        if items.len() == 1 { dock_button_label(&items[0]) } else { SharedString::from("Plugin apps") }
+        if items.len() == 1 { dock_button_label(&items[0]) } else { tr("app.sessions_dock.plugin_apps") }
     };
     let actions = move || bar_actions_for(desk, desk.current(), items_of());
     BarButton::menu("plugin-dock", Icon::Plugin, "puzzlepiece.extension", name, actions)

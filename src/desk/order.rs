@@ -1,6 +1,8 @@
 //! Shared inbox bucket classification, parent-child thread grouping, and visual top-to-bottom
 //! ordering used by both the sidebar list and session stepping (`SessionPrev` / `SessionNext`).
 
+use crate::i18n::tr_args_string;
+use crate::i18n::tr_string;
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
@@ -70,13 +72,13 @@ pub(crate) fn team_inbox_summary(team: &SessionTeam) -> Option<(String, bool, bo
     }
     let mut parts = Vec::new();
     if team.working > 0 {
-        parts.push(format!("{} working", team.working));
+        parts.push(tr_args_string("app.desk_order.count_working", &[("count", &team.working)]));
     }
     if team.needs_you > 0 {
-        parts.push(format!("{} needs you", team.needs_you));
+        parts.push(tr_args_string("app.desk_order.count_needs_you", &[("count", &team.needs_you)]));
     }
     if parts.is_empty() {
-        parts.push(format!("{} in team", team.total_members));
+        parts.push(tr_args_string("app.desk_order.count_in_team", &[("count", &team.total_members)]));
     }
     Some((parts.join(" \u{00b7} "), team.needs_you > 0, team.working > 0))
 }
@@ -157,16 +159,20 @@ impl SidecarActivity {
         const MAX_HANDLE_DISPLAY: usize = 16;
         if own_state != SessionState::Waiting && self.has_waiting() {
             return Some(match self.waiting.as_slice() {
-                [only] if !only.is_empty() && only.len() <= MAX_HANDLE_DISPLAY => format!("@{only} needs you"),
-                [_] => "Sidecar needs you".to_owned(),
-                many => format!("{} need you", many.len()),
+                [only] if !only.is_empty() && only.len() <= MAX_HANDLE_DISPLAY => {
+                    tr_args_string("app.desk_order.who_needs_you", &[("who", &only)])
+                }
+                [_] => tr_string("app.desk_order.sidecar_needs_you"),
+                many => tr_args_string("app.desk_order.count_need_you", &[("count", &many.len())]),
             });
         }
         if matches!(own_state, SessionState::Done | SessionState::Stopped) && self.has_working() {
             return Some(match self.working.as_slice() {
-                [only] if !only.is_empty() && only.len() <= MAX_HANDLE_DISPLAY => format!("@{only} working"),
-                [_] => "Sidecar working".to_owned(),
-                many => format!("{} working", many.len()),
+                [only] if !only.is_empty() && only.len() <= MAX_HANDLE_DISPLAY => {
+                    tr_args_string("app.desk_order.who_working", &[("who", &only)])
+                }
+                [_] => tr_string("app.desk_order.sidecar_working"),
+                many => tr_args_string("app.desk_order.count_working", &[("count", &many.len())]),
             });
         }
         None

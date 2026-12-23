@@ -2,6 +2,7 @@
 //! (`<namespace>:<trigger>`), canonical serialization, key-event capture conversion, and
 //! platform-aware display labels.
 
+use crate::i18n::tr_args_string;
 use std::fmt;
 
 use nsh_core::{
@@ -151,7 +152,10 @@ pub(crate) fn key_event_to_binding(event: &KeyEvent, os: Os) -> Result<Option<Bi
         key,
     };
     if let Some(why) = stroke.reserved(os) {
-        return Err(format!("{} is reserved by the system ({why}).", stroke.label(os, apple)));
+        return Err(tr_args_string(
+            "app.prefs_keybindings.key_is_reserved_by_the_system_why",
+            &[("key", &stroke.label(os, apple)), ("why", &why)],
+        ));
     }
     let mut parts: Vec<String> = Vec::new();
     let primary_alone = if apple { mods.cmd && !mods.ctrl } else { mods.ctrl && !mods.cmd };

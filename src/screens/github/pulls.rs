@@ -1,6 +1,7 @@
 //! The pull requests a session has: those linked to it, checked or watched for it, how each
 //! stands, and how to name one among several.
 
+use crate::i18n::tr_args_string;
 use icebow_proto::{Ci, CiState, GitHubKind, GitHubLink, Mergeability, SessionSummary};
 
 use super::parse_github_repo_slug;
@@ -144,23 +145,26 @@ pub(super) fn chip_state_among(
         .filter(|ci| ci.pr.as_ref().is_some_and(|p| pr_matches_link(pr, p.number, &p.url)))
         .map(|ci| ci.state);
     if pr.state.eq_ignore_ascii_case("merged") || ci_state == Some(CiState::Merged) {
-        (PullRequestChipStatus::Merged, format!("{prefix} \u{b7} Merged"))
+        (PullRequestChipStatus::Merged, tr_args_string("app.github_pulls.prefix_merged", &[("prefix", &prefix)]))
     } else if pr.state.eq_ignore_ascii_case("closed") {
-        (PullRequestChipStatus::Closed, format!("{prefix} \u{b7} Closed"))
+        (PullRequestChipStatus::Closed, tr_args_string("app.github_pulls.prefix_closed", &[("prefix", &prefix)]))
     } else if watch.is_some_and(|w| w.conflicts || w.mergeable == Mergeability::Conflicting) {
-        (PullRequestChipStatus::Conflicts, format!("{prefix} \u{b7} Conflicts"))
+        (PullRequestChipStatus::Conflicts, tr_args_string("app.github_pulls.prefix_conflicts", &[("prefix", &prefix)]))
     } else if ci_state == Some(CiState::Failed) || matches!(watch_offer, Some(icebow_proto::PrOffer::FixCi { .. })) {
-        (PullRequestChipStatus::Failed, format!("{prefix} \u{b7} Failed"))
+        (PullRequestChipStatus::Failed, tr_args_string("app.github_pulls.prefix_failed", &[("prefix", &prefix)]))
     } else if watch.is_some_and(|w| !w.awaiting_approval.is_empty())
         || matches!(watch_offer, Some(icebow_proto::PrOffer::ChecksAwaitingApproval { .. }))
     {
-        (PullRequestChipStatus::AwaitingApproval, format!("{prefix} \u{b7} Awaiting approval"))
+        (
+            PullRequestChipStatus::AwaitingApproval,
+            tr_args_string("app.github_pulls.prefix_awaiting_approval", &[("prefix", &prefix)]),
+        )
     } else if watch.is_some_and(|w| w.ready_to_merge)
         || matches!(watch_offer, Some(icebow_proto::PrOffer::ReadyToMerge { .. }))
     {
-        (PullRequestChipStatus::Clear, format!("{prefix} \u{b7} Ready"))
+        (PullRequestChipStatus::Clear, tr_args_string("app.github_pulls.prefix_ready", &[("prefix", &prefix)]))
     } else if ci_state == Some(CiState::Passed) {
-        (PullRequestChipStatus::Clear, format!("{prefix} \u{b7} Passed"))
+        (PullRequestChipStatus::Clear, tr_args_string("app.github_pulls.prefix_passed", &[("prefix", &prefix)]))
     } else if watch.is_some_and(|w| w.mergeable == Mergeability::Mergeable) {
         (PullRequestChipStatus::Clear, prefix)
     } else if pr.draft {

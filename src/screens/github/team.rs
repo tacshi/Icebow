@@ -1,6 +1,7 @@
 //! The pull requests a team's members made: beside each member in the Team panel, and under the
 //! Line of the session that leads the team, whose work they are.
 
+use crate::i18n::tr_args;
 use icebow_proto::{GitHubLink, SessionId, SessionSummary, TeamMember};
 use nsh_core::prelude::*;
 
@@ -87,7 +88,7 @@ pub(in crate::screens) fn pull_chips(
                 let all: Vec<GitHubLink> = pulls.with(|pulls| pulls.iter().map(|pull| pull.link.clone()).collect());
                 pull.with(|pull| pull.state_among(&all))
             });
-            let by = move || pull.with(|pull| SharedString::from(format!("By {}", pull.by.title)));
+            let by = move || pull.with(|pull| tr_args("app.github_team.by_who", &[("who", &pull.by.title)]));
             let open = move || {
                 let pull = pull.get_untracked();
                 open_link(pull.host, gh, &pull.link, &pull.by);

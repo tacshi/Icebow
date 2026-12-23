@@ -25,7 +25,7 @@ use crate::{
     i18n::{Tr, l, tr, tr_args, tr_count},
     ui::{
         Corner, Devices, Icon, NavFocusable, Paired, Pick, PickStyle, Size, Type, Variant, agent_list, button, compact,
-        corner, group_of, icon, label, note, pick, row_button, rule, setting, spaced, this_device_label, toggle,
+        corner, group_of, icon, label, note, pick, row_button, rule, setting, spaced, toggle,
     },
 };
 
@@ -246,7 +246,7 @@ fn import_body(host: Host) -> impl IntoElement {
 pub(crate) fn role(desk: Desk) -> impl IntoElement {
     let here = role_card(
         art_here(),
-        this_device_label(),
+        "On this computer",
         Tr("settings.welcome.role.here"),
         Tr("settings.welcome.role.here_about"),
         move || {

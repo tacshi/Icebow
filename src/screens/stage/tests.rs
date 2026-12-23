@@ -852,12 +852,7 @@ fn reregistering_surface_with_same_id_replaces_mounted_pane_and_defers_owner_dis
             stage.register(SubBarSurface);
             let (first_owner, first_surface) = create_root(|| {
                 cleanup(|| OLD_OWNER_DISPOSED.store(true, Ordering::SeqCst));
-                OwnedToolSurface {
-                    id: canvas_id.clone(),
-                    tag: "v1",
-                    share_open: signal(false),
-                    toggled: &OLD_TOGGLED,
-                }
+                OwnedToolSurface { id: canvas_id.clone(), tag: "v1", share_open: signal(false), toggled: &OLD_TOGGLED }
             });
             stage.register(first_surface);
             stage.open(SurfaceId::terminal());
@@ -961,12 +956,7 @@ fn unregistering_active_canvas_surface_defers_owner_disposal_without_panic() -> 
             stage.register(SubBarSurface);
             let (owner, surface) = create_root(|| {
                 cleanup(|| OWNER_DISPOSED.store(true, Ordering::SeqCst));
-                OwnedToolSurface {
-                    id: canvas_id.clone(),
-                    tag: "solo",
-                    share_open: signal(false),
-                    toggled: &TOGGLED,
-                }
+                OwnedToolSurface { id: canvas_id.clone(), tag: "solo", share_open: signal(false), toggled: &TOGGLED }
             });
             stage.register(surface);
             stage.open(SurfaceId::terminal());

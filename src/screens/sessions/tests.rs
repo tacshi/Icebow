@@ -129,22 +129,28 @@ fn fallback_agents_filters_unavailable_and_ranks_healthiest_first() {
 #[test]
 fn unified_sessions_list_title_clears_when_any_paired_computer_is_connected() {
     assert_eq!(list_away_for(&[], false, false), None);
-    assert_eq!(list_away_for(&[Link::Unreachable], false, false), Some(("Connecting\u{2026}", true)));
-    assert_eq!(list_away_for(&[Link::Unreachable], false, true), Some(("Offline", false)));
+    assert_eq!(list_away_for(&[Link::Unreachable], false, false), Some(("Connecting\u{2026}".into(), true)));
+    assert_eq!(list_away_for(&[Link::Unreachable], false, true), Some(("Offline".into(), false)));
     assert_eq!(list_away_for(&[Link::Unreachable, Link::Connected], false, false), None);
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Connecting], false, false), Some(("Connecting\u{2026}", true)));
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Unreachable], false, true), Some(("Offline", false)));
+    assert_eq!(
+        list_away_for(&[Link::Unreachable, Link::Connecting], false, false),
+        Some(("Connecting\u{2026}".into(), true))
+    );
+    assert_eq!(list_away_for(&[Link::Unreachable, Link::Unreachable], false, true), Some(("Offline".into(), false)));
     assert_eq!(
         list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false, false),
-        Some(("Connecting\u{2026}", true))
+        Some(("Connecting\u{2026}".into(), true))
     );
-    assert_eq!(list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false, true), Some(("Offline", false)));
+    assert_eq!(
+        list_away_for(&[Link::Unreachable, Link::Lost("gone".into())], false, true),
+        Some(("Offline".into(), false))
+    );
     assert_eq!(
         list_away_for(&[Link::Lost("a".into()), Link::Lost("b".into())], false, false),
-        Some(("Disconnected", false))
+        Some(("Disconnected".into(), false))
     );
-    assert_eq!(list_away_for(&[Link::NoHost], false, false), Some(("Starting\u{2026}", true)));
-    assert_eq!(list_away_for(&[Link::NoHost], true, false), Some(("Not running", false)));
+    assert_eq!(list_away_for(&[Link::NoHost], false, false), Some(("Starting\u{2026}".into(), true)));
+    assert_eq!(list_away_for(&[Link::NoHost], true, false), Some(("Not running".into(), false)));
 }
 
 #[test]

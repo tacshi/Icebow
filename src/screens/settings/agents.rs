@@ -1,6 +1,7 @@
 //! Settings → Agents: agent discovery, default selection, install priority and source,
 //! managed copy lifecycle, account sign-in/out, live quota, per-agent options, and failover order.
 
+use crate::i18n::said;
 use std::rc::Rc;
 
 use icebow_proto::{
@@ -50,7 +51,7 @@ fn model_named(options: &[AgentOption]) -> SharedString {
     };
     let value = if model.chosen.is_empty() { &model.current } else { &model.chosen };
     let named = model.choices.iter().find(|choice| &choice.value == value).map(|choice| &choice.name);
-    named.unwrap_or(value).clone().into()
+    said(named.unwrap_or(value))
 }
 
 pub(super) fn custom_agent_row(settings: &HostSettings) -> AgentRow {
@@ -803,13 +804,13 @@ fn merged_agent_body(desk: Desk, open: Open, key: SharedString) -> AnyElement {
     };
     let option_row = move |option: ReadSignal<AgentOption>, _| {
         let id = stored(option.with_untracked(|o| o.id.clone()));
-        let name = move || SharedString::from(option.with(|o| o.name.clone()));
-        let about = move || SharedString::from(option.with(|o| o.about.clone()));
+        let name = move || option.with(|o| said(&o.name));
+        let about = move || option.with(|o| said(&o.about));
         let all = move || {
             option
                 .with(|o| o.choices.clone())
                 .into_iter()
-                .map(|c| Pick { key: c.value.into(), name: c.name.into(), about: c.about.into() })
+                .map(|c| Pick { key: c.value.into(), name: said(&c.name), about: said(&c.about) })
                 .collect()
         };
         let chosen = move || {
@@ -1333,7 +1334,7 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     let usual = move || usual_agent(&settings()) == *key.get();
     let named = move || {
         if custom {
-            settings().taking.filter(|_| usual()).unwrap_or_else(|| "It".to_owned())
+            settings().taking.filter(|_| usual()).unwrap_or_else(|| tr_string("app.settings_sessions.it"))
         } else {
             offer().map(|agent| agent.name).unwrap_or_default()
         }
@@ -1470,12 +1471,12 @@ fn agent_body(host: Host, open: Open, key: SharedString, changes: bool) -> impl 
     };
     let row = move |option: ReadSignal<AgentOption>, _| {
         let id = stored(option.with_untracked(|option| option.id.clone()));
-        let name = move || SharedString::from(option.with(|option| option.name.clone()));
-        let about = move || SharedString::from(option.with(|option| option.about.clone()));
+        let name = move || option.with(|option| said(&option.name));
+        let about = move || option.with(|option| said(&option.about));
         let all = move || {
             let offered = option.with(|option| option.choices.clone()).into_iter();
             offered
-                .map(|choice| Pick { key: choice.value.into(), name: choice.name.into(), about: choice.about.into() })
+                .map(|choice| Pick { key: choice.value.into(), name: said(&choice.name), about: said(&choice.about) })
                 .collect()
         };
         let chosen = move || {

@@ -1,3 +1,4 @@
+use crate::i18n::{tr_args_string, tr_string};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -101,10 +102,12 @@ pub(super) async fn choose(folder: PathBuf, taken: Vec<String>, look: Appearance
                 state = Some(retry);
                 timer(Duration::from_millis(30)).await;
             }
-            Err(why) => return Err(format!("The photo library could not open: {why}")),
+            Err(why) => {
+                return Err(tr_args_string("app.desk_composer.the_photo_library_could_not_open_why", &[("why", &why)]));
+            }
         }
     }
-    Err("The photo library could not open.".to_owned())
+    Err(tr_string("app.desk_ios.the_photo_library_could_not_open"))
 }
 
 fn present(
@@ -120,7 +123,7 @@ fn present(
         AnyClass::get(c"PHPickerFilter"),
         AnyClass::get(c"PHPickerViewController"),
     ) else {
-        let _ = reply.send(Err("The photo library is not available on this device.".to_owned()));
+        let _ = reply.send(Err(tr_string("app.desk_ios.the_photo_library_is_not_available_on_th")));
         return Err("PhotosUI classes missing".to_owned());
     };
     // SAFETY: PhotosUI's documented API (iOS 14+), sent on the main thread.
@@ -143,7 +146,7 @@ fn present(
         let alloc: Allocated<AnyObject> = msg_send![picker_class, alloc];
         let picker: Option<Retained<AnyObject>> = msg_send![alloc, initWithConfiguration: &*config];
         let Some(picker) = picker else {
-            let _ = reply.send(Err("The photo library could not open.".to_owned()));
+            let _ = reply.send(Err(tr_string("app.desk_ios.the_photo_library_could_not_open")));
             return Err("initWithConfiguration returned nil".to_owned());
         };
         let picker: Retained<UIViewController> = Retained::cast_unchecked(picker);
@@ -237,7 +240,7 @@ fn read_results(folder: PathBuf, taken: Vec<String>, results: &NSArray<AnyObject
                     let why = state
                         .error
                         .take()
-                        .unwrap_or_else(|| "What was chosen could not be read from Photos.".to_owned());
+                        .unwrap_or_else(|| tr_string("app.desk_ios.what_was_chosen_could_not_be_read_from_p"));
                     let _ = reply.send(Err(why));
                 } else {
                     let taken = std::mem::take(&mut state.taken);
@@ -273,8 +276,10 @@ fn stage_one(
     let Some(path) = url.and_then(|url| url.path()).map(|path| path.to_string()) else {
         let detail = error.map(|err| err.localizedDescription().to_string());
         return Err(match detail {
-            Some(detail) if !detail.is_empty() => format!("What was chosen could not be read: {detail}"),
-            _ => "What was chosen could not be read from Photos.".to_owned(),
+            Some(detail) if !detail.is_empty() => {
+                tr_args_string("app.desk_ios.what_was_chosen_could_not_be_read_detail", &[("detail", &detail)])
+            }
+            _ => tr_string("app.desk_ios.what_was_chosen_could_not_be_read_from_p"),
         });
     };
     let fallback = if prepare_as_image { "Photo" } else { "Video" };
@@ -290,13 +295,19 @@ fn stage_one(
     {
         if let Err(why) = std::fs::write(&temp, prepared.data.bytes()) {
             let _ = std::fs::remove_dir_all(&slot);
-            return Err(format!("{} could not be kept to attach it: {why}", prepared.name));
+            return Err(tr_args_string(
+                "app.desk_composer.name_could_not_be_kept_to_attach_it_why",
+                &[("name", &prepared.name), ("why", &why)],
+            ));
         }
         return Ok((slot, prepared.name));
     }
     if let Err(why) = std::fs::copy(src, &temp) {
         let _ = std::fs::remove_dir_all(&slot);
-        return Err(format!("{raw_name} could not be kept to attach it: {why}"));
+        return Err(tr_args_string(
+            "app.desk_composer.name_could_not_be_kept_to_attach_it_why",
+            &[("name", &raw_name), ("why", &why)],
+        ));
     }
     Ok((slot, raw_name))
 }

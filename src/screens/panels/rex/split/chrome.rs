@@ -2,20 +2,21 @@
 //! split/float/zoom/minimize/dock/close controls are delegated to the shared
 //! [`crate::ui::pane_stage`] widget module.
 
+use crate::i18n::{tr, tr_args, tr_args_string};
 use std::rc::Rc;
 
-use nsh_base::{theme, MenuButtonItem};
+use nsh_base::{MenuButtonItem, theme};
 use nsh_core::prelude::*;
 
 use crate::{
     host::RexSizeMismatch,
     keybindings::NavZone,
     ui::{
-        corner, hint_on, icon, icon_of, mono,
+        Corner, INSTANT, Icon, NavFocusable, Type, corner, hint_on, icon, icon_of, mono,
         pane_stage::{
-            self, pane_action_btn_size, pane_action_btn_slop, pane_action_icon_size, PaneActionIds, SharedPaneActions,
+            self, PaneActionIds, SharedPaneActions, pane_action_btn_size, pane_action_btn_slop, pane_action_icon_size,
         },
-        press_scale, small_icon_button, system_menu, touch_target, Corner, Icon, NavFocusable, Type, INSTANT,
+        press_scale, small_icon_button, system_menu, touch_target,
     },
 };
 
@@ -29,11 +30,18 @@ pub(in crate::screens::panels::rex) fn rex_fit_chip(
 ) -> nsh_base::ButtonElement {
     let desktop = is_desktop();
     let cols_label = SharedString::from(format!("{}c", mismatch.server.0));
-    let spoken =
-        SharedString::from(format!("Fit terminal to this screen ({} by {})", mismatch.server.0, mismatch.server.1));
-    let tip = format!(
-        "Fit to this pane ({}\u{00d7}{} \u{2192} {}\u{00d7}{})",
-        mismatch.server.0, mismatch.server.1, mismatch.viewport.0, mismatch.viewport.1
+    let spoken = tr_args(
+        "app.split_chrome.fit_terminal_to_this_screen_cols_by_rows",
+        &[("cols", &mismatch.server.0), ("rows", &mismatch.server.1)],
+    );
+    let tip = tr_args_string(
+        "app.split_chrome.fit_to_this_pane_a_b_c_d",
+        &[
+            ("a", &mismatch.server.0),
+            ("b", &mismatch.server.1),
+            ("c", &mismatch.viewport.0),
+            ("d", &mismatch.viewport.1),
+        ],
     );
     let height = if desktop { 22.0 } else { 26.0 };
     let pad_x = if desktop { 6.0 } else { 8.0 };
@@ -123,7 +131,7 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
             let on_reconnect_remote = on_reconnect.clone();
             let bid = a.block_id.clone();
             let continue_btn = (a.show_continue)().then(|| {
-                small_icon_button(Icon::MessageForward, || "Continue in Icebow".into())
+                small_icon_button(Icon::MessageForward, || tr("app.sessions_bars.continue_in_icebow"))
                     .size(px(22.0))
                     .test_id(&format!("rex-pane-continue-{bid}"))
                     .on_press(move || on_continue())
@@ -139,7 +147,7 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                 .flex_shrink_0()
                 .child(continue_btn)
                 .child(
-                    small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
+                    small_icon_button(Icon::Refresh, || tr("app.split_chrome.reconnect_terminal_stream"))
                         .size(px(22.0))
                         .test_id(&format!("rex-pane-refresh-{bid}"))
                         .disabled(move || loading())
@@ -183,22 +191,22 @@ pub(in crate::screens::panels::rex) fn pane_actions_view(
                 .text_color(|| theme().muted_foreground)
                 .child(icon_of(|| Icon::More, pane_action_icon_size()));
             system_menu(
-                || "Pane actions".into(),
+                || tr("app.split_chrome.pane_actions"),
                 move || {
                     vec![MenuButtonItem::section(
-                        "Actions",
+                        tr("app.split_chrome.actions"),
                         vec![
-                            MenuButtonItem::new("act:copy", "Copy output")
+                            MenuButtonItem::new("act:copy", tr("app.split_chrome.copy_output"))
                                 .icon("doc.on.doc")
                                 .svg(Icon::Copy.bar_symbol()),
-                            MenuButtonItem::new("act:continue", "Continue in Icebow")
+                            MenuButtonItem::new("act:continue", tr("app.sessions_bars.continue_in_icebow"))
                                 .icon("arrow.up.right.square")
                                 .svg(Icon::MessageForward.bar_symbol()),
-                            MenuButtonItem::new("act:add", "New tab")
+                            MenuButtonItem::new("act:add", tr("app.sessions_bars.new_tab"))
                                 .icon("plus")
                                 .svg(Icon::Plus.bar_symbol())
                                 .disabled(adding()),
-                            MenuButtonItem::new("act:reconnect", "Reconnect terminal stream")
+                            MenuButtonItem::new("act:reconnect", tr("app.split_chrome.reconnect_terminal_stream"))
                                 .icon("arrow.clockwise")
                                 .svg(Icon::Refresh.bar_symbol())
                                 .disabled(loading()),

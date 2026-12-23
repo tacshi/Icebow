@@ -1,5 +1,7 @@
 //! Centered **New Rex pane** creation form for starting a fresh Rex terminal session.
 
+use crate::i18n::tr_string;
+use crate::i18n::{Tr, tr};
 use std::rc::Rc;
 
 use icebow_proto::RexHostState;
@@ -104,8 +106,8 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
     view().flex_1().min_w(px(0.0)).min_h(px(0.0)).bg(|| theme().background).child(dynamic(move || {
         if !has_hosts.get() {
             return empty_state_with_action(
-                "Connect a Rex server first before starting a new pane.",
-                "Open Network settings",
+                tr("app.rex_create.connect_a_rex_server_first_before_starti"),
+                tr("app.rex_create.open_network_settings"),
                 move || {
                     open.close();
                     desk.request_settings(Some(settings::NETWORK));
@@ -119,7 +121,9 @@ pub(super) fn new_pane_view(desk: Desk, host: Host, open: Open, initial_rex_host
         });
         let pick_local: Option<Rc<dyn Fn(Signal<String>)>> = (!use_remote_browser).then(|| {
             Rc::new(move |cwd_draft: Signal<String>| {
-                let dialog = OpenDialog::folders().title("Choose working folder").button_label("Choose");
+                let dialog = OpenDialog::folders()
+                    .title(tr_string("app.rex_create.choose_working_folder"))
+                    .button_label(tr_string("app.rex_create.choose"));
                 drop(spawn(async move {
                     if let Ok(Some(paths)) = pick_paths(dialog).await
                         && let Some(path) = paths.into_iter().next()
@@ -235,9 +239,9 @@ where
     };
     let submit_from_cmd = submit_action.clone();
 
-    let field_box = move |caption: &'static str,
+    let field_box = move |caption: SharedString,
                           test_id_str: &'static str,
-                          placeholder: &'static str,
+                          placeholder: SharedString,
                           value: Signal<String>,
                           on_enter: Option<Box<dyn Fn()>>| {
         let on_enter = on_enter.map(Rc::new);
@@ -245,10 +249,10 @@ where
             .w_full()
             .test_id(test_id_str)
             .value(move || value.get())
-            .placeholder(placeholder)
+            .placeholder(placeholder.to_string())
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
-            .label(caption)
+            .label(caption.clone())
             .on_change(move |text: &str| value.set(text.to_owned()))
             .text_size(px(14.0))
             .text_color(|| theme().foreground);
@@ -301,7 +305,11 @@ where
             });
             view()
                 .gap_1p5()
-                .child(label("Server", Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+                .child(
+                    label(Tr("app.rex_create.server"), Type::Meta)
+                        .font_weight(STRONG)
+                        .text_color(|| theme().foreground),
+                )
                 .child(view().flex_row().flex_wrap().gap_2().children(pills))
         } else {
             let host_name = SharedString::from(hosts.first().map(|(_, l, _)| l.clone()).unwrap_or_default());
@@ -309,7 +317,7 @@ where
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(label("Server:", Type::Meta).text_color(|| theme().muted_foreground))
+                .child(label(Tr("app.rex_create.server_2"), Type::Meta).text_color(|| theme().muted_foreground))
                 .child(gh_meta_pill(host_name.to_string()))
         }
     });
@@ -340,9 +348,9 @@ where
                 }
             });
             let do_browse_nav = Rc::clone(&do_browse);
-            button(Variant::Default, btn_size, "Browse\u{2026}")
+            button(Variant::Default, btn_size, Tr("common.browse"))
                 .test_id("rex-new-cwd-browse")
-                .accessibility_label("Choose working folder")
+                .accessibility_label(tr("app.rex_create.choose_working_folder"))
                 .on_press(move || do_browse())
                 .nav_focus_in_scope(2, 10, false, move || {
                     do_browse_nav();
@@ -369,10 +377,10 @@ where
                             .w_full()
                             .test_id("rex-new-cwd")
                             .value(move || cwd_draft.get())
-                            .placeholder("Optional (e.g. ~/code/app)")
+                            .placeholder(tr_string("app.rex_create.optional_e_g_code_app"))
                             .placeholder_color(|| color(theme().muted_foreground))
                             .caret_color(|| color(theme().ring))
-                            .label("Working folder")
+                            .label(Tr("app.rex_create.working_folder"))
                             .on_change(move |text: &str| cwd_draft.set(text.to_owned()))
                             .text_size(px(14.0))
                             .text_color(|| theme().foreground),
@@ -452,7 +460,11 @@ where
 
     let cwd_field = view()
         .gap_1()
-        .child(label("Working folder", Type::Meta).font_weight(STRONG).text_color(|| theme().foreground))
+        .child(
+            label(Tr("app.rex_create.working_folder"), Type::Meta)
+                .font_weight(STRONG)
+                .text_color(|| theme().foreground),
+        )
         .child(cwd_input_row)
         .child(folder_chips)
         .child(folder_browser_panel);
@@ -466,29 +478,30 @@ where
                 .child(
                     view()
                         .gap_1()
-                        .child(label("New Rex pane", Type::Title).font_weight(STRONG).text_color(|| theme().foreground))
                         .child(
-                            label(
-                                "Starts a fresh Rex terminal session over built-in Tailscale and opens it right here.",
-                                Type::Step,
-                            )
-                            .text_pretty()
-                            .text_color(|| theme().muted_foreground),
+                            label(Tr("app.rex_create.new_rex_pane"), Type::Title)
+                                .font_weight(STRONG)
+                                .text_color(|| theme().foreground),
+                        )
+                        .child(
+                            label(Tr("app.rex_create.starts_a_fresh_rex_terminal_session_over"), Type::Step)
+                                .text_pretty()
+                                .text_color(|| theme().muted_foreground),
                         ),
                 )
                 .child(host_picker)
                 .child(field_box(
-                    "Session label",
+                    tr("app.rex_create.session_label"),
                     "rex-new-label",
-                    "Optional (e.g. build, claude, review)",
+                    tr("app.rex_create.optional_e_g_build_claude_review"),
                     label_draft,
                     None,
                 ))
                 .child(cwd_field)
                 .child(field_box(
-                    "Initial command",
+                    tr("app.rex_create.initial_command"),
                     "rex-new-command",
-                    "Optional (e.g. claude, cargo test)",
+                    tr("app.rex_create.optional_e_g_claude_cargo_test"),
                     cmd_draft,
                     Some(Box::new(submit_from_cmd)),
                 ))
@@ -502,7 +515,7 @@ where
                         .pt_2()
                         .child({
                             let on_cancel_nav = on_cancel.clone();
-                            button(Variant::Default, btn_size, "Cancel")
+                            button(Variant::Default, btn_size, Tr("common.cancel"))
                                 .test_id("rex-new-cancel")
                                 .disabled(starting_fn)
                                 .on_press(on_cancel)
@@ -520,7 +533,11 @@ where
                         .child({
                             let submit_nav = submit_action.clone();
                             button(Variant::Primary, btn_size, move || {
-                                if starting_fn() { "Starting\u{2026}" } else { "Start pane" }
+                                if starting_fn() {
+                                    tr("app.rex_create.starting")
+                                } else {
+                                    tr("app.rex_create.start_pane")
+                                }
                             })
                             .test_id("rex-new-submit")
                             .disabled(move || starting_fn() || chosen_host.with(|h| h.is_empty()))
