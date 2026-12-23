@@ -536,9 +536,11 @@ pub fn terminal_minimap_hud_at(
             let at = move || entry.with(|(idx, _)| *idx);
             let is_active = move || highlighted() == at();
             let has_splits = move || entry.with(|(_, item)| item.split_rects.len() > 1);
+            let tile_test_id = entry.with_untracked(|(_, item)| format!("terminal-minimap-tile-{}", item.key));
 
             view()
                 .relative()
+                .test_id(&tile_test_id)
                 .w(move || px(tile_width()))
                 .h(px(TILE_H))
                 .rounded(px(4.0))

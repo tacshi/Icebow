@@ -1268,3 +1268,191 @@ fn rex_target_titles_never_leak_raw_block_uuid() {
     assert_eq!(named.bar_pane_name(), "Local \u{00b7} shell");
     assert_eq!(named.display_name(), "Local / shell");
 }
+
+#[test]
+fn session_panes_and_groups_follow_window_order_not_raw_block_order() {
+    use icebow_proto::{RexLayoutNode, RexSplitDirection, RexWindowInfo};
+
+    let mut snap = sample_snapshot();
+    // Raw `blocks` order is `[block:idle, block:blocked, block:working]`, while `windows` places
+    // `block:working` first, then a split window `[block:blocked | block:idle]` second.
+    snap.hosts[0].sessions[0].windows = vec![
+        RexWindowInfo {
+            window_id: "win:first".into(),
+            label: "first".into(),
+            focused_block_id: Some("block:working".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Block { block_id: "block:working".into() }),
+            block_ids: vec!["block:working".into()],
+            floating_layers: Vec::new(),
+        },
+        RexWindowInfo {
+            window_id: "win:second".into(),
+            label: "second".into(),
+            focused_block_id: Some("block:blocked".into()),
+            zoomed_block_id: None,
+            layout: Some(RexLayoutNode::Split {
+                split_id: "split:1".into(),
+                direction: RexSplitDirection::Horizontal,
+                ratio: 0.5,
+                before: Box::new(RexLayoutNode::Block { block_id: "block:blocked".into() }),
+                after: Box::new(RexLayoutNode::Block { block_id: "block:idle".into() }),
+            }),
+            block_ids: vec!["block:blocked".into(), "block:idle".into()],
+            floating_layers: Vec::new(),
+        },
+    ];
+
+    let expected = ["block:working", "block:blocked", "block:idle"];
+    let panes = super::super::session_panes(&snap, "studio", "Studio", "sess:1");
+    let pane_ids: Vec<&str> = panes.iter().map(|p| p.target.block_id.as_str()).collect();
+    assert_eq!(pane_ids, expected, "session_panes must follow window + layout order");
+
+    let grouped = group_sessions(&snap);
+    let grouped_ids: Vec<&str> = grouped[0].panes.iter().map(|p| p.target.block_id.as_str()).collect();
+    assert_eq!(grouped_ids, expected, "group_sessions panes must match window tab order");
+
+    let servers = super::super::group_by_server(&snap);
+    let studio = servers.iter().find(|s| s.host_id == "studio").expect("studio server");
+    let server_pane_ids: Vec<&str> = studio.sessions[0].panes.iter().map(|p| p.target.block_id.as_str()).collect();
+    assert_eq!(server_pane_ids, expected, "group_by_server panes must match window tab order");
+
+    // Phone watched neighbors for the first window (`block:working`) must watch `block:blocked`
+    // (its immediate right neighbor in window order), not `block:idle`.
+    let watched = watched_blocks_for_list(&snap, &panes[0].target, false, false);
+    assert_eq!(watched, vec!["block:working", "block:blocked"]);
+}
+
+#[test]
+fn phone_rex_minimap_and_dock_follow_window_order_when_blocks_differ() -> Result<(), Box<dyn std::error::Error>> {
+    use icebow_proto::{RexLayoutNode, RexWindowInfo};
+    use nsh_core::{
+        geometry::Points,
+        platform::{Idiom, Os},
+    };
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    use crate::desk::Desk;
+
+    #[component]
+    fn PhoneMinimapOrderBench() -> impl IntoElement {
+        let root = std::env::temp_dir().join(format!("icebow-rex-phone-minimap-order-{}", std::process::id()));
+        let home = root.join("mac");
+        let _ = std::fs::create_dir_all(&home);
+        let desk = Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = untracked(|| desk.hosts())[0];
+        let rex_open = super::super::Open::new();
+
+        // Reproduce the live Rex state where `blocks` lists `block:asnap` before `block:icebow`,
+        // while `windows` orders `block:icebow` first (left) and `block:asnap` second (right).
+        let snap = RexListSnapshot {
+            hosts: vec![RexHostDetail {
+                id: "studio".into(),
+                label: "Studio".into(),
+                host: "studio.ts.net".into(),
+                port: 443,
+                enabled: true,
+                notify_blocked: true,
+                state: RexHostState::Connected,
+                client_label: Some("icebow".into()),
+                error: None,
+                sessions: vec![RexSessionInfo {
+                    session_id: "sess:local".into(),
+                    label: "Local".into(),
+                    active_window_id: Some("win:icebow".into()),
+                    blocks: vec![
+                        RexBlockInfo {
+                            block_id: "block:asnap".into(),
+                            label: "shell".into(),
+                            creator_name: "com.superlogical.terminal".into(),
+                            title: Some("zsh".into()),
+                            pwd: Some("~/Code/aSnap".into()),
+                            ..RexBlockInfo::default()
+                        },
+                        RexBlockInfo {
+                            block_id: "block:icebow".into(),
+                            label: "shell".into(),
+                            creator_name: "com.superlogical.terminal".into(),
+                            title: Some("zsh".into()),
+                            pwd: Some("~/Code/Icebow".into()),
+                            ..RexBlockInfo::default()
+                        },
+                    ],
+                    windows: vec![
+                        RexWindowInfo {
+                            window_id: "win:icebow".into(),
+                            label: "Window 1".into(),
+                            focused_block_id: Some("block:icebow".into()),
+                            zoomed_block_id: None,
+                            layout: Some(RexLayoutNode::Block { block_id: "block:icebow".into() }),
+                            block_ids: vec!["block:icebow".into()],
+                            floating_layers: Vec::new(),
+                        },
+                        RexWindowInfo {
+                            window_id: "win:asnap".into(),
+                            label: "Window 2".into(),
+                            focused_block_id: Some("block:asnap".into()),
+                            zoomed_block_id: None,
+                            layout: Some(RexLayoutNode::Block { block_id: "block:asnap".into() }),
+                            block_ids: vec!["block:asnap".into()],
+                            floating_layers: Vec::new(),
+                        },
+                    ],
+                }],
+                ..RexHostDetail::default()
+            }],
+            rex_reply_hint: String::new(),
+        };
+        host.rex_list().set(Some(snap));
+        rex_open.pick(
+            desk,
+            host,
+            RexTarget {
+                host_id: "studio".into(),
+                host_label: "Studio".into(),
+                session_id: "sess:local".into(),
+                session_label: "Local".into(),
+                block_id: "block:icebow".into(),
+                block_label: "shell".into(),
+            },
+        );
+        assert!(!untracked(|| rex_open.has_prev_pane()), "first window pane must have no left neighbor");
+
+        let dir_to_clean = root;
+        cleanup(move || {
+            host.end();
+            let _ = std::fs::remove_dir_all(&dir_to_clean);
+        });
+
+        view().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(super::super::main_view(desk, rex_open))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<PhoneMinimapOrderBench>());
+    cfg.environment.os = Os::Ios;
+    cfg.environment.idiom = Idiom::Phone;
+    cfg.viewport = nsh_core::Size::new(Points(390.0), Points(844.0));
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("id:rex-pane-tab-block:icebow")?;
+    app.wait_for("id:rex-pane-tab-block:asnap")?;
+
+    let dock_icebow = app.screen().layout("id:rex-pane-tab-block:icebow")?.ok_or("missing icebow dock tab")?.bounds;
+    let dock_asnap = app.screen().layout("id:rex-pane-tab-block:asnap")?.ok_or("missing asnap dock tab")?.bounds;
+    assert!(
+        dock_icebow.origin.x.0 < dock_asnap.origin.x.0,
+        "first window must sit left of second window in bottom dock: icebow={dock_icebow:?}, asnap={dock_asnap:?}"
+    );
+
+    // Tap the active tab pill to pulse the top-right minimap HUD and verify tile order.
+    app.press("id:rex-pane-tab-block:icebow")?;
+    app.wait_for("id:terminal-minimap-hud")?;
+    let mm_icebow =
+        app.screen().layout("id:terminal-minimap-tile-block:icebow")?.ok_or("missing icebow minimap tile")?.bounds;
+    let mm_asnap =
+        app.screen().layout("id:terminal-minimap-tile-block:asnap")?.ok_or("missing asnap minimap tile")?.bounds;
+    assert!(
+        mm_icebow.origin.x.0 < mm_asnap.origin.x.0,
+        "first window must sit left of second window in minimap HUD: icebow={mm_icebow:?}, asnap={mm_asnap:?}"
+    );
+    Ok(())
+}

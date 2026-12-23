@@ -1337,11 +1337,15 @@ fn watched_blocks_for_list_includes_adjacent_windows_on_tablet_and_adjacent_pane
         vec!["block:working", "block:idle", "block:blocked"]
     );
 
-    // Phone watches active pane + immediate prev & next panes (session block order: idle, blocked, working, fourth).
-    assert_eq!(watched_blocks_for_list(&snap, &target_w0, false, false), vec!["block:idle", "block:blocked"]);
-    let target_p1 = RexTarget { block_id: "block:blocked".into(), ..target_w0 };
+    // Phone watches active pane + immediate prev & next panes in window order (`idle, working, blocked, fourth`).
+    assert_eq!(watched_blocks_for_list(&snap, &target_w0, false, false), vec!["block:idle", "block:working"]);
     assert_eq!(
-        watched_blocks_for_list(&snap, &target_p1, false, false),
-        vec!["block:blocked", "block:idle", "block:working"]
+        watched_blocks_for_list(&snap, &target_w1, false, false),
+        vec!["block:working", "block:idle", "block:blocked"]
+    );
+    let target_w2 = RexTarget { block_id: "block:blocked".into(), ..target_w0 };
+    assert_eq!(
+        watched_blocks_for_list(&snap, &target_w2, false, false),
+        vec!["block:blocked", "block:working", "block:fourth"]
     );
 }
