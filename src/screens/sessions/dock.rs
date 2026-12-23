@@ -7,7 +7,7 @@
 //! - Collapsed desktop `corner_foot` & Phone/Tablet `capsule`: all enabled dock items collapse
 //!   into a single menu button (`press_single` opens directly when only 1 app is installed).
 
-use crate::i18n::{tr, tr_args};
+use crate::i18n::{plugin_dock_label, tr, tr_args};
 use std::rc::Rc;
 
 use icebow_proto::{
@@ -94,10 +94,11 @@ pub(crate) fn aggregate_badge(items: &[PluginDockItem]) -> Option<PluginDockBadg
 }
 
 pub(crate) fn dock_button_label(item: &PluginDockItem) -> SharedString {
+    let display = plugin_dock_label(&item.plugin, &item.id, &item.label);
     match item.badge.as_ref().and_then(PluginDockBadge::label) {
-        Some(text) if !text.is_empty() => format!("{} ({text})", item.label).into(),
-        Some(_) => tr_args("app.sessions_dock.name_new_activity", &[("name", &item.label)]),
-        None => SharedString::from(item.label.clone()),
+        Some(text) if !text.is_empty() => format!("{display} ({text})").into(),
+        Some(_) => tr_args("app.sessions_dock.name_new_activity", &[("name", &display)]),
+        None => display,
     }
 }
 

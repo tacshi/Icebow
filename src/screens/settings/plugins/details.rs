@@ -13,7 +13,10 @@ use serde_json::Value;
 use crate::screens::settings::{CONNECTORS, connectors::merged_accounts, workspace::Open};
 use crate::{
     desk::Desk,
-    i18n::{Tr, l, tr, tr_args, tr_args_string, tr_string},
+    i18n::{
+        Tr, l, plugin_canvas_slug, plugin_config_description, plugin_config_label, plugin_config_option_about,
+        plugin_config_option_name, plugin_dock_label, tr, tr_args, tr_args_string, tr_string,
+    },
     stage::SurfaceId,
     ui::{
         Corner, Ink, NavFocusable, Pick, PickStyle, STRONG, Size, Type, Variant, button, corner, ink, label, note,
@@ -357,9 +360,10 @@ pub(super) fn plugin_details(
                 let slug = cid.get_untracked();
                 let p_id = pid_canvas.get();
                 let (slug_nav, p_id_nav) = (slug.clone(), p_id.clone());
-                let slug_caption = slug.clone();
+                let (slug_caption, p_id_caption) = (slug.clone(), p_id.clone());
                 button(Variant::Soft, Size::Xs, move || {
-                    tr_args("settings.plugins.open_stage_named", &[("name", &slug_caption)])
+                    let canvas_label = plugin_canvas_slug(&p_id_caption, &slug_caption);
+                    tr_args("settings.plugins.open_stage_named", &[("name", &canvas_label)])
                 })
                 .on_press(move || {
                     let m = item.get_untracked();
@@ -390,7 +394,8 @@ pub(super) fn plugin_details(
             move || {
                 let one_dock = move |d_item: ReadSignal<PluginDockItem>, _| {
                     let dock_key = d_item.with_untracked(PluginDockItem::key);
-                    let dock_label = d_item.with_untracked(|it| it.label.clone());
+                    let (dock_plugin, dock_id, dock_label) =
+                        d_item.with_untracked(|it| (it.plugin.clone(), it.id.clone(), it.label.clone()));
                     let key_a = dock_key.clone();
                     let key_b = dock_key.clone();
                     let key_c = dock_key.clone();
@@ -407,10 +412,11 @@ pub(super) fn plugin_details(
                         }
                     };
                     let caption = move || {
+                        let display = plugin_dock_label(&dock_plugin, &dock_id, &dock_label);
                         if is_pinned() {
-                            tr_args("settings.plugins.dock.pinned", &[("label", &dock_label)])
+                            tr_args("settings.plugins.dock.pinned", &[("label", &display)])
                         } else {
-                            tr_args("settings.plugins.dock.pin", &[("label", &dock_label)])
+                            tr_args("settings.plugins.dock.pin", &[("label", &display)])
                         }
                     };
                     button(Variant::Soft, Size::Xs, caption)
@@ -439,11 +445,17 @@ pub(super) fn plugin_details(
                 let one_field = move |field: ReadSignal<PluginConfigField>, _| {
                     let key = field.with_untracked(|f| f.key.clone());
                     let kind = field.with_untracked(|f| f.kind);
-                    let lbl_reactive = move || field.with(|f| SharedString::from(f.label.clone()));
-                    let about_reactive = move || field.with(|f| SharedString::from(f.description.clone()));
-                    let lbl_initial = field.with_untracked(|f| f.label.clone());
                     let p_id = stored(pid_cfg.get());
                     let key_stored = stored(key.clone());
+                    let lbl_reactive = move || {
+                        let pid = p_id.get();
+                        field.with(|f| plugin_config_label(&pid, &f.key, &f.label))
+                    };
+                    let about_reactive = move || {
+                        let pid = p_id.get();
+                        field.with(|f| plugin_config_description(&pid, &f.key, &f.description))
+                    };
+                    let lbl_initial = field.with_untracked(|f| plugin_config_label(&p_id.get(), &f.key, &f.label));
                     let cur_val = move || {
                         let k = key_stored.get();
                         item.with(|m| m.canonical.config_values.get(&k).cloned().unwrap_or(Value::Null))
@@ -456,20 +468,21 @@ pub(super) fn plugin_details(
                     };
                     let control: AnyElement = match kind {
                         PluginConfigKind::Boolean => toggle(
-                            lbl_initial,
+                            lbl_reactive,
                             move || cur_val().as_bool().unwrap_or(false),
                             move |on| send_cfg(Value::Bool(on)),
                         )
                         .into_element(),
                         PluginConfigKind::Select => {
                             let choices = move || {
+                                let pid = p_id.get();
                                 field.with(|f| {
                                     f.options
                                         .iter()
                                         .map(|o| Pick {
                                             key: o.value.clone().into(),
-                                            name: o.name.clone().into(),
-                                            about: o.about.clone().into(),
+                                            name: plugin_config_option_name(&pid, &f.key, &o.value, &o.name),
+                                            about: plugin_config_option_about(&pid, &f.key, &o.value, &o.about),
                                         })
                                         .collect::<Vec<_>>()
                                 })

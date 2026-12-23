@@ -1,6 +1,5 @@
 use super::*;
-use crate::i18n::tr;
-use crate::i18n::{tr_args_string, tr_string};
+use crate::i18n::{plugin_command_description, plugin_name, tr, tr_args_string, tr_string};
 
 /// Orders `projects` by when each was last used: the latest `updated_ms` across `sessions` working
 /// in that project, falling back to `project.added_ms` so a newly added folder counts as just used.
@@ -731,7 +730,9 @@ impl Host {
     }
 
     async fn pick_and_add_folders(self) {
-        let dialog = OpenDialog::folders().title("Add a folder to Icebow").button_label("Add");
+        let dialog = OpenDialog::folders()
+            .title(tr_string("app.host_send.add_folder_title"))
+            .button_label(tr_string("common.add"));
         match pick_paths(dialog).await {
             Ok(Some(folders)) => {
                 for folder in folders {
@@ -1384,13 +1385,11 @@ impl Host {
             })
             .unwrap_or_default();
         for plugin in self.enabled_plugins() {
+            let pname = plugin_name(&plugin.id, &plugin.name);
             for cmd in plugin.commands {
                 if !base.iter().any(|existing| existing.name.eq_ignore_ascii_case(&cmd.name)) {
-                    let about = if cmd.description.is_empty() {
-                        format!("[{}]", plugin.name)
-                    } else {
-                        format!("{} \u{00b7} {}", cmd.description, plugin.name)
-                    };
+                    let desc = plugin_command_description(&plugin.id, &cmd.name, &cmd.description);
+                    let about = if desc.is_empty() { format!("[{pname}]") } else { format!("{desc} \u{00b7} {pname}") };
                     base.push(AgentCommand { name: cmd.name, about, hint: cmd.hint });
                 }
             }

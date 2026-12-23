@@ -2,7 +2,7 @@
 //! project/branch/agent/model pickers, editing banner, role routing, context meter/nudge, and
 //! pinned todos dock.
 
-use crate::i18n::{l, said};
+use crate::i18n::{l, plugin_source_label, plugin_source_placeholder, said};
 use crate::i18n::{tr, tr_args, tr_string};
 use std::rc::Rc;
 
@@ -248,12 +248,14 @@ fn goes_along(desk: Desk, field: LineField) -> impl IntoElement {
                     }
                 }
                 Offered::SourceTrigger(src) => {
-                    let hint = if src.placeholder.is_empty() {
-                        src.label
+                    let label = plugin_source_label(&src.plugin, &src.prefix, &src.label);
+                    let placeholder = plugin_source_placeholder(&src.plugin, &src.prefix, &src.placeholder);
+                    let hint = if placeholder.is_empty() {
+                        label
                     } else {
-                        format!("{} \u{00b7} {}", src.label, src.placeholder)
+                        SharedString::from(format!("{label} \u{00b7} {placeholder}"))
                     };
-                    Offer { key, glyph: Icon::Plugin, title: format!("@{}:", src.prefix).into(), under: hint.into() }
+                    Offer { key, glyph: Icon::Plugin, title: format!("@{}:", src.prefix).into(), under: hint }
                 }
                 Offered::SourceItem(item) => {
                     let under = if item.subtitle.is_empty() {
