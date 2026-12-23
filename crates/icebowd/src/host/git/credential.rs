@@ -12,7 +12,10 @@ use std::{
 use anyhow::{Result, bail};
 use icebow_proto::ForgeKind;
 
-use crate::{files::forge::ForgeConnectors, host::plugins::HostConnectors};
+use crate::{
+    files::forge::ForgeConnectors,
+    host::plugins::{HostConnectors, enabled_plugin_forge_for_host},
+};
 
 fn parse_credential_input(reader: impl BufRead) -> (String, String) {
     let mut protocol = String::new();
@@ -60,8 +63,9 @@ async fn resolve_git_credential(home: &Path, protocol: &str, raw_host: &str) -> 
     }
 
     let forges = ForgeConnectors::open(home)?;
-    if let Ok(connectors) = HostConnectors::open(home) {
-        forges.attach_oauth(connectors);
+    let connectors = HostConnectors::open(home).ok();
+    if let Some(conns) = &connectors {
+        forges.attach_oauth(conns.clone());
     }
 
     // Try exact `host` (e.g. `127.0.0.1:12345` or `git.corp:8443`) first, then host without port.
@@ -71,6 +75,17 @@ async fn resolve_git_credential(home: &Path, protocol: &str, raw_host: &str) -> 
         (host_no_port, Some(kind))
     } else if host_no_port == "github.com" {
         ("github.com", Some(ForgeKind::GitHub))
+    } else if let Some((provider, git_user, scopes)) =
+        enabled_plugin_forge_for_host(home, &host_lower).or_else(|| enabled_plugin_forge_for_host(home, host_no_port))
+    {
+        let Some(conns) = &connectors else { return Ok(None) };
+        let Ok(issued) = conns.get_access_token(&provider, None, &scopes).await else {
+            return Ok(None);
+        };
+        if git_user.contains(['\r', '\n']) || issued.access_token.contains(['\r', '\n']) {
+            bail!("invalid newline in resolved git credential");
+        }
+        return Ok(Some((git_user, issued.access_token)));
     } else {
         return Ok(None);
     };
@@ -106,7 +121,7 @@ async fn resolve_git_credential(home: &Path, protocol: &str, raw_host: &str) -> 
                 (user, tok)
             })
         }
-        ForgeKind::Unknown => None,
+        ForgeKind::Plugin | ForgeKind::Unknown => None,
     };
 
     let Some((user, pass)) = pair else { return Ok(None) };

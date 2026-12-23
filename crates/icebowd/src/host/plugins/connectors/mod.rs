@@ -162,6 +162,11 @@ const BUILTIN_PROVIDERS: &[&str] = &[
     "discord",
 ];
 
+pub(super) fn is_builtin_provider(provider: &str) -> bool {
+    let lower = provider.trim().to_ascii_lowercase();
+    BUILTIN_PROVIDERS.contains(&lower.as_str())
+}
+
 /// Providers whose token endpoint turns the auth broker away, whatever it advertises. Codeberg
 /// answers `403 Access denied.` to requests from Cloudflare's network, where the broker runs, so
 /// signing in through it can never finish. These need their own app (or a bundled client id),

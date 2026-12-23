@@ -63,6 +63,11 @@ const BUNDLED_PLUGINS: &[BundledPlugin] = &[
         files: &[bundled_file!("atlassian", "icebow-plugin.json"), bundled_file!("atlassian", "server.mjs")],
     },
     BundledPlugin {
+        id: "azure-devops",
+        seeded: false,
+        files: &[bundled_file!("azure-devops", "icebow-plugin.json"), bundled_file!("azure-devops", "server.mjs")],
+    },
+    BundledPlugin {
         id: "preview-tunnel",
         seeded: true,
         files: &[

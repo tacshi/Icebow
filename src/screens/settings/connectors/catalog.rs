@@ -191,7 +191,7 @@ pub(super) fn forge_oauth(kind: ForgeKind) -> Option<(&'static str, &'static [&'
         ForgeKind::GitLab => Some(("gitlab", &["api"])),
         ForgeKind::Bitbucket => Some(("bitbucket", &["pullrequest:write", "issue"])),
         ForgeKind::Codeberg => Some(("codeberg", &["write:repository", "write:issue", "read:user"])),
-        ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Unknown => None,
+        ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Plugin | ForgeKind::Unknown => None,
     }
 }
 
@@ -492,7 +492,7 @@ pub(super) fn default_host_for_forge(kind: ForgeKind) -> &'static str {
         ForgeKind::GitLab => "gitlab.com",
         ForgeKind::Codeberg => "codeberg.org",
         ForgeKind::Bitbucket => "bitbucket.org",
-        ForgeKind::Gitea | ForgeKind::Unknown => "",
+        ForgeKind::Gitea | ForgeKind::Plugin | ForgeKind::Unknown => "",
     }
 }
 
@@ -503,7 +503,7 @@ pub(super) fn forge_label(kind: ForgeKind) -> String {
         ForgeKind::Codeberg => "Codeberg".to_owned(),
         ForgeKind::Gitea => tr_string("settings.connectors.forge.gitea_or_forgejo"),
         ForgeKind::Bitbucket => "Bitbucket".to_owned(),
-        ForgeKind::Unknown => tr_string("settings.connectors.forge.code_host"),
+        ForgeKind::Plugin | ForgeKind::Unknown => tr_string("settings.connectors.forge.code_host"),
     }
 }
 
@@ -515,7 +515,7 @@ pub(super) fn forge_logo(kind: ForgeKind) -> Option<ProviderLogo> {
         ForgeKind::Codeberg => Some(ProviderLogo::Codeberg),
         // `ForgeKind::Gitea` covers both Gitea and Forgejo servers, so a connected row
         // cannot honestly wear either provider's logo; it falls back to a generic glyph.
-        ForgeKind::Gitea | ForgeKind::Unknown => None,
+        ForgeKind::Gitea | ForgeKind::Plugin | ForgeKind::Unknown => None,
     }
 }
 
@@ -537,7 +537,7 @@ pub(super) fn forge_approval_url(kind: ForgeKind, raw_host: &str) -> Option<Stri
         }
         ForgeKind::Codeberg | ForgeKind::Gitea => Some(format!("https://{host}/user/settings/applications")),
         ForgeKind::Bitbucket => Some("https://id.atlassian.com/manage-profile/security/api-tokens".to_owned()),
-        ForgeKind::GitHub | ForgeKind::Unknown => None,
+        ForgeKind::GitHub | ForgeKind::Plugin | ForgeKind::Unknown => None,
     }
 }
 

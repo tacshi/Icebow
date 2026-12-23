@@ -442,6 +442,7 @@ fn placeholder_manifest(id: &str) -> PluginManifest {
         openers: Vec::new(),
         dock: Vec::new(),
         auth: Vec::new(),
+        forges: Vec::new(),
         providers: Vec::new(),
         skills: None,
         resolved_skills: Vec::new(),
@@ -759,6 +760,16 @@ pub(crate) fn build_plugin_save_request(
         let provs: Vec<String> =
             m.providers.iter().map(|p| format!("`{}` (`{}`)", p.id, p.command.join(" "))).collect();
         lines.push(format!("\u{26a0} Custom agent providers (run unsandboxed on host): {}", provs.join(", ")));
+    }
+    if !m.forges.is_empty() {
+        for forge in &m.forges {
+            let host = forge.host.trim().to_ascii_lowercase();
+            lines.push(format!("Code host: {} (`{host}`)", forge.name.trim()));
+            lines.push(format!("\u{26a0} Git credentials for `{}` will be sent to `{host}`.", forge.auth.trim()));
+        }
+        lines.push(
+            "\u{26a0} Code host plugins decide which PR comments are trusted to wake agents in PR Watch.".to_owned(),
+        );
     }
     if !m.openers.is_empty() {
         let cmd_openers: Vec<String> = m

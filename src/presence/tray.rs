@@ -396,7 +396,6 @@ mod tests {
                 stall_warning: None,
                 prepare_failure: None,
                 project_paths: Vec::new(),
-                locked_project_paths: Vec::new(),
                 id: SessionId(id.into()),
                 title: title.into(),
                 asked: None,

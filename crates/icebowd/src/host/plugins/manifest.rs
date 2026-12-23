@@ -6,23 +6,31 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use icebow_proto::{
-    CanvasFocus, MAX_CANVAS_HTML, MAX_PLUGIN_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec, PluginConfigField,
-    PluginConfigKind, PluginDockBadge, PluginDockIcon, PluginDockItem, PluginOpenerSpec, PluginSourceInfo,
-    PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval, PluginToolSpec, PluginUpdateStatus,
-    encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id, valid_plugin_tool_name,
+    CanvasFocus, ForgeCapabilities, MAX_CANVAS_HTML, MAX_PLUGIN_DOCK_ITEMS, PluginAuthSpec, PluginCommandSpec,
+    PluginConfigField, PluginConfigKind, PluginDockBadge, PluginDockIcon, PluginDockItem, PluginForgeSummary,
+    PluginOpenerSpec, PluginSourceInfo, PluginSourceKind, PluginSourceSpec, PluginTier, PluginToolApproval,
+    PluginToolSpec, PluginUpdateStatus, encode_plugin_tool_name, valid_canvas_slug, valid_plugin_id,
+    valid_plugin_tool_name,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(super) use super::assets::{hash_files, is_safe_relative, read_plugin_asset, sha256_bytes};
 use super::{
-    connectors::describe_scope_warnings,
+    connectors::{describe_scope_warnings, is_builtin_provider},
     intercept::is_valid_manifest_env_key,
     skills::{ResolvedSkill, load_plugin_skills},
     sources::{valid_plugin_command_name, valid_source_prefix},
     triggers::{ScheduleSpec, min_interval_secs},
 };
-use crate::machine::vault::{SecretVault, valid_secret_key};
+use crate::{
+    files::forge::{
+        PluginForgeDecl,
+        auth::normalize_host,
+        pattern::{ItemUrlPattern, RemotePattern},
+    },
+    machine::vault::{SecretVault, valid_secret_key},
+};
 
 pub(super) const MANIFEST_FILE: &str = "icebow-plugin.json";
 const STATE_FILE: &str = "state.json";
@@ -40,6 +48,7 @@ const KNOWN_FS_MODES: &[&str] = &["none", "worktree_read", "worktree_write", "ho
 const KNOWN_CAPABILITIES: &[&str] = &[
     "canvas",
     "dock",
+    "forge",
     "haptics",
     "auth",
     "approvals",
@@ -55,6 +64,9 @@ const KNOWN_CAPABILITIES: &[&str] = &[
     "storage",
     "secrets",
 ];
+
+const BUILTIN_FORGE_HOSTS: &[&str] = &["github.com", "gitlab.com", "codeberg.org", "bitbucket.org"];
+const ALLOWED_BUILTIN_FORGE_AUTH_PAIRS: &[(&str, &str)] = &[("microsoft", "dev.azure.com")];
 
 /// Install provenance for an installed plugin, stored in `<ICEBOW_HOME>/plugins/state.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -525,6 +537,40 @@ pub(super) struct DeclaredProvider {
     pub(super) secret_env: BTreeMap<String, String>,
 }
 
+fn default_forge_pr_term() -> String {
+    "PR".to_owned()
+}
+
+fn default_forge_git_username() -> String {
+    "icebow".to_owned()
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct DeclaredForgeUrls {
+    #[serde(default)]
+    pub(super) pull: String,
+    #[serde(default)]
+    pub(super) issue: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct DeclaredForge {
+    pub(super) id: String,
+    pub(super) name: String,
+    #[serde(default = "default_forge_pr_term")]
+    pub(super) pr_term: String,
+    pub(super) host: String,
+    pub(super) auth: String,
+    #[serde(default = "default_forge_git_username")]
+    pub(super) git_username: String,
+    #[serde(default)]
+    pub(super) remotes: Vec<String>,
+    #[serde(default)]
+    pub(super) urls: DeclaredForgeUrls,
+    #[serde(default)]
+    pub(super) capabilities: ForgeCapabilities,
+}
+
 fn empty_object() -> Value {
     json!({})
 }
@@ -607,6 +653,8 @@ pub(super) struct PluginManifest {
     pub(super) dock: Vec<DeclaredDockItem>,
     #[serde(default)]
     pub(super) auth: Vec<DeclaredAuth>,
+    #[serde(default)]
+    pub(super) forges: Vec<DeclaredForge>,
     #[serde(default)]
     pub(super) providers: Vec<DeclaredProvider>,
     #[serde(default)]
@@ -972,6 +1020,100 @@ impl PluginManifest {
                 }
             }
         }
+        if !self.forges.is_empty() {
+            if self.tier != PluginTier::Subprocess {
+                bail!("Plugin `{}` declares `forges`, which requires `tier: \"subprocess\"`.", self.id);
+            }
+            if !self.runtime.persistent {
+                bail!("Plugin `{}` declares `forges`, which requires `runtime.persistent: true`.", self.id);
+            }
+            if !self.inject.iter().any(|c| c == "forge") {
+                bail!("Plugin `{}` declares `forges` without listing `forge` in `inject`.", self.id);
+            }
+            let auth_by_id: BTreeMap<&str, &DeclaredAuth> = self.auth.iter().map(|a| (a.id.as_str(), a)).collect();
+            let mut seen_forge_ids = BTreeSet::new();
+            let mut seen_forge_hosts = BTreeSet::new();
+            for forge in &self.forges {
+                if !valid_plugin_tool_name(&forge.id) {
+                    bail!("Plugin `{}` declares invalid forge id `{}`.", self.id, forge.id);
+                }
+                if !seen_forge_ids.insert(forge.id.as_str()) {
+                    bail!("Plugin `{}` declares duplicate forge id `{}`.", self.id, forge.id);
+                }
+                let name = forge.name.trim();
+                if name.is_empty() || name.chars().count() > 40 {
+                    bail!("Plugin `{}` forge `{}` requires a 1..=40 char `name`.", self.id, forge.id);
+                }
+                let pr_term = forge.pr_term.trim();
+                if pr_term.is_empty() || pr_term.chars().count() > 8 {
+                    bail!("Plugin `{}` forge `{}` requires a 1..=8 char `pr_term`.", self.id, forge.id);
+                }
+                let host = normalize_host(&forge.host)
+                    .with_context(|| format!("plugin `{}` forge `{}` host", self.id, forge.id))?;
+                if BUILTIN_FORGE_HOSTS.contains(&host.as_str()) {
+                    bail!("Plugin `{}` forge `{}` cannot claim built-in code host `{host}`.", self.id, forge.id);
+                }
+                if !seen_forge_hosts.insert(host.clone()) {
+                    bail!("Plugin `{}` declares duplicate forge host `{host}`.", self.id);
+                }
+                let auth_id = forge.auth.trim();
+                let auth_entry = auth_by_id.get(auth_id).copied().with_context(|| {
+                    format!("Plugin `{}` forge `{}` references undeclared `auth` entry `{auth_id}`.", self.id, forge.id)
+                })?;
+                if !self.permissions.auth.iter().any(|a| a == auth_id) {
+                    bail!(
+                        "Plugin `{}` forge `{}` references `auth` `{auth_id}` without listing it in `permissions.auth`.",
+                        self.id,
+                        forge.id
+                    );
+                }
+                let provider = auth_entry.provider.trim().to_ascii_lowercase();
+                if is_builtin_provider(&provider)
+                    && !ALLOWED_BUILTIN_FORGE_AUTH_PAIRS
+                        .iter()
+                        .any(|(p, h)| *p == provider.as_str() && *h == host.as_str())
+                {
+                    bail!(
+                        "Plugin `{}` forge `{}` cannot borrow built-in sign-in provider `{provider}` for host `{host}`.",
+                        self.id,
+                        forge.id
+                    );
+                }
+                let git_user = forge.git_username.trim();
+                if git_user.is_empty() || git_user.chars().any(char::is_control) {
+                    bail!("Plugin `{}` forge `{}` has an invalid `git_username`.", self.id, forge.id);
+                }
+                if forge.remotes.is_empty() {
+                    bail!("Plugin `{}` forge `{}` must declare at least one remote pattern.", self.id, forge.id);
+                }
+                for pat in &forge.remotes {
+                    let _ = RemotePattern::parse(pat)
+                        .with_context(|| format!("plugin `{}` forge `{}` remote", self.id, forge.id))?;
+                }
+                let pull_pat = ItemUrlPattern::parse(&forge.urls.pull)
+                    .with_context(|| format!("plugin `{}` forge `{}` `urls.pull`", self.id, forge.id))?;
+                if !pull_pat.host().eq_ignore_ascii_case(&host) {
+                    bail!(
+                        "Plugin `{}` forge `{}` `urls.pull` host `{}` must match declared host `{host}`.",
+                        self.id,
+                        forge.id,
+                        pull_pat.host()
+                    );
+                }
+                if let Some(issue_raw) = forge.urls.issue.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let issue_pat = ItemUrlPattern::parse(issue_raw)
+                        .with_context(|| format!("plugin `{}` forge `{}` `urls.issue`", self.id, forge.id))?;
+                    if !issue_pat.host().eq_ignore_ascii_case(&host) {
+                        bail!(
+                            "Plugin `{}` forge `{}` `urls.issue` host `{}` must match declared host `{host}`.",
+                            self.id,
+                            forge.id,
+                            issue_pat.host()
+                        );
+                    }
+                }
+            }
+        }
         if let Some(upd) = &self.update {
             let has_gh = upd.github.as_deref().is_some_and(|s| !s.trim().is_empty());
             let has_url = upd.url.as_deref().is_some_and(|s| !s.trim().is_empty());
@@ -1095,6 +1237,64 @@ impl PluginManifest {
                     a.scopes.iter().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
                 let scope_warnings = describe_scope_warnings(&provider, &scopes);
                 PluginAuthSpec { id: a.id.clone(), provider, label: a.label.trim().to_owned(), scopes, scope_warnings }
+            })
+            .collect()
+    }
+
+    pub(super) fn declared_forge_summaries(&self) -> Vec<PluginForgeSummary> {
+        self.forges
+            .iter()
+            .filter_map(|f| {
+                let host = normalize_host(&f.host).ok()?;
+                let auth_provider = self
+                    .auth
+                    .iter()
+                    .find(|a| a.id == f.auth.trim())
+                    .map(|a| a.provider.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+                Some(PluginForgeSummary {
+                    id: f.id.clone(),
+                    host,
+                    name: f.name.trim().to_owned(),
+                    pr_term: f.pr_term.trim().to_owned(),
+                    auth_provider,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn compiled_forge_decls(&self) -> Vec<PluginForgeDecl> {
+        self.forges
+            .iter()
+            .filter_map(|f| {
+                let host = normalize_host(&f.host).ok()?;
+                let auth_entry = self.auth.iter().find(|a| a.id == f.auth.trim())?;
+                let remotes: Vec<RemotePattern> =
+                    f.remotes.iter().filter_map(|r| RemotePattern::parse(r).ok()).collect();
+                let pull_url = ItemUrlPattern::parse(&f.urls.pull).ok()?;
+                let issue_url = f
+                    .urls
+                    .issue
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|raw| ItemUrlPattern::parse(raw).ok());
+                let mut capabilities = f.capabilities;
+                capabilities.declared = true;
+                Some(PluginForgeDecl {
+                    plugin_id: self.id.clone(),
+                    forge_id: f.id.clone(),
+                    name: f.name.trim().to_owned(),
+                    pr_term: f.pr_term.trim().to_owned(),
+                    host,
+                    auth_id: f.auth.trim().to_owned(),
+                    auth_provider: auth_entry.provider.trim().to_ascii_lowercase(),
+                    git_username: f.git_username.trim().to_owned(),
+                    remotes,
+                    pull_url,
+                    issue_url,
+                    capabilities,
+                })
             })
             .collect()
     }

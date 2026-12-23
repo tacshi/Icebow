@@ -409,7 +409,6 @@ fn pr_live_signal_and_auto_poll_track_running_checks_and_session_updates() {
         asked: None,
         projects: vec!["hostknot".into()],
         project_paths: Vec::new(),
-        locked_project_paths: Vec::new(),
         state: SessionState::Done,
         says: String::new(),
         updated_ms: 1,

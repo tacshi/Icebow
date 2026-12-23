@@ -737,3 +737,45 @@ fn read_only_allows_web_search_and_fetch_but_blocks_mutating_mcp_or_browser() {
     });
     assert!(matches!(review_read_only(&browser_subagent, &[]), Verdict::Deny(_)));
 }
+
+#[test]
+fn guardian_hard_gates_mutating_az_repos_pr_and_allows_read_only_az() {
+    let exec = |cmd: &str| {
+        json!({
+            "toolCall": {
+                "kind": "execute",
+                "rawInput": { "command": cmd }
+            }
+        })
+    };
+    for dangerous in [
+        "az repos pr update --id 42 --status completed",
+        "az repos pr complete --id 42",
+        "az repos pr abandon --id 42",
+        "az repos pr set-vote --id 42 --vote approve",
+        "az repos pr reviewer add --id 42 --reviewers bob",
+        "az repos delete --id repo-1 --yes",
+        "az repos ref delete --name refs/heads/feat --object-id abc123",
+        "az devops invoke --area git --resource pullRequests",
+        "az devops login",
+        "az login",
+    ] {
+        assert_eq!(classify(&exec(dangerous), &[]), Classification::HardGate, "expected HardGate for `{dangerous}`");
+        assert!(
+            matches!(review_read_only(&exec(dangerous), &[]), Verdict::Deny(_)),
+            "expected read-only Deny for `{dangerous}`"
+        );
+    }
+
+    for readonly in [
+        "az repos pr list --status active",
+        "az repos pr show --id 42 --org https://dev.azure.com/acme",
+        "az repos list --project app",
+        "az repos ref list --repository web",
+    ] {
+        assert!(
+            matches!(review_read_only(&exec(readonly), &[]), Verdict::Allow(_)),
+            "expected read-only Allow for `{readonly}`"
+        );
+    }
+}

@@ -720,6 +720,14 @@ pub(in crate::host::plugins) fn compute_update_warnings(
         let provs: Vec<&str> = next.providers.iter().map(|p| p.id.as_str()).collect();
         warnings.push(format!("Declares unsandboxed custom agent providers: {}.", provs.join(", ")));
     }
+    if !next.forges.is_empty() {
+        let hosts: Vec<String> =
+            next.forges.iter().map(|f| format!("{} ({})", f.name.trim(), f.host.trim().to_ascii_lowercase())).collect();
+        warnings.push(format!(
+            "Declares code host(s): {} (receives git credentials for those hosts and decides which PR comments can wake agents).",
+            hosts.join(", ")
+        ));
+    }
     let cmd_openers: Vec<&str> = next.openers.iter().filter(|o| !o.command.is_empty()).map(|o| o.id.as_str()).collect();
     if !cmd_openers.is_empty() {
         warnings.push(format!("Declares unsandboxed desktop command openers: {}.", cmd_openers.join(", ")));

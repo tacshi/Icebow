@@ -1082,41 +1082,38 @@ impl Sessions {
         Ok(place)
     }
 
-    /// The folders a session works in. Sessions with no primary project keep `home/general` as
-    /// their first folder (`cwd`) so agent state stays stable even when extra context repositories
-    /// are attached later.
+    /// The folders a session works in. Sessions with no attached project fall back to
+    /// `home/general` so the agent always has a working directory.
     fn folders(&self, session: &SessionId) -> Result<Vec<PathBuf>> {
-        let (has_primary, folders) = {
-            let store = self.store();
-            (store.has_primary_project(session)?, store.folders(session)?)
-        };
-        if has_primary {
+        let folders = self.store().folders(session)?;
+        if !folders.is_empty() {
             return Ok(folders);
         }
         let folder = self.shared.home().join("general");
         std::fs::create_dir_all(&folder).with_context(|| format!("could not make {}", folder.display()))?;
-        let mut all = Vec::with_capacity(folders.len() + 1);
-        all.push(folder);
-        all.extend(folders);
-        Ok(all)
+        Ok(vec![folder])
     }
 
-    /// Adds or removes an extra in-place context repository on an open session. Updates Icebow's
-    /// roots immediately and notifies any live agent runner so permissions update right away and
-    /// sandboxed ACP sessions auto-reconnect at the turn boundary.
+    /// Adds or removes a project folder on an open session. Updates Icebow's roots immediately and
+    /// notifies any live agent runner so permissions update right away and ACP sessions reconnect
+    /// when idle or at the turn boundary.
     pub(in crate::host) fn set_session_project(
-        &self,
+        self: &Arc<Self>,
         session: &SessionId,
         project: &ProjectId,
         include: bool,
     ) -> Result<()> {
-        let changed = if include {
-            self.store().add_session_project(session, project)?
+        let (name, path, event, detached_worktree) = if include {
+            let Some((name, path, event)) = self.store().add_session_project(session, project)? else {
+                return Ok(());
+            };
+            (name, path, event, None)
         } else {
-            self.store().remove_session_project(session, project)?
-        };
-        let Some((name, path, event)) = changed else {
-            return Ok(());
+            let Some(removed) = self.store().remove_session_project(session, project)? else {
+                return Ok(());
+            };
+            let detached = (!removed.active_turn).then_some(removed.worktree).flatten();
+            (removed.name, removed.path, removed.event, detached)
         };
         self.tell(Change::Shell(event));
         let notice =
@@ -1127,6 +1124,30 @@ impl Sessions {
             if include { (vec![(name, path)], Vec::new()) } else { (Vec::new(), vec![(name, path)]) };
         if let Some(agent) = self.live().get(session) {
             let _ = agent.asks.send(Ask::Folders { folders, added, removed });
+        }
+        if let Some(worktree) = detached_worktree {
+            let host = Arc::clone(self);
+            let session = session.clone();
+            tokio::spawn(async move {
+                if let Some(reason) = host
+                    .plugins
+                    .intercept_worktree_teardown(&session, &worktree.origin, &worktree.at, &worktree.branch, false)
+                    .await
+                {
+                    crate::host_log!("plugin worktree teardown blocked {}: {reason}", worktree.at.display());
+                    return;
+                }
+                let landed = worktree.landed_branch(&[], None).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _guard = host.worktrees.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if !worktree.remove_settled(false) {
+                        return;
+                    }
+                    let gone = worktree.forget_branch(landed.as_ref());
+                    let _ = host.store().cleared(&worktree, gone);
+                })
+                .await;
+            });
         }
         Ok(())
     }

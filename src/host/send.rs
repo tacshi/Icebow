@@ -946,7 +946,6 @@ impl Host {
             stall_warning: None,
             prepare_failure: None,
             project_paths: Vec::new(),
-            locked_project_paths: Vec::new(),
             id: SessionId(STARTING_ID.to_owned()),
             title: title.clone(),
             asked: Some(title),
@@ -1499,6 +1498,43 @@ impl Host {
         })
     }
 
+    /// Finds an enabled plugin's forge declaration matching `host`.
+    pub(crate) fn plugin_forge(&self, host: &str) -> Option<icebow_proto::PluginForgeSummary> {
+        let target = host.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.enabled_plugins().into_iter().flat_map(|p| p.forges).find(|f| f.host.eq_ignore_ascii_case(target))
+    }
+
+    /// Human-readable forge name for `(kind, host)`, resolving plugin-provided code hosts from
+    /// enabled `PluginSummary.forges`.
+    pub(crate) fn forge_display_name(&self, kind: icebow_proto::ForgeKind, host: &str) -> String {
+        if kind == icebow_proto::ForgeKind::Plugin {
+            if let Some(found) = self.plugin_forge(host)
+                && !found.name.trim().is_empty()
+            {
+                return found.name;
+            }
+            if !host.trim().is_empty() {
+                return host.trim().to_owned();
+            }
+        }
+        kind.display_name().to_owned()
+    }
+
+    /// Pull/merge request abbreviation (`PR`, `MR`, or a plugin's custom term) for `(kind, host)`.
+    #[allow(dead_code)]
+    pub(crate) fn forge_pr_term(&self, kind: icebow_proto::ForgeKind, host: &str) -> String {
+        if kind == icebow_proto::ForgeKind::Plugin
+            && let Some(found) = self.plugin_forge(host)
+            && !found.pr_term.trim().is_empty()
+        {
+            return found.pr_term;
+        }
+        kind.pr_term().to_owned()
+    }
+
     fn has_plugin_source(&self, prefix_lc: &str) -> bool {
         self.enabled_plugins().iter().any(|p| p.sources.iter().any(|s| s.prefix == prefix_lc))
     }
@@ -1720,7 +1756,6 @@ mod tests {
             stall_warning: None,
             prepare_failure: None,
             project_paths: Vec::new(),
-            locked_project_paths: Vec::new(),
         }
     }
 

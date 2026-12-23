@@ -261,7 +261,6 @@ mod tests {
             stall_warning: None,
             prepare_failure: None,
             project_paths: Vec::new(),
-            locked_project_paths: Vec::new(),
             id: SessionId("w2".into()),
             title: "Helper".into(),
             asked: None,

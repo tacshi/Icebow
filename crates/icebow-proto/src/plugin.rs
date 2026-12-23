@@ -305,6 +305,25 @@ pub struct PluginAuthSpec {
     pub scope_warnings: Vec<String>,
 }
 
+fn default_pr_term() -> String {
+    "PR".to_owned()
+}
+
+/// Code host declared by an enabled plugin in `icebow-plugin.json` (`"forges"`), surfaced in
+/// [`PluginSummary`] so native Forge UI and Settings → Connectors know its display name, PR term,
+/// and connector provider id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginForgeSummary {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    pub host: String,
+    pub name: String,
+    #[serde(default = "default_pr_term")]
+    pub pr_term: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auth_provider: String,
+}
+
 /// Live health status of a host-owned OAuth connection account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -727,6 +746,8 @@ pub struct PluginSummary {
     pub dock: Vec<PluginDockItem>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth: Vec<PluginAuthSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forges: Vec<PluginForgeSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

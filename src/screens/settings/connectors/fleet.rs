@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use icebow_proto::{ConnectorCredential, ConnectorStatus, ForgeKind, OAuthAppSummary};
+use icebow_proto::{ConnectorCredential, ConnectorStatus, ForgeKind, OAuthAppSummary, PluginForgeSummary};
 use nsh_core::prelude::*;
 
 use crate::{
@@ -254,6 +254,38 @@ pub(super) fn github_enabled(desk: Desk) -> bool {
     primary_host(desk)
         .map(|h| h.github_enabled())
         .unwrap_or_else(|| desk.hosts().iter().any(|h| h.connected() && h.github_enabled()))
+}
+
+/// Code hosts declared by enabled plugins across connected computers (deduped by host).
+pub(super) fn plugin_forges(desk: Desk) -> Vec<PluginForgeSummary> {
+    let mut seen: BTreeMap<String, PluginForgeSummary> = BTreeMap::new();
+    for h in desk.hosts() {
+        if !h.connected() {
+            continue;
+        }
+        let Some(settings) = h.settings() else { continue };
+        for plugin in settings.plugins {
+            if !plugin.enabled {
+                continue;
+            }
+            for forge in plugin.forges {
+                let key = forge.host.trim().to_ascii_lowercase();
+                if !key.is_empty() {
+                    seen.entry(key).or_insert(forge);
+                }
+            }
+        }
+    }
+    seen.into_values().collect()
+}
+
+/// Returns the enabled plugin forge whose connector provider id matches `provider`, if any.
+pub(super) fn plugin_forge_for_provider(desk: Desk, provider: &str) -> Option<PluginForgeSummary> {
+    let target = provider.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    plugin_forges(desk).into_iter().find(|f| f.auth_provider.eq_ignore_ascii_case(&target))
 }
 
 pub(super) fn set_github_enabled_all(desk: Desk, on: bool) {

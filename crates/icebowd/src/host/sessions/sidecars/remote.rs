@@ -247,7 +247,9 @@ impl Sessions {
                 icebow_proto::ForgeKind::GitLab => "gitlab.com".to_owned(),
                 icebow_proto::ForgeKind::Bitbucket => "bitbucket.org".to_owned(),
                 icebow_proto::ForgeKind::Codeberg => "codeberg.org".to_owned(),
-                icebow_proto::ForgeKind::Gitea | icebow_proto::ForgeKind::Unknown => return None,
+                icebow_proto::ForgeKind::Gitea | icebow_proto::ForgeKind::Plugin | icebow_proto::ForgeKind::Unknown => {
+                    return None;
+                }
             }
         };
         Some(format!("{host}/{repo}"))

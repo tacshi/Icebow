@@ -211,8 +211,12 @@ enum Doing {
 struct Session {
     wire: Wire,
     id: String,
+    /// Primary working directory (`cwd`) this live wire was opened with.
+    cwd: PathBuf,
+    /// Whether this agent supports `session/load` or `session/resume`.
+    can_resume: bool,
     /// Whether this agent supports both `additionalDirectories` and `session/load` or
-    /// `session/resume`, so Icebow can auto-reconnect after a turn when folders change.
+    /// `session/resume`, so Icebow can auto-reconnect after a turn when additional folders change.
     can_reconnect_for_folders: bool,
 }
 
@@ -701,6 +705,8 @@ impl<F: Fn(u64, Did)> Runner<F> {
         self.session = Some(Session {
             wire: opened.wire,
             id: opened.id,
+            cwd: opened.cwd,
+            can_resume: opened.can_resume,
             can_reconnect_for_folders: opened.can_reconnect_for_folders,
         });
         kept
@@ -724,10 +730,16 @@ impl<F: Fn(u64, Did)> Runner<F> {
 
     async fn reconnect_for_folders(&mut self) {
         self.needs_folder_reconnect = false;
-        if !self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
+        let Some((cwd_changed, can_resume, can_reconnect)) = self.session.as_ref().map(|session| {
+            (
+                self.start.folders.first().is_some_and(|first| *first != session.cwd),
+                session.can_resume,
+                session.can_reconnect_for_folders,
+            )
+        }) else {
             return;
-        }
-        if self.start.agent_session.is_none() {
+        };
+        if !cwd_changed && !can_reconnect {
             return;
         }
         self.session = None;
@@ -739,6 +751,9 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.chosen = self.last_chosen.clone().into();
         self.deferred_chosen.clear();
+        if self.start.agent_session.is_none() || (!can_reconnect && !can_resume) {
+            return;
+        }
         match reconnect(&self.command, &self.start).await {
             Ok(opened) => {
                 self.apply_opened(opened);
@@ -1407,6 +1422,10 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
             Ask::Stop => self.stop().await,
             Ask::Folders { folders, added, removed } => {
+                let cwd_changed = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| folders.first().is_some_and(|first| *first != session.cwd));
                 self.start.folders = folders;
                 for (name, path) in added {
                     self.folder_deltas.record_added(name, path);
@@ -1414,7 +1433,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
                 for (name, path) in removed {
                     self.folder_deltas.record_removed(name, path);
                 }
-                if self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
+                if cwd_changed || self.session.as_ref().is_some_and(|session| session.can_reconnect_for_folders) {
                     self.needs_folder_reconnect = true;
                     if self.can_reconnect_for_folders_now() {
                         self.reconnect_for_folders().await;

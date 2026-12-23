@@ -717,8 +717,6 @@
     },
     "line_session_picker": {
       "add_n_to_session": "Añadir %{n} a la sesión",
-      "name_primary_folder_locked": "%{name}, carpeta principal, bloqueada",
-      "primary_session_folder": "Carpeta principal de la sesión",
       "remove_n_from_session": "Quitar %{n} de la sesión",
       "remove_name": "Quitar %{name}",
       "search_and_permissions_update_now_agent": "La búsqueda y los permisos se actualizan ya; el espacio de trabajo del agente se refresca tras este turno.",

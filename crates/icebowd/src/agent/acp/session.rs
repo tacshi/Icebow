@@ -189,6 +189,8 @@ pub(super) struct Opened {
     pub(super) legacy_models: bool,
     pub(super) over: Option<String>,
     pub(super) forks: bool,
+    pub(super) cwd: PathBuf,
+    pub(super) can_resume: bool,
     pub(super) can_reconnect_for_folders: bool,
     pub(super) replayed: Vec<(String, Point)>,
 }
@@ -374,7 +376,8 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
         place["additionalDirectories"] = json!(more);
     }
     let forks = !can["fork"].is_null();
-    let can_reconnect_for_folders = additional_directories && (!can["load"].is_null() || !can["resume"].is_null());
+    let can_resume = !can["load"].is_null() || !can["resume"].is_null();
+    let can_reconnect_for_folders = additional_directories && can_resume;
     let mut over = None;
     if let Some(session) = &start.agent_session {
         let mut again = place.clone();
@@ -431,6 +434,8 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
                 legacy_models,
                 over: None,
                 forks,
+                cwd: first.clone(),
+                can_resume,
                 can_reconnect_for_folders,
                 replayed,
             });
@@ -482,6 +487,8 @@ async fn open_inner(command: &[String], start: &Start, resume_only: bool) -> Res
         legacy_models,
         over,
         forks,
+        cwd: first.clone(),
+        can_resume,
         can_reconnect_for_folders,
         replayed: Vec::new(),
     })

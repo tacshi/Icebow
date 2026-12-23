@@ -89,6 +89,7 @@ enum ForgeCli {
     Gh,
     Glab,
     Tea,
+    Az,
 }
 
 fn forge_cli_program(word: &str) -> Option<ForgeCli> {
@@ -99,6 +100,8 @@ fn forge_cli_program(word: &str) -> Option<ForgeCli> {
         Some(ForgeCli::Glab)
     } else if base.eq_ignore_ascii_case("tea") || base.eq_ignore_ascii_case("tea.exe") {
         Some(ForgeCli::Tea)
+    } else if base.eq_ignore_ascii_case("az") || base.eq_ignore_ascii_case("az.exe") {
+        Some(ForgeCli::Az)
     } else {
         None
     }
@@ -177,7 +180,21 @@ fn segment_creates_pr(words: &[String]) -> bool {
             has_post_or_field = true;
             continue;
         }
-        if matches!(s, "-R" | "--repo" | "--hostname" | "-l" | "--login" | "-r") {
+        if matches!(
+            s,
+            "-R" | "--repo"
+                | "--hostname"
+                | "-l"
+                | "--login"
+                | "-r"
+                | "--repository"
+                | "-p"
+                | "--project"
+                | "--org"
+                | "--organization"
+                | "-o"
+                | "--output"
+        ) {
             let _ = args.next();
             continue;
         }
@@ -196,6 +213,7 @@ fn segment_creates_pr(words: &[String]) -> bool {
             !explicit_non_post && has_post_or_field && rest.iter().any(|p| is_gitlab_mrs_endpoint(p))
         }
         (ForgeCli::Tea, ["pr" | "pulls", "create", ..]) => true,
+        (ForgeCli::Az, ["repos", "pr", "create", ..]) => true,
         _ => false,
     }
 }
@@ -230,5 +248,8 @@ mod tests {
         assert!(is_pr_create_command("tea pr create --title 'Fix'"));
         assert!(is_pr_create_command("tea -l codeberg pulls create --title 'Fix'"));
         assert!(!is_pr_create_command("tea pr list"));
+        assert!(is_pr_create_command("az repos pr create --title 'Fix' --org https://dev.azure.com/acme"));
+        assert!(!is_pr_create_command("az repos pr show --id 42"));
+        assert!(!is_pr_create_command("az repos pr update --id 42 --status completed"));
     }
 }

@@ -12,7 +12,7 @@ use super::catalog::{
     api_key_hint, api_key_placeholder, api_key_url, forge_approval_url, forge_for_provider, forge_key_hint,
     forge_key_placeholder, forge_label, plain_scope_summary, provider_display_name,
 };
-use super::fleet::{merged_accounts, merged_forges, waiting_text};
+use super::fleet::{merged_accounts, merged_forges, plugin_forge_for_provider, waiting_text};
 use super::{ConnectorsState, Modal, forge_who, labeled, needs_sign_in};
 
 /// Sign out of GitHub: one quiet button, then a confirmation that says what else loses access.
@@ -274,7 +274,12 @@ pub(super) fn manage_forge_modal(st: ConnectorsState, kind: ForgeKind, host: Str
 pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement {
     let acc_now = untracked(|| merged_accounts(st.desk)).into_iter().find(|a| a.id == id);
     let (title, who) = acc_now
-        .map(|a| (provider_display_name(&a.provider), SharedString::from(a.label)))
+        .map(|a| {
+            let display = untracked(|| plugin_forge_for_provider(st.desk, &a.provider))
+                .map(|f| f.name)
+                .unwrap_or_else(|| provider_display_name(&a.provider));
+            (display, SharedString::from(a.label))
+        })
         .unwrap_or_else(|| (tr_string("settings.agents.account.title"), SharedString::default()));
     let id_for_body = id;
     let body = dynamic(move || {
@@ -282,7 +287,9 @@ pub(super) fn manage_oauth_modal(st: ConnectorsState, id: String) -> AnyElement 
         let Some(acc) = merged_accounts(st.desk).into_iter().find(|a| a.id == id) else {
             return view().p_4().child(note(Tr("settings.connectors.account_disconnected"))).into_element();
         };
-        let name = provider_display_name(&acc.provider);
+        let name = plugin_forge_for_provider(st.desk, &acc.provider)
+            .map(|f| f.name)
+            .unwrap_or_else(|| provider_display_name(&acc.provider));
         let mut col = view().p_4().gap_3();
         if st.is_confirming_disconnect() {
             let id_remove = acc.id.clone();

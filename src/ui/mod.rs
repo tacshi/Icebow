@@ -74,10 +74,10 @@ pub(crate) use session::{
     RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge, SidecarRowState, Spot, SwipeAct,
     SwipeTone, TreeFooterMetric, TreeStep, TreeStepStatus, TreeTone, Waiting, asking_card, auto_collapse_hold,
     branch_on_trunk, branch_status_mark, concise_outcome, disclosure_chevron, errand_request_body, fork_header_row,
-    format_elapsed_ms, glance, glanced, header_badge, live_clock_ms, nested_step_row, nested_tree, offer_card,
-    offering, outcome_row, parallel_tree_card, parallel_tree_shell, pending_skeleton_row, picture, plan_name,
-    plan_tile_bound, questions_form, request_card, stall_warning_strip, status_pill, steps_aside, stopped_strip,
-    tree_footer, tree_meta_chip, unfolded, waiting_list,
+    format_elapsed_ms, glance, glanced, header_badge, is_own_worktree_branch, live_clock_ms, nested_step_row,
+    nested_tree, offer_card, offering, outcome_row, parallel_tree_card, parallel_tree_shell, pending_skeleton_row,
+    picture, plan_name, plan_tile_bound, questions_form, request_card, stall_warning_strip, status_pill, steps_aside,
+    stopped_strip, tree_footer, tree_meta_chip, unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,

@@ -1193,7 +1193,7 @@ fn shared_worktree_links_worker_without_taking_ownership() {
 }
 
 #[test]
-fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folderless_guards() {
+fn session_projects_add_and_remove_allows_any_project_including_initial_and_worktree() {
     let folder = std::env::temp_dir().join(format!("icebow-store-mid-turn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let primary_dir = folder.join("primary");
@@ -1251,20 +1251,15 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     let p_other = all[2].clone();
     let taken = || Taken { agent: "a", choice: "auto", hops: 0 };
 
-    // 1. Session with a primary repo.
+    // 1. Session with an initial repo: can add another repo, remove the initial repo, and remove all repos.
     let Event::Session { session: s1_summary, .. } =
         store.start("Work", "", std::slice::from_ref(&p_primary), taken(), None).unwrap()
     else {
         panic!("expected s1");
     };
     let s1 = s1_summary.id;
-    assert!(store.has_primary_project(&s1).unwrap());
     let summary = store.summary(&s1).unwrap().unwrap();
     assert_eq!(summary.projects, vec!["primary"]);
-    assert_eq!(summary.locked_project_paths, vec![p_primary.path.clone()]);
-
-    // Cannot remove primary repo.
-    assert!(store.remove_session_project(&s1, &p_primary.id).is_err());
 
     // Add extra repo in-place; idempotent on second add.
     let (name, path, event) = store.add_session_project(&s1, &p_extra.id).unwrap().expect("added");
@@ -1276,15 +1271,21 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     let summary = store.summary(&s1).unwrap().unwrap();
     assert_eq!(summary.projects, vec!["primary", "extra"]);
     assert_eq!(summary.project_paths, vec![p_primary.path.clone(), p_extra.path.clone()]);
-    assert_eq!(summary.locked_project_paths, vec![p_primary.path.clone()]);
 
-    // Remove extra repo cleanly.
-    let (removed_name, _, event) = store.remove_session_project(&s1, &p_extra.id).unwrap().expect("removed");
-    assert_eq!(removed_name, "extra");
-    assert!(matches!(event, Event::Session { ref session, .. } if session.projects == vec!["primary"]));
-    assert!(store.remove_session_project(&s1, &p_extra.id).unwrap().is_none());
+    // Remove the initial primary repo cleanly.
+    let removed = store.remove_session_project(&s1, &p_primary.id).unwrap().expect("removed primary");
+    assert_eq!(removed.name, "primary");
+    assert!(removed.worktree.is_none());
+    assert!(matches!(removed.event, Event::Session { ref session, .. } if session.projects == vec!["extra"]));
+    assert!(store.remove_session_project(&s1, &p_primary.id).unwrap().is_none());
 
-    // 2. Worktree-backed secondary repo cannot be removed and appears in locked_project_paths.
+    // Remove the remaining repo so the session has no attached projects.
+    let removed = store.remove_session_project(&s1, &p_extra.id).unwrap().expect("removed extra");
+    assert_eq!(removed.name, "extra");
+    assert!(matches!(removed.event, Event::Session { ref session, .. } if session.projects.is_empty()));
+    assert!(store.folders(&s1).unwrap().is_empty());
+
+    // 2. Worktree-backed repo can also be removed and reports its detached Worktree for cleanup.
     let Event::Session { session: s2_summary, .. } =
         store.start("Multi", "", &[p_primary.clone(), p_extra.clone()], taken(), None).unwrap()
     else {
@@ -1293,21 +1294,21 @@ fn session_projects_add_and_remove_in_place_respects_primary_worktree_and_folder
     let s2 = s2_summary.id;
     let wt = Worktree { origin: extra_dir.clone(), at: wt_dir.clone(), branch: s2.0.clone(), made: true };
     store.work_apart(&s2, 1, &wt).unwrap();
+    let removed = store.remove_session_project(&s2, &p_extra.id).unwrap().expect("removed worktree repo");
+    assert_eq!(removed.name, "extra");
+    assert_eq!(removed.path, wt_dir);
+    assert_eq!(removed.worktree, Some(wt));
     let summary = store.summary(&s2).unwrap().unwrap();
-    assert_eq!(summary.locked_project_paths, vec![p_primary.path.clone(), p_extra.path.clone()]);
-    assert!(store.remove_session_project(&s2, &p_extra.id).is_err());
+    assert_eq!(summary.projects, vec!["primary"]);
 
-    // 3. Folderless session ("No project") keeps has_primary_project == false when extra repos are added.
+    // 3. Folderless session ("No project") can add and remove projects freely.
     let Event::Session { session: s3_summary, .. } = store.start("Chat", "", &[], taken(), None).unwrap() else {
         panic!("expected s3");
     };
     let s3 = s3_summary.id;
-    assert!(!store.has_primary_project(&s3).unwrap());
     store.add_session_project(&s3, &p_other.id).unwrap().expect("added to folderless");
-    assert!(!store.has_primary_project(&s3).unwrap());
     let summary = store.summary(&s3).unwrap().unwrap();
     assert_eq!(summary.projects, vec!["other"]);
-    assert!(summary.locked_project_paths.is_empty());
     store.remove_session_project(&s3, &p_other.id).unwrap().expect("removed from folderless");
     assert!(store.summary(&s3).unwrap().unwrap().projects.is_empty());
 

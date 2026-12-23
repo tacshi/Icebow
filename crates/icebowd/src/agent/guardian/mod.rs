@@ -332,6 +332,7 @@ fn is_strictly_read_only_command(command: &[String], effective_cwd: Option<&Path
         "gh" => is_read_only_gh(command),
         "glab" => is_read_only_glab(command),
         "tea" => is_read_only_tea(command),
+        "az" => is_read_only_az(command),
         "find" => !args.iter().any(|arg| {
             matches!(
                 arg.as_str(),
@@ -453,6 +454,54 @@ fn is_read_only_tea(command: &[String]) -> bool {
             | (Some("issues" | "issue" | "i"), Some("list" | "ls"))
             | (Some("repos" | "repo"), Some("list" | "ls"))
     )
+}
+
+fn is_read_only_az(command: &[String]) -> bool {
+    let pos = az_positionals(command);
+    matches!(
+        pos.as_slice(),
+        ["repos", "pr", "list" | "show"]
+            | ["repos", "list" | "show"]
+            | ["repos", "ref", "list"]
+            | ["repos", "pr", "reviewer" | "policy" | "work-item", "list"]
+    )
+}
+
+fn az_positionals(command: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut i = 1;
+    while i < command.len() {
+        let arg = command[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if matches!(
+            arg,
+            "-o" | "--output"
+                | "--query"
+                | "--subscription"
+                | "--org"
+                | "--organization"
+                | "-p"
+                | "--project"
+                | "-r"
+                | "--repository"
+                | "--id"
+                | "--status"
+                | "--source-branch"
+                | "--target-branch"
+        ) {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        out.push(arg);
+        i += 1;
+    }
+    out
 }
 
 /// Evaluates a workspace file tool (`read`, `search`, `edit`, `write`) for ACP modes that
@@ -766,7 +815,7 @@ fn touches_disallowed_path_at(command: &[String], effective_cwd: Option<&Path>, 
     if prog == "git" {
         return git_touches_disallowed_path_at(command, effective_cwd, roots);
     }
-    if matches!(prog, "gh" | "glab" | "tea") {
+    if matches!(prog, "gh" | "glab" | "tea" | "az") {
         return forge_cli_touches_disallowed_path_at(command, effective_cwd, roots);
     }
     let inspects_paths = matches!(
@@ -1145,6 +1194,19 @@ fn is_hard_gated_command(command: &[String]) -> bool {
                     | (Some("releases" | "release" | "r"), Some("create" | "delete" | "edit"))
                     | (Some("login" | "logins"), Some("add" | "delete" | "default"))
                     | (Some("repos" | "repo"), Some("delete"))
+            )
+        }
+        "az" => {
+            let pos = az_positionals(command);
+            matches!(
+                pos.as_slice(),
+                ["repos", "pr", "update" | "complete" | "abandon" | "set-vote" | "checkout", ..]
+                    | ["repos", "pr", "reviewer" | "work-item", "add" | "remove", ..]
+                    | ["repos", "pr", "policy", "queue", ..]
+                    | ["repos", "delete" | "create" | "update", ..]
+                    | ["repos", "ref", "delete" | "create" | "lock" | "unlock", ..]
+                    | ["devops", "login" | "logout" | "invoke", ..]
+                    | ["login" | "logout", ..]
             )
         }
         // `--config` can name any program for cargo to run (`build.rustc-wrapper`, `target.*.runner`).

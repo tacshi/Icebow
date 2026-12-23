@@ -13,8 +13,13 @@ use icebow_proto::{
 };
 
 use super::{
-    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, PullRef, auth::ForgeConnectors, bitbucket::BitbucketProvider,
-    common::urls_in, forgejo::ForgejoProvider, gitlab::GitLabProvider,
+    ForgeCtx, ForgeFuture, ForgeProvider, GitHubProvider, PullRef,
+    auth::ForgeConnectors,
+    bitbucket::BitbucketProvider,
+    common::urls_in,
+    forgejo::ForgejoProvider,
+    gitlab::GitLabProvider,
+    plugin::{ForgeBridge, PluginForgeProvider},
 };
 use crate::files::{
     self, BranchPr, PrLinkMeta,
@@ -22,18 +27,36 @@ use crate::files::{
 };
 
 pub(crate) struct ForgeRegistry {
-    github: GitHubProvider,
-    gitlab: GitLabProvider,
-    forgejo: ForgejoProvider,
-    bitbucket: BitbucketProvider,
+    github: Arc<GitHubProvider>,
+    gitlab: Arc<GitLabProvider>,
+    forgejo: Arc<ForgejoProvider>,
+    bitbucket: Arc<BitbucketProvider>,
+    plugin: Arc<PluginForgeProvider>,
 }
 
 impl ForgeRegistry {
     pub(crate) fn new(connections: Arc<ForgeConnectors>) -> Arc<Self> {
-        let gitlab = GitLabProvider::new(connections.clone());
-        let forgejo = ForgejoProvider::new(connections.clone());
-        let bitbucket = BitbucketProvider::new(connections);
-        Arc::new(Self { github: GitHubProvider, gitlab, forgejo, bitbucket })
+        let gitlab = Arc::new(GitLabProvider::new(connections.clone()));
+        let forgejo = Arc::new(ForgejoProvider::new(connections.clone()));
+        let bitbucket = Arc::new(BitbucketProvider::new(connections));
+        let plugin = Arc::new(PluginForgeProvider::new());
+        Arc::new(Self { github: Arc::new(GitHubProvider), gitlab, forgejo, bitbucket, plugin })
+    }
+
+    /// Connects the host plugin runtime so enabled plugin forges join dispatch and URL parsing.
+    pub(crate) fn attach_plugin_bridge(&self, bridge: Arc<dyn ForgeBridge>) {
+        self.plugin.attach_bridge(bridge);
+    }
+
+    /// Enabled plugin forges whose declared connector currently has a signed-in account.
+    pub(crate) fn connected_plugin_forges(&self) -> Vec<icebow_proto::ForgeConnectionSummary> {
+        self.plugin.connected_forges()
+    }
+
+    /// Whether an enabled plugin forge declares `host`.
+    #[allow(dead_code)]
+    pub(crate) fn has_plugin_host(&self, host: &str) -> bool {
+        self.plugin.has_host(host)
     }
 
     /// The forges as `home` has them set up.
@@ -62,6 +85,9 @@ impl ForgeRegistry {
         if let Some(remote) = self.bitbucket.parse_remote(url) {
             return Some(remote);
         }
+        if let Some(remote) = self.plugin.parse_remote(url) {
+            return Some(remote);
+        }
         None
     }
 
@@ -79,30 +105,36 @@ impl ForgeRegistry {
         if let Some(parsed) = self.bitbucket.parse_item_url_remote(url) {
             return Some(parsed);
         }
+        if let Some(parsed) = self.plugin.parse_item_url_remote(url) {
+            return Some(parsed);
+        }
         None
     }
 
-    fn provider_for_folder(&self, folder: &Path) -> &dyn ForgeProvider {
+    fn provider_for_folder(&self, folder: &Path) -> Arc<dyn ForgeProvider> {
         if self.gitlab.detect_remote(folder).is_some() {
-            &self.gitlab
+            self.gitlab.clone()
         } else if self.forgejo.detect_remote(folder).is_some() {
-            &self.forgejo
+            self.forgejo.clone()
         } else if self.bitbucket.detect_remote(folder).is_some() {
-            &self.bitbucket
+            self.bitbucket.clone()
+        } else if self.plugin.detect_remote(folder).is_some() {
+            self.plugin.clone()
         } else {
-            &self.github
+            self.github.clone()
         }
     }
 
     /// The provider of the forge at `ctx.host`, or of `ctx.folder`'s when none is named; none for a
     /// host no forge is known at, which must not be mistaken for GitHub.
-    fn provider_for_ctx(&self, ctx: ForgeCtx<'_>) -> Option<&dyn ForgeProvider> {
+    fn provider_for_ctx(&self, ctx: ForgeCtx<'_>) -> Option<Arc<dyn ForgeProvider>> {
         Some(match ctx.host {
             "" => self.provider_for_folder(ctx.folder),
-            "github.com" => &self.github,
-            host if self.gitlab.is_gitlab_host(host) => &self.gitlab,
-            host if self.forgejo.kind_for_host(host).is_some() => &self.forgejo,
-            host if self.bitbucket.is_bitbucket_host(host) => &self.bitbucket,
+            "github.com" => self.github.clone(),
+            host if self.gitlab.is_gitlab_host(host) => self.gitlab.clone(),
+            host if self.forgejo.kind_for_host(host).is_some() => self.forgejo.clone(),
+            host if self.bitbucket.is_bitbucket_host(host) => self.bitbucket.clone(),
+            host if self.plugin.has_host(host) => self.plugin.clone(),
             _ => return None,
         })
     }
@@ -139,19 +171,23 @@ impl ForgeProvider for ForgeRegistry {
     }
 
     fn check_quota<'a>(&'a self, home: &'a Path, folder: &'a Path) -> ForgeFuture<'a, Option<QuotaStatus>> {
-        self.provider_for_folder(folder).check_quota(home, folder)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.check_quota(home, folder).await })
     }
 
     fn branch_pr<'a>(&'a self, folder: &'a Path, branch: &'a str) -> ForgeFuture<'a, Option<BranchPr>> {
-        self.provider_for_folder(folder).branch_pr(folder, branch)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.branch_pr(folder, branch).await })
     }
 
     fn delete_merged_ref<'a>(&'a self, folder: &'a Path, branch: &'a str) -> ForgeFuture<'a, bool> {
-        self.provider_for_folder(folder).delete_merged_ref(folder, branch)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.delete_merged_ref(folder, branch).await })
     }
 
     fn open_pulls<'a>(&'a self, folder: &'a Path) -> ForgeFuture<'a, Vec<OpenPull>> {
-        self.provider_for_folder(folder).open_pulls(folder)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.open_pulls(folder).await })
     }
 
     fn list_repos<'a>(
@@ -161,7 +197,7 @@ impl ForgeProvider for ForgeRegistry {
         limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<ForgeRepo>>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => provider.list_repos(ctx, query, limit),
+            Some(provider) => Box::pin(async move { provider.list_repos(ctx, query, limit).await }),
             None => no_forge_at(ctx.host),
         }
     }
@@ -174,7 +210,7 @@ impl ForgeProvider for ForgeRegistry {
         limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<PullSummary>>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => provider.list_pulls(ctx, state, query, limit),
+            Some(provider) => Box::pin(async move { provider.list_pulls(ctx, state, query, limit).await }),
             None => no_forge_at(ctx.host),
         }
     }
@@ -187,7 +223,7 @@ impl ForgeProvider for ForgeRegistry {
         limit: usize,
     ) -> ForgeFuture<'a, Result<Vec<IssueSummary>>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => provider.list_issues(ctx, state, query, limit),
+            Some(provider) => Box::pin(async move { provider.list_issues(ctx, state, query, limit).await }),
             None => no_forge_at(ctx.host),
         }
     }
@@ -198,21 +234,21 @@ impl ForgeProvider for ForgeRegistry {
         number: u64,
     ) -> ForgeFuture<'a, Result<(PullDetail, Option<MergedBranch>)>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => provider.pull(ctx, number),
+            Some(provider) => Box::pin(async move { provider.pull(ctx, number).await }),
             None => no_forge_at(ctx.host),
         }
     }
 
     fn issue_detail<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Result<IssueDetail>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => provider.issue_detail(ctx, number),
+            Some(provider) => Box::pin(async move { provider.issue_detail(ctx, number).await }),
             None => no_forge_at(ctx.host),
         }
     }
 
     fn pull_link_meta<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrLinkMeta>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => provider.pull_link_meta(ctx, number),
+            Some(provider) => Box::pin(async move { provider.pull_link_meta(ctx, number).await }),
             None => Box::pin(async { None }),
         }
     }
@@ -223,22 +259,25 @@ impl ForgeProvider for ForgeRegistry {
         number: u64,
         expected_head: &'a str,
     ) -> ForgeFuture<'a, Result<(String, Vec<PullFile>)>> {
-        self.provider_for_folder(folder).pull_files(folder, number, expected_head)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.pull_files(folder, number, expected_head).await })
     }
 
     fn pr_watch_snapshot<'a>(&'a self, ctx: ForgeCtx<'a>, number: u64) -> ForgeFuture<'a, Option<PrSnapshot>> {
         match self.provider_for_ctx(ctx) {
-            Some(provider) => provider.pr_watch_snapshot(ctx, number),
+            Some(provider) => Box::pin(async move { provider.pr_watch_snapshot(ctx, number).await }),
             None => Box::pin(async { None }),
         }
     }
 
     fn pr_head_sha<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<String>> {
-        self.provider_for_folder(folder).pr_head_sha(folder, number)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.pr_head_sha(folder, number).await })
     }
 
     fn merged_branch<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<Option<MergedBranch>>> {
-        self.provider_for_folder(folder).merged_branch(folder, number)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.merged_branch(folder, number).await })
     }
 
     fn check_logs<'a>(
@@ -249,7 +288,8 @@ impl ForgeProvider for ForgeRegistry {
         url: &'a str,
         tail_lines: Option<u32>,
     ) -> ForgeFuture<'a, Result<String>> {
-        self.provider_for_folder(folder).check_logs(folder, commit, check, url, tail_lines)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.check_logs(folder, commit, check, url, tail_lines).await })
     }
 
     fn ci_logs<'a>(
@@ -259,7 +299,8 @@ impl ForgeProvider for ForgeRegistry {
         check: Option<&'a str>,
         tail_lines: Option<u32>,
     ) -> ForgeFuture<'a, Result<String>> {
-        self.provider_for_folder(folder).ci_logs(folder, commit, check, tail_lines)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.ci_logs(folder, commit, check, tail_lines).await })
     }
 
     fn merge_pr<'a>(
@@ -269,7 +310,8 @@ impl ForgeProvider for ForgeRegistry {
         expected_head_sha: &'a str,
         method: MergeMethod,
     ) -> ForgeFuture<'a, Result<String>> {
-        self.provider_for_folder(folder).merge_pr(folder, number, expected_head_sha, method)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.merge_pr(folder, number, expected_head_sha, method).await })
     }
 
     fn submit_review<'a>(
@@ -280,7 +322,8 @@ impl ForgeProvider for ForgeRegistry {
         body: &'a str,
         expected_head_sha: Option<&'a str>,
     ) -> ForgeFuture<'a, Result<String>> {
-        self.provider_for_folder(folder).submit_review(folder, number, verdict, body, expected_head_sha)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.submit_review(folder, number, verdict, body, expected_head_sha).await })
     }
 
     fn post_comment<'a>(
@@ -290,15 +333,18 @@ impl ForgeProvider for ForgeRegistry {
         number: u64,
         body: &'a str,
     ) -> ForgeFuture<'a, Result<()>> {
-        self.provider_for_folder(folder).post_comment(folder, kind, number, body)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.post_comment(folder, kind, number, body).await })
     }
 
     fn delete_ref<'a>(&'a self, folder: &'a Path, id: &'a str) -> ForgeFuture<'a, Result<()>> {
-        self.provider_for_folder(folder).delete_ref(folder, id)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.delete_ref(folder, id).await })
     }
 
     fn revert_pr<'a>(&'a self, folder: &'a Path, number: u64) -> ForgeFuture<'a, Result<u64>> {
-        self.provider_for_folder(folder).revert_pr(folder, number)
+        let provider = self.provider_for_folder(folder);
+        Box::pin(async move { provider.revert_pr(folder, number).await })
     }
 }
 

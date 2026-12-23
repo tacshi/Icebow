@@ -20,7 +20,9 @@ use super::catalog::{
     forge_approval_url, forge_key_hint, forge_key_placeholder, forge_label, forge_oauth, matches_query,
     oauth_supported, permissions_for_provider, provider_display_name,
 };
-use super::fleet::{github_enabled, merged_accounts, provider_ready, set_github_enabled_all};
+use super::fleet::{
+    github_enabled, merged_accounts, plugin_forge_for_provider, plugin_forges, provider_ready, set_github_enabled_all,
+};
 use super::manage::github_sign_out;
 use super::{ConnectorsState, Modal, NavRowSpec, connected_public_forges, labeled, nav_row};
 
@@ -88,6 +90,32 @@ pub(super) fn picker_list(st: ConnectorsState) -> AnyElement {
                     st.open_modal(Modal::ConnectForge { kind, self_hosted });
                 }
             },
+        ));
+        focus += 1;
+        any_code = true;
+    }
+    for pf in plugin_forges(desk) {
+        if pf.auth_provider.is_empty() {
+            continue;
+        }
+        let subtitle = pf.host.clone();
+        if !matches_query(&q, &pf.name, &subtitle) {
+            continue;
+        }
+        let prov = pf.auth_provider.clone();
+        let tid = format!("connectors-connect-plugin-{}", pf.id);
+        code = code.child(nav_row(
+            NavRowSpec {
+                lead: glyph_tile(Icon::Code),
+                title: pf.name.clone().into(),
+                subtitle: subtitle.into(),
+                badge: None,
+                spoken: tr_args_string("settings.connectors.connect_a11y", &[("name", &pf.name)]),
+                test_id: tid,
+                focus,
+                in_dialog: true,
+            },
+            move || st.open_modal(Modal::ConnectOAuth { provider: prov.clone() }),
         ));
         focus += 1;
         any_code = true;
@@ -557,59 +585,67 @@ pub(super) fn own_app_fields(st: ConnectorsState) -> View {
 }
 
 pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyElement {
-    let name = provider_display_name(&provider);
+    let plugin_forge = untracked(|| plugin_forge_for_provider(st.desk, &provider));
+    let name = plugin_forge.as_ref().map(|f| f.name.clone()).unwrap_or_else(|| provider_display_name(&provider));
     let title = tr_args("settings.connectors.connect_title", &[("name", &name)]);
     let can_oauth = oauth_supported(&provider);
     let ready = can_oauth && untracked(|| provider_ready(st.desk, &provider));
     let console = console_url(&provider);
     let key_page = api_key_url(&provider);
+    let allow_api_key = key_page.is_some() || plugin_forge.is_some();
     let prov_for_body = provider.clone();
+    let forge_for_body = plugin_forge;
     let body = dynamic(move || {
         let prov = prov_for_body.clone();
-        let name = provider_display_name(&prov);
-        if let Some(key_url) = key_page
-            && (st.using_api_key() || !can_oauth)
-        {
+        let name = forge_for_body.as_ref().map(|f| f.name.clone()).unwrap_or_else(|| provider_display_name(&prov));
+        if allow_api_key && (st.using_api_key() || !can_oauth) {
             let prov_submit = prov.clone();
             let submit = move || st.save_connector_key(prov_submit.clone(), true);
             let submit_nav = submit.clone();
             let submit_enter = submit.clone();
-            let open = move || {
-                drop(open_url(key_url.to_owned()));
-            };
             let switch_label = if ready {
                 Tr("settings.connectors.switch_browser")
             } else {
                 Tr("settings.connectors.switch_sign_in_app")
             };
-            let field_label = api_key_label(&prov);
-            let field_placeholder = api_key_placeholder(&prov);
-            let name_open = name.clone();
+            let field_label = if forge_for_body.is_some() {
+                tr_args_string("settings.connectors.access_token_from", &[("name", &name)])
+            } else {
+                api_key_label(&prov)
+            };
+            let field_placeholder = if forge_for_body.is_some() {
+                tr_string("settings.connectors.key_placeholder.access_token")
+            } else {
+                api_key_placeholder(&prov)
+            };
             let mut col =
-                view()
-                    .p_4()
-                    .gap_4()
-                    .child(note(api_key_hint(&prov).unwrap_or_else(|| {
-                        tr_args_string("settings.connectors.api_key_hint_default", &[("name", &name)])
-                    })))
-                    .child(
-                        view().flex_row().child(
-                            icon_text_button(Variant::Default, Size::Sm, Icon::External, move || {
-                                tr_args("settings.connectors.open_service", &[("name", &name_open)])
-                            })
-                            .on_press(open)
-                            .nav_focus_in_trap(0, 110, false, move || {
-                                open();
-                                true
-                            }),
-                        ),
-                    )
-                    .child(labeled(
-                        SharedString::from(field_label.clone()),
-                        st.key_input(field_placeholder, SharedString::from(field_label), submit_enter)
-                            .test_id("connectors-oauth-key"),
-                    ));
-            if can_oauth {
+                view().p_4().gap_4().child(note(api_key_hint(&prov).unwrap_or_else(|| {
+                    tr_args_string("settings.connectors.api_key_hint_default", &[("name", &name)])
+                })));
+            if let Some(key_url) = key_page {
+                let open = move || {
+                    drop(open_url(key_url.to_owned()));
+                };
+                let name_open = name.clone();
+                col = col.child(
+                    view().flex_row().child(
+                        icon_text_button(Variant::Default, Size::Sm, Icon::External, move || {
+                            tr_args("settings.connectors.open_service", &[("name", &name_open)])
+                        })
+                        .on_press(open)
+                        .nav_focus_in_trap(0, 110, false, move || {
+                            open();
+                            true
+                        }),
+                    ),
+                );
+            }
+            col = col.child(labeled(
+                SharedString::from(field_label.clone()),
+                st.key_input(field_placeholder, SharedString::from(field_label), submit_enter)
+                    .test_id("connectors-oauth-key"),
+            ));
+            if can_oauth && (ready || console.is_some()) {
                 col = col.child(
                     view().flex_row().child(
                         icon_text_button(Variant::Ghost, Size::Xs, Icon::ChevronRight, switch_label)
@@ -709,7 +745,7 @@ pub(super) fn connect_oauth_modal(st: ConnectorsState, provider: String) -> AnyE
         if show_fields {
             col = col.child(own_app_fields(st));
         }
-        if key_page.is_some() {
+        if allow_api_key {
             col = col.child(
                 view().flex_row().child(
                     icon_text_button(

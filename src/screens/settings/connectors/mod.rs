@@ -38,7 +38,8 @@ use catalog::{
 use connect::{add_modal, connect_forge_modal, connect_oauth_modal, custom_modal, github_modal};
 pub(super) use fleet::{MergedAccount, merged_accounts, refresh_primary_forge_clis};
 use fleet::{
-    failed_sign_in, github_enabled, merged_apps, merged_forges, provider_ready, set_github_enabled_all, waiting_text,
+    failed_sign_in, github_enabled, merged_apps, merged_forges, plugin_forge_for_provider, provider_ready,
+    set_github_enabled_all, waiting_text,
 };
 use manage::{manage_forge_modal, manage_oauth_modal};
 
@@ -249,7 +250,8 @@ impl ConnectorsState {
             Modal::ConnectOAuth { provider } => {
                 let defaults: BTreeSet<String> = default_scopes_for_provider(provider).into_iter().collect();
                 self.selected_scopes.set(defaults);
-                let default_key = api_key_url(provider).is_some()
+                let is_plugin_forge = untracked(|| plugin_forge_for_provider(self.desk, provider)).is_some();
+                let default_key = (api_key_url(provider).is_some() || is_plugin_forge)
                     && (!oauth_supported(provider) || !untracked(|| provider_ready(self.desk, provider)));
                 self.use_api_key.set(default_key);
                 if let Some(app) = untracked(|| merged_apps(self.desk)).get(provider) {
@@ -1311,7 +1313,9 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
         rows = push_row(rows, &mut count, row);
     }
     for acc in accounts {
-        let title = provider_display_name(&acc.provider);
+        let plugin_forge = plugin_forge_for_provider(desk, &acc.provider);
+        let title =
+            plugin_forge.as_ref().map(|f| f.name.clone()).unwrap_or_else(|| provider_display_name(&acc.provider));
         let sub = if acc.syncing {
             format!("{} \u{00b7} {}", acc.label, waiting_text(desk))
         } else if acc.credential.is_api_key() {
@@ -1326,9 +1330,10 @@ fn connected_group(st: ConnectorsState) -> AnyElement {
         };
         let badge = needs_sign_in(&acc).then(|| (BadgeTone::Attention, tr("common.reconnect")));
         let id = acc.id.clone();
+        let fallback_icon = if plugin_forge.is_some() { Icon::Code } else { Icon::Globe };
         let row = nav_row(
             NavRowSpec {
-                lead: logo_tile(provider_logo(&acc.provider), Icon::Globe),
+                lead: logo_tile(provider_logo(&acc.provider), fallback_icon),
                 title: title.clone().into(),
                 subtitle: sub.into(),
                 badge,
