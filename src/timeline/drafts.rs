@@ -118,6 +118,74 @@ fn ahead<T>(mut first: Vec<T>, then: Vec<T>, same: impl Fn(&T, &T) -> bool) -> V
     first
 }
 
+/// Adds `items` to `attached`, each only once.
+fn attach_new(attached: &mut Vec<DraftAttachment>, items: impl IntoIterator<Item = DraftAttachment>) {
+    for item in items {
+        if !attached.contains(&item) {
+            attached.push(item);
+        }
+    }
+}
+
+/// What is written to a session shown in the Stage and not sent. It is apart from the Line, which
+/// belongs to the session open beside it.
+#[derive(Clone, Copy)]
+pub(crate) struct Reply {
+    draft: Signal<String>,
+    attached: Signal<Vec<DraftAttachment>>,
+}
+
+impl Reply {
+    pub(crate) fn new() -> Self {
+        Self { draft: signal(String::new()), attached: signal(Vec::new()) }
+    }
+
+    pub(crate) fn draft(&self) -> Signal<String> {
+        self.draft
+    }
+
+    pub(crate) fn attached(&self) -> Vec<DraftAttachment> {
+        self.attached.get()
+    }
+
+    pub(crate) fn has_attached(&self) -> bool {
+        self.attached.with(|attached| !attached.is_empty())
+    }
+
+    pub(crate) fn attach(&self, items: impl IntoIterator<Item = DraftAttachment>) {
+        self.attached.update(|attached| attach_new(attached, items));
+    }
+
+    pub(crate) fn detach(&self, item: &DraftAttachment) {
+        self.attached.update(|attached| attached.retain(|kept| kept != item));
+    }
+
+    /// Takes `text` out to be sent, with what goes along with it, and leaves this empty.
+    pub(crate) fn take(&self, text: String) -> Unsent {
+        let attached = self.attached.get_untracked();
+        self.clear();
+        Unsent { draft: text, attached, ..Unsent::default() }
+    }
+
+    /// Puts what was not sent back, ahead of what was written since.
+    pub(crate) fn put_back(&self, said: Unsent) {
+        let since =
+            Unsent { draft: self.draft.get_untracked(), attached: self.attached.get_untracked(), ..Unsent::default() };
+        let Unsent { draft, attached, .. } = said.before(since);
+        batch(|| {
+            self.draft.set(draft);
+            self.attached.set(attached);
+        });
+    }
+
+    pub(crate) fn clear(&self) {
+        batch(|| {
+            self.draft.set(String::new());
+            self.attached.set(Vec::new());
+        });
+    }
+}
+
 /// Per-session remote draft sync bookkeeping.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SyncSlot {
@@ -709,14 +777,7 @@ impl Drafts {
     }
 
     pub(crate) fn attach(&self, files: Vec<PathBuf>) {
-        self.attached.update(|attached| {
-            for file in files {
-                let item = DraftAttachment::Local(file);
-                if !attached.contains(&item) {
-                    attached.push(item);
-                }
-            }
-        });
+        self.attached.update(|attached| attach_new(attached, files.into_iter().map(DraftAttachment::Local)));
     }
 
     pub(crate) fn attach_to(&self, line: &LineOf, files: Vec<PathBuf>) {
@@ -728,25 +789,13 @@ impl Drafts {
         } else {
             self.aside.with(|all| {
                 let entry = all.entry(target_slot).or_default();
-                for file in files {
-                    let item = DraftAttachment::Local(file);
-                    if !entry.attached.contains(&item) {
-                        entry.attached.push(item);
-                    }
-                }
+                attach_new(&mut entry.attached, files.into_iter().map(DraftAttachment::Local));
             });
         }
     }
 
     pub(crate) fn attach_remote(&self, items: Vec<RemoteAttachment>) {
-        self.attached.update(|attached| {
-            for item in items {
-                let item = DraftAttachment::Remote(item);
-                if !attached.contains(&item) {
-                    attached.push(item);
-                }
-            }
-        });
+        self.attached.update(|attached| attach_new(attached, items.into_iter().map(DraftAttachment::Remote)));
     }
 
     pub(crate) fn detach(&self, item: &DraftAttachment) {
@@ -848,6 +897,24 @@ impl Drafts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_that_was_not_sent_goes_back_ahead_of_what_was_written_since() {
+        nsh_core::element::create_root(|| {
+            let file = |name: &str| DraftAttachment::Local(PathBuf::from("desk").join(name));
+            let reply = Reply::new();
+            reply.attach([file("chart.png"), file("chart.png")]);
+            let said = reply.take("Look at the chart".into());
+            assert_eq!((said.draft.as_str(), said.attached.len()), ("Look at the chart", 1));
+            assert!(!reply.has_attached());
+
+            reply.draft().set("And the notes".into());
+            reply.attach([file("notes.txt")]);
+            reply.put_back(said);
+            assert_eq!(reply.draft().get_untracked(), "Look at the chart\n\nAnd the notes");
+            assert_eq!(reply.attached.get_untracked(), [file("chart.png"), file("notes.txt")]);
+        });
+    }
 
     #[test]
     fn what_was_not_sent_goes_back_ahead_of_what_was_written_since_and_what_both_hold_is_kept_once() {

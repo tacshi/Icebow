@@ -26,7 +26,7 @@ use icebow_proto::{
 };
 use nsh_core::prelude::*;
 
-pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
+pub(crate) use self::composer::{AttachKind, AttachTo, Offered, ProviderOffer, SidecarDraft, artifact_asked};
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) use self::hosts::home_of;
 #[cfg(target_os = "android")]
@@ -220,7 +220,7 @@ pub(crate) struct Desk {
     sidecar_panes: Signal<HashMap<order::SessionKey, sidecars::SessionSidecarPane>>,
     sidecar_tracker: Stored<sidecars::SidecarActivityTracker>,
     sidecar_unread_version: Signal<u64>,
-    sidecar_reply_drafts: Stored<HashMap<order::SessionKey, String>>,
+    replies: Stored<HashMap<order::SessionKey, crate::drafts::Reply>>,
     seen_closed_sidecar: Stored<u64>,
     asked: Signal<Option<crate::ui::Asked>>,
     offered: Signal<usize>,
@@ -293,7 +293,7 @@ impl Desk {
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
-            sidecar_reply_drafts: stored(HashMap::new()),
+            replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
@@ -359,7 +359,7 @@ impl Desk {
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
-            sidecar_reply_drafts: stored(HashMap::new()),
+            replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
@@ -422,7 +422,7 @@ impl Desk {
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
-            sidecar_reply_drafts: stored(HashMap::new()),
+            replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
@@ -800,9 +800,7 @@ impl Desk {
             if self.sidecar_tracker.with(|t| t.forget(&child_key)) {
                 self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
             }
-            self.sidecar_reply_drafts.with(|drafts| {
-                drafts.remove(&child_key);
-            });
+            self.reply_to(child_host, child_id).clear();
             let next_focused = self.sidecar_panes.with_untracked(|panes| {
                 panes.get(&parent_key).and_then(|p| p.focused.clone()).filter(|f| f != &child_key)
             });
@@ -854,22 +852,12 @@ impl Desk {
         )
     }
 
-    /// Returns the unsent follow-up reply draft scoped to sidecar `(host, id)`.
-    pub(crate) fn sidecar_reply_draft(&self, host: Host, id: &SessionId) -> String {
-        let key = (host.place().home().clone(), id.clone());
-        self.sidecar_reply_drafts.with(|drafts| drafts.get(&key).cloned().unwrap_or_default())
-    }
-
-    /// Stores (or clears when empty) the unsent follow-up reply draft scoped to sidecar `(host, id)`.
-    pub(crate) fn set_sidecar_reply_draft(&self, host: Host, id: &SessionId, text: String) {
-        let key = (host.place().home().clone(), id.clone());
-        self.sidecar_reply_drafts.with(|drafts| {
-            if text.is_empty() {
-                drafts.remove(&key);
-            } else {
-                drafts.insert(key, text);
-            }
-        });
+    /// What is being written in the Stage to session `(host, id)`, kept while the Stage shows
+    /// something else.
+    pub(crate) fn reply_to(&self, host: Host, id: &SessionId) -> crate::drafts::Reply {
+        let key = (untracked(|| host.place().home().clone()), id.clone());
+        let made = || self.owner.run(crate::drafts::Reply::new);
+        self.replies.with(|replies| *replies.entry(key).or_insert_with(made))
     }
 
     /// Debounced cross-device sync for unsent existing-session composer drafts.

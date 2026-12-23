@@ -1,7 +1,7 @@
 use crate::i18n::{tr, tr_args, tr_args_string};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
@@ -23,7 +23,7 @@ use icebow_proto::{
 use nsh_core::{element::create_root, file_dialog::OpenDialog, platform::Lifecycle, prelude::*, time::unix_ms};
 
 use crate::{
-    drafts::{Drafts, LineOf, Unsent},
+    drafts::{DraftAttachment, Drafts, LineOf, Reply, Unsent},
     looking::Looking,
     simulator::Simulators,
     terminal::{Shells, Start},
@@ -63,6 +63,8 @@ impl Drop for SendingGuard {
 /// if it is not sent, with where the new session it starts was to work.
 struct Outgoing {
     line: LineOf,
+    /// The Stage's reply it was written in, when that was not the Line.
+    reply: Option<Reply>,
     said: Unsent,
     branching: Option<Branching>,
     optimistic_follow_up: bool,
@@ -313,6 +315,20 @@ struct PendingFollowUp {
 
 fn pending_send_remains(entry: &PendingFollowUp, summary: &SessionSummary) -> bool {
     !matches!(summary.state, SessionState::Running | SessionState::Waiting) && summary.turns == entry.turns_before
+}
+
+/// The paths among `attached` on this device, and those already on the host at `home`; or the name
+/// of another computer that holds one of them.
+fn files_for(home: &Path, attached: Vec<DraftAttachment>) -> Result<(Vec<PathBuf>, Vec<String>), SharedString> {
+    let (mut local, mut there) = (Vec::new(), Vec::new());
+    for item in attached {
+        match item {
+            DraftAttachment::Local(path) => local.push(path),
+            DraftAttachment::Remote(remote) if remote.host == home => there.push(remote.path),
+            DraftAttachment::Remote(remote) => return Err(remote.host_name),
+        }
+    }
+    Ok((local, there))
 }
 
 fn record_pending_send(pending: &mut HashMap<SessionId, PendingFollowUp>, session: &SessionSummary) -> bool {
@@ -1612,30 +1628,23 @@ impl Host {
         };
         let outgoing = Outgoing {
             line: (home.clone(), open.clone()),
+            reply: None,
             said: taken.clone(),
             branching: chose,
             optimistic_follow_up: false,
             pending_role,
             pending_sidecar_message,
         };
-        let mut local_files = Vec::new();
-        let mut host_files = Vec::new();
-        for item in taken.attached {
-            match item {
-                crate::drafts::DraftAttachment::Local(path) => local_files.push(path),
-                crate::drafts::DraftAttachment::Remote(remote) => {
-                    if remote.host != home {
-                        let why = tr_args_string(
-                            "app.host.remove_files_from_host_before_asking_who",
-                            &[("host", &remote.host_name), ("who", &agent), ("computer", &self.computer_name())],
-                        );
-                        self.put_back(outgoing, why);
-                        return;
-                    }
-                    host_files.push(remote.path);
-                }
+        let (local_files, host_files) = match files_for(&home, taken.attached) {
+            Ok(files) => files,
+            Err(elsewhere) => {
+                let why = tr_args_string(
+                    "app.host.remove_files_from_host_before_asking_who",
+                    &[("host", &elsewhere), ("who", &agent), ("computer", &self.computer_name())],
+                );
+                return self.put_back(outgoing, why);
             }
-        }
+        };
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let main_agent = if starts { self.agent.get_untracked() } else { None };
         let agent = agent.to_owned();
@@ -1660,19 +1669,20 @@ impl Host {
                 ..ConsultSidecar::default()
             })
         };
-        if !(self.elsewhere && !local_files.is_empty()) {
-            self.give(make_call(where_they_are(&local_files)), outgoing);
-            return;
-        }
-        self.upload_role_files(local_files, outgoing, make_call);
+        self.give_with_files(local_files, outgoing, make_call);
     }
 
-    fn upload_role_files(
+    /// Gives the host what `make_call` makes of `files` as it knows them: where they are, or, on
+    /// another computer, where they went once they are there.
+    fn give_with_files(
         &self,
         files: Vec<PathBuf>,
         outgoing: Outgoing,
         make_call: impl FnOnce(Vec<String>) -> Call + 'static,
     ) {
+        if !self.elsewhere || files.is_empty() {
+            return self.give(make_call(where_they_are(&files)), outgoing);
+        }
         let address = self.place().host();
         let sending = self.begin_sending();
         let host = *self;

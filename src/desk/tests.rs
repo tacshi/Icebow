@@ -1480,7 +1480,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
 
                     // Scope inline sidecar draft and reply draft to Session A.
                     desk.update_sidecar_draft("claude", |d| d.access = SidecarAccess::Workspace);
-                    desk.set_sidecar_reply_draft(host, &side_a_p1, "follow up for A".into());
+                    desk.reply_to(host, &side_a_p1).draft().set("follow up for A".into());
 
                     // 2. Switch A -> C (no sidecar): Stage auto-collapses cleanly.
                     desk.open_on(&host, &sess_c_p1);
@@ -1500,7 +1500,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
                     if untracked(|| desk.sidecar_draft_for("claude").access) != SidecarAccess::Workspace {
                         return Err("Session A inline sidecar draft override should be preserved".into());
                     }
-                    if untracked(|| desk.sidecar_reply_draft(host, &side_a_p1)) != "follow up for A" {
+                    if desk.reply_to(host, &side_a_p1).draft().get_untracked() != "follow up for A" {
                         return Err("Session A sidecar reply draft should be preserved".into());
                     }
 
@@ -1651,7 +1651,7 @@ fn per_session_sidecar_follows_owner_tracks_background_unread_and_persists() -> 
                     if untracked(|| desk.stage().beside().is_some()) {
                         return Err("Resetting A's active sidecar must hide it".into());
                     }
-                    if !untracked(|| desk.sidecar_reply_draft(host, &side_a_p4).is_empty()) {
+                    if !desk.reply_to(host, &side_a_p4).draft().get_untracked().is_empty() {
                         return Err("Resetting A's sidecar must clear its reply draft".into());
                     }
                     desk.open_on(&host, &sess_b_p4);

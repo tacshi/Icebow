@@ -1013,6 +1013,18 @@ impl Host {
             .collect()
     }
 
+    /// Shows `session` as working on what was just said to it, before the host says so. False when
+    /// it works already.
+    fn expect_follow_up(&self, session: &SessionId) -> bool {
+        let known = self.sessions.with_untracked(|sessions| sessions.iter().find(|s| s.id == *session).cloned());
+        let Some(summary) = known.filter(|s| !matches!(s.state, SessionState::Running | SessionState::Waiting)) else {
+            return false;
+        };
+        let mut expected = false;
+        self.pending_sends.update(|pending| expected = record_pending_send(pending, &summary));
+        expected
+    }
+
     fn take_outgoing_send(
         &self,
         text: String,
@@ -1025,14 +1037,7 @@ impl Host {
             self.branching.set(None);
             let mut optimistic_follow_up = false;
             if let Some(session_id) = open {
-                if let Some(summary) =
-                    self.sessions.with_untracked(|sessions| sessions.iter().find(|s| s.id == *session_id).cloned())
-                    && !matches!(summary.state, SessionState::Running | SessionState::Waiting)
-                {
-                    self.pending_sends.update(|pending| {
-                        optimistic_follow_up = record_pending_send(pending, &summary);
-                    });
-                }
+                optimistic_follow_up = self.expect_follow_up(session_id);
             } else {
                 let title = Self::starting_title(&taken);
                 if !title.is_empty() {
@@ -1110,6 +1115,7 @@ impl Host {
         let (taken, optimistic_follow_up) = self.take_outgoing_send(text, open.as_ref(), chosen_names, &branching);
         let outgoing = Outgoing {
             line: (home.clone(), open.clone()),
+            reply: None,
             said: taken.clone(),
             branching: chose,
             optimistic_follow_up,
@@ -1117,24 +1123,10 @@ impl Host {
             pending_sidecar_message: None,
         };
         let Unsent { draft: text, quotes: about, editing, attached, preferred } = taken;
-        let mut local_files = Vec::new();
-        let mut host_files = Vec::new();
-        for item in attached {
-            match item {
-                crate::drafts::DraftAttachment::Local(path) => local_files.push(path),
-                crate::drafts::DraftAttachment::Remote(remote) => {
-                    if remote.host != home {
-                        let why = tr_args_string(
-                            "app.host_send.remove_files_from_from_before_sending_to",
-                            &[("from", &remote.host_name), ("to", &self.computer_name())],
-                        );
-                        self.put_back(outgoing, why);
-                        return;
-                    }
-                    host_files.push(remote.path);
-                }
-            }
-        }
+        let (local_files, host_files) = match files_for(&home, attached) {
+            Ok(files) => files,
+            Err(from) => return self.put_back(outgoing, self.files_elsewhere(&from)),
+        };
         let projects = if starts { self.chosen.get_untracked() } else { Vec::new() };
         let repos = if starts && self.supports_managed_repos.get_untracked() {
             self.chosen_cloud_repo.get_untracked().into_iter().collect()
@@ -1183,11 +1175,7 @@ impl Host {
         let address = self.place().host();
         let sending = self.begin_sending();
         if crosses {
-            self.say(if local_files.len() == 1 {
-                tr("app.host_send.sending_the_file")
-            } else {
-                tr("app.host_send.sending_the_files")
-            });
+            self.say_sending(local_files.len());
         }
         let host = *self;
         self.task(async move {
@@ -1217,6 +1205,45 @@ impl Host {
         });
     }
 
+    fn files_elsewhere(&self, from: &SharedString) -> String {
+        tr_args_string(
+            "app.host_send.remove_files_from_from_before_sending_to",
+            &[("from", from), ("to", &self.computer_name())],
+        )
+    }
+
+    fn say_sending(&self, files: usize) {
+        self.say(if files == 1 { tr("app.host_send.sending_the_file") } else { tr("app.host_send.sending_the_files") });
+    }
+
+    /// Sends `text`, written in the Stage as `reply`, to `session` with what goes along with it,
+    /// without opening it or touching the Line. What the host does not take goes back in `reply`.
+    pub(crate) fn send_reply(&self, session: &SessionId, text: String, reply: Reply) {
+        let home = self.place().home().clone();
+        let (said, optimistic_follow_up) = batch(|| (reply.take(text), self.expect_follow_up(session)));
+        let Unsent { draft: text, attached, .. } = said.clone();
+        let outgoing = Outgoing {
+            line: (home.clone(), Some(session.clone())),
+            reply: Some(reply),
+            said,
+            branching: None,
+            optimistic_follow_up,
+            pending_role: None,
+            pending_sidecar_message: None,
+        };
+        let (local_files, host_files) = match files_for(&home, attached) {
+            Ok(files) => files,
+            Err(from) => return self.put_back(outgoing, self.files_elsewhere(&from)),
+        };
+        if self.elsewhere && !local_files.is_empty() {
+            self.say_sending(local_files.len());
+        }
+        let session = Some(session.clone());
+        self.give_with_files(local_files, outgoing, move |files| {
+            Call::Send(Saying { text, session, files, host_files, ..Saying::default() })
+        });
+    }
+
     /// Gives the host `call`, which carries what was said, kept until the host takes it.
     pub(super) fn give(&self, call: Call, outgoing: Outgoing) {
         match self.client.with(|client| client.say(call)) {
@@ -1241,7 +1268,8 @@ impl Host {
     /// Puts what was said and not sent back in the Line it was said in, with where its new session
     /// was to work, and says why and where it is.
     pub(super) fn put_back(&self, outgoing: Outgoing, why: impl Into<SharedString>) {
-        let Outgoing { line, said, branching, optimistic_follow_up, pending_role, pending_sidecar_message } = outgoing;
+        let Outgoing { line, reply, said, branching, optimistic_follow_up, pending_role, pending_sidecar_message } =
+            outgoing;
         let shown = batch(|| {
             if let Some((sidecar_host, sidecar_id, seq)) = pending_sidecar_message {
                 sidecar_host.remove_pending_sidecar_message(&sidecar_id, seq);
@@ -1263,7 +1291,13 @@ impl Host {
                     self.branching.set(branching);
                 }
             }
-            self.drafts.put_back(&line, said)
+            match reply {
+                Some(reply) => {
+                    reply.put_back(said);
+                    false
+                }
+                None => self.drafts.put_back(&line, said),
+            }
         });
         let where_it_is = self.put_back_note(line.1.as_ref(), shown);
         self.say(format!("{} {where_it_is}", why.into()));
@@ -1333,6 +1367,11 @@ impl Host {
         let open = self.open_session();
         let chosen = if open.is_none() { self.agent.get() } else { None };
         options_for_agent(&settings, open.as_ref().map(|session| session.agent.as_str()), chosen.as_deref())
+    }
+
+    /// What the agent working on `session` offers to choose, such as its model.
+    pub(crate) fn options_of(&self, session: &SessionSummary) -> Vec<AgentOption> {
+        self.settings().map(|all| options_for_agent(&all, Some(&session.agent), None)).unwrap_or_default()
     }
 
     pub(crate) fn agent_commands(&self) -> Vec<AgentCommand> {
@@ -1431,7 +1470,7 @@ impl Host {
     }
 
     /// Sends a plain follow-up message directly to `session` without disturbing the main open
-    /// session or its Line draft (used by the Right Stage companion Session surface).
+    /// session or its Line draft.
     pub(crate) fn send_to(&self, session: &SessionId, text: String) -> bool {
         let trimmed = text.trim();
         if trimmed.is_empty() {
