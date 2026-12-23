@@ -633,3 +633,95 @@ fn pull_detail_updates_checks_in_place_without_leaving_checks_tab() {
     app.press("id:sim-ci-pass").unwrap();
     app.wait_for("text:All 3 checks passed").unwrap();
 }
+
+#[test]
+fn draft_pull_request_disables_merge_button_and_updates_in_place() {
+    use nsh_core::platform::Os;
+    use nsh_engine::{EngineConfig, Points, Root, Size as ViewportSize};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn DraftMergeHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-gh-draft-merge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let desk = crate::desk::Desk::test_with_homes(std::slice::from_ref(&home));
+        let host = desk.hosts().into_iter().next().expect("test host");
+        let open = Open::new(desk, crate::screens::settings::Opener::new(signal(None)));
+
+        let make_pr = |draft: bool| {
+            GitHubDetail::Pull(Box::new(PullDetail {
+                summary: PullSummary {
+                    number: 9,
+                    title: "Work in progress".into(),
+                    state: "open".into(),
+                    draft,
+                    repo: "tacshi/Icebow".into(),
+                    head_branch: "wip-branch".into(),
+                    base_branch: "main".into(),
+                    head_sha: "b59ac7a1234567".into(),
+                    mergeable: Mergeability::Mergeable,
+                    ..PullSummary::default()
+                },
+                ..PullDetail::default()
+            }))
+        };
+        let detail_sig = signal(Some(make_pr(true)));
+        let detail_memo = computed(move || detail_sig.get());
+        let loading = computed(|| false);
+
+        nsh_core::element::desktop::window().id("main").open(true).content(move || {
+            view()
+                .flex_1()
+                .child(
+                    view()
+                        .flex_row()
+                        .gap_2()
+                        .child(button(Variant::Default, Size::Sm, "Mark ready").test_id("mark-ready").on_press(
+                            move || {
+                                detail_sig.set(Some(make_pr(false)));
+                            },
+                        ))
+                        .child(button(Variant::Default, Size::Sm, "Convert to draft").test_id("mark-draft").on_press(
+                            move || {
+                                detail_sig.set(Some(make_pr(true)));
+                            },
+                        )),
+                )
+                .child(item_detail_view(
+                    host,
+                    DetailMode::Browser(open),
+                    ProjectId("p1".into()),
+                    GitHubKind::PullRequest,
+                    9,
+                    detail_memo,
+                    loading,
+                ))
+        })
+    }
+
+    let mut config = EngineConfig::new(Root::of::<DraftMergeHarness>());
+    config.environment.os = Os::MacOs;
+    config.viewport = ViewportSize::new(Points(720.0), Points(640.0));
+    let mut app = Headless::start(config).unwrap();
+
+    // Draft PR renders Merge PR disabled with a clear prerequisite hint and cannot open Confirm merge.
+    app.wait_for("text:Draft").unwrap();
+    app.wait_for("text:No conflicts with main").unwrap();
+    app.wait_for("text:Mark it ready for review before it can be merged.").unwrap();
+    app.wait_for("text:Merge PR").unwrap();
+    assert!(app.press("text:Merge PR").is_err(), "Merge PR must be disabled for a draft pull request");
+    assert_eq!(app.screen().count("text:Confirm merge").unwrap(), 0);
+
+    // Marking the PR ready for review updates the footer in place and enables Merge PR.
+    app.press("id:mark-ready").unwrap();
+    app.wait_for_gone("text:Mark it ready for review before it can be merged.", std::time::Duration::from_secs(2))
+        .unwrap();
+    app.press("text:Merge PR").unwrap();
+    app.wait_for("text:Confirm merge").unwrap();
+
+    // Converting back to draft while confirming exits confirmation and disables Merge PR again.
+    app.press("id:mark-draft").unwrap();
+    app.wait_for_gone("text:Confirm merge", std::time::Duration::from_secs(2)).unwrap();
+    app.wait_for("text:Mark it ready for review before it can be merged.").unwrap();
+    assert!(app.press("text:Merge PR").is_err(), "Merge PR must be disabled again after reverting to draft");
+}

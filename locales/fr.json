@@ -217,6 +217,7 @@
       "delete_branch": "Supprimer la branche",
       "deleting_branch": "Suppression de la branche…",
       "draft": "Brouillon",
+      "draft_pr_cannot_be_merged": "Marquez-le comme prêt pour la revue avant de pouvoir fusionner.",
       "expand_all": "Tout déplier",
       "failed_of_total_noun_failed": "%{failed} sur %{total} %{noun} en échec",
       "files": "Fichiers",

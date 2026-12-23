@@ -217,6 +217,7 @@
       "delete_branch": "브랜치 삭제",
       "deleting_branch": "브랜치 삭제 중…",
       "draft": "초안",
+      "draft_pr_cannot_be_merged": "병합하려면 먼저 리뷰 준비 완료로 표시해야 합니다.",
       "expand_all": "모두 펼치기",
       "failed_of_total_noun_failed": "%{noun} %{total}개 중 %{failed}개 실패",
       "files": "파일",
