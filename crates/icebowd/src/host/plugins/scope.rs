@@ -483,10 +483,11 @@ impl PluginStorage {
         let config =
             std::fs::read_to_string(&cfg_path).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
         let proj_cfg_path = dir.join(PROJECT_CONFIG_FILE);
-        let project_config = std::fs::read_to_string(&proj_cfg_path)
+        let raw_project_config: BTreeMap<String, BTreeMap<String, Value>> = std::fs::read_to_string(&proj_cfg_path)
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let project_config = normalize_project_config_map(raw_project_config);
         Ok(Self {
             dir,
             entries: Mutex::new(entries),
@@ -593,11 +594,11 @@ impl PluginStorage {
         project_key: &str,
         values: BTreeMap<String, Value>,
     ) -> Result<BTreeMap<String, BTreeMap<String, Value>>> {
-        let project_key = project_key.trim();
+        let project_key = strip_verbatim_prefix_str(project_key.trim());
         if project_key.is_empty() {
             bail!("Project path must be non-empty.");
         }
-        let mut normalized_entries = BTreeMap::new();
+        let mut updates: Vec<(String, Option<Value>)> = Vec::with_capacity(values.len());
         for (raw_key, raw_val) in values {
             let key = raw_key.trim();
             let Some(field) = schema.iter().find(|f| f.key == key) else {
@@ -606,24 +607,37 @@ impl PluginStorage {
             let normalized = validate_config_value(field, raw_val)?;
             let cleared = normalized.is_null()
                 || (field.kind == PluginConfigKind::String && normalized.as_str().is_some_and(|s| s.trim().is_empty()));
-            if !cleared {
+            if cleared {
+                updates.push((key.to_owned(), None));
+            } else {
                 let stored_val = match normalized {
                     Value::String(s) if field.kind == PluginConfigKind::String => Value::String(s.trim().to_owned()),
                     other => other,
                 };
-                normalized_entries.insert(key.to_owned(), stored_val);
+                updates.push((key.to_owned(), Some(stored_val)));
             }
         }
 
         let mut guard = self.project_config.lock().unwrap_or_else(|p| p.into_inner());
         let mut next = guard.clone();
-        if normalized_entries.is_empty() {
-            next.remove(project_key);
+        let mut entry = next.get(&project_key).cloned().unwrap_or_default();
+        for (key, maybe_val) in updates {
+            match maybe_val {
+                Some(val) => {
+                    entry.insert(key, val);
+                }
+                None => {
+                    entry.remove(&key);
+                }
+            }
+        }
+        if entry.is_empty() {
+            next.remove(&project_key);
         } else {
-            if !next.contains_key(project_key) && next.len() >= MAX_PROJECT_CONFIG_ENTRIES {
+            if !next.contains_key(&project_key) && next.len() >= MAX_PROJECT_CONFIG_ENTRIES {
                 bail!("Too many configured projects (max {MAX_PROJECT_CONFIG_ENTRIES}).");
             }
-            next.insert(project_key.to_owned(), normalized_entries);
+            next.insert(project_key, entry);
         }
         let body = serde_json::to_string_pretty(&next)?;
         let dst = self.dir.join(PROJECT_CONFIG_FILE);
@@ -642,9 +656,9 @@ impl PluginStorage {
     ) -> Option<String> {
         let project_map = self.project_config.lock().unwrap_or_else(|p| p.into_inner());
         let lookup = |dir: &Path| -> Option<String> {
-            let key = dir.to_string_lossy();
+            let key = strip_verbatim_prefix_str(&dir.to_string_lossy());
             project_map
-                .get(key.as_ref())
+                .get(&key)
                 .and_then(|entry| entry.get(command_key))
                 .and_then(Value::as_str)
                 .map(str::trim)
@@ -667,6 +681,49 @@ impl PluginStorage {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     }
+}
+
+pub(super) fn strip_verbatim_prefix_str(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\").or_else(|| raw.strip_prefix(r"\\?\unc\")) {
+        return format!(r"\\{unc}");
+    }
+    if let Some(local) = raw.strip_prefix(r"\\?\") {
+        return local.to_owned();
+    }
+    raw.to_owned()
+}
+
+pub(super) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    PathBuf::from(strip_verbatim_prefix_str(&path.to_string_lossy()))
+}
+
+fn normalize_project_config_map(
+    raw: BTreeMap<String, BTreeMap<String, Value>>,
+) -> BTreeMap<String, BTreeMap<String, Value>> {
+    let mut legacy = Vec::new();
+    let mut clean = Vec::new();
+    for (key, entry) in raw {
+        if entry.is_empty() {
+            continue;
+        }
+        let normalized = strip_verbatim_prefix_str(key.trim());
+        if normalized.is_empty() {
+            continue;
+        }
+        if normalized == key {
+            clean.push((normalized, entry));
+        } else {
+            legacy.push((normalized, entry));
+        }
+    }
+    let mut out: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    for (key, entry) in legacy {
+        out.entry(key).or_default().extend(entry);
+    }
+    for (key, entry) in clean {
+        out.entry(key).or_default().extend(entry);
+    }
+    out
 }
 
 pub(super) fn resolve_permitted_workspace_folder(roots: &[PathBuf], raw_folder: &str, label: &str) -> Result<PathBuf> {
@@ -692,7 +749,7 @@ pub(super) fn resolve_permitted_workspace_folder(roots: &[PathBuf], raw_folder: 
     if !allowed {
         bail!("Access denied: `{}` is outside permitted workspace roots.", canon.display());
     }
-    Ok(canon)
+    Ok(strip_verbatim_prefix(&canon))
 }
 
 pub(super) fn worktree_main_repo_root(folder: &Path) -> Option<PathBuf> {
@@ -721,7 +778,7 @@ pub(super) fn worktree_main_repo_root(folder: &Path) -> Option<PathBuf> {
         return None;
     }
     let main_repo = common_git_dir.parent()?;
-    std::fs::canonicalize(main_repo).ok()
+    std::fs::canonicalize(main_repo).ok().map(|p| strip_verbatim_prefix(&p))
 }
 
 fn default_for_field(field: &PluginConfigField) -> Value {
@@ -809,5 +866,97 @@ mod tests {
         scope.record_ok(probe, 8);
         assert!(!scope.is_breaker_open_now());
         assert_eq!(scope.scorecard().consecutive_errors, 0);
+    }
+
+    #[test]
+    fn project_config_merges_partial_updates_and_normalizes_verbatim_windows_keys() {
+        assert_eq!(strip_verbatim_prefix_str(r"\\?\C:\Users\Rocky\Icebow"), r"C:\Users\Rocky\Icebow");
+        assert_eq!(strip_verbatim_prefix_str(r"\\?\UNC\server\share\Icebow"), r"\\server\share\Icebow");
+        assert_eq!(strip_verbatim_prefix_str("/Users/rocky/Icebow"), "/Users/rocky/Icebow");
+
+        let tmp = std::env::temp_dir().join(format!("icebow-scope-projcfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let plugin_data = tmp.join("mobile-ota");
+        std::fs::create_dir_all(&plugin_data).unwrap();
+
+        // Seed legacy Windows verbatim key on disk alongside a clean key.
+        std::fs::write(
+            plugin_data.join(PROJECT_CONFIG_FILE),
+            serde_json::to_string_pretty(&json!({
+                r"\\?\C:\Users\Rocky\Icebow": {
+                    "ios_build_command": "scripts/legacy-ios.sh",
+                    "android_build_command": "scripts/legacy-android.sh",
+                },
+                r"C:\Users\Rocky\Icebow": {
+                    "ios_build_command": "scripts/clean-ios.sh",
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let schema = vec![
+            PluginConfigField {
+                key: "ios_build_command".into(),
+                label: "iOS Debug".into(),
+                description: String::new(),
+                kind: PluginConfigKind::String,
+                default_value: json!(""),
+                options: Vec::new(),
+            },
+            PluginConfigField {
+                key: "android_build_command".into(),
+                label: "Android Debug".into(),
+                description: String::new(),
+                kind: PluginConfigKind::String,
+                default_value: json!(""),
+                options: Vec::new(),
+            },
+        ];
+
+        let storage = PluginStorage::open(&tmp, "mobile-ota").unwrap();
+        let loaded = storage.project_configs();
+        assert_eq!(loaded.len(), 1);
+        let entry = loaded.get(r"C:\Users\Rocky\Icebow").expect("verbatim key normalized on load");
+        assert_eq!(entry["ios_build_command"], "scripts/clean-ios.sh");
+        assert_eq!(entry["android_build_command"], "scripts/legacy-android.sh");
+        assert_eq!(
+            storage.resolve_project_command(&schema, Path::new(r"\\?\C:\Users\Rocky\Icebow"), "android_build_command"),
+            Some("scripts/legacy-android.sh".into())
+        );
+
+        // Saving only Android keys preserves iOS keys.
+        let after_android = storage
+            .set_project_config_values(
+                &schema,
+                r"\\?\C:\Users\Rocky\Icebow",
+                BTreeMap::from([("android_build_command".into(), json!("./gradlew assembleDebug"))]),
+            )
+            .unwrap();
+        assert_eq!(after_android[r"C:\Users\Rocky\Icebow"]["ios_build_command"], "scripts/clean-ios.sh");
+        assert_eq!(after_android[r"C:\Users\Rocky\Icebow"]["android_build_command"], "./gradlew assembleDebug");
+
+        // Clearing only Android keys keeps iOS keys intact.
+        let after_clear_android = storage
+            .set_project_config_values(
+                &schema,
+                r"C:\Users\Rocky\Icebow",
+                BTreeMap::from([("android_build_command".into(), Value::Null)]),
+            )
+            .unwrap();
+        assert_eq!(after_clear_android[r"C:\Users\Rocky\Icebow"]["ios_build_command"], "scripts/clean-ios.sh");
+        assert!(!after_clear_android[r"C:\Users\Rocky\Icebow"].contains_key("android_build_command"));
+
+        // Clearing the last remaining key removes the project entry entirely.
+        let after_clear_all = storage
+            .set_project_config_values(
+                &schema,
+                r"C:\Users\Rocky\Icebow",
+                BTreeMap::from([("ios_build_command".into(), Value::Null)]),
+            )
+            .unwrap();
+        assert!(!after_clear_all.contains_key(r"C:\Users\Rocky\Icebow"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -119,9 +119,23 @@ function toPosixPath(p) {
   return p.split(path.sep).join('/');
 }
 
+export function stripWindowsVerbatimPrefix(rawPath) {
+  const s = String(rawPath || '').trim();
+  if (!s) return '';
+  if (s.startsWith('\\\\?\\UNC\\') || s.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${s.slice(8)}`;
+  }
+  if (s.startsWith('\\\\?\\')) {
+    return s.slice(4);
+  }
+  return s;
+}
+
 function safeRealpath(p) {
+  const clean = stripWindowsVerbatimPrefix(p);
+  if (!clean) return '';
   try {
-    return fs.realpathSync(p);
+    return fs.realpathSync(clean);
   } catch {
     return '';
   }
@@ -714,7 +728,7 @@ export function resolveWorktreeMainRepo(projectDir) {
       .map((l) => l.trim())
       .find((l) => l.startsWith('gitdir:'));
     if (!line) return '';
-    const rawGitDir = line.slice('gitdir:'.length).trim();
+    const rawGitDir = stripWindowsVerbatimPrefix(line.slice('gitdir:'.length).trim());
     if (!rawGitDir) return '';
     const resolvedGitDir = fs.realpathSync(path.isAbsolute(rawGitDir) ? rawGitDir : path.join(projectDir, rawGitDir));
     const worktreesDir = path.dirname(resolvedGitDir);
@@ -1107,10 +1121,11 @@ export function scanProjects({
   const seen = new Set();
   const candidates = [];
   const addCandidate = (rawPath, nameHint = '') => {
-    if (typeof rawPath !== 'string' || !rawPath.trim()) return;
+    const clean = stripWindowsVerbatimPrefix(rawPath);
+    if (!clean) return;
     let resolved;
     try {
-      resolved = fs.realpathSync(rawPath.trim());
+      resolved = fs.realpathSync(clean);
       if (!fs.statSync(resolved).isDirectory()) return;
     } catch {
       return;
@@ -1270,7 +1285,7 @@ export function resolveTargetProject(
   { allowedRoots = [], buildReceipts = {}, inspectPackage } = {},
 ) {
   if (rawProject && String(rawProject).trim()) {
-    const input = String(rawProject).trim();
+    const input = stripWindowsVerbatimPrefix(rawProject);
     let resolved;
     try {
       resolved = fs.realpathSync(input);
