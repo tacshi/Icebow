@@ -15,6 +15,28 @@ use super::{
 };
 use crate::agent::routing;
 
+/// This computer's load right now, for an agent deciding whether to start heavy work such as a Rust
+/// build: its resources, whether it is short of them, and the Rust compiles queued at rustc-gate.
+pub(crate) fn load_now(
+    machine: &MachineInfo,
+    resources: Option<&MachineResources>,
+    compile_queue: Option<&str>,
+) -> Option<String> {
+    let mut lines = Vec::new();
+    if let Some(res) = resources
+        && let Some(line) = resources_line(machine, res)
+    {
+        lines.push(format!("This computer now: {line}"));
+        let assessment = routing::assess_resource_pressure(machine, Some(res), false);
+        if assessment.pressure >= routing::ResourcePressure::Constrained {
+            let why = assessment.reason.map(|why| format!(" ({why})")).unwrap_or_default();
+            lines.push(format!("It is short of resources{why}: hold off on heavy builds, and run only narrow tests."));
+        }
+    }
+    lines.extend(compile_queue.map(str::to_owned));
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 pub(super) fn listed_terminals(shells: &[Shell]) -> String {
     if shells.is_empty() {
         return "No terminals are open on this computer.".to_owned();

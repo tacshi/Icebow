@@ -1737,7 +1737,8 @@ impl Host {
 
     /// Gives `what` to the session's agent, so that no other session here uses it until its turn
     /// ends, waiting up to `wait` seconds while another holds it; what the sessions it works for
-    /// (`asking`) hold is its own too. Says how it stands, in words for the agent.
+    /// (`asking`) hold is its own too. Says how it stands, in words for the agent, with this
+    /// computer's load now so the agent can judge whether to start heavy work.
     pub(crate) async fn claim(
         &self,
         session: &SessionId,
@@ -1746,7 +1747,17 @@ impl Host {
         wait: u64,
         asking: &[SessionId],
     ) -> Result<String> {
-        self.claims.claim(session, what, why, wait, asking).await
+        let told = self.claims.claim(session, what, why, wait, asking).await?;
+        Ok(match self.load_now() {
+            Some(load) => format!("{told}\n\n{load}"),
+            None => told,
+        })
+    }
+
+    /// This computer's load now, in words for an agent: resources, and Rust compiles at rustc-gate.
+    fn load_now(&self) -> Option<String> {
+        let queue = crate::machine::resources::rust_compile_queue();
+        crate::agent::load_now(&self.setup.machine(), self.setup.resources().as_ref(), queue.as_deref())
     }
 
     /// Lets go of what the session's agent claimed: `what`, or else all of it.
