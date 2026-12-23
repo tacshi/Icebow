@@ -400,14 +400,219 @@ fn prepare_workdir(home: &Path, job_id: &str, folder: Option<&str>, sync: &JobSy
     }
 }
 
-fn shell_command(shell: JobShell, command: &str) -> Command {
+#[cfg(any(windows, test))]
+fn is_env_assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else { return false };
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Parses optional leading `NAME=value` assignments and returns `(start, end, unquoted)` for the
+/// first executable token in `command`.
+#[cfg(any(windows, test))]
+fn first_command_token(command: &str) -> Option<(usize, usize, String)> {
+    let bytes = command.as_bytes();
+    let mut i = 0;
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let start = i;
+        let mut unquoted = String::new();
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                    i += 1;
+                } else if q == b'"' && b == b'\\' && i + 1 < bytes.len() && matches!(bytes[i + 1], b'"' | b'\\') {
+                    unquoted.push(bytes[i + 1] as char);
+                    i += 2;
+                } else {
+                    let ch = command[i..].chars().next()?;
+                    unquoted.push(ch);
+                    i += ch.len_utf8();
+                }
+            } else if b == b'\'' || b == b'"' {
+                quote = Some(b);
+                i += 1;
+            } else if b.is_ascii_whitespace() {
+                break;
+            } else {
+                let ch = command[i..].chars().next()?;
+                unquoted.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        let end = i;
+        if is_env_assignment(&unquoted) && !command[start..end].starts_with(['\'', '"']) {
+            continue;
+        }
+        return Some((start, end, unquoted));
+    }
+}
+
+#[cfg(any(windows, test))]
+fn has_posix_script_extension(token: &str) -> bool {
+    let file_name = token.rsplit(['/', '\\']).next().unwrap_or(token);
+    let lower = file_name.to_ascii_lowercase();
+    for ext in [".sh", ".bash", ".zsh", ".ksh"] {
+        if let Some(stem) = lower.strip_suffix(ext) {
+            return !stem.is_empty();
+        }
+    }
+    false
+}
+
+#[cfg(any(windows, test))]
+fn has_shebang(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut magic = [0_u8; 2];
+    std::io::Read::read_exact(&mut f, &mut magic).is_ok() && &magic == b"#!"
+}
+
+#[cfg(any(windows, test))]
+fn has_windows_executable_sibling(path: &Path) -> bool {
+    let base = path.as_os_str();
+    for ext in [".exe", ".com", ".bat", ".cmd", ".ps1"] {
+        let mut candidate = base.to_os_string();
+        candidate.push(ext);
+        if Path::new(&candidate).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detects commands whose leading executable is a POSIX shell script (`.sh`/`.bash`/`.zsh`/`.ksh`,
+/// or a `#!` extensionless script with no Windows executable sibling). On Windows, passing such a
+/// command directly to `powershell -Command` causes PowerShell to invoke `ShellExecute` on the
+/// script's file association, detaching it with empty output and exit code 0.
+#[cfg(any(windows, test))]
+fn extract_posix_script_command(command: &str, workdir: Option<&Path>) -> Option<(String, String)> {
+    let (start, end, token) = first_command_token(command)?;
+    let is_posix = if has_posix_script_extension(&token) {
+        true
+    } else if let Some(dir) = workdir
+        && (token.contains('/') || token.contains('\\'))
+    {
+        let file_name = token.rsplit(['/', '\\']).next().unwrap_or(&token);
+        let no_ext = !file_name.trim_start_matches('.').contains('.');
+        let candidate = dir.join(&token);
+        no_ext && candidate.is_file() && has_shebang(&candidate) && !has_windows_executable_sibling(&candidate)
+    } else {
+        false
+    };
+    if !is_posix {
+        return None;
+    }
+
+    let raw_token = &command[start..end];
+    let mut rewritten = raw_token.replace('\\', "/");
+    let unquoted_norm = token.replace('\\', "/");
+    if !unquoted_norm.contains('/') && workdir.is_some_and(|dir| dir.join(&token).is_file()) {
+        if let Some(first) = rewritten.chars().next()
+            && matches!(first, '\'' | '"')
+        {
+            rewritten.insert_str(1, "./");
+        } else {
+            rewritten.insert_str(0, "./");
+        }
+    }
+    let mut posix_command = String::with_capacity(command.len() + 2);
+    posix_command.push_str(&command[..start]);
+    posix_command.push_str(&rewritten);
+    posix_command.push_str(&command[end..]);
+    Some((token, posix_command))
+}
+
+#[cfg(any(windows, test))]
+fn is_wsl_bash_stub(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    lower.contains("\\windows\\system32\\")
+        || lower.contains("\\windows\\sysnative\\")
+        || lower.contains("\\microsoft\\windowsapps\\")
+}
+
+#[cfg(windows)]
+fn find_windows_posix_shell() -> Option<PathBuf> {
+    let mut candidates = Vec::<PathBuf>::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for exe in ["bash.exe", "sh.exe"] {
+                let candidate = dir.join(exe);
+                if candidate.is_file() && !is_wsl_bash_stub(&candidate) {
+                    candidates.push(candidate);
+                }
+            }
+            let git_exe = dir.join("git.exe");
+            if git_exe.is_file()
+                && let Some(root) = dir.parent()
+            {
+                for rel in [r"bin\bash.exe", r"usr\bin\bash.exe", r"bin\sh.exe", r"usr\bin\sh.exe"] {
+                    let candidate = root.join(rel);
+                    if candidate.is_file() {
+                        candidates.push(candidate);
+                    }
+                }
+            }
+        }
+    }
+    for env_key in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(base) = std::env::var_os(env_key) {
+            let git_root = PathBuf::from(base).join("Git");
+            for rel in [r"bin\bash.exe", r"usr\bin\bash.exe", r"bin\sh.exe", r"usr\bin\sh.exe"] {
+                let candidate = git_root.join(rel);
+                if candidate.is_file() {
+                    candidates.push(candidate);
+                }
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let git_root = PathBuf::from(local).join("Programs").join("Git");
+        for rel in [r"bin\bash.exe", r"usr\bin\bash.exe", r"bin\sh.exe", r"usr\bin\sh.exe"] {
+            let candidate = git_root.join(rel);
+            if candidate.is_file() {
+                candidates.push(candidate);
+            }
+        }
+    }
+    candidates
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bash.exe")))
+        .or_else(|| candidates.first())
+        .cloned()
+}
+
+fn shell_command(shell: JobShell, command: &str, workdir: Option<&Path>) -> Result<Command> {
     let mut cmd = match shell {
         JobShell::Default => {
-            if cfg!(windows) {
-                let mut c = Command::new("powershell");
-                c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
-                c
-            } else {
+            #[cfg(windows)]
+            {
+                if let Some((script, posix_command)) = extract_posix_script_command(command, workdir) {
+                    let Some(posix_shell) = find_windows_posix_shell() else {
+                        bail!(
+                            "Cannot run shell script `{script}` on Windows because no bash/sh interpreter (such as Git Bash) was found. Install Git for Windows or configure a PowerShell/batch command."
+                        );
+                    };
+                    let mut c = Command::new(posix_shell);
+                    c.args(["-c", &posix_command]);
+                    c
+                } else {
+                    let mut c = Command::new("powershell");
+                    c.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+                    c
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = workdir;
                 let mut c = Command::new("sh");
                 c.args(["-c", command]);
                 c
@@ -429,7 +634,11 @@ fn shell_command(shell: JobShell, command: &str) -> Command {
             c
         }
         JobShell::Sh => {
-            let mut c = Command::new("sh");
+            #[cfg(windows)]
+            let sh_bin = find_windows_posix_shell().unwrap_or_else(|| PathBuf::from("sh"));
+            #[cfg(not(windows))]
+            let sh_bin = PathBuf::from("sh");
+            let mut c = Command::new(sh_bin);
             c.args(["-c", command]);
             c
         }
@@ -439,7 +648,7 @@ fn shell_command(shell: JobShell, command: &str) -> Command {
     cmd.process_group(0);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    cmd
+    Ok(cmd)
 }
 
 fn safe_job_env_key(key: &str) -> bool {
@@ -516,7 +725,17 @@ async fn run_job(
     artifacts: Vec<String>,
     timeout: Duration,
 ) {
-    let mut cmd = shell_command(shell, &command);
+    let mut cmd = match shell_command(shell, &command, Some(&workdir)) {
+        Ok(cmd) => cmd,
+        Err(why) => {
+            entry.now.send_modify(|s| {
+                s.state = JobState::Failed;
+                s.error = Some(format!("{why:#}"));
+            });
+            clear_own_work(&workdir, &job_dir);
+            return;
+        }
+    };
     cmd.current_dir(&workdir);
     for (k, v) in env {
         if safe_job_env_key(&k) {
@@ -964,9 +1183,54 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn cmd_hears_quotes_as_they_were_written() {
-        let out = shell_command(JobShell::Cmd, r#"echo "two words" & echo done"#).output().await.unwrap();
+        let out =
+            shell_command(JobShell::Cmd, r#"echo "two words" & echo done"#, None).unwrap().output().await.unwrap();
         let said = String::from_utf8_lossy(&out.stdout).replace('\r', "");
         assert_eq!(said.lines().map(str::trim_end).collect::<Vec<_>>(), [r#""two words""#, "done"]);
+    }
+
+    #[test]
+    fn detects_posix_script_commands_and_normalizes_windows_separators() {
+        let dir = std::env::temp_dir().join(format!("icebow-jobs-posix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(dir.join("build.sh"), "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::write(dir.join("gradlew"), "#!/bin/sh\necho gradle\n").unwrap();
+        std::fs::write(dir.join("gradlew.bat"), "@echo off\r\n").unwrap();
+        std::fs::write(dir.join("scripts/custom-runner"), "#!/usr/bin/env bash\necho custom\n").unwrap();
+
+        assert_eq!(
+            extract_posix_script_command("scripts/run-ios.sh --ipa", Some(&dir)),
+            Some(("scripts/run-ios.sh".into(), "scripts/run-ios.sh --ipa".into()))
+        );
+        assert_eq!(
+            extract_posix_script_command(r"scripts\run-apk.sh --apk", Some(&dir)),
+            Some((r"scripts\run-apk.sh".into(), "scripts/run-apk.sh --apk".into()))
+        );
+        assert_eq!(
+            extract_posix_script_command(r#"FOO=1 "scripts\my build.sh" --release"#, Some(&dir)),
+            Some((r"scripts\my build.sh".into(), r#"FOO=1 "scripts/my build.sh" --release"#.into()))
+        );
+        assert_eq!(
+            extract_posix_script_command("build.sh --flag", Some(&dir)),
+            Some(("build.sh".into(), "./build.sh --flag".into()))
+        );
+        assert_eq!(
+            extract_posix_script_command("scripts/custom-runner --ipa", Some(&dir)),
+            Some(("scripts/custom-runner".into(), "scripts/custom-runner --ipa".into()))
+        );
+        // Extensionless `gradlew` has a `gradlew.bat` sibling, so Windows PowerShell should handle it.
+        assert_eq!(extract_posix_script_command("./gradlew assembleDebug", Some(&dir)), None);
+        // Non-POSIX commands stay on PowerShell.
+        assert_eq!(extract_posix_script_command("node make-ipa.mjs", Some(&dir)), None);
+        assert_eq!(extract_posix_script_command(r".\scripts\build-windows.ps1", Some(&dir)), None);
+        assert_eq!(extract_posix_script_command("gradlew.bat assembleDebug", Some(&dir)), None);
+
+        assert!(is_wsl_bash_stub(Path::new(r"C:\Windows\System32\bash.exe")));
+        assert!(is_wsl_bash_stub(Path::new(r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe")));
+        assert!(!is_wsl_bash_stub(Path::new(r"C:\Program Files\Git\bin\bash.exe")));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

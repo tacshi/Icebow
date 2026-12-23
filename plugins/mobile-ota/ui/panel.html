@@ -361,6 +361,24 @@
       background: rgba(239, 68, 68, 0.08);
       overflow-wrap: anywhere;
     }
+    .host-notice {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      line-height: 1.45;
+      color: light-dark(#92400e, #fcd34d);
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      background: rgba(245, 158, 11, 0.08);
+    }
+    .host-notice > span {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
     details summary {
       cursor: pointer;
       font-size: 11.5px;
@@ -634,7 +652,10 @@
       <button id="refreshBtn" class="ghost" type="button" title="Refresh project freshness">Refresh</button>
     </div>
 
-    <div id="hostHint" class="meta" hidden></div>
+    <div id="hostHint" class="host-notice" hidden>
+      <span id="hostHintText"></span>
+      <button id="switchAndroidBtn" class="ghost xs" type="button">Switch to Android</button>
+    </div>
 
     <div class="row-between" id="freshnessRow" hidden>
       <span id="freshnessPill" class="pill"></span>
@@ -1011,6 +1032,8 @@
     const dotIos = document.getElementById('dotIos');
     const dotAndroid = document.getElementById('dotAndroid');
     const hostHint = document.getElementById('hostHint');
+    const hostHintText = document.getElementById('hostHintText');
+    const switchAndroidBtn = document.getElementById('switchAndroidBtn');
     const projectSelect = document.getElementById('projectSelect');
     const freshnessRow = document.getElementById('freshnessRow');
     const freshnessPill = document.getElementById('freshnessPill');
@@ -1374,12 +1397,13 @@
       const isBuilding = activeBuild && (activeBuild.status === 'building' || activeBuild.status === 'serving');
 
       const hostPlat = currentState.hostPlatform || 'darwin';
-      if (selectedPlatform === 'ios' && hostPlat !== 'darwin') {
+      const isNonMacIos = selectedPlatform === 'ios' && hostPlat !== 'darwin';
+      if (isNonMacIos) {
         hostHint.hidden = false;
-        hostHint.textContent = 'Native iOS builds require macOS. You can switch to Android above or serve an existing .ipa file below.';
+        hostHintText.textContent = 'Native iOS builds require macOS. Switch to Android to build on this host, or serve an existing .ipa file below.';
       } else {
         hostHint.hidden = true;
-        hostHint.textContent = '';
+        hostHintText.textContent = '';
       }
 
       dotIos.hidden = !Boolean(proj && proj.ios && proj.ios.hasBuildScript);
@@ -1391,7 +1415,8 @@
         dotRelease.hidden = true;
         configSummaryBox.hidden = true;
         configEditorBox.hidden = true;
-        primaryActionRow.hidden = false;
+        primaryActionRow.hidden = isNonMacIos;
+        primaryActionBtn.classList.remove('ghost');
         primaryActionBtn.textContent = 'Build & Serve';
         primaryActionBtn.disabled = true;
         forceRebuildBtn.hidden = true;
@@ -1412,6 +1437,14 @@
       if (!needsBuild && sub.artifactPath) {
         freshnessPill.className = 'pill fresh';
         freshnessPill.textContent = reason || 'Up to date';
+      } else if (isNonMacIos) {
+        if (sub.artifactPath) {
+          freshnessPill.className = 'pill';
+          freshnessPill.textContent = 'Existing .ipa ready · macOS required to rebuild';
+        } else {
+          freshnessPill.className = 'pill stale';
+          freshnessPill.textContent = 'macOS required for native iOS builds';
+        }
       } else if (!activeCmd) {
         freshnessPill.className = 'pill';
         freshnessPill.textContent = sub.artifactPath
@@ -1434,16 +1467,16 @@
       projectMeta.textContent = metaParts.join(' · ');
 
       const key = currentEditKey(proj);
-      const autoOpenSetup = !hasAnyCmd && !sub.artifactPath && editorDismissedKey !== key && !isBuilding && !(selectedPlatform === 'ios' && hostPlat !== 'darwin');
+      const autoOpenSetup = !hasAnyCmd && !sub.artifactPath && editorDismissedKey !== key && !isBuilding && !isNonMacIos;
       const isEditing = !isBuilding && (editingKey === key || autoOpenSetup);
       const canServeNow = !needsBuild && Boolean(sub.artifactPath);
-      const primaryIsConfigure = !isBuilding && !canServeNow && !activeCmd && !isEditing;
+      const primaryIsConfigure = !isBuilding && !canServeNow && !activeCmd && !isEditing && !isNonMacIos;
 
       lblDebugCmd.textContent = `${spec.label} debug build command`;
       lblReleaseCmd.textContent = `${spec.label} release build command (optional)`;
       lblOutputPath.textContent = spec.outputLabel;
-      cfgDebugCmd.placeholder = spec.debugPlaceholder;
-      cfgReleaseCmd.placeholder = spec.releasePlaceholder;
+      cfgDebugCmd.placeholder = isNonMacIos ? 'e.g. custom remote/cross-platform iOS build command' : spec.debugPlaceholder;
+      cfgReleaseCmd.placeholder = isNonMacIos ? 'e.g. custom remote/cross-platform release command' : spec.releasePlaceholder;
       cfgOutputPath.placeholder = spec.outputPlaceholder;
 
       if (isEditing) {
@@ -1456,7 +1489,9 @@
         configEditorTitle.textContent = hasAnyCmd
           ? `${spec.label} build config · ${proj.name}`
           : `Configure ${spec.label} build script · ${proj.name}`;
-        if (sub.configSource === 'worktree' && sub.configInheritedFrom) {
+        if (isNonMacIos) {
+          configEditorHint.textContent = 'Native iOS builds require macOS. Only configure a cross-platform or remote iOS build command here.';
+        } else if (sub.configSource === 'worktree' && sub.configInheritedFrom) {
           const parentName = sub.configInheritedFrom.split(/[\\/]/).filter(Boolean).pop() || sub.configInheritedFrom;
           configEditorHint.textContent = `Inheriting ${spec.label} config from ${parentName}. Saving here overrides this worktree.`;
         } else if (!hasAnyCmd) {
@@ -1503,12 +1538,15 @@
           configCmdPreview.hidden = true;
           configOutputMeta.hidden = true;
           configMissingNotice.hidden = false;
-          configMissingNotice.textContent = hasAnyCmd
-            ? `No ${spec.label} ${selectedMode} build command configured for ${proj.name}.`
-            : `No ${spec.label} build script configured for ${proj.name} yet.`;
+          configMissingNotice.textContent = isNonMacIos
+            ? 'Native iOS builds require macOS. Configure a custom remote script if you build iOS elsewhere, or serve an existing .ipa below.'
+            : hasAnyCmd
+              ? `No ${spec.label} ${selectedMode} build command configured for ${proj.name}.`
+              : `No ${spec.label} build script configured for ${proj.name} yet.`;
         }
       }
 
+      primaryActionBtn.classList.remove('ghost');
       if (isBuilding) {
         primaryActionRow.hidden = false;
         primaryActionBtn.textContent = activeBuild.status === 'serving' ? 'Starting OTA…' : 'Building…';
@@ -1519,7 +1557,18 @@
         primaryActionBtn.textContent = `Serve ${spec.label} (${selectedTtl}m)`;
         primaryActionBtn.disabled = busy;
         if (activeCmd) {
-          forceRebuildBtn.textContent = 'Force Rebuild & Serve';
+          forceRebuildBtn.textContent = isNonMacIos ? 'Run Custom Script & Serve' : 'Force Rebuild & Serve';
+          forceRebuildBtn.hidden = false;
+          forceRebuildBtn.disabled = busy;
+        } else {
+          forceRebuildBtn.hidden = true;
+        }
+      } else if (isNonMacIos && sub.artifactPath) {
+        primaryActionRow.hidden = false;
+        primaryActionBtn.textContent = `Serve Existing iOS .ipa (${selectedTtl}m)`;
+        primaryActionBtn.disabled = busy;
+        if (activeCmd) {
+          forceRebuildBtn.textContent = 'Run Custom Script & Serve';
           forceRebuildBtn.hidden = false;
           forceRebuildBtn.disabled = busy;
         } else {
@@ -1527,10 +1576,13 @@
         }
       } else if (activeCmd) {
         primaryActionRow.hidden = false;
-        primaryActionBtn.textContent = `Build & Serve ${spec.label} (${selectedTtl}m)`;
+        if (isNonMacIos) primaryActionBtn.classList.add('ghost');
+        primaryActionBtn.textContent = isNonMacIos
+          ? `Run Custom iOS Script (${selectedTtl}m)`
+          : `Build & Serve ${spec.label} (${selectedTtl}m)`;
         primaryActionBtn.disabled = busy;
         forceRebuildBtn.hidden = true;
-      } else if (isEditing) {
+      } else if (isEditing || isNonMacIos) {
         primaryActionRow.hidden = true;
         forceRebuildBtn.hidden = true;
       } else {
@@ -1549,6 +1601,11 @@
       if (!proj || !sub) {
         showError('No workspace project found. Add a project to Icebow or serve a custom .ipa/.apk path below.');
         return;
+      }
+      const hostPlat = currentState.hostPlatform || 'darwin';
+      const isNonMacIos = selectedPlatform === 'ios' && hostPlat !== 'darwin';
+      if (!forceRebuild && isNonMacIos && sub.artifactPath) {
+        return serveFile(sub.artifactPath, selectedTtl, primaryActionBtn);
       }
       const activeCmd = activeCommandFor(sub);
       const needsBuild = selectedMode === 'release' ? Boolean(sub.needsBuildRelease) : Boolean(sub.needsBuild);
@@ -1951,6 +2008,7 @@
 
     platIosBtn.addEventListener('click', () => setPlatform('ios', true));
     platAndroidBtn.addEventListener('click', () => setPlatform('android', true));
+    switchAndroidBtn.addEventListener('click', () => setPlatform('android', true));
     modeDebugBtn.addEventListener('click', () => setMode('debug'));
     modeReleaseBtn.addEventListener('click', () => setMode('release'));
     for (const btn of ttlButtons) {
@@ -2154,9 +2212,10 @@
 
       if (!userSelectedPlatform) {
         const hostSavedPlat = s.selectedPlatform === 'android' || s.selectedPlatform === 'ios' ? s.selectedPlatform : '';
-        const localSavedPlat = readLocal(LAST_PLATFORM_STORAGE_KEY);
         const defaultPlat = s.hostPlatform && s.hostPlatform !== 'darwin' ? 'android' : 'ios';
-        setPlatform(hostSavedPlat || localSavedPlat || defaultPlat, false);
+        const localSavedPlat = readLocal(LAST_PLATFORM_STORAGE_KEY);
+        const preferredLocal = defaultPlat === 'android' && localSavedPlat === 'ios' ? '' : localSavedPlat;
+        setPlatform(hostSavedPlat || preferredLocal || defaultPlat, false);
       }
 
       const prov = s.providers || {};

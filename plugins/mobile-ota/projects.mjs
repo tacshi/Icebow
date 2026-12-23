@@ -618,9 +618,11 @@ export function suggestPaths({
     }
     for (const root of canonicalRoots) knownProjectDirs.add(toPosixPath(root));
 
-    const queryLower = rawQuery.toLowerCase();
+    const normalizedQuery = rawQuery.replace(/\\/g, '/');
+    const queryLower = normalizedQuery.toLowerCase();
+    const isAbsPathQuery = normalizedQuery.startsWith('/') || /^[a-zA-Z]:\//.test(normalizedQuery);
 
-    if (!rawQuery || !rawQuery.startsWith('/')) {
+    if (!rawQuery || !isAbsPathQuery) {
       for (const pkg of knownPkgs.values()) {
         const lower = pkg.abs.toLowerCase();
         const baseLower = path.basename(pkg.abs).toLowerCase();
@@ -634,11 +636,11 @@ export function suggestPaths({
         pushCandidate({ value: dirWithSlash, label: dirWithSlash, kind: 'dir', isDir: true, score: 100 });
       }
     } else {
-      const normalized = rawQuery.replace(/\\/g, '/');
-      if (normalized.split('/').includes('..')) return [];
-      const slashIdx = normalized.lastIndexOf('/');
-      const dirPart = normalized.slice(0, slashIdx) || '/';
-      const namePart = normalized.slice(slashIdx + 1);
+      if (normalizedQuery.split('/').includes('..')) return [];
+      const slashIdx = normalizedQuery.lastIndexOf('/');
+      let dirPart = normalizedQuery.slice(0, slashIdx) || '/';
+      if (/^[a-zA-Z]:$/.test(dirPart)) dirPart = `${dirPart}/`;
+      const namePart = normalizedQuery.slice(slashIdx + 1);
       const nameLower = namePart.toLowerCase();
       const resolvedDir = safeRealpath(dirPart);
 

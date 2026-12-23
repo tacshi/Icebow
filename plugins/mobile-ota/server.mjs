@@ -1233,9 +1233,24 @@ async function pollActiveBuild(build) {
           build.status = 'failed';
           build.finishedAt = Date.now();
           const expectedHint = build.requestedFileOverride || build.outputRelPath;
-          build.error = expectedHint
-            ? `Build finished (exit 0), but no ${spec.ext} was found at ${path.join(build.projectDir, expectedHint)}.`
-            : `Build finished (exit 0), but no ${spec.ext} was found in ${build.projectDir}. Set the project's ${spec.ext} output path in Build Config.`;
+          const noOutput = !String(build.tail || '').trim();
+          const nonMacIos = build.platform === 'ios' && process.platform !== 'darwin';
+          const where = expectedHint
+            ? `at ${path.join(build.projectDir, expectedHint)}`
+            : `in ${build.projectDir}`;
+          if (nonMacIos) {
+            build.error = noOutput
+              ? `Build finished (exit 0) with no output, and no ${spec.ext} was found ${where}. Native iOS builds require macOS; switch to Android, build on a Mac host, or serve an existing .ipa file.`
+              : `Build finished (exit 0), but no ${spec.ext} was found ${where}. Native iOS builds require macOS; if using a custom remote iOS build script, set the project's ${spec.ext} output path in Build Config.`;
+          } else if (noOutput) {
+            build.error = expectedHint
+              ? `Build finished (exit 0) with no output, and no ${spec.ext} was found ${where}. Verify the build command runs on this computer.`
+              : `Build finished (exit 0) with no output, and no ${spec.ext} was found ${where}. Verify the build command runs on this computer or set the project's ${spec.ext} output path in Build Config.`;
+          } else {
+            build.error = expectedHint
+              ? `Build finished (exit 0), but no ${spec.ext} was found ${where}.`
+              : `Build finished (exit 0), but no ${spec.ext} was found ${where}. Set the project's ${spec.ext} output path in Build Config.`;
+          }
           await pushCanvasState();
           await syncDockBadge();
           await postBuildProgressCard(build, {
@@ -1452,6 +1467,11 @@ async function prepareBuild({
   const configuredCommand =
     normalizedMode === 'release' ? projectSettings.releaseBuildCommand : projectSettings.buildCommand;
   if (!configuredCommand) {
+    if (inferredPlatform === 'ios' && process.platform !== 'darwin') {
+      throw new Error(
+        `Native iOS builds require macOS. Switch to Android on this computer, build on a macOS host, or serve an existing .ipa file.`,
+      );
+    }
     throw new Error(
       `No ${spec.label} ${normalizedMode} build command configured for ${target.name}. Configure a custom build script for this project in the Mobile OTA Installer panel.`,
     );

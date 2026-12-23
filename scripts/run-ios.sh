@@ -1,5 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  want_help=false
+  for arg in "$@"; do
+    if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
+      want_help=true
+      break
+    fi
+  done
+  if [[ "$want_help" != true ]]; then
+    echo "Error: iOS builds require macOS (Xcode and codesign are only available on macOS)." >&2
+    exit 1
+  fi
+fi
+
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 
 show_help() {
