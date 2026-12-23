@@ -217,6 +217,7 @@
       "delete_branch": "ブランチを削除",
       "deleting_branch": "ブランチを削除中…",
       "draft": "ドラフト",
+      "draft_pr_cannot_be_merged": "マージするにはレビュー準備完了にする必要があります。",
       "expand_all": "すべて展開",
       "failed_of_total_noun_failed": "%{noun} %{total} 件中 %{failed} 件が失敗",
       "files": "ファイル",

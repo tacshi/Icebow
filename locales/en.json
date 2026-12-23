@@ -217,6 +217,7 @@
       "delete_branch": "Delete branch",
       "deleting_branch": "Deleting branch…",
       "draft": "Draft",
+      "draft_pr_cannot_be_merged": "Mark it ready for review before it can be merged.",
       "expand_all": "Expand all",
       "failed_of_total_noun_failed": "%{failed} of %{total} %{noun} failed",
       "files": "Files",

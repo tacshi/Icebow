@@ -217,6 +217,7 @@
       "delete_branch": "Eliminar rama",
       "deleting_branch": "Eliminando rama…",
       "draft": "Borrador",
+      "draft_pr_cannot_be_merged": "Márcalo como listo para revisión antes de poder fusionar.",
       "expand_all": "Expandir todo",
       "failed_of_total_noun_failed": "%{failed} de %{total} %{noun} fallidas",
       "files": "Archivos",

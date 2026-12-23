@@ -217,6 +217,7 @@
       "delete_branch": "删除分支",
       "deleting_branch": "正在删除分支…",
       "draft": "草稿",
+      "draft_pr_cannot_be_merged": "需先标记为可审核才能合并。",
       "expand_all": "全部展开",
       "failed_of_total_noun_failed": "%{total} 项%{noun}中 %{failed} 项失败",
       "files": "文件",
