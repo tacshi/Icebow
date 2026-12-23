@@ -239,86 +239,39 @@ impl Surface for SessionSurface {
         Some(
             dynamic(move || {
                 if let Some((host, child_id, sidecar)) = is_role.get() {
-                    let parent = sidecar.parent.clone();
-                    let agent =
-                        if sidecar.agent_id.is_empty() { sidecar.handle.clone() } else { sidecar.agent_id.clone() };
-                    let parent_remote = parent.clone();
-                    let agent_remote = agent.clone();
-                    let child_for_reset = child_id.clone();
-                    let child_for_reset_nav = child_id.clone();
-                    let sidecar_press = sidecar.clone();
-                    let sidecar_nav = sidecar.clone();
-                    let child_for_access = stored(child_id.clone());
-                    let handle_str = stored(SharedString::from(sidecar.handle.clone()));
-                    let agent_for_draft = stored(sidecar.agent_id.clone());
+                    let child_for_access = stored(child_id);
+                    let handle_str = stored(SharedString::from(sidecar.handle));
                     let remote_comp = stored(sidecar.parent_host.is_some().then(|| host.computer_name()));
-                    let access_picker = SidecarAccessPicker {
-                        handle: move || handle_str.get(),
-                        access: move || {
-                            child_for_access
-                                .with(|sid| host.session(sid).and_then(|s| s.role).map(|r| r.access))
-                                .unwrap_or(SidecarAccess::ReadOnly)
-                        },
-                        computer: move || remote_comp.get().filter(|c| !c.is_empty()),
-                        can_retry: move || {
-                            child_for_access.with(|sid| {
-                                let is_ro = host
-                                    .session(sid)
-                                    .and_then(|s| s.role)
-                                    .is_none_or(|r| r.access == SidecarAccess::ReadOnly);
-                                is_ro && host.read_only_blocks(sid).is_some()
-                            })
-                        },
-                        align: Align::End,
-                        zone: NavZone::Stage,
-                        test_id: SharedString::from("stage-role-access"),
-                        on_pick: move |next, retry| {
-                            agent_for_draft.with(|agent_id| {
-                                if !agent_id.is_empty() {
-                                    desk.update_sidecar_draft(agent_id, |d| d.access = next);
+                    let is_read_only = move || {
+                        child_for_access.with(|sid| {
+                            host.session(sid).and_then(|s| s.role).is_some_and(|r| r.access == SidecarAccess::ReadOnly)
+                        })
+                    };
+                    when(is_read_only, move || {
+                        SidecarAccessPicker {
+                            handle: move || handle_str.get(),
+                            access: move || {
+                                child_for_access
+                                    .with(|sid| host.session(sid).and_then(|s| s.role).map(|r| r.access))
+                                    .unwrap_or(SidecarAccess::Workspace)
+                            },
+                            computer: move || remote_comp.get().filter(|c| !c.is_empty()),
+                            can_retry: move || {
+                                child_for_access.with(|sid| is_read_only() && host.read_only_blocks(sid).is_some())
+                            },
+                            align: Align::End,
+                            zone: NavZone::Stage,
+                            test_id: SharedString::from("stage-role-access"),
+                            on_pick: move |next, retry| {
+                                let sid = child_for_access.get();
+                                if !host.ask(Call::SetSidecarAccess { session: sid, access: next, retry }) {
+                                    host.say(tr("common.host_did_not_hear"));
                                 }
-                            });
-                            let sid = child_for_access.get();
-                            if !host.ask(Call::SetSidecarAccess { session: sid, access: next, retry }) {
-                                host.say(tr("common.host_did_not_hear"));
-                            }
-                        },
-                    }
-                    .build();
-                    let reset_btn = crate::ui::pressable()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .h(px(24.0))
-                        .px_2()
-                        .rounded(|| corner(Corner::Small))
-                        .bg(|| theme().muted.opacity(0.55))
-                        .transition_colors()
-                        .duration(INSTANT)
-                        .text_color(|| theme().foreground)
-                        .hover(|s| s.bg(|| theme().muted))
-                        .test_id("stage-role-reset")
-                        .accessibility_label(|| Some(tr("app.sessions_beside.reset_sidecar_for_a_fresh_start")))
-                        .on_press(move || {
-                            let Some(parent_host) =
-                                untracked(|| desk.resolve_sidecar_parent_host(host, &sidecar_press))
-                            else {
-                                host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
-                                return;
-                            };
-                            desk.reset_sidecar(parent_host, &parent, &agent, host, &child_for_reset);
-                        })
-                        .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
-                            let Some(parent_host) = untracked(|| desk.resolve_sidecar_parent_host(host, &sidecar_nav))
-                            else {
-                                host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
-                                return false;
-                            };
-                            desk.reset_sidecar(parent_host, &parent_remote, &agent_remote, host, &child_for_reset_nav);
-                            true
-                        })
-                        .child(label(Tr("common.reset"), Type::Meta).font_weight(STRONG));
-                    view().flex_row().items_center().gap_1p5().child(access_picker).child(reset_btn).into_element()
+                            },
+                        }
+                        .build()
+                    })
+                    .into_element()
                 } else {
                     crate::ui::pressable()
                         .flex_row()
@@ -389,11 +342,6 @@ impl Surface for SessionSurface {
                                 active_blocks.with(|b| b.as_ref().map(|b| b.latest_reason.clone()).unwrap_or_default())
                             },
                             on_allow_retry: move || {
-                                if let Some(agent_id) =
-                                    untracked(|| role_meta.get().map(|r| r.agent_id)).filter(|a| !a.is_empty())
-                                {
-                                    desk.update_sidecar_draft(&agent_id, |d| d.access = SidecarAccess::Workspace);
-                                }
                                 let sid = id_for_blocked.get();
                                 if !host.ask(Call::SetSidecarAccess {
                                     session: sid,

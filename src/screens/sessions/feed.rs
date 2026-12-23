@@ -1206,7 +1206,7 @@ fn opened_feed_live(
                 state: shown_state(&summary),
                 says: SharedString::from(summary.says),
                 viewing: desk.stage().is_beside(&target_host, child),
-                read_only: summary.role.as_ref().is_none_or(|role| role.access == SidecarAccess::ReadOnly),
+                read_only: summary.role.as_ref().is_some_and(|role| role.access == SidecarAccess::ReadOnly),
                 blocked: target_host.read_only_blocks(child).is_some(),
             })
         }),
@@ -1234,12 +1234,6 @@ fn opened_feed_live(
                     }
                     None => host,
                 };
-                if let Some(agent_id) =
-                    untracked(|| target_host.session(child).and_then(|s| s.role).map(|r| r.agent_id))
-                    && !agent_id.is_empty()
-                {
-                    desk.update_sidecar_draft(&agent_id, |d| d.access = access);
-                }
                 if !target_host.ask(Call::SetSidecarAccess { session: child.clone(), access, retry }) {
                     target_host.say(tr("common.host_did_not_hear"));
                     return;

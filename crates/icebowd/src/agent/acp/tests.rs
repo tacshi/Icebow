@@ -328,6 +328,7 @@ fn finish_stop_commits_uncommitted_streamed_words_before_stopping() {
             env: BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words,
         },
         did: record,
@@ -411,6 +412,7 @@ async fn acp_v2_prompt_waits_for_idle_state_update_and_handles_cancel_request() 
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words,
         },
         did: record,
@@ -568,6 +570,7 @@ async fn acp_v2_steered_prompt_ignores_stale_idle_before_ack_and_merges_pre_turn
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words,
         },
         did: record,
@@ -711,6 +714,7 @@ async fn antigravity_transcript_completes_subagents_mid_turn_and_turn_end_settle
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words,
         },
         did: record,
@@ -935,6 +939,7 @@ async fn ask_folders_updates_start_folders_immediately_and_queues_delta_mid_turn
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words,
         },
         did: |_, _| {},
@@ -1093,6 +1098,7 @@ async fn deferred_mode_promotes_when_tier_loads_and_lost_restores_last_chosen() 
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words: super::super::Words::default(),
         },
         did: &record,
@@ -1219,6 +1225,7 @@ async fn config_updates_while_stopping_do_not_clobber_choices_and_empty_model_re
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words: super::super::Words::default(),
         },
         did: &record,
@@ -1352,6 +1359,7 @@ async fn set_read_only_false_restores_workspace_mode_from_last_chosen_or_codex_r
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words: super::super::Words::default(),
         },
         did: &record,
@@ -1442,6 +1450,7 @@ async fn trailing_executor_error_preserves_prose_and_fails_cleanly() {
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words,
         },
         did: record,
@@ -1558,6 +1567,7 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
             env: std::collections::BTreeMap::new(),
             disabled_tools: Vec::new(),
             classifier: None,
+            workspace_conflict: None,
             words,
         },
         did: record,
@@ -1710,4 +1720,154 @@ async fn idle_runner_auto_wakes_on_unsolicited_autonomous_updates_and_settles_cl
     assert!(matches!(runner.doing, Doing::Idle));
     assert_eq!(runner.waiting.len(), 1);
     assert_eq!(runner.waiting[0].text, "commit and pr");
+}
+
+#[tokio::test]
+async fn shared_workspace_conflict_escalates_mutations_to_ask_while_allowing_reads() {
+    let conflict = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let emitted = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Did>::new()));
+    let record = {
+        let emitted = emitted.clone();
+        move |_turn: u64, did: Did| emitted.lock().unwrap().push(did)
+    };
+    let root = std::path::PathBuf::from("/tmp/shared-repo");
+    let mut runner = Runner {
+        command: Vec::new(),
+        start: Start {
+            folders: vec![root.clone()],
+            agent_session: None,
+            outbox: std::path::PathBuf::from("/tmp/outbox"),
+            inbox: std::path::PathBuf::from("/tmp/inbox"),
+            attached: std::path::PathBuf::from("/tmp/attached"),
+            tool: None,
+            allowed: Vec::new(),
+            browser: None,
+            desktop: None,
+            told: String::new(),
+            before: None,
+            guardian: true,
+            read_only: false,
+            env: std::collections::BTreeMap::new(),
+            disabled_tools: Vec::new(),
+            classifier: None,
+            workspace_conflict: Some(crate::agent::WorkspaceConflictCheck(std::sync::Arc::new({
+                let conflict = conflict.clone();
+                move |_| conflict.load(std::sync::atomic::Ordering::Relaxed)
+            }))),
+            words: super::super::Words::default(),
+        },
+        did: record,
+        session: None,
+        options: Vec::new(),
+        commands: Vec::new(),
+        legacy_modes: false,
+        legacy_models: false,
+        chosen: VecDeque::new(),
+        deferred_chosen: Vec::new(),
+        choosing: None,
+        tasks: Tasks::default(),
+        running_subagents: shape::RunningSubagents::default(),
+        agy_transcript: None,
+        subagent_poll_at: None,
+        ran: Ran::default(),
+        tool_calls: ToolCalls::default(),
+        waiting: VecDeque::new(),
+        pending_compact: None,
+        steering: HashMap::new(),
+        follow: VecDeque::new(),
+        doing: Doing::Idle,
+        last: 1,
+        answering: None,
+        open: true,
+        pending: Vec::new(),
+        asked_for: 0,
+        allowed: Allowed::new(Vec::new()),
+        stopping: None,
+        allowed_while_planning: false,
+        before: None,
+        read_only_denied: None,
+        read_only_continuations: 0,
+        plan_answered: false,
+        confirm_model: false,
+        last_chosen: Vec::new(),
+        desired_model: None,
+        active_said: None,
+        retried_model_turn: None,
+        last_model_error: None,
+        needs_folder_reconnect: false,
+        folder_deltas: FolderDeltas::default(),
+        access_notice: None,
+    };
+
+    let edit_req = json!({
+        "toolCall": {
+            "toolCallId": "edit-1",
+            "kind": "edit",
+            "title": "Edit src/lib.rs",
+            "rawInput": { "path": "/tmp/shared-repo/src/lib.rs" }
+        },
+        "options": [
+            { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]
+    });
+    // While parent is running in the shared folder, file edit must escalate to Did::Asked
+    // instead of being auto-approved by Guardian.
+    runner.permission(json!(1), &edit_req).await.unwrap();
+    {
+        let mut events = emitted.lock().unwrap();
+        let asked = events.iter().find_map(|d| match d {
+            Did::Asked(req) => Some(req),
+            _ => None,
+        });
+        let req = asked.expect("expected edit to escalate to Did::Asked during shared-workspace conflict");
+        assert!(
+            req.details.iter().any(|d| d.label == "Shared workspace"),
+            "expected Shared workspace detail, got {:?}",
+            req.details
+        );
+        events.clear();
+    }
+
+    // Read-only file inspection still goes through Guardian auto-allow even while parent is running.
+    let read_req = json!({
+        "toolCall": {
+            "toolCallId": "read-1",
+            "kind": "read",
+            "title": "Read src/lib.rs",
+            "rawInput": { "path": "/tmp/shared-repo/src/lib.rs" }
+        },
+        "options": [
+            { "optionId": "allow", "name": "Allow once", "kind": "allow_once" },
+            { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+        ]
+    });
+    let _ = runner.permission(json!(2), &read_req).await;
+    {
+        let mut events = emitted.lock().unwrap();
+        assert!(
+            events.iter().any(|d| matches!(d, Did::Step { text, .. } if text.starts_with("Guardian allowed:"))),
+            "expected read to be Guardian-allowed while parent is running: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|d| matches!(d, Did::Asked(_))),
+            "read must not prompt during shared-workspace conflict: {events:?}"
+        );
+        events.clear();
+    }
+
+    // Once parent is no longer running, edits auto-approve via Guardian again.
+    conflict.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = runner.permission(json!(3), &edit_req).await;
+    {
+        let events = emitted.lock().unwrap();
+        assert!(
+            events.iter().any(|d| matches!(d, Did::Step { text, .. } if text.starts_with("Guardian allowed:"))),
+            "expected edit to be Guardian-allowed once parent finishes: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|d| matches!(d, Did::Asked(_))),
+            "edit must not prompt once parent finishes: {events:?}"
+        );
+    }
 }

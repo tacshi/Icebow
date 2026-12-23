@@ -180,6 +180,18 @@ impl Words {
     }
 }
 
+/// Checks whether another local session (such as a local sidecar's parent) is currently running in
+/// an overlapping workspace folder, so mutating actions escalate to an explicit approval prompt
+/// instead of auto-approving silently.
+#[derive(Clone)]
+pub(crate) struct WorkspaceConflictCheck(pub Arc<dyn Fn(&[PathBuf]) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for WorkspaceConflictCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkspaceConflictCheck(..)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Start {
     pub folders: Vec<PathBuf>,
@@ -210,6 +222,8 @@ pub(crate) struct Start {
     pub disabled_tools: Vec<String>,
     /// Optional plugin-backed classifier for Guardian Layer 3 (`Ambiguous`) tool calls.
     pub classifier: Option<PluginClassifier>,
+    /// Optional conflict check for local sidecars sharing a workspace with their parent session.
+    pub workspace_conflict: Option<WorkspaceConflictCheck>,
     /// Shared buffer of the agent's uncommitted words in the current turn.
     pub words: Words,
 }

@@ -779,3 +779,29 @@ fn guardian_hard_gates_mutating_az_repos_pr_and_allows_read_only_az() {
         );
     }
 }
+
+#[test]
+fn workspace_mutating_distinguishes_edits_and_writes_from_reads() {
+    let root = PathBuf::from("/tmp/repo");
+    let read_file = json!({
+        "toolCall": { "kind": "read", "rawInput": { "path": "/tmp/repo/src/lib.rs" } }
+    });
+    let edit_file = json!({
+        "toolCall": { "kind": "edit", "rawInput": { "path": "/tmp/repo/src/lib.rs" } }
+    });
+    let git_diff = json!({
+        "toolCall": { "kind": "execute", "rawInput": { "command": "git diff" } }
+    });
+    let git_commit = json!({
+        "toolCall": { "kind": "execute", "rawInput": { "command": "git commit -m test" } }
+    });
+    let cargo_fmt = json!({
+        "toolCall": { "kind": "execute", "rawInput": { "command": "cargo fmt" } }
+    });
+
+    assert!(!is_workspace_mutating_for(&read_file, std::slice::from_ref(&root), always::Shell::Posix));
+    assert!(!is_workspace_mutating_for(&git_diff, std::slice::from_ref(&root), always::Shell::Posix));
+    assert!(is_workspace_mutating_for(&edit_file, std::slice::from_ref(&root), always::Shell::Posix));
+    assert!(is_workspace_mutating_for(&git_commit, std::slice::from_ref(&root), always::Shell::Posix));
+    assert!(is_workspace_mutating_for(&cargo_fmt, std::slice::from_ref(&root), always::Shell::Posix));
+}

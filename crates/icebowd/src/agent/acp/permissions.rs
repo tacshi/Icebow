@@ -303,15 +303,22 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         let planning = shape::planning(&self.options).is_some();
         let planning_safe = planning && guardian::review_while_planning_for(params, &roots, shell);
-        let auto_routine = !planning && !self.start.read_only;
-        let allowed = unasked(params, &self.allowed, auto_routine, planning, shell, &roots)
-            .or_else(|| shape::allow_once(params).filter(|_| planning_safe && self.allowed_while_planning));
+        let shared_workspace_busy = !self.start.read_only
+            && self.start.workspace_conflict.as_ref().is_some_and(|check| check.0(&self.start.folders))
+            && guardian::is_workspace_mutating_for(params, &roots, shell);
+        let auto_routine = !planning && !self.start.read_only && !shared_workspace_busy;
+        let allowed = if shared_workspace_busy {
+            None
+        } else {
+            unasked(params, &self.allowed, auto_routine, planning, shell, &roots)
+                .or_else(|| shape::allow_once(params).filter(|_| planning_safe && self.allowed_while_planning))
+        };
         if let Some(yes) = allowed {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
             let allowed = json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } });
             return wire(&mut self.session)?.send(allowed).await;
         }
-        if self.start.guardian && !planning {
+        if self.start.guardian && !planning && !shared_workspace_busy {
             let async_review =
                 guardian::will_run_async_classifier_for(params, &roots, self.start.classifier.as_ref(), shell);
             if async_review {
@@ -364,6 +371,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             }
         } else if !self.start.read_only
             && !planning
+            && !shared_workspace_busy
             && let Some(yes) = auto_file_allow(params, &self.options, self.start.read_only, planning, &roots)
         {
             let outcome = json!({ "outcome": "selected", "optionId": yes });
@@ -372,12 +380,21 @@ impl<F: Fn(u64, Did)> Runner<F> {
         }
         self.asked_for += 1;
         let mut request = shape::request(params, self.asked_for);
+        if shared_workspace_busy {
+            request.details.push(RequestDetail {
+                label: "Shared workspace".to_owned(),
+                text: "The main session is currently running in this folder. Confirm before modifying files."
+                    .to_owned(),
+            });
+        }
         // While it plans, one tap allows read-only exploration until it is done planning; else a
         // command line it asks about can be allowed from then on.
         let always = if planning {
             if planning_safe {
                 request = shape::while_planning(request);
             }
+            None
+        } else if shared_workspace_busy {
             None
         } else {
             always::offer(params, &mut request, shell)

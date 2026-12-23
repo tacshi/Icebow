@@ -221,7 +221,9 @@ pub(super) fn sidecar_detail_line(
     if !agent.is_empty() && !agent.eq_ignore_ascii_case(handle.trim()) {
         parts.push(agent.to_owned());
     }
-    parts.push(said(access.label()).to_string());
+    if access == SidecarAccess::ReadOnly {
+        parts.push(said(access.label()).to_string());
+    }
     if let Some(computer) = computer.map(str::trim).filter(|c| !c.is_empty()) {
         parts.push(computer.to_owned());
     }
@@ -1509,6 +1511,11 @@ mod tests {
         assert_eq!(rows[0].says, "Working \u{b7} Claude Code \u{b7} Read-only \u{b7} ROCKYPC");
         assert!(rows[0].live);
         assert!(!rows[0].attention);
+
+        let mut workspace_claude = claude.clone();
+        workspace_claude.access = SidecarAccess::Workspace;
+        let ws_rows = sidecar_rows(std::slice::from_ref(&workspace_claude));
+        assert_eq!(ws_rows[0].says, "Working \u{b7} Claude Code \u{b7} ROCKYPC");
 
         let single_chip = sidecar_chip_summary(std::slice::from_ref(&claude)).expect("single chip");
         assert_eq!(single_chip.says, "@claude");
