@@ -21,9 +21,9 @@ use crate::{
         BarButton, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeFooterMetric, TreeStep, TreeStepStatus,
         TreeTone, Type, Variant, auto_collapse_hold, branch_on_trunk, branch_status_mark, brief_text, button,
         concise_outcome, corner, crisp_ring, disclosure_chevron, fingers, fork_header_row, format_elapsed_ms,
-        header_badge, icon, ink, label, live_clock_ms, nested_step_row, outcome_row, parallel_tree_card,
-        parallel_tree_shell, pending_skeleton_row, pressable, small_icon_button, status_pill, tool_button,
-        touch_target, tree_footer, tree_meta_chip,
+        header_badge, icon, ink, is_own_worktree_branch, label, live_clock_ms, nested_step_row, outcome_row,
+        parallel_tree_card, parallel_tree_shell, pending_skeleton_row, pressable, small_icon_button, status_pill,
+        tool_button, touch_target, tree_footer, tree_meta_chip,
     },
 };
 
@@ -120,14 +120,20 @@ fn is_wide(ctx: SurfaceContext) -> bool {
     ctx.presentation.get() == Presentation::Full
 }
 
-/// Who a member is: its agent, model, branch and computer.
+/// A member's branch when it differs from its own auto-created worktree branch (`<id>`).
+fn member_custom_branch(member: &TeamMember) -> Option<&str> {
+    let branch = member.branch.as_deref().map(str::trim).filter(|b| !b.is_empty())?;
+    (!is_own_worktree_branch(member.session.0.trim(), branch)).then_some(branch)
+}
+
+/// Who a member is: its agent, model, custom branch and computer.
 fn member_subtitle(member: &TeamMember) -> String {
     dotted([member.agent_name.as_str(), member.model.as_deref().unwrap_or_default(), &member_place(member)])
 }
 
 /// Where `member` works. Over its feed that is enough: the bar below says its model and effort.
 fn member_place(member: &TeamMember) -> String {
-    dotted([member.branch.as_deref().unwrap_or_default(), member.computer.as_str()])
+    dotted([member_custom_branch(member).unwrap_or_default(), member.computer.as_str()])
 }
 
 fn dotted<const N: usize>(parts: [&str; N]) -> String {
@@ -397,7 +403,7 @@ fn member_meta_chips(member: &TeamMember) -> Vec<AnyElement> {
     if let Some(p) = provider_label {
         chips.push(tree_meta_chip(SharedString::from(p)).into_element());
     }
-    if let Some(branch) = member.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+    if let Some(branch) = member_custom_branch(member) {
         chips.push(tree_meta_chip(SharedString::from(branch.to_owned())).into_element());
     }
     if !member.computer.trim().is_empty() {
@@ -1596,6 +1602,11 @@ pub(super) mod tests {
         app.wait_for("text:Run headless UI tests").unwrap();
         app.wait_for("text:ROCKYPC").unwrap();
         app.wait_for("text:1 working · 1 needs you").unwrap();
+        app.wait_for("text:@w-fe").unwrap();
+        assert!(
+            app.screen().layout("text:w-fe").unwrap().is_none(),
+            "own worktree branch should not duplicate the @session handle"
+        );
 
         // Drill into unpaired remote member -> graceful remote card -> jump to Board.
         app.press("id:team-member-w-gpu").unwrap();
@@ -1643,5 +1654,18 @@ pub(super) mod tests {
         };
         let room = bottom(&app, "id:team-board") - bottom(&app, "id:team-board-input");
         assert!(room >= 10.0 - 0.5, "the board's composer keeps its padding below the field: {room}");
+    }
+
+    #[test]
+    fn member_branch_omits_own_worktree_duplicate_and_keeps_custom_branch() {
+        let mut own = sample_snapshot().members.remove(0);
+        assert_eq!(own.session.0, "w-fe");
+        assert_eq!(own.branch.as_deref(), Some("w-fe"));
+        assert_eq!(member_custom_branch(&own), None);
+        assert_eq!(member_subtitle(&own), "Codex \u{00b7} o3 \u{00b7} RockyMac");
+
+        own.branch = Some("fix/oauth".into());
+        assert_eq!(member_custom_branch(&own), Some("fix/oauth"));
+        assert_eq!(member_subtitle(&own), "Codex \u{00b7} o3 \u{00b7} fix/oauth \u{00b7} RockyMac");
     }
 }

@@ -477,7 +477,7 @@ mod tests {
 
         // The member that needs the person is beside the list from the start.
         app.wait_for("text:Needs you").unwrap();
-        app.wait_for("text:/^@w-fe /").unwrap();
+        app.wait_for("text:@w-fe \u{00b7} RockyMac").unwrap();
         assert_eq!(app.screen().layout("id:team-side").unwrap().unwrap().bounds.size.width, Points(SIDE));
 
         app.press("id:team-side-w-gpu").unwrap();
