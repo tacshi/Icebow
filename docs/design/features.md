@@ -437,7 +437,7 @@ Adopts the core interaction, reliability, and performance designs from the offic
 
 | Change | Tool & tokens | Reduced motion |
 | --- | --- | --- |
-| Drag `+` floating ghost pill (`rex-plus-drag-overlay`) | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`) + `Haptic::Selection` on target hover | Same 1:1 pointer tracking |
+| Drag `+` floating ghost pill (`rex-plus-drag-overlay`) | Direct 1:1 GPU `AnimatedValue` (`bind_translate_x` / `bind_translate_y`) converted into overlay-local coordinates, centered & clamped inside viewport bounds (`68pt` finger clearance on touch, `16pt` on desktop) + `Haptic::Selection` on target hover | Same 1:1 pointer tracking |
 | Drag `+` target highlight on session card / host header | In-place border (`theme().ring`) & subtle wash highlight | Instant |
 | `+` quick menu popover | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit) | Instant open/close |
 | Session group collapse / expand & tab close | Updates in place without global layout jump | Instant |

@@ -401,19 +401,22 @@ impl RexBridge {
         }
         let layout = json!({ "block": Value::Object(block) });
 
-        let resp = match mode {
-            RexAddMode::Window => client
-                .call(
-                    "session.new_window",
-                    json!({
-                        "session_id": session,
-                        "layout": layout,
-                        "focus": true,
-                    }),
-                    REX_RPC_TIMEOUT,
-                )
-                .await
-                .context("create new Rex window")?,
+        let (resp, actual_mode) = match mode {
+            RexAddMode::Window => (
+                client
+                    .call(
+                        "session.new_window",
+                        json!({
+                            "session_id": session,
+                            "layout": layout,
+                            "focus": true,
+                        }),
+                        REX_RPC_TIMEOUT,
+                    )
+                    .await
+                    .context("create new Rex window")?,
+                RexAddMode::Window,
+            ),
             RexAddMode::SplitRight | RexAddMode::SplitDown => {
                 let direction = match mode {
                     RexAddMode::SplitDown => "vertical",
@@ -430,19 +433,22 @@ impl RexBridge {
                 split_req.insert("focus".to_owned(), json!(true));
 
                 match client.call("session.new_split", Value::Object(split_req), REX_RPC_TIMEOUT).await {
-                    Ok(val) => val,
-                    Err(_) => client
-                        .call(
-                            "session.new_window",
-                            json!({
-                                "session_id": session,
-                                "layout": layout,
-                                "focus": true,
-                            }),
-                            REX_RPC_TIMEOUT,
-                        )
-                        .await
-                        .context("create new Rex pane")?,
+                    Ok(val) => (val, mode),
+                    Err(_) => (
+                        client
+                            .call(
+                                "session.new_window",
+                                json!({
+                                    "session_id": session,
+                                    "layout": layout,
+                                    "focus": true,
+                                }),
+                                REX_RPC_TIMEOUT,
+                            )
+                            .await
+                            .context("create new Rex pane")?,
+                        RexAddMode::Window,
+                    ),
                 }
             }
         };
@@ -480,7 +486,8 @@ impl RexBridge {
             "session_id": session,
             "session_label": session_label,
             "block_id": block_id,
-            "block_label": "",
+            "block_label": "shell",
+            "add_mode": actual_mode,
             "watching_status": false,
             "client_label": active_label,
         }))

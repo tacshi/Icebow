@@ -8,7 +8,9 @@ use nsh_core::{platform::Lifecycle, prelude::*, time::unix_ms};
 use super::{Host, RexCache, rex_feed};
 
 const PENDING_REX_OP_TTL_MS: f64 = 1500.0;
+const PENDING_ADD_INTENT_TTL_MS: f64 = 10_000.0;
 const PENDING_FLOAT_PREFIX: &str = "pending-float-";
+const PENDING_WIN_PREFIX: &str = "pending-win-";
 
 fn pending_float_layer_id(block: &str) -> String {
     format!("{PENDING_FLOAT_PREFIX}{block}")
@@ -16,6 +18,14 @@ fn pending_float_layer_id(block: &str) -> String {
 
 fn pending_float_block(layer_id: &str) -> Option<&str> {
     layer_id.strip_prefix(PENDING_FLOAT_PREFIX)
+}
+
+fn pending_window_id(block: &str) -> String {
+    format!("{PENDING_WIN_PREFIX}{block}")
+}
+
+fn pending_window_block(window_id: &str) -> Option<&str> {
+    window_id.strip_prefix(PENDING_WIN_PREFIX)
 }
 
 fn bounds_close(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -102,6 +112,24 @@ pub(super) enum PendingRexOp {
     CloseWindow {
         window_id: String,
     },
+    AddPane {
+        block_id: String,
+        block_label: String,
+        anchor_block: Option<String>,
+        cwd: Option<String>,
+        mode: RexAddMode,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct PendingAddIntent {
+    id: u64,
+    host: String,
+    session: String,
+    anchor_block: Option<String>,
+    cwd: Option<String>,
+    mode: RexAddMode,
+    at_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +144,7 @@ pub(super) struct PendingRexEntry {
 #[derive(Debug, Default)]
 pub(super) struct PendingRexQueue {
     entries: Vec<PendingRexEntry>,
+    pending_adds: Vec<PendingAddIntent>,
     next_id: u64,
 }
 
@@ -156,6 +185,46 @@ impl PendingRexQueue {
 
     pub(super) fn remove(&mut self, id: u64) {
         self.entries.retain(|e| e.id != id);
+    }
+
+    pub(super) fn push_add_intent(
+        &mut self,
+        host: String,
+        session: String,
+        anchor_block: Option<String>,
+        cwd: Option<String>,
+        mode: RexAddMode,
+        now_ms: f64,
+    ) -> u64 {
+        self.pending_adds.retain(|item| now_ms - item.at_ms <= PENDING_ADD_INTENT_TTL_MS);
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.next_id;
+        self.pending_adds.push(PendingAddIntent { id, host, session, anchor_block, cwd, mode, at_ms: now_ms });
+        id
+    }
+
+    pub(super) fn remove_add_intent(&mut self, id: u64) {
+        self.pending_adds.retain(|item| item.id != id);
+    }
+
+    fn take_add_intent(
+        &mut self,
+        host_id: &str,
+        host_label: &str,
+        session: &str,
+        now_ms: f64,
+    ) -> Option<PendingAddIntent> {
+        self.pending_adds.retain(|item| now_ms - item.at_ms <= PENDING_ADD_INTENT_TTL_MS);
+        let pos = self.pending_adds.iter().position(|item| {
+            item.session == session
+                && ((!host_id.is_empty() && same_host_key(&item.host, host_id))
+                    || (!host_label.is_empty() && same_host_key(&item.host, host_label)))
+        })?;
+        Some(self.pending_adds.remove(pos))
+    }
+
+    pub(super) fn clear_add_intents(&mut self) {
+        self.pending_adds.clear();
     }
 
     #[cfg(test)]
@@ -483,6 +552,34 @@ impl PendingRexQueue {
                         kept.push(entry);
                     }
                 }
+                PendingRexOp::AddPane { block_id, block_label, anchor_block, cwd, mode } => {
+                    // Confirm on `windows` layout (not `blocks`), because the daemon fetches
+                    // `blocks` and `windows` in separate calls and a partial snapshot may list the
+                    // new block while still carrying the old unsplit window tree. Fall back to
+                    // `blocks` only for legacy servers that report no `windows` at all.
+                    let in_windows = h.sessions[s_idx].windows.iter().any(|w| {
+                        w.block_ids.iter().any(|b| b == block_id)
+                            || w.layout.as_ref().is_some_and(|l| layout_contains(l, block_id))
+                            || w.floating_layers.iter().any(|fl| fl.block_ids.iter().any(|b| b == block_id))
+                    });
+                    let confirmed = if h.sessions[s_idx].windows.is_empty() {
+                        h.sessions[s_idx].blocks.iter().any(|b| b.block_id == *block_id)
+                    } else {
+                        in_windows
+                    };
+                    if !confirmed {
+                        apply_add_pane_to_host(
+                            h,
+                            &entry.session,
+                            block_id,
+                            block_label,
+                            anchor_block.as_deref(),
+                            cwd.as_deref(),
+                            *mode,
+                        );
+                        kept.push(entry);
+                    }
+                }
             }
         }
 
@@ -497,7 +594,7 @@ fn op_references_block(op: &PendingRexOp, block: &str) -> bool {
         PendingRexOp::MovePane { block: b, anchor_block, .. } => b == block || anchor_block == block,
         PendingRexOp::SwapPanes { block: a, other_block: b, .. } => a == block || b == block,
         PendingRexOp::ZoomPane { block: b, .. } | PendingRexOp::FloatPane { block: b, .. } => b == block,
-        PendingRexOp::ClosePane { block: b } => b == block,
+        PendingRexOp::ClosePane { block: b } | PendingRexOp::AddPane { block_id: b, .. } => b == block,
         PendingRexOp::ResizeLayer { .. }
         | PendingRexOp::RaiseLayer { .. }
         | PendingRexOp::SetLayerState { .. }
@@ -663,6 +760,84 @@ fn apply_set_layer_state_to_window(win: &mut RexWindowInfo, layer_id: &str, mini
             win.focused_block_id = tiled.into_iter().next();
         }
     }
+    true
+}
+
+fn apply_add_pane_to_host(
+    h: &mut RexHostDetail,
+    session: &str,
+    block_id: &str,
+    block_label: &str,
+    anchor_block: Option<&str>,
+    cwd: Option<&str>,
+    mode: RexAddMode,
+) -> bool {
+    let Some(s) = h.sessions.iter_mut().find(|s| s.session_id == session) else {
+        return false;
+    };
+    if !s.blocks.iter().any(|b| b.block_id == block_id) {
+        s.blocks.push(icebow_proto::RexBlockInfo {
+            block_id: block_id.to_owned(),
+            label: block_label.to_owned(),
+            creator_name: "com.superlogical.terminal".to_owned(),
+            pwd: cwd.map(ToOwned::to_owned),
+            program_state: Some("idle".to_owned()),
+            ..icebow_proto::RexBlockInfo::default()
+        });
+    }
+    if s.windows.iter().any(|w| w.block_ids.iter().any(|b| b == block_id)) {
+        return true;
+    }
+    let split_dir = match mode {
+        RexAddMode::SplitRight => Some(RexSplitDirection::Horizontal),
+        RexAddMode::SplitDown => Some(RexSplitDirection::Vertical),
+        RexAddMode::Window => None,
+    };
+    if let Some(direction) = split_dir {
+        let win_idx = anchor_block
+            .and_then(|anchor| {
+                s.windows.iter().position(|w| w.layout.as_ref().is_some_and(|l| layout_contains(l, anchor)))
+            })
+            .or_else(|| {
+                let active = s.active_window_id.as_deref();
+                s.windows.iter().position(|w| active.is_some_and(|id| w.window_id == id))
+            })
+            .or_else(|| (!s.windows.is_empty()).then_some(0));
+        if let Some(idx) = win_idx
+            && let Some(layout) = s.windows[idx].layout.take()
+        {
+            let win = &mut s.windows[idx];
+            let resolved_anchor = anchor_block
+                .filter(|a| layout_contains(&layout, a))
+                .map(ToOwned::to_owned)
+                .or_else(|| win.focused_block_id.clone().filter(|a| layout_contains(&layout, a)))
+                .or_else(|| {
+                    let mut ids = Vec::new();
+                    layout_collect_blocks(&layout, &mut ids);
+                    ids.into_iter().next()
+                });
+            if let Some(anchor) = resolved_anchor {
+                win.layout = Some(layout_insert_beside(layout, &anchor, block_id, direction, RexSplitSide::After));
+                win.focused_block_id = Some(block_id.to_owned());
+                win.zoomed_block_id = None;
+                rebuild_window_block_ids(win);
+                s.active_window_id = Some(win.window_id.clone());
+                return true;
+            }
+            win.layout = Some(layout);
+        }
+    }
+    let window_id = pending_window_id(block_id);
+    s.windows.push(RexWindowInfo {
+        window_id: window_id.clone(),
+        label: String::new(),
+        focused_block_id: Some(block_id.to_owned()),
+        zoomed_block_id: None,
+        layout: Some(RexLayoutNode::Block { block_id: block_id.to_owned() }),
+        block_ids: vec![block_id.to_owned()],
+        floating_layers: Vec::new(),
+    });
+    s.active_window_id = Some(window_id);
     true
 }
 
@@ -1360,10 +1535,68 @@ impl Host {
         cwd: Option<String>,
         mode: RexAddMode,
     ) {
+        let intent_id = self.rex_pending_ops.with(|pending| {
+            pending.push_add_intent(host.clone(), session.clone(), anchor_block.clone(), cwd.clone(), mode, unix_ms())
+        });
         self.rex.update(|r| r.adding_pane = true);
         if !self.ask(Call::RexAddPane { host, session, anchor_block, cwd, mode }) {
+            self.rex_pending_ops.with(|pending| pending.remove_add_intent(intent_id));
             self.rex.update(|r| r.adding_pane = false);
             self.say(tr("common.host_did_not_hear"));
+        }
+    }
+
+    /// Synchronously splices a newly added Rex split or window into the cached `rex_list` before
+    /// selection switches to `added.block_id`, preventing a temporary title/layout desync while the
+    /// background `RexList` refresh completes.
+    pub(super) fn apply_added_rex_pane(&self, added: &mut icebow_proto::RexStartOutcome) {
+        if added.block_label.trim().is_empty() || added.block_label == added.block_id {
+            added.block_label = "shell".to_owned();
+        }
+        let host_key = if added.host_id.is_empty() { added.host.clone() } else { added.host_id.clone() };
+        let now = unix_ms();
+        let intent = self
+            .rex_pending_ops
+            .with(|pending| pending.take_add_intent(&added.host_id, &added.host, &added.session_id, now));
+        let Some(intent) = intent else {
+            return;
+        };
+        let mode = added.add_mode.unwrap_or(intent.mode);
+        let mut applied = false;
+        self.rex_list.update(|list| {
+            if let Some(list) = list.as_mut()
+                && let Some(h) = list.hosts.iter_mut().find(|h| {
+                    same_host_key(&h.id, &host_key)
+                        || same_host_key(&h.label, &added.host)
+                        || same_host_key(&h.id, &intent.host)
+                })
+            {
+                applied = apply_add_pane_to_host(
+                    h,
+                    &added.session_id,
+                    &added.block_id,
+                    &added.block_label,
+                    intent.anchor_block.as_deref(),
+                    intent.cwd.as_deref(),
+                    mode,
+                );
+            }
+        });
+        if applied {
+            self.rex_pending_ops.with(|pending| {
+                pending.push(
+                    host_key,
+                    added.session_id.clone(),
+                    now,
+                    PendingRexOp::AddPane {
+                        block_id: added.block_id.clone(),
+                        block_label: added.block_label.clone(),
+                        anchor_block: intent.anchor_block,
+                        cwd: intent.cwd,
+                        mode,
+                    },
+                );
+            });
         }
     }
 
@@ -1799,6 +2032,10 @@ impl Host {
     }
 
     pub(crate) fn rex_close_window(&self, host: String, session: String, window: String) {
+        if let Some(block_id) = pending_window_block(&window) {
+            self.rex_close_pane(host, session, block_id.to_owned());
+            return;
+        }
         self.rex_list.update(|list| {
             if let Some(list) = list.as_mut()
                 && let Some(h) = list.hosts.iter_mut().find(|h| h.id == host || h.label.eq_ignore_ascii_case(&host))

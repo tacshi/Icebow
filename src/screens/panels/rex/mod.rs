@@ -81,16 +81,27 @@ impl RexTarget {
         (self.host_id.clone(), self.session_id.clone(), self.block_id.clone())
     }
 
+    fn human_block_label(&self) -> &str {
+        let lbl = self.block_label.trim();
+        if !lbl.is_empty() && !lbl.starts_with("block:") {
+            lbl
+        } else if !self.block_id.is_empty() && !self.block_id.starts_with("block:") {
+            &self.block_id
+        } else {
+            ""
+        }
+    }
+
     pub(in crate::screens) fn display_name(&self) -> String {
         let sess = if self.session_label.is_empty() { &self.session_id } else { &self.session_label };
-        let blk = if self.block_label.is_empty() { &self.block_id } else { &self.block_label };
+        let blk = self.human_block_label();
         if blk == sess || blk.is_empty() { sess.to_owned() } else { format!("{sess} / {blk}") }
     }
 
     /// Compact title for the window/page top bar where `host_label` already forms the `/` prefix.
     pub(in crate::screens) fn bar_pane_name(&self) -> String {
         let sess = self.session_display();
-        let blk = if self.block_label.is_empty() { &self.block_id } else { &self.block_label };
+        let blk = self.human_block_label();
         if blk == sess || blk.is_empty() { sess.to_owned() } else { format!("{sess} \u{00b7} {blk}") }
     }
 
@@ -1300,24 +1311,43 @@ impl Open {
                             {
                                 let host_id =
                                     if added.host_id.is_empty() { added.host.clone() } else { added.host_id.clone() };
-                                let host_label = host
+                                let (host_label, existing_sess) = host
                                     .rex_list()
                                     .with_untracked(|list| {
                                         list.as_ref().and_then(|l| {
-                                            l.hosts
+                                            let h = l.hosts.iter().find(|h| {
+                                                h.id == host_id || h.label.eq_ignore_ascii_case(&added.host)
+                                            })?;
+                                            let host_label = rex_detail_display_label(host, h, true);
+                                            let sess_label = h
+                                                .sessions
                                                 .iter()
-                                                .find(|h| h.id == host_id || h.label.eq_ignore_ascii_case(&added.host))
-                                                .map(|h| rex_detail_display_label(host, h, true))
+                                                .find(|s| s.session_id == added.session_id)
+                                                .map(|s| s.label.clone())
+                                                .filter(|v| !v.is_empty());
+                                            Some((host_label, sess_label))
                                         })
                                     })
-                                    .unwrap_or(added.host);
+                                    .unwrap_or((added.host, None));
+                                let session_label =
+                                    if !added.session_label.is_empty() && added.session_label != added.session_id {
+                                        added.session_label
+                                    } else {
+                                        existing_sess.unwrap_or(added.session_label)
+                                    };
+                                let block_label =
+                                    if !added.block_label.trim().is_empty() && added.block_label != added.block_id {
+                                        added.block_label
+                                    } else {
+                                        "shell".to_owned()
+                                    };
                                 let target = RexTarget {
                                     host_id,
                                     host_label,
                                     session_id: added.session_id,
-                                    session_label: added.session_label,
+                                    session_label,
                                     block_id: added.block_id,
-                                    block_label: added.block_label,
+                                    block_label,
                                 };
                                 self.pick(desk, host, target);
                             }
@@ -1403,7 +1433,10 @@ impl Open {
                 let s = h.sessions.iter().find(|s| s.session_id == cur_target.session_id)?;
                 let b = s.blocks.iter().find(|b| b.block_id == cur_target.block_id);
                 let next_sess = s.label.clone();
-                let next_blk = b.map(|blk| blk.label.clone()).unwrap_or_else(|| cur_target.block_label.clone());
+                let next_blk = b
+                    .map(|blk| blk.label.clone())
+                    .filter(|l| !l.trim().is_empty())
+                    .unwrap_or_else(|| cur_target.block_label.clone());
                 if next_host_label != cur_target.host_label
                     || next_sess != cur_target.session_label
                     || next_blk != cur_target.block_label

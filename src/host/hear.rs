@@ -1450,7 +1450,8 @@ impl Host {
         self.rex_refresh_list(None);
     }
 
-    fn hear_rex_pane_added(&self, added: icebow_proto::RexStartOutcome) {
+    fn hear_rex_pane_added(&self, mut added: icebow_proto::RexStartOutcome) {
+        self.apply_added_rex_pane(&mut added);
         self.rex.update(|r| {
             r.adding_pane = false;
             r.added_seq = r.added_seq.saturating_add(1);
@@ -1489,6 +1490,9 @@ impl Host {
         let was_loading =
             self.rex.with_untracked(|r| r.list_loading || r.pane_loading || r.sending || r.starting || r.adding_pane);
         if was_loading {
+            if self.rex.with_untracked(|r| r.adding_pane) {
+                self.rex_pending_ops.with(|pending| pending.clear_add_intents());
+            }
             self.rex.update(|r| {
                 if r.list_loading {
                     r.list_error = Some(why.to_owned());

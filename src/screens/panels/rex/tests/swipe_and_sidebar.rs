@@ -1179,3 +1179,92 @@ fn rex_terminal_cursor_blinks_after_ghostty_snapshot_restore_and_respects_live_m
 
     Ok(())
 }
+
+#[test]
+fn rex_drag_overlay_clears_finger_and_clamps_inside_safe_area_bounds() {
+    use nsh_core::geometry::{Bounds, Point, Points, Size};
+
+    // iPhone container inset 59pt below the Dynamic Island (`origin = (0, 59)`, `size = (393, 759)`).
+    let phone_container = Bounds::new(Point::new(Points(0.0), Points(59.0)), Size::new(Points(393.0), Points(759.0)));
+    let pill = (160.0, 32.0);
+
+    // 1. Mid-screen touch: pill is horizontally centered and its bottom clears `page.y` by 68pt.
+    let mid_page = Point::new(Points(196.0), Points(480.0));
+    let (x, y) = super::super::sidebar::rex_drag_overlay_position(mid_page, phone_container, pill, true);
+    let page_bottom = phone_container.origin.y.0 + y + pill.1;
+    assert!((x - (196.0 - 80.0)).abs() < 0.5, "expected centered x, got {x}");
+    assert!(
+        mid_page.y.0 - page_bottom >= 67.5,
+        "pill bottom ({page_bottom}) must clear touch y ({}) by at least 68pt",
+        mid_page.y.0
+    );
+
+    // 2. Starting drag at bottom-right `+` FAB: pill clamps inside right edge (`12pt` margin).
+    let fab_page = Point::new(Points(350.0), Points(760.0));
+    let (fab_x, fab_y) = super::super::sidebar::rex_drag_overlay_position(fab_page, phone_container, pill, true);
+    assert!(fab_x + pill.0 <= phone_container.size.width.0 - 11.5, "right edge overflow: {fab_x}");
+    assert!(fab_page.y.0 - (phone_container.origin.y.0 + fab_y + pill.1) >= 67.5);
+
+    // 3. Near left edge: pill clamps inside left edge (`12pt` margin).
+    let (left_x, _) = super::super::sidebar::rex_drag_overlay_position(
+        Point::new(Points(20.0), Points(400.0)),
+        phone_container,
+        pill,
+        true,
+    );
+    assert!((left_x - 12.0).abs() < 0.5, "expected left clamp at 12pt, got {left_x}");
+
+    // 4. Hovering near the very top edge where above-finger clearance collapses: the pill moves
+    // beside the finger (left/right) or below it when centered so it never sits under the fingertip.
+    let assert_clear_of_finger = |touch: Point<Points>, label: &str| {
+        let (px_x, px_y) = super::super::sidebar::rex_drag_overlay_position(touch, phone_container, pill, true);
+        let page_x = phone_container.origin.x.0 + px_x;
+        let page_y = phone_container.origin.y.0 + px_y;
+        assert!(
+            px_x >= 11.5 && px_x + pill.0 <= phone_container.size.width.0 - 11.5 && px_y >= 7.5,
+            "{label}: pill out of safe bounds ({px_x}, {px_y})"
+        );
+        let clear_above = touch.y.0 - (page_y + pill.1) >= 43.5;
+        let clear_below = page_y - touch.y.0 >= 43.5;
+        let clear_right = page_x - touch.x.0 >= 43.5;
+        let clear_left = touch.x.0 - (page_x + pill.0) >= 43.5;
+        assert!(
+            clear_above || clear_below || clear_right || clear_left,
+            "{label}: pill ({page_x}..{}, {page_y}..{}) overlaps finger at ({}, {})",
+            page_x + pill.0,
+            page_y + pill.1,
+            touch.x.0,
+            touch.y.0
+        );
+    };
+    assert_clear_of_finger(Point::new(Points(80.0), Points(105.0)), "top-left header");
+    assert_clear_of_finger(Point::new(Points(310.0), Points(105.0)), "top-right header");
+    assert_clear_of_finger(Point::new(Points(196.0), Points(105.0)), "top-center header");
+
+    // 5. Desktop (`cover` below 44pt title bar): pill clears cursor by 16pt instead of landing under it.
+    let desktop_container =
+        Bounds::new(Point::new(Points(0.0), Points(44.0)), Size::new(Points(1280.0), Points(756.0)));
+    let cursor = Point::new(Points(200.0), Points(260.0));
+    let (dx, dy) = super::super::sidebar::rex_drag_overlay_position(cursor, desktop_container, (160.0, 28.0), false);
+    let desktop_bottom = desktop_container.origin.y.0 + dy + 28.0;
+    assert!((dx - 120.0).abs() < 0.5);
+    assert!((cursor.y.0 - desktop_bottom - 16.0).abs() < 0.5, "expected 16pt clearance above cursor");
+}
+
+#[test]
+fn rex_target_titles_never_leak_raw_block_uuid() {
+    let raw = RexTarget {
+        host_id: "rockymac-rex".into(),
+        host_label: "RockyMac".into(),
+        session_id: "sess:local".into(),
+        session_label: "Local".into(),
+        block_id: "block:23e2a2d5-1d44-79e3-9e34-01a26a47170e".into(),
+        block_label: String::new(),
+    };
+    assert_eq!(raw.bar_pane_name(), "Local");
+    assert_eq!(raw.display_name(), "Local");
+
+    let named = RexTarget { block_label: "shell".into(), ..raw };
+    assert_eq!(named.bar_pane_name(), "Local \u{00b7} shell");
+    assert_eq!(named.display_name(), "Local / shell");
+}

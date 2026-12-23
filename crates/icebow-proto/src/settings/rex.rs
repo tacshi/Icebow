@@ -650,6 +650,10 @@ pub struct RexStartOutcome {
     pub block_id: String,
     #[serde(default)]
     pub block_label: String,
+    /// Actual placement mode performed by `Call::RexAddPane` (may differ from requested mode when
+    /// `session.new_split` falls back to `session.new_window`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_mode: Option<RexAddMode>,
     #[serde(default)]
     pub watching_status: bool,
     #[serde(default)]
