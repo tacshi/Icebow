@@ -306,6 +306,7 @@ fn load_snapshot_in(
                 m.remote_activity,
                 m.remote_tasks,
                 m.remote_request_title,
+                m.created_ms,
                 m.updated_ms,
                 COALESCE(s.public_id, 'w' || s.id),
                 COALESCE(s.title, ''),
@@ -333,7 +334,8 @@ fn load_snapshot_in(
             let remote_host: String = row.get(2)?;
             let remote_sid: String = row.get(3)?;
             let remote_computer: String = row.get(4)?;
-            let m_updated: i64 = row.get(15)?;
+            let m_created: i64 = row.get(15)?;
+            let m_updated: i64 = row.get(16)?;
 
             if !remote_host.is_empty() {
                 let r_model: String = row.get(8)?;
@@ -357,19 +359,20 @@ fn load_snapshot_in(
                     activity: row.get(12)?,
                     request_title: r_req.filter(|s| !s.is_empty()),
                     tasks: parse_tasks(r_tasks.as_deref()),
+                    created_ms: m_created.max(0) as u64,
                     updated_ms: m_updated.max(0) as u64,
                 })
             } else {
-                let local_sid: Option<String> = row.get(16)?;
-                let local_title: String = row.get(17)?;
-                let chosen_json: Option<String> = row.get(20)?;
-                let state_raw: Option<String> = row.get(22)?;
-                let settled = row.get::<_, i64>(23)? != 0;
-                let says: String = row.get(24)?;
-                let turns: u64 = row.get::<_, i64>(25)?.max(0) as u64;
-                let tasks_json: Option<String> = row.get(26)?;
-                let req_json: Option<String> = row.get(27)?;
-                let s_updated: i64 = row.get(28)?;
+                let local_sid: Option<String> = row.get(17)?;
+                let local_title: String = row.get(18)?;
+                let chosen_json: Option<String> = row.get(21)?;
+                let state_raw: Option<String> = row.get(23)?;
+                let settled = row.get::<_, i64>(24)? != 0;
+                let says: String = row.get(25)?;
+                let turns: u64 = row.get::<_, i64>(26)?.max(0) as u64;
+                let tasks_json: Option<String> = row.get(27)?;
+                let req_json: Option<String> = row.get(28)?;
+                let s_updated: i64 = row.get(29)?;
                 let state = match state_raw {
                     Some(ref st) => TeamMemberState::from_session(state_named(st), settled, turns),
                     None => TeamMemberState::Stopped,
@@ -380,17 +383,18 @@ fn load_snapshot_in(
                     title: local_title,
                     host: None,
                     computer: String::new(),
-                    agent_id: row.get(18)?,
-                    agent_name: row.get(19)?,
+                    agent_id: row.get(19)?,
+                    agent_name: row.get(20)?,
                     model: chosen_value(chosen_json.as_deref(), "model"),
                     effort: chosen_value(chosen_json.as_deref(), "thought_level")
                         .or_else(|| chosen_value(chosen_json.as_deref(), "reasoning_effort"))
                         .or_else(|| chosen_value(chosen_json.as_deref(), "effort")),
-                    branch: row.get(21)?,
+                    branch: row.get(22)?,
                     state,
                     activity: says,
                     request_title: request_title(req_json.as_deref()),
                     tasks: parse_tasks(tasks_json.as_deref()),
+                    created_ms: m_created.max(0) as u64,
                     updated_ms: m_updated.max(s_updated).max(0) as u64,
                 })
             }

@@ -277,6 +277,10 @@ impl Call {
         id_matches || role_matches
     }
 
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+    }
+
     pub(super) fn update_subagent_live(
         &mut self,
         agent_id: Option<&str>,
@@ -289,13 +293,25 @@ impl Call {
             return None;
         }
         let meta = self.subagent_meta.as_mut()?;
+        if meta.started_ms.is_none() {
+            meta.started_ms = Some(Self::now_ms());
+        }
         if meta.agent_id.is_none()
             && let Some(id) = agent_id.map(str::trim).filter(|id| !id.is_empty())
         {
             meta.agent_id = Some(id.to_owned());
         }
         self.status = status;
-        meta.activity = if status == StepStatus::Running { activity } else { None };
+        if status == StepStatus::Running {
+            if let Some(act) = activity.as_deref() {
+                meta.record_activity(act);
+            }
+            meta.activity = activity;
+        } else {
+            meta.activity = None;
+            meta.settle_steps(status);
+            meta.finished_ms.get_or_insert_with(Self::now_ms);
+        }
         if status != StepStatus::Running
             && let Some(result) = result.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
@@ -323,6 +339,8 @@ impl Call {
         self.status = StepStatus::Done;
         if let Some(meta) = self.subagent_meta.as_mut() {
             meta.activity = None;
+            meta.settle_steps(StepStatus::Done);
+            meta.finished_ms.get_or_insert_with(Self::now_ms);
         }
         if !self.shown {
             return None;
@@ -558,7 +576,7 @@ impl Call {
             if let Some(brief) = sub.brief {
                 self.brief = Some(brief);
             }
-            if let Some(incoming) = sub.detail {
+            if let Some(mut incoming) = sub.detail {
                 match &mut self.subagent_meta {
                     Some(existing) => {
                         if !incoming.role.is_empty() {
@@ -579,8 +597,14 @@ impl Call {
                         if incoming.count.is_some() {
                             existing.count = incoming.count;
                         }
+                        if existing.started_ms.is_none() {
+                            existing.started_ms = incoming.started_ms.or_else(|| Some(Self::now_ms()));
+                        }
                     }
-                    None => self.subagent_meta = Some(incoming),
+                    None => {
+                        incoming.started_ms.get_or_insert_with(Self::now_ms);
+                        self.subagent_meta = Some(incoming);
+                    }
                 }
             }
         }
@@ -735,6 +759,12 @@ impl Call {
                 }
             }
             _ => {}
+        }
+        if matches!(self.status, StepStatus::Done | StepStatus::Failed)
+            && let Some(meta) = self.subagent_meta.as_mut()
+        {
+            meta.settle_steps(self.status);
+            meta.finished_ms.get_or_insert_with(Self::now_ms);
         }
 
         let pending_shell_placeholder = status_str == Some("pending")

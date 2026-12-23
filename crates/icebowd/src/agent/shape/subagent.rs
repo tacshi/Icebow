@@ -117,7 +117,7 @@ fn spawn_detail(update: &Value, role_like: Option<&str>) -> StepSubagent {
         .map(str::to_owned);
     let brief =
         input_str(update, &["Prompt", "prompt", "Message", "message", "brief", "task", "Task"]).map(str::to_owned);
-    StepSubagent { role, kind, model, workspace, brief, activity: None, agent_id: None, count: None }
+    StepSubagent { role, kind, model, workspace, brief, ..StepSubagent::default() }
 }
 
 fn spawn_brief(update: &Value, role_like: Option<&str>) -> Option<String> {
@@ -367,9 +367,8 @@ pub(super) fn describe(update: &Value, name: &str, title: &str) -> Option<Subage
                     .filter(|w| !w.eq_ignore_ascii_case("inherit"))
                     .map(str::to_owned),
                 brief: brief.clone(),
-                activity: None,
-                agent_id: None,
                 count: swarm_count(update).and_then(|n| u32::try_from(n).ok()),
+                ..StepSubagent::default()
             });
             let close = (action == Some("kill")).then(|| {
                 input_str(update, &["name", "Name"])

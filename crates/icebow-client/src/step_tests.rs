@@ -124,4 +124,10 @@ fn subagent_updates_fold_in_place_across_steers_and_answers() {
     );
     assert_eq!(steps.len(), 3, "completion must fold onto original subagent step across answer");
     assert_eq!(steps[0].detail.as_ref().map(|d| d.status), Some(StepStatus::Done));
+    let sub = steps[0].detail.as_ref().and_then(|d| d.subagent.as_ref()).expect("subagent metadata preserved");
+    assert_eq!(sub.started_ms, Some(1_000));
+    assert_eq!(sub.finished_ms, Some(2_000));
+    assert_eq!(sub.steps.len(), 1);
+    assert_eq!(sub.steps[0].text, "Checking store/mod.rs");
+    assert_eq!(sub.steps[0].status, StepStatus::Done);
 }
