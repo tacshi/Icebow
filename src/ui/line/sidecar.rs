@@ -20,15 +20,16 @@ use crate::{
         chip::sidecar_option_chip,
         icons::{Icon, icon, icon_of},
         motion::{INSTANT, press_scale, words_rise},
+        settings::choices::Pick,
         text::{STRONG, Type, label},
         tokens::{self, Corner, Ink, corner},
+        widgets::effort::{Effort, effort_control},
     },
 };
 
 const CARD_W: f32 = 248.0;
 const LIST_MAX_H: f32 = 280.0;
 const MODEL_LIST_MAX_H: f32 = 200.0;
-const EFFORT_LIST_MAX_H: f32 = 160.0;
 
 /// One selectable model or effort option inside the `@provider` Model popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +250,24 @@ fn access_chip_text(access: SidecarAccess, context: SidecarContextMode) -> Share
     }
 }
 
+/// The side agent's effort levels as the slider takes them. Its "Default" entry says which level
+/// the agent starts at by name.
+fn sidecar_effort(choices: &[SidecarOptionChoice]) -> Effort {
+    let starts = choices.iter().find(|c| c.key.is_empty()).map(|c| c.about.clone()).unwrap_or_default();
+    let default = choices.iter().find(|c| !c.key.is_empty() && c.name == starts).map(|c| c.key.clone());
+    Effort {
+        levels: choices
+            .iter()
+            .map(|c| {
+                let about = if c.key.is_empty() { SharedString::default() } else { c.about.clone() };
+                Pick { key: c.key.clone(), name: c.name.clone(), about }
+            })
+            .collect(),
+        chosen: choices.iter().find(|c| c.chosen).map(|c| c.key.clone()).unwrap_or_default(),
+        default: default.unwrap_or_default(),
+    }
+}
+
 fn build_model_picker(
     handle: impl Fn() -> SharedString + Copy + 'static,
     model_label: impl Fn() -> SharedString + Copy + 'static,
@@ -287,7 +306,7 @@ fn build_model_picker(
             listed.update(|open| *open = !*open);
             true
         });
-    let option_row = move |choice: ReadSignal<SidecarOptionChoice>, is_effort: bool| {
+    let model_row = move |choice: ReadSignal<SidecarOptionChoice>| {
         let key = choice.with_untracked(|c| c.key.clone());
         let key_nav = key.clone();
         let chosen = move || choice.with(|c| c.chosen);
@@ -298,36 +317,20 @@ fn build_model_picker(
             let (n, is_chosen) = choice.with(|c| (c.name.clone(), c.chosen));
             Some(if is_chosen { SharedString::from(format!("{n}, chosen")) } else { n })
         };
-        let mut item = row()
+        row()
             .selected(chosen)
             .style_when(chosen, |s| s.bg(|| tokens::ink(Ink::Selection)))
             .active(|s| s.bg(|| theme().border.opacity(0.45)))
             .accessibility_label(spoken_row)
             .on_press(move || {
                 listed.set(false);
-                let picked = (!key.is_empty()).then_some(key.as_str());
-                if is_effort {
-                    on_pick_effort(picked);
-                } else {
-                    on_pick_model(picked);
-                }
+                on_pick_model((!key.is_empty()).then_some(key.as_str()));
             })
-            .nav_focus_scoped(
-                NavZone::Session,
-                if is_effort { 1 } else { 0 },
-                0,
-                !is_effort && initial_chosen,
-                move || {
-                    listed.set(false);
-                    let picked = (!key_nav.is_empty()).then_some(key_nav.as_str());
-                    if is_effort {
-                        on_pick_effort(picked);
-                    } else {
-                        on_pick_model(picked);
-                    }
-                    true
-                },
-            )
+            .nav_focus_scoped(NavZone::Session, 0, 0, initial_chosen, move || {
+                listed.set(false);
+                on_pick_model((!key_nav.is_empty()).then_some(key_nav.as_str()));
+                true
+            })
             .child(
                 view()
                     .flex_1()
@@ -344,11 +347,8 @@ fn build_model_picker(
                         move || label(about, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground),
                     )),
             )
-            .child(tick(15.0, chosen));
-        if !is_effort {
-            item = item.child(hint_with_detail(name, about, Placement::Top, Some("sidecar-model-row-tooltip")));
-        }
-        item
+            .child(tick(15.0, chosen))
+            .child(hint_with_detail(name, about, Placement::Top, Some("sidecar-model-row-tooltip")))
     };
 
     let list = move || {
@@ -365,7 +365,7 @@ fn build_model_picker(
                             view().gap_0p5().child(each(
                                 models,
                                 |c: &SidecarOptionChoice| c.key.clone(),
-                                move |c, _| option_row(c, false),
+                                move |c, _| model_row(c),
                             )),
                         ),
                     )
@@ -375,15 +375,14 @@ fn build_model_picker(
             .child(when(
                 move || has_efforts,
                 move || {
-                    view().gap_0p5().child(heading(tr("app.line_sidecar.reasoning_effort"))).child(
-                        scroll().max_h(px(EFFORT_LIST_MAX_H)).label(Tr("app.line_sidecar.reasoning_effort")).child(
-                            view().gap_0p5().child(each(
-                                efforts,
-                                |c: &SidecarOptionChoice| c.key.clone(),
-                                move |c, _| option_row(c, true),
-                            )),
-                        ),
-                    )
+                    let choose = move |key: &SharedString| on_pick_effort((!key.is_empty()).then_some(key.as_str()));
+                    view().px_1p5().py_1().child(effort_control(
+                        || tr("app.line_sidecar.reasoning_effort"),
+                        SharedString::default,
+                        move || sidecar_effort(&efforts()),
+                        choose,
+                        1,
+                    ))
                 },
             ));
         card(CARD_W).test_id("sidecar-model-picker").child(body)
@@ -1076,15 +1075,20 @@ mod tests {
         app.hover("id:sidecar-model-picker >> label:Model 1").unwrap();
         app.wait_for("id:sidecar-model-row-tooltip >> text:/^Model 1$/").unwrap();
 
+        // Effort is set in place: the picker stays for the next change.
         app.press("id:sidecar-model-picker >> label:Low").unwrap();
         app.wait_for("id:sidecar-model-chip >> text:/low/").unwrap();
-        app.wait_for_gone("id:sidecar-model-picker", std::time::Duration::from_secs(2)).unwrap();
-
-        // Reopening after a selection must show the popover again.
-        app.press("id:sidecar-model-chip").unwrap();
-        app.wait_for("id:sidecar-model-picker").unwrap();
         app.press("id:sidecar-model-picker >> label:High").unwrap();
         app.wait_for("id:sidecar-model-chip >> text:/high/").unwrap();
+        app.press("id:sidecar-model-picker >> label:Use default").unwrap();
+        app.wait_for_gone("id:sidecar-model-picker >> label:Use default", std::time::Duration::from_secs(2)).unwrap();
+
+        // Picking a model closes it, and it opens again.
+        app.press("id:sidecar-model-picker >> label:Model 2").unwrap();
+        app.wait_for_gone("id:sidecar-model-picker", std::time::Duration::from_secs(2)).unwrap();
+        app.press("id:sidecar-model-chip").unwrap();
+        app.wait_for("id:sidecar-model-picker").unwrap();
+        app.press("id:sidecar-model-picker >> label:Model 3").unwrap();
         app.wait_for_gone("id:sidecar-model-picker", std::time::Duration::from_secs(2)).unwrap();
 
         // Access/context popover must also reopen after a selection.

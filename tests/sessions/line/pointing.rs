@@ -154,6 +154,8 @@ fn an_at_offers_the_current_provider_even_with_three_providers_files_and_session
     app.wait_for("id:sidecar-model-picker")?;
     app.press("id:sidecar-model-picker >> label:Low")?;
     app.wait_for("id:sidecar-model-chip >> text:/Low/")?;
+    app.press_key("Escape")?;
+    app.wait_for_gone("id:sidecar-model-picker", GONE)?;
     app.type_text(LINE, "Check with low effort")?;
     app.press("label:Send")?;
     app.wait_for("id:stage-session-body >> text:/Set to: model default, mode ask, effort low\\./")?;

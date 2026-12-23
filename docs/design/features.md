@@ -260,6 +260,21 @@ Inside an open session (or a host-exclusive project), invoking a remote `@provid
 | Live `SidecarAccessPicker` chip (Role card & Right Stage header) | `transition_colors` (`INSTANT`), `press_scale` (`INSTANT`, ease-out), in-place icon/label swap, and `animate_popover` (`BASE` enter / `INSTANT` exit) on desktop; native `system_menu` on mobile | Instant, no scale |
 | Contextual `SidecarBlockedBar` above sidecar reply bar | Shared `words_rise()` (`BASE`, ease-out) on enter; blocked count and reason update in place; shared `button` / `small_icon_button` press feedback | Instant, no scale |
 
+# Model picker and effort slider
+
+The composer's agent chip opens one column: search, the providers as named tabs, the models of the tab, the effort of the model in use, then Mode and other settings. Each tab says what its account has left (and the computer, when it is another one). Opening a tab only looks at its models; the session changes provider when a model is picked there, and a check on the other tab says whose session it is meanwhile. A provider that has listed no models yet is taken on press, so it can list them. The star tab keeps pinned models across providers.
+
+Effort is a slider over the levels the agent offers, in its order, with each level's name pressable below. A drag asks for nothing until it is let go. A `Default` among the levels is not a step: `Use default` goes back to it, and a mark under the rail shows where the agent starts once the thumb has left it. A model without effort says so in the same place, so the models above do not move. The chip shows the level as small rising bars. The `@provider` sidecar picker uses the same slider and stays open while it is set. Phones and tablets keep the native system menu.
+
+## Motion inventory
+
+| Change | Tool & tokens | Reduced motion |
+| --- | --- | --- |
+| Picker popover enter / exit | Shared `animate_popover` (`BASE` ease-out enter, `INSTANT` ease-in exit from the chip) | Instant open/close |
+| Provider tab hover / press / selection | `transition_all` (`INSTANT`, ease-out), `press_scale` | Instant, no scale |
+| Effort thumb and fill | Follow the pointer directly, no animation | Same |
+| Level name hover & selection | `transition_all` (`INSTANT`, ease-out) | Instant state change |
+
 # Canvas Send-to-Chat Feedback
 
 A send (`window.icebow.emit("send", ...)`) is confirmed once the host says it is in the chat, not when it leaves, and never by changing the author's own words.
