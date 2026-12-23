@@ -373,6 +373,42 @@ fn session_offer_priority_orders_roles_files_working_done_and_settled() {
         can_stop: true,
     });
     assert_eq!(session_offer_tier(&bg), 0, "sessions with running background tasks count as working");
+    let mut subagent = base(icebow_proto::SessionState::Done, false);
+    subagent.tasks.push(icebow_proto::Task {
+        id: "t2".into(),
+        name: "review".into(),
+        kind: "subagent".into(),
+        state: icebow_proto::TaskState::Running,
+        says: String::new(),
+        since_ms: 0,
+        ended_ms: 0,
+        can_stop: true,
+    });
+    assert_eq!(session_offer_tier(&subagent), 0, "sessions with running finite tasks count as working");
+    let mut monitor_only = base(icebow_proto::SessionState::Done, false);
+    monitor_only.tasks.push(icebow_proto::Task {
+        id: "m1".into(),
+        name: "deploy watch".into(),
+        kind: "monitor".into(),
+        state: icebow_proto::TaskState::Running,
+        says: String::new(),
+        since_ms: 0,
+        ended_ms: 0,
+        can_stop: true,
+    });
+    assert_eq!(session_offer_tier(&monitor_only), 1, "running monitor tasks do not keep a done session working");
+    let mut daemon_only = base(icebow_proto::SessionState::Done, false);
+    daemon_only.tasks.push(icebow_proto::Task {
+        id: "d1".into(),
+        name: "file watcher".into(),
+        kind: "daemon".into(),
+        state: icebow_proto::TaskState::Running,
+        says: String::new(),
+        since_ms: 0,
+        ended_ms: 0,
+        can_stop: true,
+    });
+    assert_eq!(session_offer_tier(&daemon_only), 1, "running daemon tasks do not keep a done session working");
     assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Done, false)), 1);
     assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Stopped, false)), 1);
     assert_eq!(session_offer_tier(&base(icebow_proto::SessionState::Done, true)), 2);
