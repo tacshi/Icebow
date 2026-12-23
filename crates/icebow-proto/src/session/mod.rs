@@ -765,7 +765,7 @@ impl Project {
                 Some(ForgeKind::GitLab) => "gitlab.com".to_owned(),
                 Some(ForgeKind::Bitbucket) => "bitbucket.org".to_owned(),
                 Some(ForgeKind::Codeberg) => "codeberg.org".to_owned(),
-                Some(ForgeKind::Gitea | ForgeKind::Unknown) | None => return None,
+                Some(ForgeKind::Gitea | ForgeKind::Plugin | ForgeKind::Unknown) | None => return None,
             }
         };
         Some((host, repo))

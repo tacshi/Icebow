@@ -852,16 +852,20 @@ fn opened_feed_live(
                             }
                             let mut row = view().flex_row().flex_wrap().items_center().gap_2();
                             if failure.kind == icebow_proto::PrepareFailureKind::Auth {
+                                let forge_host = failure.forge_host.as_deref().unwrap_or_default();
                                 let forge_name = failure
                                     .forge
-                                    .map(|forge| SharedString::from(forge.display_name()))
+                                    .map(|forge| SharedString::from(host.forge_display_name(forge, forge_host)))
                                     .unwrap_or_else(|| tr("app.sessions_feed.code_host"));
-                                let target_id: &'static str = match failure.forge {
-                                    Some(icebow_proto::ForgeKind::GitHub) => "github",
-                                    Some(icebow_proto::ForgeKind::GitLab) => "gitlab",
-                                    Some(icebow_proto::ForgeKind::Codeberg) => "codeberg",
-                                    Some(icebow_proto::ForgeKind::Bitbucket) => "bitbucket",
-                                    _ => "",
+                                let target_id: String = match failure.forge {
+                                    Some(icebow_proto::ForgeKind::GitHub) => "github".to_owned(),
+                                    Some(icebow_proto::ForgeKind::GitLab) => "gitlab".to_owned(),
+                                    Some(icebow_proto::ForgeKind::Codeberg) => "codeberg".to_owned(),
+                                    Some(icebow_proto::ForgeKind::Bitbucket) => "bitbucket".to_owned(),
+                                    Some(icebow_proto::ForgeKind::Plugin) => {
+                                        host.plugin_forge(forge_host).map(|f| f.auth_provider).unwrap_or_default()
+                                    }
+                                    _ => String::new(),
                                 };
                                 let label_text = tr_args_string(
                                     "app.sessions_feed.reconnect_forge_name",
@@ -871,15 +875,16 @@ fn opened_feed_live(
                                     if target_id.is_empty() {
                                         gh.settings().open_connectors();
                                     } else {
-                                        gh.settings().connect(target_id);
+                                        gh.settings().connect(&target_id);
                                     }
                                 };
+                                let open_connectors_nav = open_connectors.clone();
                                 let reconnect_btn = button(Variant::Default, Size::Sm, label_text.clone())
                                     .test_id("prepare-reconnect")
                                     .accessibility_label(label_text)
                                     .on_press(open_connectors)
                                     .nav_focus_scoped(NavZone::Session, 10, 10, false, move || {
-                                        open_connectors();
+                                        open_connectors_nav();
                                         true
                                     });
                                 row = row.child(reconnect_btn);

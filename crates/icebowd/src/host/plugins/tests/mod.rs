@@ -1,3 +1,4 @@
+mod forge;
 mod haptics;
 mod jobs;
 mod mcp_app;
@@ -1238,13 +1239,14 @@ async fn built_in_plugins_seed_disabled_and_stay_deleted_across_restarts() {
     let mgr = PluginManager::open(&tmp, bridge.clone(), shared.clone(), HostConnectors::open(&tmp).unwrap()).unwrap();
 
     let catalog = mgr.built_in_catalog();
-    assert_eq!(catalog.len(), 9);
+    assert_eq!(catalog.len(), 10);
     assert!(
         !catalog
             .iter()
             .any(|p| { matches!(p.id.as_str(), "ops-pulse" | "release-checklist" | "repo-memory" | "sqlite-viewer") })
     );
     assert!(catalog.iter().any(|p| p.id == "preview-tunnel"));
+    assert!(catalog.iter().any(|p| p.id == "azure-devops" && p.connectors.contains(&"Azure DevOps".to_owned())));
     assert!(catalog.iter().any(|p| p.id == "linear" && p.sources.contains(&"linear".to_owned())));
     assert!(catalog.iter().any(|p| p.id == "mobile-ota" && p.tools.contains(&"serve".to_owned())));
     assert!(catalog.iter().any(|p| {

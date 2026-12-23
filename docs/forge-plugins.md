@@ -1,6 +1,6 @@
 # Forge Plugins
 
-Status: design, not implemented. Extends [`forge-and-connectors.md`](forge-and-connectors.md).
+Status: implemented. Extends [`forge-and-connectors.md`](forge-and-connectors.md).
 
 ## 1. Goal
 
@@ -132,10 +132,8 @@ Guardian's hard gate knows `gh`, `glab` and `tea`. A plugin cannot add to it: in
 
 Bitbucket does not exercise three-segment repositories or a second SSH host name, so those need pattern tests of their own in step 2.
 
-## 10. To confirm before building Azure DevOps
+## 10. Azure DevOps details confirmed
 
-These are about Azure DevOps and were not checked against its documentation.
-
-- Whether the existing Microsoft sign-in can be granted Azure DevOps access. If not, the first version uses a personal access token.
-- Whether it offers a unified diff. If not, the plugin answers `pulls.diff` with `{ base, head }`, and the host has to fetch both commits.
-- Old `{org}.visualstudio.com` remotes are not covered by one fixed `host`.
+- **Authentication:** The built-in Microsoft connector requests Microsoft Graph scopes, which do not cover Azure DevOps (`vso.code`). The first version (`plugins/azure-devops`) uses an Azure DevOps personal access token stored under its own connector (`azure-devops`) via the key sign-in flow in Settings → Connectors.
+- **Diffs:** Azure DevOps has no unified `.diff` REST endpoint; `pulls.diff` returns `{ base, head }` commit SHAs and `icebowd` computes the unified diff locally via `git diff` (fetching missing commits from `origin` if needed).
+- **Legacy remotes:** Old `{org}.visualstudio.com` remotes are not covered by one fixed `host` (`dev.azure.com`).

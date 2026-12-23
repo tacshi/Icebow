@@ -696,7 +696,9 @@ pub fn forge_tile(kind: icebow_proto::ForgeKind) -> View {
         icebow_proto::ForgeKind::GitLab => provider_tile(ProviderLogo::GitLab),
         icebow_proto::ForgeKind::Bitbucket => provider_tile(ProviderLogo::Bitbucket),
         icebow_proto::ForgeKind::Codeberg => provider_tile(ProviderLogo::Codeberg),
-        icebow_proto::ForgeKind::Gitea | icebow_proto::ForgeKind::Unknown => glyph_tile(Icon::Code),
+        icebow_proto::ForgeKind::Gitea | icebow_proto::ForgeKind::Plugin | icebow_proto::ForgeKind::Unknown => {
+            glyph_tile(Icon::Code)
+        }
     }
 }
 

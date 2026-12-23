@@ -299,6 +299,7 @@ mod tests {
             openers: Vec::new(),
             dock,
             auth: Vec::new(),
+            forges: Vec::new(),
             providers: Vec::new(),
             trouble: String::new(),
             platforms: Vec::new(),

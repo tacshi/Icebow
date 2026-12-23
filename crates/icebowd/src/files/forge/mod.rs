@@ -10,6 +10,8 @@ mod common;
 mod forgejo;
 mod github;
 mod gitlab;
+pub(crate) mod pattern;
+pub(crate) mod plugin;
 mod registry;
 
 use std::{future::Future, path::Path, pin::Pin};
@@ -20,9 +22,12 @@ use icebow_proto::{
     PullFile, PullSummary, ReviewVerdict,
 };
 
+#[cfg(test)]
+pub(crate) use self::bitbucket::BitbucketProvider;
 pub(crate) use self::{
     auth::{ForgeConnectors, ForgeOAuthSource},
     github::GitHubProvider,
+    plugin::{ForgeBridge, ForgeCallError, PluginForgeDecl},
     registry::ForgeRegistry,
 };
 use crate::files::{

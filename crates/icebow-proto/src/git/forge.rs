@@ -7,7 +7,9 @@ use super::github::{ForgeConnectionSummary, ForgeKind, ForgeRemote, GitHubDetail
 /// A repository an account connected on this host can reach.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeRepo {
+    #[serde(default)]
     pub kind: ForgeKind,
+    #[serde(default)]
     pub host: String,
     /// Forge-native repository path, e.g. `"owner/repo"` or `"group/subgroup/repo"`.
     pub full_name: String,

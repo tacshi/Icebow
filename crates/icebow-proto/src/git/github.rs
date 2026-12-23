@@ -33,6 +33,8 @@ pub enum ForgeKind {
     Gitea,
     #[serde(rename = "codeberg")]
     Codeberg,
+    #[serde(rename = "plugin")]
+    Plugin,
     #[serde(other)]
     #[serde(rename = "unknown")]
     Unknown,
@@ -46,6 +48,7 @@ impl ForgeKind {
             ForgeKind::Bitbucket => "bitbucket",
             ForgeKind::Gitea => "gitea",
             ForgeKind::Codeberg => "codeberg",
+            ForgeKind::Plugin => "plugin",
             ForgeKind::Unknown => "unknown",
         }
     }
@@ -57,6 +60,7 @@ impl ForgeKind {
             "bitbucket" => ForgeKind::Bitbucket,
             "gitea" | "forgejo" => ForgeKind::Gitea,
             "codeberg" => ForgeKind::Codeberg,
+            "plugin" => ForgeKind::Plugin,
             _ => ForgeKind::Unknown,
         }
     }
@@ -72,7 +76,7 @@ impl ForgeKind {
             ForgeKind::Bitbucket => "Bitbucket",
             ForgeKind::Gitea => "Gitea",
             ForgeKind::Codeberg => "Codeberg",
-            ForgeKind::Unknown => "Forge",
+            ForgeKind::Plugin | ForgeKind::Unknown => "Forge",
         }
     }
 
@@ -100,6 +104,10 @@ pub struct ForgeRemote {
 /// Feature flags advertised by a forge adapter so the native UI only renders supported actions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForgeCapabilities {
+    /// Always set by current adapters (including plugin forges) so an adapter with all optional
+    /// flags off is distinguished from an older host that omitted `capabilities` altogether.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub declared: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub drafts: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -123,6 +131,7 @@ impl ForgeCapabilities {
 
     pub fn github() -> Self {
         Self {
+            declared: true,
             drafts: true,
             review_threads: true,
             check_logs: true,
@@ -135,6 +144,7 @@ impl ForgeCapabilities {
 
     pub fn gitlab() -> Self {
         Self {
+            declared: true,
             drafts: true,
             review_threads: true,
             check_logs: true,
@@ -147,6 +157,7 @@ impl ForgeCapabilities {
 
     pub fn forgejo() -> Self {
         Self {
+            declared: true,
             drafts: true,
             review_threads: true,
             check_logs: false,
@@ -159,6 +170,7 @@ impl ForgeCapabilities {
 
     pub fn bitbucket() -> Self {
         Self {
+            declared: true,
             drafts: true,
             review_threads: true,
             check_logs: false,
@@ -746,9 +758,14 @@ mod tests {
         assert_eq!(serde_json::to_value(ForgeKind::Bitbucket).unwrap(), json!("bitbucket"));
         assert_eq!(serde_json::to_value(ForgeKind::Gitea).unwrap(), json!("gitea"));
         assert_eq!(serde_json::to_value(ForgeKind::Codeberg).unwrap(), json!("codeberg"));
+        assert_eq!(serde_json::to_value(ForgeKind::Plugin).unwrap(), json!("plugin"));
         assert_eq!(serde_json::from_value::<ForgeKind>(json!("github")).unwrap(), ForgeKind::GitHub);
         assert_eq!(serde_json::from_value::<ForgeKind>(json!("gitlab")).unwrap(), ForgeKind::GitLab);
+        assert_eq!(serde_json::from_value::<ForgeKind>(json!("plugin")).unwrap(), ForgeKind::Plugin);
+        assert_eq!(ForgeKind::from_db("plugin"), ForgeKind::Plugin);
         assert_eq!(serde_json::from_value::<ForgeKind>(json!("future_forge")).unwrap(), ForgeKind::Unknown);
+        assert!(ForgeCapabilities::default().is_empty());
+        assert!(!(ForgeCapabilities { declared: true, ..ForgeCapabilities::default() }).is_empty());
         assert_eq!(ForgeKind::GitLab.pr_term(), "MR");
         assert_eq!(ForgeKind::Codeberg.pr_term(), "PR");
 
