@@ -11,6 +11,7 @@ pub use self::tools::{ToolIcon, is_shell_command, looks_like_shell_prompt_title}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Terminal,
+    TerminalFailed,
     Tool(ToolIcon),
     Stop,
     Folder,
@@ -34,6 +35,7 @@ pub enum Icon {
     Plus,
     Compose,
     Search,
+    SearchFailed,
     Close,
     ChevronRight,
     ChevronLeft,
@@ -249,6 +251,9 @@ impl Icon {
     fn body(self) -> &'static str {
         match self {
             Icon::Terminal => r#"<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>"#,
+            Icon::TerminalFailed => {
+                r#"<polyline points="4 17 10 11 4 5"/><path d="m14 13 6 6"/><path d="m20 13-6 6"/>"#
+            }
             Icon::Tool(tool) => Self::tool_header_body(tool),
             Icon::Stop => r#"<rect width="14" height="14" x="5" y="5" rx="2"/>"#,
             Icon::Folder => {
@@ -284,6 +289,9 @@ impl Icon {
                 r#"<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>"#
             }
             Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/>"#,
+            Icon::SearchFailed => {
+                r#"<circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/><path d="m13.5 8.5-5 5"/><path d="m8.5 8.5 5 5"/>"#
+            }
             Icon::Close => r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#,
             Icon::ChevronRight => r#"<path d="m9 18 6-6-6-6"/>"#,
             Icon::ChevronLeft => r#"<path d="m15 18-6-6 6-6"/>"#,
@@ -595,6 +603,20 @@ pub fn icon_of(icon: impl Fn() -> Icon + 'static, size: f32) -> Svg {
     svg(move || icon().source()).size(px(size)).flex_shrink_0()
 }
 
+/// `icon` shrunk toward its top-left with a cross at its bottom-right, its strokes kept as heavy as
+/// a whole glyph's: the mark of a step that failed, which keeps the kind of step legible and does
+/// not rest on color alone.
+fn crossed_body(icon: Icon) -> String {
+    format!(
+        r#"<g transform="scale(0.72)" stroke-width="2.4">{}</g><path d="m16.5 16.5 5.5 5.5"/><path d="m22 16.5-5.5 5.5"/>"#,
+        icon.body()
+    )
+}
+
+pub fn crossed_icon(icon: Icon, size: f32) -> Svg {
+    svg(svg_source(&crossed_body(icon))).size(px(size)).flex_shrink_0()
+}
+
 pub(crate) fn svg_layer(body: &'static str, size: f32) -> Svg {
     svg(svg_source(body)).size(px(size)).flex_shrink_0()
 }
@@ -720,6 +742,35 @@ mod tests {
             let markup = glyph.bar_symbol();
             let drawing = nsh_core::svg::drawing(&markup).expect("valid Stage dock vector drawing");
             assert!(!drawing.ops.is_empty(), "{glyph:?} should draw vector ops");
+        }
+    }
+
+    #[test]
+    fn crossed_step_glyphs_parse_as_valid_vector_drawings() {
+        for glyph in [
+            Icon::Lightbulb,
+            Icon::Eye,
+            Icon::Edit,
+            Icon::Globe,
+            Icon::Plug,
+            Icon::Fork,
+            Icon::Plan,
+            Icon::Shrink,
+            Icon::Computer,
+            Icon::Lock,
+            Icon::PullRequest,
+            Icon::Canvas,
+            Icon::MessageForward,
+            Icon::Comment,
+            Icon::Refresh,
+        ] {
+            let markup = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{}</svg>"##,
+                crossed_body(glyph)
+            );
+            let drawing = nsh_core::svg::drawing(&markup).expect("valid crossed vector drawing");
+            let plain = nsh_core::svg::drawing(&glyph.bar_symbol()).expect("valid plain vector drawing");
+            assert!(drawing.ops.len() > plain.ops.len(), "{glyph:?} crossed should add the cross to the glyph");
         }
     }
 
