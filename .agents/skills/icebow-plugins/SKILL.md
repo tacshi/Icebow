@@ -26,6 +26,8 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
   "description": "One-sentence description shown in Settings -> Plugins.",
   "update": { "github": "owner/repo", "subdir": "plugins/my-plugin" },
   "tier": "subprocess",
+  "platforms": ["macos", "windows", "linux"],
+  "strict": false,
   "runtime": {
     "command": ["node", "server.mjs"],
     "persistent": false,
@@ -73,6 +75,10 @@ Icebow plugins install once on the host daemon (`icebowd` under `<ICEBOW_HOME>/p
 ### Naming & Safety Rules
 
 - **`id` / tool / command / opener / schedule slugs:** `1..=40` chars, starts with `a-z`, uses `a-z0-9-_` (`id` cannot contain `__`, end with `_`, or match reserved names `agent`, `icebow`, `host`, `auto`, `custom`, `plugin`, `data`, `secrets`, `installed`).
+- **`platforms`:** Optional OS allowlist (`macos`, `windows`, `linux`); empty or omitted means all.
+- **`strict`:** Makes a failing interceptor fail closed: `worktree.setup` aborts, `worktree.teardown` blocks, `permission.classify` falls back to `ask`. Without it, and always for the other interceptors, a failure is skipped.
+- **`"tier": "mcp"` limits:** Cannot declare `hooks`, `interceptors`, `sources` or `schedules`.
+- **`inject`:** `notices` and `mesh` pass manifest validation but no host method sits behind them yet; do not declare them.
 - **`sources[].prefix`:** `2..=24` chars, starts with `a-z`, not `w`, `file`, `session`, `role`, `agent`, `icebow`, `host`. Source item IDs must be `1..=64` ASCII chars (`a-zA-Z0-9-_.:/`).
 - **Bundled skills (`"skills"`):** Optional relative directory (works in all tiers, no `inject` needed) containing `<name>/SKILL.md` subdirectories (plus optional sibling UTF-8 reference files). Each `SKILL.md` starts with YAML frontmatter (`name` matching the folder slug, non-empty `description` ≤ 1 KB). Icebow appends a compact `<plugin_skills>` index (`<plugin>/<skill>: <description>`) to main-session agent spawn instructions (skipped for `@role` sidecars) and exposes a read-only, auto-allowed `read_plugin_skill` MCP tool (`{ plugin, skill, path? }`) only while at least one enabled plugin declares skills. Limits: `SKILL.md` and each reference file ≤ 64 KB, ≤ 16 skills per plugin, no symlinks, no `scripts/` execution.
 - **Sibling assets (`file`, `prompt`):** Must be clean relative paths inside the plugin folder (no `..` or symlinks).
@@ -93,15 +99,38 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 - `plugin.source_query` (`{ prefix, query, session? }`) -> `{ items: [{ id, title, subtitle?, url? }] }`
 - `plugin.source_resolve` (`{ prefix, id, session }`) -> `{ prepend_context: "...", link?: { title, url?, canvas?, kind_label? } }`
 - `plugin.card_action` (`{ session, card_id, action_id, payload }`) -> `{ ... }`
-- `plugin.intercept` (`{ interceptor, payload }`):
-  - `worktree.setup` -> `{ env?, abort? }`
-  - `worktree.teardown` -> `{ block_reason? }`
-  - `agent.spawn.before` -> `{ env?, append_instructions?, disable_tools? }`
-  - `session.turn.before` -> `{ prepend_context? }`
-  - `permission.classify` -> `{ verdict: "allow" | "ask" | "deny", reason? }`
-- `plugin.hook` (`{ seq, event, session?, payload, at_ms }`) — durable `Seq` post-hook
+- `plugin.intercept` (`{ interceptor, payload }`), each with its own deadline:
+  - `worktree.setup` (15 s) -> `{ env?, abort? }`
+  - `worktree.teardown` (10 s) -> `{ block_reason? }`
+  - `agent.spawn.before` (1.5 s) -> `{ env?, append_instructions?, disable_tools? }`
+  - `session.turn.before` (1.5 s) -> `{ prepend_context? }`
+  - `session.compact.before` (1.5 s) -> `{ instructions? }`, a string or list of what the summary must keep, added to the person's compaction instructions. The payload has `session`, `mode`, `instructions`, `used_tokens`, `context_window`, `folders`, `projects`. Sidecar sessions are skipped.
+  - `permission.classify` (3 s) -> `{ verdict: "allow" | "ask" | "deny", reason? }`. Only called when Guardian's own rules cannot decide, so it never overrides them. Any plugin's `deny` wins; `ask` abstains, so another plugin may still allow, and if none does the person is asked.
+- `plugin.hook` (`{ seq, event, session?, payload, at_ms }`) — durable `Seq` post-hook for the events named in `"hooks"` (see below)
+- `plugin.canvas_event` (`{ session, canvas, action, payload }`) — sent when a Canvas this plugin opened calls `window.icebow.emit(action, payload)`; `subprocess` tier only
 - `plugin.trigger` (`{ id, scheduled_ms, fired_ms, payload }`) — durable cron/interval fire
 - `plugin.config_changed` (`{ config }`) & `plugin.shutdown` (`{}`)
+
+### Hook Events (`"hooks"`)
+
+Spell names exactly: the manifest does not validate them, so a misspelled hook never fires.
+
+| Event | Payload, besides `session` |
+| --- | --- |
+| `session.turn.after` | `turn`, `finished`, `state`, `agent`, `says`, `files_changed`, `checkpoints`, `checks` |
+| `session.state.changed` | `state`, `turn` |
+| `session.settled` | — |
+| `session.rewound` | `to_seq`, `remaining_turns` |
+| `session.forked` | `parent`, `child`, `before` (in place of `session`) |
+| `session.compacted` | `compaction_id`, `status`, `trigger`, `before_tokens`, `after_tokens`, `summary`, `error` |
+| `file.handed` | `files` |
+| `dev_server.started` | `terminal_id`, `name`, `folder`, `port`, `url`, `status` |
+| `dev_server.stopped` | `stopped` |
+| `pr.event` | `kind` (`opened` or `merged`), `pr`, `head_sha`, and `url` when opened |
+| `pr.merged` | `pr`, `head_sha` |
+| `pr.closed` | `pr` |
+| `ci.passed` | `pr`, `branch`, `head_sha` |
+| `ci.failed` | `pr`, `failed_checks`, `url`, `head_sha` |
 
 ### Plugin -> Host Callbacks (gated by `"inject"`)
 
@@ -144,7 +173,7 @@ Newline-delimited JSON-RPC 2.0 over `stdin` / `stdout` (`stderr` logs to `host.l
 
 ## Inline & Right Stage Canvases (`OFFLINE_CSP` + MCP Apps)
 
-Agent and plugin Canvases run under strict `connect-src 'none'` (while MCP App `ui://` resources may declare validated `https:` / loopback `http:` origins in `_meta.ui.csp`). Session-scoped Canvases can render inline in the chat timeline (`display: "inline"`, with an "Open in side panel" handoff into Right Stage) or directly in Right Stage (`display: "stage"`). Write self-contained HTML/CSS/JS using Icebow's theme variables (`var(--icebow-bg)`, `var(--icebow-fg)`, `var(--icebow-card)`, `var(--icebow-muted)`, `var(--icebow-muted-fg)`, `var(--icebow-accent)`, `var(--icebow-accent-fg)`, `var(--icebow-border)`), read `window.icebow.state` / `window.icebow.onState(fn)`, and call your backend via `await window.icebow.call(method, params)`. MCP Apps additionally receive the standard `io.modelcontextprotocol/ui` JSON-RPC `postMessage` bridge (`ui/initialize`, `ui/notifications/tool-input`, `ui/notifications/tool-result`, `ui/notifications/size-changed`, `ui/notifications/host-context-changed`, `ui/open-link`, `ui/message`, `ui/update-model-context`, `ui/request-display-mode`, `tools/call`, and `resources/read`).
+Agent and plugin Canvases run under strict `connect-src 'none'` (while MCP App `ui://` resources may declare validated `https:` / loopback `http:` origins in `_meta.ui.csp`). Session-scoped Canvases can render inline in the chat timeline (`display: "inline"`, with an "Open in side panel" handoff into Right Stage) or directly in Right Stage (`display: "stage"`). Write self-contained HTML/CSS/JS using Icebow's theme variables (`var(--icebow-bg)`, `var(--icebow-fg)`, `var(--icebow-card)`, `var(--icebow-muted)`, `var(--icebow-muted-fg)`, `var(--icebow-accent)`, `var(--icebow-accent-fg)`, `var(--icebow-border)`), read `window.icebow.state` / `window.icebow.onState(fn)`, and call your backend via `await window.icebow.call(method, params)`. `window.icebow.emit(action, payload)` sends a one-way event (`plugin.canvas_event`). MCP Apps additionally receive the standard `io.modelcontextprotocol/ui` JSON-RPC `postMessage` bridge (`ui/initialize`, `ui/notifications/tool-input`, `ui/notifications/tool-result`, `ui/notifications/size-changed`, `ui/notifications/host-context-changed`, `ui/open-link`, `ui/message`, `ui/update-model-context`, `ui/request-display-mode`, `tools/call`, and `resources/read`).
 
 ## Installing via Creator Mode (`propose_plugin`)
 
