@@ -20,10 +20,13 @@ use super::{
     },
 };
 
-pub(super) fn stage_surface_title(kind: GitHubKind, number: u64) -> SharedString {
+pub(super) fn stage_surface_title_with_term(kind: GitHubKind, number: u64, pr_term: &str) -> SharedString {
     match kind {
         GitHubKind::Issue => tr_args("app.github_surface.issue_number", &[("number", &number)]),
-        _ => format!("PR #{number}").into(),
+        _ => {
+            let term = if pr_term.trim().is_empty() { "PR" } else { pr_term.trim() };
+            format!("{term} #{number}").into()
+        }
     }
 }
 
@@ -59,7 +62,20 @@ impl Surface for GitHubSurface {
             title: computed(move || {
                 stage
                     .opened_github_item()
-                    .map(|item| stage_surface_title(item.kind, item.number))
+                    .map(|item| {
+                        let term = item
+                            .host
+                            .projects()
+                            .into_iter()
+                            .find(|(p, _)| p.id == item.project)
+                            .and_then(|(p, _)| {
+                                p.forge.map(|kind| {
+                                    item.host.forge_pr_term(kind, p.forge_host.as_deref().unwrap_or_default())
+                                })
+                            })
+                            .unwrap_or_else(|| "PR".to_owned());
+                        stage_surface_title_with_term(item.kind, item.number, &term)
+                    })
                     .unwrap_or_else(|| tr("app.github_surface.pull_request"))
             }),
             close_label: computed(move || {

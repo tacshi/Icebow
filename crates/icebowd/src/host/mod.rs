@@ -150,6 +150,8 @@ impl Host {
         let preview = Arc::new(PreviewHub::default());
         let (plugins, plugin_bridge) =
             open_plugins_with_bridge(home, &shared, jobs.clone(), connectors.clone(), preview.clone())?;
+        plugins.attach_forges(forges.clone());
+        forge.attach_plugin_bridge(plugins.clone());
         setup.attach_plugins(plugins.clone());
         results.attach_plugins(plugins.clone());
         let activity = Activity::new(shared.clone());
@@ -679,11 +681,13 @@ impl Host {
             Call::AddPlugin { path } => {
                 own_screen(screen, "Plugins are installed")?;
                 let summary = self.plugins.add_from_spec(&path).await?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::InstallBuiltInPlugin { plugin } => {
                 let summary = self.plugins.install_built_in(&plugin).await?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
@@ -702,11 +706,13 @@ impl Host {
             }
             Call::RemovePlugin { plugin } => {
                 let removed = self.plugins.remove(&plugin).await?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "removed": removed, "plugins": self.plugins.list() }))
             }
             Call::ReloadPlugin { plugin } => {
                 let summary = self.plugins.reload(&plugin).await?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
@@ -724,11 +730,13 @@ impl Host {
                     own_screen(screen, "Third-party plugin updates are applied")?;
                 }
                 let summary = self.plugins.apply_update(&plugin, &expected_hash).await?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }
             Call::SetPluginEnabled { plugin, enabled, local_only } => {
                 let summary = self.plugins.set_enabled_with_scope(&plugin, enabled, local_only).await?;
+                self.forge_repos.invalidate();
                 self.shared.tell(Change::Settings);
                 Ok(json!({ "plugin": summary, "plugins": self.plugins.list() }))
             }

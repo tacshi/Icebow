@@ -125,7 +125,7 @@ pub(crate) fn oauth_provider_for(kind: ForgeKind, host: &str) -> Option<&'static
         ForgeKind::GitLab => "gitlab",
         ForgeKind::Bitbucket => "bitbucket",
         ForgeKind::Codeberg => "codeberg",
-        ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Unknown => return None,
+        ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Plugin | ForgeKind::Unknown => return None,
     };
     (public_host(kind) == Some(host)).then_some(provider)
 }
@@ -537,7 +537,7 @@ impl ForgeConnectors {
                     base.bearer_auth(&tok)
                 }
             }
-            ForgeKind::GitHub | ForgeKind::Unknown => {
+            ForgeKind::GitHub | ForgeKind::Plugin | ForgeKind::Unknown => {
                 bail!("Icebow cannot verify {} keys here.", kind.display_name());
             }
         };
@@ -559,7 +559,7 @@ impl ForgeConnectors {
                 body["login"].as_str().or_else(|| body["username"].as_str()).or_else(|| body["full_name"].as_str())
             }
             ForgeKind::Bitbucket => body["username"].as_str().or_else(|| body["display_name"].as_str()),
-            ForgeKind::GitHub | ForgeKind::Unknown => None,
+            ForgeKind::GitHub | ForgeKind::Plugin | ForgeKind::Unknown => None,
         }
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -891,13 +891,13 @@ fn public_host(kind: ForgeKind) -> Option<&'static str> {
         ForgeKind::GitLab => Some("gitlab.com"),
         ForgeKind::Codeberg => Some("codeberg.org"),
         ForgeKind::Bitbucket => Some("bitbucket.org"),
-        ForgeKind::Gitea | ForgeKind::Unknown => None,
+        ForgeKind::Gitea | ForgeKind::Plugin | ForgeKind::Unknown => None,
     }
 }
 
 /// Refuses a host that `kind` does not serve, which would be sent a token meant for another.
 fn ensure_kind_serves(kind: ForgeKind, host: &str) -> Result<()> {
-    if matches!(kind, ForgeKind::GitHub | ForgeKind::Unknown) {
+    if matches!(kind, ForgeKind::GitHub | ForgeKind::Plugin | ForgeKind::Unknown) {
         bail!("Icebow signs in to {} without a sign-in key here.", kind.display_name());
     }
     let known = [ForgeKind::GitHub, ForgeKind::GitLab, ForgeKind::Codeberg, ForgeKind::Bitbucket];
@@ -920,7 +920,7 @@ fn env_token_for(kind: ForgeKind) -> Option<String> {
         ForgeKind::Gitea => &["ICEBOW_GITEA_TOKEN", "GITEA_TOKEN"],
         ForgeKind::Codeberg => &["ICEBOW_CODEBERG_TOKEN", "CODEBERG_TOKEN"],
         ForgeKind::Bitbucket => &["ICEBOW_BITBUCKET_TOKEN", "BITBUCKET_TOKEN"],
-        ForgeKind::GitHub | ForgeKind::Unknown => &[],
+        ForgeKind::GitHub | ForgeKind::Plugin | ForgeKind::Unknown => &[],
     };
     for name in vars {
         if let Ok(val) = std::env::var(name)

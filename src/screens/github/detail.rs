@@ -1697,9 +1697,10 @@ fn conflicts(s: &PullSummary) -> View {
 }
 
 /// Whether the forge of `detail` does what `can` names. A host too old to tell only has GitHub's, which
-/// does it all.
+/// does it all; once `capabilities.declared` is set (as for current adapters and plugin forges),
+/// false flags are honored even when every optional capability is off.
 fn forge_can(detail: &PullDetail, can: fn(&ForgeCapabilities) -> bool) -> bool {
-    detail.capabilities.is_empty() || can(&detail.capabilities)
+    (!detail.capabilities.declared && detail.capabilities.is_empty()) || can(&detail.capabilities)
 }
 
 /// What the foot of a merged pull request says and offers, as GitHub's does: where it merged and
@@ -1796,6 +1797,28 @@ mod tests {
             updated_ms: 0,
             comments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn forge_can_distinguishes_old_host_defaults_from_declared_empty_plugin_capabilities() {
+        let old_host = PullDetail::default();
+        assert!(forge_can(&old_host, |c| c.revert_pr));
+        assert!(forge_can(&old_host, |c| c.check_logs));
+
+        let bare_plugin = PullDetail {
+            capabilities: ForgeCapabilities { declared: true, ..ForgeCapabilities::default() },
+            ..PullDetail::default()
+        };
+        assert!(!forge_can(&bare_plugin, |c| c.revert_pr));
+        assert!(!forge_can(&bare_plugin, |c| c.check_logs));
+        assert!(!forge_can(&bare_plugin, |c| c.delete_remote_branch));
+
+        let capable_plugin = PullDetail {
+            capabilities: ForgeCapabilities { declared: true, check_logs: true, ..ForgeCapabilities::default() },
+            ..PullDetail::default()
+        };
+        assert!(forge_can(&capable_plugin, |c| c.check_logs));
+        assert!(!forge_can(&capable_plugin, |c| c.revert_pr));
     }
 
     #[test]

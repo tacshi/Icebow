@@ -42,7 +42,12 @@ use icebow_proto::{
 use serde_json::{Value, json};
 
 use super::shared::Shared;
-use crate::machine::vault::SecretVault;
+use crate::{
+    files::forge::{ForgeCallError, ForgeConnectors},
+    machine::vault::SecretVault,
+};
+
+pub(crate) use self::runtime::forge::enabled_plugin_forge_for_host;
 
 pub(crate) use self::{
     connectors::{HostConnectors, discover_oauth, identify_key},
@@ -239,6 +244,7 @@ impl PluginSlot {
             openers: if self.enabled { self.manifest.declared_opener_specs() } else { Vec::new() },
             dock: if self.enabled { self.manifest.declared_dock_items(|id| scope.dock_badge(id)) } else { Vec::new() },
             auth: self.manifest.declared_auth_specs(),
+            forges: if self.enabled { self.manifest.declared_forge_summaries() } else { Vec::new() },
             providers: if self.enabled {
                 self.manifest.providers.iter().map(|p| p.id.clone()).collect()
             } else {
@@ -419,9 +425,9 @@ impl PluginSlot {
         Ok(client)
     }
 
-    /// Executes a single deadline-bounded subprocess call (including spawn + handshake), enforcing
-    /// the 5-strike transport circuit breaker and single-flight half-open recovery.
-    async fn call_subprocess_bounded(
+    /// Executes a single deadline-bounded subprocess call, preserving app vs timeout vs transport
+    /// error categories for callers such as [`ForgeBridge`].
+    async fn call_subprocess_bounded_typed(
         &self,
         icebow_home: &Path,
         bridge: &Arc<dyn HostBridge>,
@@ -429,13 +435,12 @@ impl PluginSlot {
         method: &str,
         params: Value,
         timeout: Duration,
-    ) -> Result<Value> {
+    ) -> std::result::Result<Value, ForgeCallError> {
         let Some(guard) = CallGuard::acquire(&self.scope) else {
-            bail!(
+            return Err(ForgeCallError::Transport(format!(
                 "Plugin `{}` circuit breaker is open after repeated transport errors. Run `icebowd plugin reload {}`.",
-                self.manifest.id,
-                self.manifest.id
-            );
+                self.manifest.id, self.manifest.id
+            )));
         };
         let started = Instant::now();
         let fut = async {
@@ -450,7 +455,11 @@ impl PluginSlot {
             Ok(Err(rpc_err)) => {
                 let msg = rpc_err.to_string();
                 guard.finish_err(started.elapsed().as_millis() as u64, &rpc_err);
-                Err(anyhow!("{msg}"))
+                match rpc_err {
+                    RpcCallError::App(_) => Err(ForgeCallError::App(msg)),
+                    RpcCallError::Transport(_) if msg.contains("timed out after") => Err(ForgeCallError::Timeout(msg)),
+                    RpcCallError::Transport(_) => Err(ForgeCallError::Transport(msg)),
+                }
             }
             Err(_) => {
                 let err = RpcCallError::Transport(format!(
@@ -460,9 +469,25 @@ impl PluginSlot {
                 ));
                 let msg = err.to_string();
                 guard.finish_err(started.elapsed().as_millis() as u64, &err);
-                Err(anyhow!("{msg}"))
+                Err(ForgeCallError::Timeout(msg))
             }
         }
+    }
+
+    /// Executes a single deadline-bounded subprocess call (including spawn + handshake), enforcing
+    /// the 5-strike transport circuit breaker and single-flight half-open recovery.
+    async fn call_subprocess_bounded(
+        &self,
+        icebow_home: &Path,
+        bridge: &Arc<dyn HostBridge>,
+        triggers: &Arc<Schedules>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        self.call_subprocess_bounded_typed(icebow_home, bridge, triggers, method, params, timeout)
+            .await
+            .map_err(|e| anyhow!("{e}"))
     }
 
     async fn ensure_warm(
@@ -564,6 +589,7 @@ pub(crate) struct PluginManager {
     shared: Arc<Shared>,
     secrets: Arc<SecretVault>,
     connectors: Arc<HostConnectors>,
+    forges: std::sync::OnceLock<Arc<ForgeConnectors>>,
     quotas: Arc<ProviderQuotaStore>,
     pgids: PgidRegistry,
     bridge: Arc<dyn HostBridge>,
@@ -603,6 +629,7 @@ impl PluginManager {
             shared: shared.clone(),
             secrets,
             connectors,
+            forges: std::sync::OnceLock::new(),
             quotas: Arc::new(ProviderQuotaStore::default()),
             pgids: Arc::new(Mutex::new(HashSet::new())),
             bridge,
@@ -697,6 +724,16 @@ impl PluginManager {
                 .is_some_and(|m| self.state.lock().unwrap_or_else(|p| p.into_inner()).is_enabled(&m.id));
             match self.prepare_slot(&path, enabled) {
                 Ok((slot, seeds)) => {
+                    if slot.enabled
+                        && let Err(why) = self.check_forge_host_conflicts(&slot.manifest.id, &slot.manifest)
+                    {
+                        crate::host_log!("disabling conflicting forge plugin {}: {why:#}", slot.manifest.id);
+                        if let Ok((disabled, _)) = self.prepare_slot(&path, false) {
+                            disabled.scope.lock().unwrap_or_else(|p| p.into_inner()).set_trouble(format!("{why:#}"));
+                            let _ = self.commit_slot_swap(disabled, Vec::new(), false);
+                        }
+                        continue;
+                    }
                     let _ = self.commit_slot_swap(slot, seeds, false);
                 }
                 Err(why) => {
@@ -1060,6 +1097,10 @@ impl PluginManager {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(why);
         }
+        if target_enabled && let Err(why) = self.check_forge_host_conflicts(&plugin_id, &prelim) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(why);
+        }
         let installed_hash = match hash_plugin_dir(&staging) {
             Ok(h) => h,
             Err(why) => {
@@ -1224,6 +1265,9 @@ impl PluginManager {
 
         let cur = self.get_slot(id)?;
         let (fresh, seeds) = self.prepare_slot(&cur.dir, cur.enabled)?;
+        if fresh.enabled {
+            self.check_forge_host_conflicts(&fresh.manifest.id, &fresh.manifest)?;
+        }
         let prev = self.commit_slot_swap(fresh.clone(), seeds, false);
         if let Some(old) = prev {
             old.stop_process().await;
@@ -1270,6 +1314,9 @@ impl PluginManager {
         let source = self.resolved_source(&cur);
         let own_host_id = self.own_host_id();
         let (fresh, seeds) = self.prepare_slot(&cur.dir, enabled)?;
+        if enabled {
+            self.check_forge_host_conflicts(&fresh.manifest.id, &fresh.manifest)?;
+        }
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
             st.set_enabled(&cur.manifest.id, enabled);

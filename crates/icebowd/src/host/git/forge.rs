@@ -103,6 +103,11 @@ impl ForgeReposCache {
         limit: Option<u32>,
     ) -> Result<ForgeReposResponse> {
         let mut hosts = connectors.connected();
+        for plugin_forge in forge.connected_plugin_forges() {
+            if !hosts.iter().any(|h| h.host.eq_ignore_ascii_case(&plugin_forge.host)) {
+                hosts.push(plugin_forge);
+            }
+        }
         if host_filter.trim().is_empty() || named(&hosts, host_filter).is_err() {
             hosts.extend(connectors.github().await);
         }
@@ -246,6 +251,11 @@ pub(in crate::host) async fn answer(
 ) -> Result<ForgeAnswer> {
     // Whether GitHub is signed in to takes running its CLI, which another host's answer need not wait for.
     let mut hosts = connectors.connected();
+    for plugin_forge in forge.connected_plugin_forges() {
+        if !hosts.iter().any(|h| h.host.eq_ignore_ascii_case(&plugin_forge.host)) {
+            hosts.push(plugin_forge);
+        }
+    }
     if query.host().trim().is_empty() || named(&hosts, query.host()).is_err() {
         hosts.extend(connectors.github().await);
     }

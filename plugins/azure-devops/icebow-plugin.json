@@ -1,0 +1,57 @@
+{
+  "id": "azure-devops",
+  "name": "Azure DevOps",
+  "version": "0.1.0",
+  "description": "Connect Azure DevOps repositories, pull requests, review threads, statuses, and merges into Icebow's native Forge view.",
+  "icebow": ">=0.1.0",
+  "tier": "subprocess",
+  "runtime": {
+    "command": ["node", "server.mjs"],
+    "persistent": true
+  },
+  "inject": ["forge", "auth"],
+  "permissions": {
+    "network": ["*"],
+    "filesystem": "none",
+    "auth": ["azure-devops"]
+  },
+  "auth": [
+    {
+      "id": "azure-devops",
+      "provider": "azure-devops",
+      "label": "Azure DevOps"
+    }
+  ],
+  "config": [
+    {
+      "key": "organizations",
+      "label": "Organizations",
+      "description": "Comma-separated Azure DevOps organization names (from dev.azure.com/<org>) for repository browsing. Leave blank to auto-discover organizations on your account.",
+      "kind": "string",
+      "default_value": ""
+    }
+  ],
+  "forges": [
+    {
+      "id": "azure-devops",
+      "name": "Azure DevOps",
+      "pr_term": "PR",
+      "host": "dev.azure.com",
+      "auth": "azure-devops",
+      "git_username": "icebow",
+      "remotes": [
+        "https://dev.azure.com/{repo:3:_git}",
+        "git@ssh.dev.azure.com:v3/{repo:3}"
+      ],
+      "urls": {
+        "pull": "https://dev.azure.com/{repo:3:_git}/pullrequest/{number}"
+      },
+      "capabilities": {
+        "drafts": true,
+        "review_threads": true,
+        "delete_remote_branch": true,
+        "expected_head_sha_merge": true
+      }
+    }
+  ]
+}
