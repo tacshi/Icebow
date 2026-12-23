@@ -54,6 +54,27 @@ fn pictures_of(source: impl Fn() -> SharedString + Copy + 'static) -> Signal<Pic
     pictures
 }
 
+fn picture_slot(pictures: Signal<Pictures>, at: usize) -> impl IntoElement {
+    let source = computed(move || pictures.with(|pictures| pictures.source(at)));
+    when(
+        move || source.with(|source| !source.is_empty()),
+        move || {
+            // Android defaults `Image` to a 300 ms fade-in on every load; disable it so
+            // swapping double-buffered frames after `on_load` never flashes the background.
+            image(move || ImageSrc::from(source.get()))
+                .object_fit(ResizeMode::Contain)
+                .fade_duration(0.0)
+                .absolute()
+                .inset(px(0.0))
+                .style_when(move || !pictures.with(|pictures| pictures.shows(at)), |s| s.opacity(0.0))
+                .on_load(move |size: &Size<DevicePixels>| {
+                    let size = Size::new(Points(size.width.0 as f32), Points(size.height.0 as f32));
+                    pictures.update(|pictures| pictures.loaded(at, size));
+                })
+        },
+    )
+}
+
 fn places_zoomed(
     pictures: Signal<Pictures>,
     geometry: impl Fn() -> Option<FrameGeometry> + Copy + 'static,
@@ -81,23 +102,6 @@ fn places_zoomed(
         let height = ((g.pic_h / wh) as f32) * base.size.height.0;
         (left, top, width.max(1.0), height.max(1.0))
     };
-    let place = move |at: usize| {
-        let source = computed(move || pictures.with(|pictures| pictures.source(at)));
-        when(
-            move || source.with(|source| !source.is_empty()),
-            move || {
-                image(move || ImageSrc::from(source.get()))
-                    .object_fit(ResizeMode::Contain)
-                    .absolute()
-                    .inset(px(0.0))
-                    .style_when(move || !pictures.with(|pictures| pictures.shows(at)), |s| s.opacity(0.0))
-                    .on_load(move |size: &Size<DevicePixels>| {
-                        let size = Size::new(Points(size.width.0 as f32), Points(size.height.0 as f32));
-                        pictures.update(|pictures| pictures.loaded(at, size));
-                    })
-            },
-        )
-    };
     view()
         .absolute()
         .left(move || px(layout_rect().0))
@@ -105,8 +109,8 @@ fn places_zoomed(
         .w(move || px(layout_rect().2))
         .h(move || px(layout_rect().3))
         .pointer_events(PointerEvents::None)
-        .child(place(0))
-        .child(place(1))
+        .child(picture_slot(pictures, 0))
+        .child(picture_slot(pictures, 1))
 }
 
 fn fitted_base(
@@ -184,24 +188,7 @@ fn display_to_room(
 }
 
 fn places(pictures: Signal<Pictures>) -> View {
-    let place = move |at: usize| {
-        let source = computed(move || pictures.with(|pictures| pictures.source(at)));
-        when(
-            move || source.with(|source| !source.is_empty()),
-            move || {
-                image(move || ImageSrc::from(source.get()))
-                    .object_fit(ResizeMode::Contain)
-                    .absolute()
-                    .inset(px(0.0))
-                    .style_when(move || !pictures.with(|pictures| pictures.shows(at)), |s| s.opacity(0.0))
-                    .on_load(move |size: &Size<DevicePixels>| {
-                        let size = Size::new(Points(size.width.0 as f32), Points(size.height.0 as f32));
-                        pictures.update(|pictures| pictures.loaded(at, size));
-                    })
-            },
-        )
-    };
-    view().absolute().inset(px(0.0)).child(place(0)).child(place(1))
+    view().absolute().inset(px(0.0)).child(picture_slot(pictures, 0)).child(picture_slot(pictures, 1))
 }
 
 fn share(pictures: Signal<Pictures>, room: Size<Points>, at: Point<Points>) -> Option<(f64, f64)> {

@@ -875,3 +875,66 @@ fn secret_field_commit_button_stays_concentric_across_touch_and_narrow_viewports
         );
     }
 }
+
+#[test]
+fn screen_and_device_pictures_disable_image_fade_for_android_frame_swaps() {
+    use std::sync::{Arc, Mutex};
+
+    use nsh_core::{MountBatch, MountItem, platform::Os};
+    use nsh_engine::{App, Engine, EngineConfig, MountSink, Root};
+
+    struct ImageFadeRecorder(Arc<Mutex<Vec<Option<f32>>>>);
+    impl MountSink for ImageFadeRecorder {
+        fn submit(&self, batch: MountBatch) {
+            let mut fades = self.0.lock().unwrap();
+            for item in batch.items {
+                if let MountItem::Image { options, .. } = item {
+                    fades.push(options.fade_ms);
+                }
+            }
+        }
+    }
+
+    #[component]
+    fn StreamingPicturesBench() -> impl IntoElement {
+        let zoom = signal(ZoomView::default());
+        let cursor = signal((0.5, 0.5));
+        let drag_locked = signal(false);
+        let screen_pics = signal(Pictures::default());
+        screen_pics.update(|p| p.arrived("data:image/jpeg;base64,AAAA".into()));
+        let device_pics = signal(Pictures::default());
+        device_pics.update(|p| p.arrived("data:image/jpeg;base64,BBBB".into()));
+        view()
+            .w(px(390.0))
+            .h(px(800.0))
+            .child(screen_picture_with(
+                screen_pics,
+                || None,
+                zoom,
+                || ScreenInputMode::Trackpad,
+                cursor,
+                drag_locked,
+                |_| {},
+                || false,
+            ))
+            .child(device_picture_with(device_pics, |_, _| {}, |_, _| {}, |_, _, _| {}))
+    }
+
+    let fades = Arc::new(Mutex::new(Vec::new()));
+    let mut cfg = EngineConfig::new(App::Rust(Root::of::<StreamingPicturesBench>()));
+    cfg.environment.os = Os::Android;
+    cfg.viewport = Size::new(Points(390.0), Points(800.0));
+    let engine = Engine::start(cfg, || nsh_core::ApproxTextEngine, ImageFadeRecorder(fades.clone())).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.control().flush(move |_| {
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let recorded = fades.lock().unwrap();
+    assert!(recorded.len() >= 2, "expected MountItem::Image for both screen_picture and device_picture: {recorded:?}");
+    assert!(
+        recorded.iter().all(|fade| *fade == Some(0.0)),
+        "live screen/device pictures must set fade_duration(0.0) so Android does not apply its 300ms default fade: {recorded:?}"
+    );
+}
