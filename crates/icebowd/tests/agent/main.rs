@@ -1009,6 +1009,13 @@ fn a_background_task_is_stopped_on_its_own_or_with_its_session() {
         })
     });
     assert_eq!(stopped.iter().find(|known| known.id == session).map(in_background).unwrap(), 0);
+    sessions_when(&updates, |sessions| {
+        sessions.iter().any(|known| {
+            known.id == session
+                && known.state == SessionState::Done
+                && known.says.contains("The user stopped background task \"Build the app\" (bg-1)")
+        })
+    });
 }
 
 #[test]

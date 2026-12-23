@@ -116,25 +116,18 @@ impl SessionWatches {
         true
     }
 
-    pub(super) fn stop_one(&self, session: &SessionId, task_id: &str) -> bool {
+    pub(super) fn stop_one(&self, session: &SessionId, task_id: &str) -> Option<Task> {
         let mut map = self.by_session.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(list) = map.get_mut(session) else {
-            return false;
-        };
-        let Some(entry) = list.iter_mut().find(|e| e.task.id == task_id) else {
-            return false;
-        };
-        if let Some(cancel) = entry.cancel.take() {
-            let _ = cancel.send(());
-        }
-        if crate::agent::live(entry.task.state) {
-            entry.task.state = TaskState::Stopped;
-            entry.task.says = "Stopped".to_owned();
-            entry.task.ended_ms = now_ms();
-            entry.task.can_stop = false;
-        }
+        let list = map.get_mut(session)?;
+        let entry = list.iter_mut().find(|e| e.task.id == task_id && crate::agent::live(e.task.state))?;
+        let _ = entry.cancel.take()?.send(());
+        entry.task.state = TaskState::Stopped;
+        entry.task.says = "Stopped".to_owned();
+        entry.task.ended_ms = now_ms();
+        entry.task.can_stop = false;
+        let stopped = entry.task.clone();
         trim_entries(list);
-        true
+        Some(stopped)
     }
 
     pub(super) fn stop_all(&self, session: &SessionId) -> usize {
@@ -426,7 +419,7 @@ impl Sessions {
     ) -> Result<Value> {
         if req.stop {
             if let Some(task_id) = req.task.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                if !self.watches.stop_one(session, task_id) {
+                if self.watches.stop_one(session, task_id).is_none() {
                     bail!("No active background watch `{task_id}` found in this session.");
                 }
                 let _ = self.sync_tasks(session);
@@ -916,7 +909,8 @@ mod tests {
         );
         assert_eq!(watches.tasks_for(&sid).len(), 1);
         assert_eq!(watches.output_path(&sid, "watch-1"), Some(PathBuf::from("/tmp/watch-1.log")));
-        assert!(watches.stop_one(&sid, "watch-1"));
+        assert_eq!(watches.stop_one(&sid, "watch-1").unwrap().state, TaskState::Stopped);
+        assert!(watches.stop_one(&sid, "watch-1").is_none());
         assert!(rx.try_recv().is_ok(), "cancel channel fires on stop");
         let after = watches.tasks_for(&sid);
         assert_eq!(after[0].state, TaskState::Stopped);

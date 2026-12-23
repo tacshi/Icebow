@@ -148,6 +148,7 @@ struct Live {
     steers: bool,
     outputs: HashMap<String, Option<PathBuf>>,
     agent_tasks: Vec<Task>,
+    user_stops: HashSet<String>,
     busy: Busy,
     words: agent::Words,
     compaction: Option<compact::ActiveCompaction>,
@@ -1319,6 +1320,7 @@ impl Sessions {
                 steers: false,
                 outputs: HashMap::new(),
                 agent_tasks: Vec::new(),
+                user_stops: Default::default(),
                 busy,
                 words,
                 compaction: None,
@@ -1719,16 +1721,29 @@ impl Sessions {
         Ok(json!({ "printed": { "session": session, "task": task, "text": text, "cut": cut } }))
     }
 
-    pub(super) fn stop_task(&self, session: &SessionId, task: &str) -> Result<()> {
-        if self.watches.stop_one(session, task) {
+    pub(super) fn stop_task(self: &Arc<Self>, session: &SessionId, task: &str) -> Result<()> {
+        if let Some(stopped) = self.watches.stop_one(session, task) {
             let _ = self.sync_tasks(session);
-            return Ok(());
+            return self.notify_task_stop(session, &stopped);
         }
-        let asked = self.live().get(session).map(|live| live.asks.send(Ask::StopTask(task.to_owned())).is_ok());
-        if asked != Some(true) {
-            bail!("That task's agent is no longer running.")
+        let mut agents = self.live();
+        let live = agents.get_mut(session).context("That task's agent is no longer running.")?;
+        if !live.agent_tasks.iter().any(|t| t.id == task && t.can_stop && agent::live(t.state)) {
+            bail!("That task is no longer running or cannot be stopped.")
         }
+        live.asks
+            .send(Ask::StopTask(task.to_owned()))
+            .map_err(|_| anyhow::anyhow!("That task's agent is no longer running."))?;
+        live.user_stops.insert(task.to_owned());
         Ok(())
+    }
+
+    fn notify_task_stop(self: &Arc<Self>, session: &SessionId, task: &Task) -> Result<()> {
+        let text =
+            format!("The user stopped background task {:?} ({}). Do not restart it unless asked.", task.name, task.id);
+        let said = Saying { text, session: Some(session.clone()), ..Saying::default() };
+        // A task notification must leave the user's draft intact.
+        self.send_inner(&said, Screen::Own, QueueMode::Live, None).map(drop)
     }
 
     fn speaking(&self, session: &SessionId) -> Option<String> {
@@ -1857,7 +1872,8 @@ impl Sessions {
                 self.tell(Change::Shell(event));
             }
         }
-        if let Some(agent) = self.live().get(session) {
+        if let Some(agent) = self.live().get_mut(session) {
+            agent.user_stops.clear();
             let _ = agent.asks.send(Ask::Stop);
         }
         Ok(())
