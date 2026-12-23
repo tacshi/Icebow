@@ -276,6 +276,17 @@ fn settings_shortcuts_screen_switches_presets_and_records_custom_bindings() {
     app.press("id:sim-remote-double-tv").unwrap();
     app.wait_for("text:Custom").unwrap();
 
+    // A pressed key is recorded and closes the recorder, and Escape closes it without one.
+    app.press("id:bind-card.primary").unwrap();
+    app.wait_for("id:key-recorder").unwrap();
+    app.press_key("ctrl+shift+y").unwrap();
+    app.wait_for("text:Ctrl+Shift+Y").unwrap();
+    assert_eq!(app.screen().count("id:key-recorder").unwrap(), 0);
+    app.press("id:bind-card.primary").unwrap();
+    app.wait_for("id:key-recorder").unwrap();
+    app.press_key("escape").unwrap();
+    assert_eq!(app.screen().count("id:key-recorder").unwrap(), 0);
+
     // Reset all restores preset defaults.
     app.press("id:shortcuts-reset-all").unwrap();
     app.wait_for("text:Primary card action").unwrap();

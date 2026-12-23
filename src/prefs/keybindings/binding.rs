@@ -1,13 +1,12 @@
 //! Input trigger primitives: keyboard keystrokes and plugin-owned triggers
-//! (`<namespace>:<trigger>`), canonical serialization, key-event capture conversion, and
+//! (`<namespace>:<trigger>`), canonical serialization, recorded keystroke conversion, and
 //! platform-aware display labels.
 
 use crate::i18n::tr_args_string;
 use std::fmt;
 
 use nsh_core::{
-    KeyEvent,
-    keymap::{Key, Keystroke, Modifiers, apple_keys},
+    keymap::{Key, Keystroke, apple_keys},
     platform::Os,
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -139,24 +138,18 @@ impl<'de> Deserialize<'de> for Binding {
     }
 }
 
-/// Converts a raw NSH [`KeyEvent`] (e.g. from a `KeyCapture::All` live recorder) into a canonical
-/// NSH keystroke string. Returns `None` for bare modifier presses or unrecognized keys.
-pub(crate) fn key_event_to_binding(event: &KeyEvent, os: Os) -> Result<Option<Binding>, String> {
-    let Some(key) = key_from_event(event) else {
-        return Ok(None);
-    };
+/// Converts the keystroke text a `ShortcutInput` recorded into the binding Icebow keeps, with the
+/// platform's primary modifier written as `mod`. An error for a keystroke the system keeps.
+pub(crate) fn recorded_binding(recorded: &str, os: Os) -> Result<Binding, String> {
     let apple = apple_keys(os, false);
-    let mods = event.modifiers;
-    let stroke = Keystroke {
-        modifiers: Modifiers { ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift, cmd: mods.cmd, alt_graph: false },
-        key,
-    };
+    let stroke = Keystroke::parse_with(recorded, apple).map_err(|err| err.to_string())?;
     if let Some(why) = stroke.reserved(os) {
         return Err(tr_args_string(
             "app.prefs_keybindings.key_is_reserved_by_the_system_why",
             &[("key", &stroke.label(os, apple)), ("why", &why)],
         ));
     }
+    let mods = stroke.modifiers;
     let mut parts: Vec<String> = Vec::new();
     let primary_alone = if apple { mods.cmd && !mods.ctrl } else { mods.ctrl && !mods.cmd };
     if primary_alone {
@@ -175,10 +168,10 @@ pub(crate) fn key_event_to_binding(event: &KeyEvent, os: Os) -> Result<Option<Bi
     if mods.shift {
         parts.push("shift".to_owned());
     }
-    parts.push(key_token(key));
+    parts.push(key_token(stroke.key));
     let text = parts.join("+");
     Keystroke::parse_with(&text, apple).map_err(|err| err.to_string())?;
-    Ok(Some(Binding::Key(text)))
+    Ok(Binding::Key(text))
 }
 
 fn key_token(key: Key) -> String {
@@ -204,149 +197,6 @@ fn key_token(key: Key) -> String {
     }
 }
 
-fn key_from_event(event: &KeyEvent) -> Option<Key> {
-    match event.key.as_str() {
-        "Shift" | "Control" | "Alt" | "Meta" | "Super" | "AltGraph" | "CapsLock" | "NumLock" | "ScrollLock" => {
-            return None;
-        }
-        _ => {}
-    }
-
-    if let Some(key) = key_from_dom_code(event.code.as_str()) {
-        return Some(key);
-    }
-
-    key_from_dom_key(event.key.as_str())
-}
-
-fn key_from_dom_code(code: &str) -> Option<Key> {
-    if let Some(letter) = code.strip_prefix("Key")
-        && letter.len() == 1
-    {
-        let c = letter.chars().next()?.to_ascii_lowercase();
-        if c.is_ascii_lowercase() {
-            return Some(Key::Char(c));
-        }
-    }
-    if let Some(digit) = code.strip_prefix("Digit")
-        && digit.len() == 1
-    {
-        let c = digit.chars().next()?;
-        if c.is_ascii_digit() {
-            return Some(Key::Char(c));
-        }
-    }
-    if let Some(num) = code.strip_prefix("Numpad") {
-        if num.len() == 1 {
-            let c = num.chars().next()?;
-            if c.is_ascii_digit() {
-                return Some(Key::Char(c));
-            }
-        }
-        return match num {
-            "Enter" => Some(Key::Enter),
-            "Add" => Some(Key::Char('=')),
-            "Subtract" => Some(Key::Char('-')),
-            "Decimal" => Some(Key::Char('.')),
-            "Divide" => Some(Key::Char('/')),
-            _ => None,
-        };
-    }
-    if let Some(f) = code.strip_prefix('F')
-        && !f.starts_with('0')
-        && let Ok(n) = f.parse::<u8>()
-        && (1..=24).contains(&n)
-    {
-        return Some(Key::F(n));
-    }
-    match code {
-        "Enter" => Some(Key::Enter),
-        "Escape" => Some(Key::Escape),
-        "Tab" => Some(Key::Tab),
-        "Space" => Some(Key::Char(' ')),
-        "Backspace" => Some(Key::Backspace),
-        "Delete" => Some(Key::Delete),
-        "Insert" => Some(Key::Insert),
-        "ArrowUp" => Some(Key::Up),
-        "ArrowDown" => Some(Key::Down),
-        "ArrowLeft" => Some(Key::Left),
-        "ArrowRight" => Some(Key::Right),
-        "Home" => Some(Key::Home),
-        "End" => Some(Key::End),
-        "PageUp" => Some(Key::PageUp),
-        "PageDown" => Some(Key::PageDown),
-        "Minus" => Some(Key::Char('-')),
-        "Equal" => Some(Key::Char('=')),
-        "BracketLeft" => Some(Key::Char('[')),
-        "BracketRight" => Some(Key::Char(']')),
-        "Backslash" => Some(Key::Char('\\')),
-        "Semicolon" => Some(Key::Char(';')),
-        "Quote" => Some(Key::Char('\'')),
-        "Backquote" => Some(Key::Char('`')),
-        "Comma" => Some(Key::Char(',')),
-        "Period" => Some(Key::Char('.')),
-        "Slash" => Some(Key::Char('/')),
-        _ => None,
-    }
-}
-
-fn key_from_dom_key(key: &str) -> Option<Key> {
-    match key {
-        "Enter" => return Some(Key::Enter),
-        "Escape" | "Esc" => return Some(Key::Escape),
-        "Tab" => return Some(Key::Tab),
-        " " | "Spacebar" | "Space" => return Some(Key::Char(' ')),
-        "Backspace" => return Some(Key::Backspace),
-        "Delete" | "Del" => return Some(Key::Delete),
-        "Insert" => return Some(Key::Insert),
-        "ArrowUp" | "Up" => return Some(Key::Up),
-        "ArrowDown" | "Down" => return Some(Key::Down),
-        "ArrowLeft" | "Left" => return Some(Key::Left),
-        "ArrowRight" | "Right" => return Some(Key::Right),
-        "Home" => return Some(Key::Home),
-        "End" => return Some(Key::End),
-        "PageUp" => return Some(Key::PageUp),
-        "PageDown" => return Some(Key::PageDown),
-        _ => {}
-    }
-    if let Some(f) = key.strip_prefix('F').or_else(|| key.strip_prefix('f'))
-        && !f.starts_with('0')
-        && let Ok(n) = f.parse::<u8>()
-        && (1..=24).contains(&n)
-    {
-        return Some(Key::F(n));
-    }
-    let mut chars = key.chars();
-    let (Some(c), None) = (chars.next(), chars.next()) else {
-        return None;
-    };
-    let unshifted = match c {
-        '~' => '`',
-        '!' => '1',
-        '@' => '2',
-        '#' => '3',
-        '$' => '4',
-        '%' => '5',
-        '^' => '6',
-        '&' => '7',
-        '*' => '8',
-        '(' => '9',
-        ')' => '0',
-        '_' => '-',
-        '+' => '=',
-        '{' => '[',
-        '}' => ']',
-        '|' => '\\',
-        ':' => ';',
-        '"' => '\'',
-        '<' => ',',
-        '>' => '.',
-        '?' => '/',
-        other => other.to_ascii_lowercase(),
-    };
-    unshifted.is_ascii_graphic().then_some(Key::Char(unshifted))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,31 +218,12 @@ mod tests {
     }
 
     #[test]
-    fn captures_keyboard_events_and_rejects_reserved_os_shortcuts() {
-        let mut event = KeyEvent::default();
-        event.key = "n".into();
-        event.code = "KeyN".into();
-        event.modifiers.cmd = true;
-        assert_eq!(key_event_to_binding(&event, Os::MacOs).unwrap(), Some(Binding::key("mod+n")));
-
-        let mut reserved = KeyEvent::default();
-        reserved.key = "q".into();
-        reserved.code = "KeyQ".into();
-        reserved.modifiers.cmd = true;
-        assert!(key_event_to_binding(&reserved, Os::MacOs).is_err());
-
-        let mut bare_shift = KeyEvent::default();
-        bare_shift.key = "Shift".into();
-        bare_shift.code = "ShiftLeft".into();
-        bare_shift.modifiers.shift = true;
-        assert_eq!(key_event_to_binding(&bare_shift, Os::Windows).unwrap(), None);
-
+    fn keeps_recorded_keystrokes_and_rejects_reserved_os_shortcuts() {
+        assert_eq!(recorded_binding("cmd+n", Os::MacOs).unwrap(), Binding::key("mod+n"));
+        assert_eq!(recorded_binding("ctrl+shift+y", Os::Windows).unwrap(), Binding::key("mod+shift+y"));
+        assert!(recorded_binding("cmd+q", Os::MacOs).is_err());
         // Cmd+W is allowed (not OS-reserved) so focused panes/tabs can capture it while
         // letting unfocused windows fall through to the OS.
-        let mut cmd_w = KeyEvent::default();
-        cmd_w.key = "w".into();
-        cmd_w.code = "KeyW".into();
-        cmd_w.modifiers.cmd = true;
-        assert_eq!(key_event_to_binding(&cmd_w, Os::MacOs).unwrap(), Some(Binding::key("mod+w")));
+        assert_eq!(recorded_binding("cmd+w", Os::MacOs).unwrap(), Binding::key("mod+w"));
     }
 }

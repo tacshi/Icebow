@@ -83,17 +83,15 @@ pub(crate) fn upload_and_insert(
     host.spawn_task(async move {
         let picked = match source {
             TerminalUploadSource::Photos => desk.pick_gallery_paths().await,
-            TerminalUploadSource::Files => {
-                file_dialog()
-                    .title("Upload files to terminal")
-                    .button_label("Upload")
-                    .open_files()
-                    .await
-                    .map(Some)
-                    .map_err(|why| {
-                        tr_args_string("app.terminal_upload.the_file_chooser_could_not_open_why", &[("why", &why)])
-                    })
-            }
+            TerminalUploadSource::Files => file_dialog()
+                .title("Upload files to terminal")
+                .button_label("Upload")
+                .open_files()
+                .await
+                .map(Some)
+                .map_err(|why| {
+                    tr_args_string("app.terminal_upload.the_file_chooser_could_not_open_why", &[("why", &why)])
+                }),
         };
         let files = match picked {
             Ok(Some(files)) if !files.is_empty() => files,

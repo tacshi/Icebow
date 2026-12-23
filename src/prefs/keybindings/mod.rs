@@ -8,7 +8,7 @@ mod macos_beep;
 pub(crate) mod spatial;
 pub(crate) mod store;
 
-pub(crate) use binding::{Binding, key_event_to_binding};
+pub(crate) use binding::{Binding, recorded_binding};
 pub(crate) use catalog::{ActionGroup, ActionId, PluginPresetSpec, Preset};
 pub(crate) use dispatch::{
     CardHandlers, CardPriority, ExternalMicProvider, InputPluginIcon, InputPluginSpec, Keybindings, LastInput,

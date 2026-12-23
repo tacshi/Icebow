@@ -1,14 +1,14 @@
 //! Inline Quick-Bind modal opened by right-clicking any bindable button ("Bind key…"), plus
 //! the reusable live key + plugin trigger recorder control shared with Settings → Shortcuts.
 
-use crate::i18n::{Tr, tr, tr_args_string};
+use crate::i18n::{Tr, l, tr, tr_args_string};
 use std::rc::Rc;
 
-use nsh_base::theme;
-use nsh_core::{KeyCapture, KeyEvent, platform::Os, prelude::*};
+use nsh_base::{shortcut_input, theme};
+use nsh_core::{KeyEvent, platform::Os, prelude::*};
 
 use crate::{
-    keybindings::{ActionId, Binding, Keybindings, NavZone, focus_scope, key_event_to_binding},
+    keybindings::{ActionId, Binding, Keybindings, NavZone, focus_scope, recorded_binding},
     ui::{
         Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, Type, Variant, button, corner, icon, label, mono,
         overlay_presence, palette_closes, palette_opens, small_icon_button,
@@ -51,21 +51,32 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         capture_ref.focus();
     });
 
-    let on_key_down = move |event: &KeyEvent| {
-        if event.repeat || event.is_composing {
+    let record = move |recorded: &SharedString| {
+        // Empty is its "cleared", which adding a binding has no use for.
+        if recorded.is_empty() {
             return;
         }
-        let no_mods = !event.modifiers.ctrl && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.cmd;
-        if no_mods && matches!(event.key.as_str(), "Escape" | "Esc") {
-            pending.set(PendingCapture::None);
-            on_done();
-            return;
-        }
-        let current_os = try_os().unwrap_or(Os::Windows);
-        match key_event_to_binding(event, current_os) {
-            Ok(Some(binding)) => commit(binding),
-            Ok(None) => {}
+        match recorded_binding(recorded, try_os().unwrap_or(Os::Windows)) {
+            Ok(binding) => commit(binding),
             Err(err) => pending.set(PendingCapture::Error(err)),
+        }
+    };
+
+    // What the input leaves to the app bubbles here: Escape, and bare Backspace and Delete, which
+    // can be bound.
+    let on_key_down = move |event: &KeyEvent| {
+        let mods = event.modifiers;
+        if event.repeat || mods.ctrl || mods.alt || mods.shift || mods.cmd {
+            return;
+        }
+        match event.key.as_str() {
+            "Escape" => {
+                pending.set(PendingCapture::None);
+                on_done();
+            }
+            "Backspace" => commit(Binding::key("backspace")),
+            "Delete" => commit(Binding::key("delete")),
+            _ => {}
         }
     };
 
@@ -80,24 +91,32 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
         if let Some((ic, _)) = kb.active_recorder_hint() { Icon::of_input_plugin(ic) } else { Icon::Keyboard }
     };
 
-    let capture_box = view()
+    // Always empty, so it shows the prompt while it records.
+    let recorder = shortcut_input()
         .element_ref(&capture_ref)
-        .focusable(true)
-        .capture_keys(KeyCapture::All)
+        .value(Some(SharedString::default()))
+        .placeholder(move || Some(prompt_text()))
+        .accessibility_label(l("app.widgets_key_recorder.press_any_key_to_bind_press_escape_to_ca"))
+        .on_change(record)
+        .flex_1()
+        .min_w(px(0.0))
+        .py_2p5()
+        .text_size(px(Type::Step.size()))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(|| theme().foreground);
+
+    let capture_box = view()
         .on_key_down(on_key_down)
         .flex_row()
         .items_center()
         .justify_between()
         .gap_2()
         .px_3()
-        .py_2p5()
         .rounded(|| corner(Corner::Medium))
         .border_1()
         .border_color(|| theme().ring)
         .bg(|| crate::ui::ink(Ink::LiveWash))
         .test_id("key-recorder")
-        .accessible(true)
-        .label(Tr("app.widgets_key_recorder.press_any_key_to_bind_press_escape_to_ca"))
         .child(
             view()
                 .flex_row()
@@ -111,13 +130,7 @@ pub(crate) fn key_recorder(kb: Keybindings, action: ActionId, on_done: impl Fn()
                         .text_color(|| crate::ui::ink(Ink::Live))
                         .child(dynamic(move || icon(prompt_icon(), 15.0))),
                 )
-                .child(
-                    label(prompt_text, Type::Step)
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(|| theme().foreground),
-                ),
+                .child(recorder),
         )
         .child(
             button(Variant::Ghost, Size::Xs, Tr("common.cancel"))
