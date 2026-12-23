@@ -10,7 +10,7 @@ use std::{
 
 use icebow_proto::RexAddMode;
 use nsh_base::{MenuButtonItem, PopoverEvent, input, popover, theme};
-use nsh_core::{Haptic, HapticImpact, prelude::*};
+use nsh_core::{Haptic, HapticImpact, element::watch_measure, prelude::*};
 
 use super::{
     DEFAULT_READ_LINES, Open, RexFilter, RexPaneRow, RexRowState, RexServerGroup, RexSessionRow, RexTabRow,
@@ -94,6 +94,73 @@ impl MeasuredDropTarget {
 
 static NEXT_DROP_TARGET_ID: AtomicU64 = AtomicU64::new(1);
 
+const REX_DRAG_EDGE_PAD: f32 = 12.0;
+const REX_DRAG_TOP_PAD: f32 = 8.0;
+const REX_DRAG_TOUCH_CLEARANCE: f32 = 68.0;
+const REX_DRAG_TOUCH_MIN_ABOVE_CLEARANCE: f32 = 44.0;
+const REX_DRAG_TOUCH_SIDE_CLEARANCE: f32 = 52.0;
+const REX_DRAG_DESKTOP_CLEARANCE: f32 = 16.0;
+const REX_DRAG_FALLBACK_PILL_W: f32 = 160.0;
+const REX_DRAG_FALLBACK_PILL_H: f32 = 32.0;
+
+/// Computes the overlay-local top-left `(x, y)` for the Rex `+` drag ghost pill so it sits
+/// horizontally centered over the pointer, clamped inside the overlay container, and vertically
+/// clear of a finger on touch devices (or pointer on desktop). When a touch pointer approaches the
+/// top edge where above-finger clearance would collapse, the pill shifts beside the finger (or
+/// below it when neither side has room) so the finger never obscures the text.
+pub(super) fn rex_drag_overlay_position(
+    page: Point<Points>,
+    container: Bounds<Points>,
+    pill_size: (f32, f32),
+    touch: bool,
+) -> (f32, f32) {
+    let pill_w = if pill_size.0 > 0.0 { pill_size.0 } else { REX_DRAG_FALLBACK_PILL_W };
+    let pill_h = if pill_size.1 > 0.0 { pill_size.1 } else { REX_DRAG_FALLBACK_PILL_H };
+    let local_x = page.x.0 - container.origin.x.0;
+    let local_y = page.y.0 - container.origin.y.0;
+    let clearance = if touch { REX_DRAG_TOUCH_CLEARANCE } else { REX_DRAG_DESKTOP_CLEARANCE };
+    let clamp_x = |raw_x: f32| {
+        if container.size.width.0 > 0.0 {
+            let max_x = (container.size.width.0 - pill_w - REX_DRAG_EDGE_PAD).max(REX_DRAG_EDGE_PAD);
+            raw_x.clamp(REX_DRAG_EDGE_PAD, max_x)
+        } else {
+            raw_x
+        }
+    };
+    let clamp_y = |raw_y: f32| {
+        if container.size.height.0 > 0.0 {
+            let max_y = (container.size.height.0 - pill_h - REX_DRAG_EDGE_PAD).max(REX_DRAG_TOP_PAD);
+            raw_y.clamp(REX_DRAG_TOP_PAD, max_y)
+        } else {
+            raw_y.max(REX_DRAG_TOP_PAD)
+        }
+    };
+
+    let desired_y = local_y - pill_h - clearance;
+    let min_above = if touch { REX_DRAG_TOUCH_MIN_ABOVE_CLEARANCE } else { REX_DRAG_DESKTOP_CLEARANCE };
+    if local_y - (desired_y.max(REX_DRAG_TOP_PAD) + pill_h) >= min_above {
+        return (clamp_x(local_x - pill_w * 0.5), clamp_y(desired_y));
+    }
+
+    if touch && container.size.width.0 > 0.0 {
+        let right_x = local_x + REX_DRAG_TOUCH_SIDE_CLEARANCE;
+        let right_fits = right_x + pill_w <= container.size.width.0 - REX_DRAG_EDGE_PAD;
+        let left_x = local_x - REX_DRAG_TOUCH_SIDE_CLEARANCE - pill_w;
+        let left_fits = left_x >= REX_DRAG_EDGE_PAD;
+        let prefer_left = local_x >= container.size.width.0 * 0.5;
+        let side_x = match (prefer_left, left_fits, right_fits) {
+            (true, true, _) | (false, true, false) => Some(left_x),
+            (false, _, true) | (true, false, true) => Some(right_x),
+            _ => None,
+        };
+        if let Some(sx) = side_x {
+            return (sx, clamp_y(local_y - pill_h * 0.5));
+        }
+    }
+
+    (clamp_x(local_x - pill_w * 0.5), clamp_y(local_y + clearance))
+}
+
 /// Workspace-scoped coordinator for dragging the Rex `+` button onto any visible session card
 /// (adds a tab) or server header (starts a new session on that host).
 #[derive(Clone, Copy)]
@@ -105,6 +172,11 @@ pub(in crate::screens) struct RexPlusDrag {
     targets: Stored<Vec<RegisteredDropTarget>>,
     measured: Stored<Vec<MeasuredDropTarget>>,
     origin_rect: Stored<Option<(f32, f32, f32, f32)>>,
+    overlay_el: Stored<Option<ElementRef>>,
+    overlay_bounds: Stored<Option<Bounds<Points>>>,
+    overlay_width: Signal<f32>,
+    pill_size: Stored<(f32, f32)>,
+    last_page: Stored<Option<Point<Points>>>,
 }
 
 impl RexPlusDrag {
@@ -117,6 +189,11 @@ impl RexPlusDrag {
             targets: stored(Vec::new()),
             measured: stored(Vec::new()),
             origin_rect: stored(None),
+            overlay_el: stored(None),
+            overlay_bounds: stored(None),
+            overlay_width: signal(0.0),
+            pill_size: stored((0.0, 0.0)),
+            last_page: stored(None),
         };
         provide_context(drag);
         drag
@@ -124,6 +201,58 @@ impl RexPlusDrag {
 
     pub(in crate::screens) fn current() -> Option<Self> {
         use_context::<Self>()
+    }
+
+    fn set_overlay_el(self, el: ElementRef) {
+        self.overlay_el.with(|slot| *slot = Some(el));
+    }
+
+    fn set_overlay_bounds(self, bounds: Bounds<Points>) {
+        self.overlay_bounds.with(|b| *b = Some(bounds));
+        if (self.overlay_width.get_untracked() - bounds.size.width.0).abs() > 0.5 {
+            self.overlay_width.set(bounds.size.width.0);
+        }
+        if self.active.get_untracked()
+            && let Some(page) = self.last_page.with(|p| *p)
+        {
+            self.position_ghost(page);
+        }
+    }
+
+    fn set_pill_size(self, w: f32, h: f32) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let changed = self.pill_size.with(|prev| {
+            let diff = (prev.0 - w).abs() > 0.5 || (prev.1 - h).abs() > 0.5;
+            if diff {
+                *prev = (w, h);
+            }
+            diff
+        });
+        if changed
+            && self.active.get_untracked()
+            && let Some(page) = self.last_page.with(|p| *p)
+        {
+            self.position_ghost(page);
+        }
+    }
+
+    fn resolved_overlay_bounds(self) -> Bounds<Points> {
+        if let Some(bounds) = self.overlay_bounds.with(|b| *b) {
+            return bounds;
+        }
+        let insets = safe_area();
+        Bounds { origin: Point::new(insets.left, insets.top), size: Size::new(Points(0.0), Points(0.0)) }
+    }
+
+    fn position_ghost(self, page: Point<Points>) {
+        self.last_page.with(|p| *p = Some(page));
+        let container = self.resolved_overlay_bounds();
+        let pill_size = self.pill_size.with(|s| *s);
+        let (x, y) = rex_drag_overlay_position(page, container, pill_size, !is_desktop());
+        self.ghost_x.set(x);
+        self.ghost_y.set(y);
     }
 
     fn register(self, el: ElementRef, resolve: Rc<dyn Fn() -> RexDropTarget>) {
@@ -153,8 +282,7 @@ impl RexPlusDrag {
     }
 
     fn start_drag(self, origin: ElementRef, page: Point<Points>) {
-        self.ghost_x.set(page.x.0);
-        self.ghost_y.set(page.y.0);
+        self.position_ghost(page);
         self.active.set(true);
         self.hovered.set(None);
         haptic(Haptic::Impact(HapticImpact::Light));
@@ -178,39 +306,70 @@ impl RexPlusDrag {
     fn render_overlay(self) -> View {
         let caption = move || self.overlay_caption();
         let has_hit = move || self.has_hovered();
+        let max_pill_w = move || {
+            let w = self.overlay_width.get();
+            if w > 0.0 { (w - 2.0 * REX_DRAG_EDGE_PAD).max(160.0) } else { 320.0 }
+        };
         view()
             .absolute()
             .top_0()
             .left_0()
-            .z_index(20_000)
             .pointer_events(PointerEvents::None)
             .bind_translate_x(&self.ghost_x)
             .bind_translate_y(&self.ghost_y)
             .child(
                 view()
-                    .ml(px(-64.0))
-                    .mt(px(-44.0))
+                    .test_id("rex-plus-drag-overlay")
                     .flex_row()
                     .items_center()
                     .gap_1p5()
                     .px_3()
                     .py_1p5()
+                    .style_with(move |s| s.max_w(px(max_pill_w())))
+                    .overflow_hidden()
                     .rounded_full()
                     .border_1()
                     .border_color(move || if has_hit() { theme().ring } else { theme().border })
                     .bg(move || if has_hit() { theme().primary } else { theme().popover })
                     .text_color(move || if has_hit() { theme().primary_foreground } else { theme().foreground })
                     .shadow_lg()
-                    .child(icon(Icon::Plus, 13.0))
-                    .child(label(caption, Type::Meta).font_weight(STRONG)),
+                    .on_layout(move |bounds: &Bounds<Points>| {
+                        self.set_pill_size(bounds.size.width.0, bounds.size.height.0);
+                    })
+                    .child(view().flex_shrink_0().child(icon(Icon::Plus, 13.0)))
+                    .child(
+                        label(caption, Type::Meta)
+                            .font_weight(STRONG)
+                            .flex_shrink(1.0)
+                            .min_w_0()
+                            .number_of_lines(1_u32),
+                    ),
             )
     }
 
     fn begin_measure(self, origin: ElementRef) {
         let snapshot: Vec<RegisteredDropTarget> = self.targets.with(|list| list.clone());
+        let overlay_el = self.overlay_el.with(|e| *e);
         self.measured.with(Vec::clear);
         self.origin_rect.with(|r| *r = None);
         drop(spawn(async move {
+            if let Some(el) = overlay_el
+                && let Some(m) = el.measure().await
+                && m.frame.size.width.0 > 0.0
+                && m.frame.size.height.0 > 0.0
+            {
+                let bounds = Bounds { origin: m.page, size: m.frame.size };
+                let _ = self.overlay_bounds.try_with(|b| *b = Some(bounds));
+                let _ = self.overlay_width.try_set(m.frame.size.width.0);
+                if untracked(|| self.active.try_get()) == Some(true)
+                    && let Some(Some(page)) = self.last_page.try_with(|p| *p)
+                {
+                    let pill_size = self.pill_size.try_with(|s| *s).unwrap_or((0.0, 0.0));
+                    let (x, y) = rex_drag_overlay_position(page, bounds, pill_size, !is_desktop());
+                    self.ghost_x.set(x);
+                    self.ghost_y.set(y);
+                }
+            }
             if let Some(om) = origin.measure().await
                 && om.frame.size.width.0 > 0.0
                 && om.frame.size.height.0 > 0.0
@@ -245,8 +404,7 @@ impl RexPlusDrag {
     }
 
     fn update_pointer(self, page: Point<Points>) {
-        self.ghost_x.set(page.x.0);
-        self.ghost_y.set(page.y.0);
+        self.position_ghost(page);
         let hit = if self.over_origin(page) {
             None
         } else {
@@ -278,6 +436,7 @@ impl RexPlusDrag {
         self.hovered.set(None);
         self.measured.with(Vec::clear);
         self.origin_rect.with(|r| *r = None);
+        self.last_page.with(|p| *p = None);
         let Some(target) = target else { return };
         haptic(Haptic::Impact(HapticImpact::Light));
         match target {
@@ -296,16 +455,31 @@ impl RexPlusDrag {
         self.hovered.set(None);
         self.measured.with(Vec::clear);
         self.origin_rect.with(|r| *r = None);
+        self.last_page.with(|p| *p = None);
     }
 }
 
 /// Floating ghost pill following the finger/pointer while dragging the Rex `+` button.
 pub(in crate::screens) fn rex_plus_drag_overlay() -> impl IntoElement {
     let drag = RexPlusDrag::current();
-    dynamic(move || {
-        let drag = drag?;
-        drag.is_active().then(|| drag.render_overlay())
-    })
+    let host_ref = element_ref();
+    if let Some(drag) = drag {
+        drag.set_overlay_el(host_ref);
+        watch_measure(
+            move || host_ref.node(),
+            move |m: &Measurement, _root: Size<Points>| {
+                if m.frame.size.width.0 > 0.0 && m.frame.size.height.0 > 0.0 {
+                    drag.set_overlay_bounds(Bounds { origin: m.page, size: m.frame.size });
+                }
+            },
+        );
+    }
+    view().absolute().inset_0().z_index(20_000).pointer_events(PointerEvents::None).element_ref(&host_ref).child(
+        dynamic(move || {
+            let drag = drag?;
+            drag.is_active().then(|| drag.render_overlay())
+        }),
+    )
 }
 
 fn add_tab_to_preferred_session(desk: Desk, open: Open) {

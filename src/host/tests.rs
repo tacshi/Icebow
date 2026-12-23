@@ -1350,3 +1350,233 @@ fn rex_watch_resync_and_dropped_unwatch_force_fresh_snapshot() -> Result<(), Str
     app.wait_for("text:rex-resync-ok")?;
     Ok(())
 }
+
+#[test]
+fn rex_add_pane_splices_split_atomically_and_reconciles_stale_snapshots() -> Result<(), String> {
+    use icebow_client::{Link, Update};
+    use icebow_proto::{
+        RexAddMode, RexBlockInfo, RexHostDetail, RexHostState, RexLayoutNode, RexListSnapshot, RexSessionInfo,
+        RexSplitDirection, RexStartOutcome, RexWindowInfo,
+    };
+    use nsh_core::prelude::*;
+    use nsh_engine::{EngineConfig, Root};
+    use nsh_testing::Headless;
+
+    #[component]
+    fn RexAddSplitHarness() -> impl IntoElement {
+        let home = std::env::temp_dir().join(format!("icebow-rex-add-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let host_id = HostId("e".repeat(64));
+        icebow_link::pair_with(&home, &host_id, &["127.0.0.1:4433".into()], "RockyMac").unwrap();
+
+        let shown = signal(home.clone());
+        let shared = Shared::new(shown);
+        let host = Host::start_test_with_cache(Place::Elsewhere { home: home.clone(), code: None }, shared);
+        host.hear_for_test(Update::Link(Link::Connected));
+
+        let initial_list = RexListSnapshot {
+            hosts: vec![RexHostDetail {
+                id: "rockymac-rex".into(),
+                label: "RockyMac".into(),
+                host: "rockymac-rex.ts.net".into(),
+                port: 443,
+                enabled: true,
+                state: RexHostState::Connected,
+                sessions: vec![RexSessionInfo {
+                    session_id: "sess:local".into(),
+                    label: "Local".into(),
+                    blocks: vec![RexBlockInfo {
+                        block_id: "block:1".into(),
+                        label: "shell".into(),
+                        creator_name: "com.superlogical.terminal".into(),
+                        pwd: Some("/Users/shibang/Code/Icebow".into()),
+                        ..RexBlockInfo::default()
+                    }],
+                    active_window_id: Some("win:1".into()),
+                    windows: vec![RexWindowInfo {
+                        window_id: "win:1".into(),
+                        label: "shell".into(),
+                        focused_block_id: Some("block:1".into()),
+                        zoomed_block_id: None,
+                        layout: Some(RexLayoutNode::Block { block_id: "block:1".into() }),
+                        block_ids: vec!["block:1".into()],
+                        floating_layers: Vec::new(),
+                    }],
+                }],
+                ..RexHostDetail::default()
+            }],
+            rex_reply_hint: String::new(),
+        };
+        host.rex_list().set(Some(initial_list.clone()));
+
+        // 0. Calling `rex_add_pane` when no daemon socket accepts the call clears `adding_pane`
+        // and does not leave a stale pending intent behind.
+        host.rex_add_pane(
+            "rockymac-rex".into(),
+            "sess:local".into(),
+            Some("block:1".into()),
+            Some("/Users/shibang/Code/Icebow".into()),
+            RexAddMode::SplitRight,
+        );
+        assert!(host.rex_cache().with_untracked(|r| !r.adding_pane));
+
+        // 1. Recording an in-flight SplitRight intent and delivering `Update::RexPaneAdded` with an
+        // empty `block_label` (older daemon payload) must splice the split immediately and fill
+        // `block_label = "shell"` before `added_seq` increments.
+        host.rex_pending_ops.with(|pending| {
+            pending.push_add_intent(
+                "rockymac-rex".into(),
+                "sess:local".into(),
+                Some("block:1".into()),
+                Some("/Users/shibang/Code/Icebow".into()),
+                RexAddMode::SplitRight,
+                nsh_core::time::unix_ms(),
+            );
+        });
+        host.hear_for_test(Update::RexPaneAdded(Box::new(RexStartOutcome {
+            host_id: "rockymac-rex".into(),
+            host: "RockyMac".into(),
+            session_id: "sess:local".into(),
+            session_label: "Local".into(),
+            block_id: "block:23e2a2d5-1d44-79e3-9e34-01a26a47170e".into(),
+            block_label: String::new(),
+            add_mode: Some(RexAddMode::SplitRight),
+            ..RexStartOutcome::default()
+        })));
+
+        let last_added = host.rex_cache().with_untracked(|r| r.last_added.clone()).expect("last_added present");
+        assert_eq!(last_added.block_label, "shell");
+
+        let assert_two_pane_split = |label: &str| {
+            host.rex_list().with_untracked(|list| {
+                let s = &list.as_ref().expect(label).hosts[0].sessions[0];
+                assert_eq!(s.blocks.len(), 2, "{label}: expected 2 blocks");
+                assert_eq!(s.blocks[1].label, "shell", "{label}: new block label");
+                let win = &s.windows[0];
+                assert_eq!(
+                    win.focused_block_id.as_deref(),
+                    Some("block:23e2a2d5-1d44-79e3-9e34-01a26a47170e"),
+                    "{label}: focus updated"
+                );
+                assert!(
+                    matches!(
+                        &win.layout,
+                        Some(RexLayoutNode::Split {
+                            direction: RexSplitDirection::Horizontal,
+                            before,
+                            after,
+                            ..
+                        }) if matches!(before.as_ref(), RexLayoutNode::Block { block_id } if block_id == "block:1")
+                            && matches!(after.as_ref(), RexLayoutNode::Block { block_id } if block_id == "block:23e2a2d5-1d44-79e3-9e34-01a26a47170e")
+                    ),
+                    "{label}: expected horizontal split layout, got {:?}",
+                    win.layout
+                );
+            });
+        };
+        assert_two_pane_split("immediate after RexPaneAdded");
+
+        // 2. Both a stale `RexList` lacking the block AND a partial `RexList` whose `blocks`
+        // already includes the new block while `windows` still holds the old unsplit tree must
+        // preserve the spliced split instead of snapping back.
+        host.hear_for_test(Update::RexList(Box::new(initial_list.clone())));
+        assert_two_pane_split("after stale RexList");
+
+        let mut partial_list = initial_list.clone();
+        partial_list.hosts[0].sessions[0].blocks.push(RexBlockInfo {
+            block_id: "block:23e2a2d5-1d44-79e3-9e34-01a26a47170e".into(),
+            label: "shell".into(),
+            creator_name: "com.superlogical.terminal".into(),
+            ..RexBlockInfo::default()
+        });
+        host.hear_for_test(Update::RexList(Box::new(partial_list)));
+        assert_two_pane_split("after partial RexList with block but old window layout");
+
+        // 3. Chained SplitDown on the newly added right pane splices cleanly inside the right leaf.
+        host.rex_pending_ops.with(|pending| {
+            pending.push_add_intent(
+                "rockymac-rex".into(),
+                "sess:local".into(),
+                Some("block:23e2a2d5-1d44-79e3-9e34-01a26a47170e".into()),
+                Some("/Users/shibang/Code/Icebow".into()),
+                RexAddMode::SplitDown,
+                nsh_core::time::unix_ms(),
+            );
+        });
+        host.hear_for_test(Update::RexPaneAdded(Box::new(RexStartOutcome {
+            host_id: "rockymac-rex".into(),
+            host: "RockyMac".into(),
+            session_id: "sess:local".into(),
+            session_label: "Local".into(),
+            block_id: "block:1a2ae2d5-1674-7742-a47c-4b0a97b9dc4f".into(),
+            block_label: "shell".into(),
+            add_mode: Some(RexAddMode::SplitDown),
+            ..RexStartOutcome::default()
+        })));
+        host.rex_list().with_untracked(|list| {
+            let s = &list.as_ref().unwrap().hosts[0].sessions[0];
+            assert_eq!(s.blocks.len(), 3);
+            assert_eq!(s.windows[0].block_ids.len(), 3);
+            assert!(matches!(
+                &s.windows[0].layout,
+                Some(RexLayoutNode::Split {
+                    direction: RexSplitDirection::Horizontal,
+                    after,
+                    ..
+                }) if matches!(after.as_ref(), RexLayoutNode::Split { direction: RexSplitDirection::Vertical, .. })
+            ));
+        });
+
+        // 4. Confirming snapshot containing all 3 blocks in `windows` clears pending AddPane ops.
+        let confirmed = host.rex_list().get_untracked().unwrap();
+        host.hear_for_test(Update::RexList(Box::new(confirmed)));
+        assert!(host.rex_pending_ops.with(|p| p.is_empty()));
+
+        // 5. When a requested SplitRight falls back to `session.new_window` on the daemon,
+        // `add_mode: Some(RexAddMode::Window)` opens a new tab immediately instead of a fake split,
+        // and closing that synthetic `pending-win-*` routes to `rex_close_pane` on the real block.
+        host.rex_pending_ops.with(|pending| {
+            pending.push_add_intent(
+                "rockymac-rex".into(),
+                "sess:local".into(),
+                Some("block:1".into()),
+                None,
+                RexAddMode::SplitRight,
+                nsh_core::time::unix_ms(),
+            );
+        });
+        host.hear_for_test(Update::RexPaneAdded(Box::new(RexStartOutcome {
+            host_id: "rockymac-rex".into(),
+            host: "RockyMac".into(),
+            session_id: "sess:local".into(),
+            session_label: "Local".into(),
+            block_id: "block:fallback-win".into(),
+            block_label: "shell".into(),
+            add_mode: Some(RexAddMode::Window),
+            ..RexStartOutcome::default()
+        })));
+        let pending_win_id = host.rex_list().with_untracked(|list| {
+            let s = &list.as_ref().unwrap().hosts[0].sessions[0];
+            assert_eq!(s.windows.len(), 2, "fallback must open a new window, not a split");
+            assert_eq!(s.windows[1].window_id, "pending-win-block:fallback-win");
+            s.windows[1].window_id.clone()
+        });
+        host.rex_close_window("rockymac-rex".into(), "sess:local".into(), pending_win_id);
+        host.rex_list().with_untracked(|list| {
+            let s = &list.as_ref().unwrap().hosts[0].sessions[0];
+            assert_eq!(s.windows.len(), 1, "closing pending-win removes the fallback window via its block_id");
+            assert!(!s.blocks.iter().any(|b| b.block_id == "block:fallback-win"));
+        });
+
+        host.end();
+        let _ = std::fs::remove_dir_all(&home);
+        view().child(text("rex-add-split-ok"))
+    }
+
+    let mut cfg = EngineConfig::new(Root::of::<RexAddSplitHarness>());
+    cfg.environment.reduce_motion = true;
+    let mut app = Headless::start(cfg).map_err(|e| e.to_string())?;
+    app.wait_for("text:rex-add-split-ok")?;
+    Ok(())
+}
