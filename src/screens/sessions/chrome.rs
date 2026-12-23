@@ -141,31 +141,31 @@ pub(super) fn away_badge(desk: Desk) -> Option<LinkBadge> {
 /// Pure link-status resolution for the unified multi-computer Sessions list header: `None`
 /// whenever at least one paired computer is connected so an offline peer does not hijack the
 /// shared title. Returns `(label, loading)`.
-pub(super) fn list_away_for(links: &[Link], start_failed: bool, settled: bool) -> Option<(&'static str, bool)> {
+pub(super) fn list_away_for(links: &[Link], start_failed: bool, settled: bool) -> Option<(SharedString, bool)> {
     if links.is_empty() || links.contains(&Link::Connected) {
         return None;
     }
     if links.len() == 1 {
         return match &links[0] {
             Link::Connected => None,
-            Link::Unreachable if settled => Some(("Offline", false)),
-            Link::Connecting | Link::Unreachable => Some(("Connecting\u{2026}", true)),
-            Link::NoHost if !start_failed => Some(("Starting\u{2026}", true)),
-            Link::NoHost => Some(("Not running", false)),
-            Link::Lost(_) => Some(("Disconnected", false)),
-            Link::Unpaired => Some(("Not paired", false)),
+            Link::Unreachable if settled => Some((tr("sessions.link.offline"), false)),
+            Link::Connecting | Link::Unreachable => Some((tr("sessions.link.connecting"), true)),
+            Link::NoHost if !start_failed => Some((tr("settings.host_status.starting"), true)),
+            Link::NoHost => Some((tr("settings.host_status.not_running"), false)),
+            Link::Lost(_) => Some((tr("sessions.link.disconnected"), false)),
+            Link::Unpaired => Some((tr("sessions.link.not_paired"), false)),
         };
     }
     if links.iter().any(|link| matches!(link, Link::Connecting | Link::Unreachable)) {
         if settled && links.iter().all(|link| matches!(link, Link::Unreachable | Link::Lost(_))) {
-            return Some(("Offline", false));
+            return Some((tr("sessions.link.offline"), false));
         }
-        return Some(("Connecting\u{2026}", true));
+        return Some((tr("sessions.link.connecting"), true));
     }
     if links.contains(&Link::NoHost) && !start_failed {
-        return Some(("Starting\u{2026}", true));
+        return Some((tr("settings.host_status.starting"), true));
     }
-    Some(("Disconnected", false))
+    Some((tr("sessions.link.disconnected"), false))
 }
 
 /// Link notice for the unified multi-computer Sessions list header: `None` whenever at least one
@@ -174,18 +174,7 @@ pub(super) fn list_away_badge(desk: Desk) -> Option<LinkBadge> {
     let hosts: Vec<Host> = desk.hosts().into_iter().filter(Host::has_host).collect();
     let links: Vec<Link> = hosts.iter().map(Host::shown_link).collect();
     let settled = !hosts.is_empty() && hosts.iter().all(Host::offline_settled);
-    list_away_for(&links, desk.start_failed().is_some(), settled).map(|(text, loading)| {
-        let key = match text {
-            "Offline" => "sessions.link.offline",
-            "Connecting\u{2026}" => "sessions.link.connecting",
-            "Starting\u{2026}" => "settings.host_status.starting",
-            "Not running" => "settings.host_status.not_running",
-            "Disconnected" => "sessions.link.disconnected",
-            "Not paired" => "sessions.link.not_paired",
-            _ => return LinkBadge { text: text.into(), loading },
-        };
-        LinkBadge { text: tr(key), loading }
-    })
+    list_away_for(&links, desk.start_failed().is_some(), settled).map(|(text, loading)| LinkBadge { text, loading })
 }
 
 /// True while the full-page `connecting_notice` is taking the Sessions surface (no sessions or Rex
@@ -437,7 +426,7 @@ fn settings_button(desk: Desk, open: Open) -> impl IntoElement {
     bindable(
         ActionId::NavSettings,
         foot_icon_button(Icon::Settings, action_tooltip(l("settings.title"), ActionId::NavSettings))
-            .accessibility_label(|| Some("Settings".into()))
+            .accessibility_label(|| Some(tr("app.screens_sessions.settings")))
             .test_id("open-settings")
             .on_press(open_settings)
             .nav_focus_scoped(NavZone::Sidebar, 30, 10, true, move || {

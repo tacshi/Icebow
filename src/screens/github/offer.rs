@@ -1,6 +1,7 @@
 //! PR Watch session offer banner and offer-action handlers (Fix CI, Resolve conflicts, Address
 //! review comments, Checks awaiting approval, and Ready to merge).
 
+use crate::i18n::{tr, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{GitHubKind, GitHubLink, PrOffer, SessionId, SessionSummary};
@@ -59,7 +60,7 @@ pub(in crate::screens) fn act_on_offer(host: Host, open: Open, session: &Session
             if let Some(target) = target.filter(|u| is_safe_http_url(u)) {
                 drop(open_url(target.to_owned()));
             } else {
-                host.say("Could not find a GitHub URL for those checks.");
+                host.say(tr("app.github_offer.could_not_find_a_github_url_for_those_ch"));
             }
         }
         PrOffer::ReadyToMerge { pr, .. } => {
@@ -104,42 +105,48 @@ struct ShownOffer {
     title: SharedString,
     detail: SharedString,
     what: SharedString,
-    primary_label: &'static str,
+    primary_label: SharedString,
 }
 
 fn shown_offer(pr_num: u64, offer: PrOffer) -> Option<ShownOffer> {
     let (title, detail, what, primary_label) = match &offer {
         PrOffer::FixCi { failed, .. } => (
-            format!("CI failed on PR #{pr_num}"),
-            if failed.is_empty() { "Checks failed".to_owned() } else { failed.join(", ") },
-            "Ask the agent to inspect the failing logs, fix the issue, and push.",
-            "Fix CI",
+            tr_args_string("app.github_offer.ci_failed_on_pr_pr_num", &[("pr_num", &pr_num)]),
+            if failed.is_empty() { tr_string("app.screens_github.checks_failed") } else { failed.join(", ") },
+            tr("app.github_offer.ask_the_agent_to_inspect_the_failing_log"),
+            tr("app.github_offer.fix_ci"),
         ),
         PrOffer::AddressComments { count, preview } => (
             if *count == 1 {
-                format!("New review comment on PR #{pr_num}")
+                tr_args_string("app.github_offer.new_review_comment_on_pr_pr_num", &[("pr_num", &pr_num)])
             } else {
-                format!("{count} new review comments on PR #{pr_num}")
+                tr_args_string(
+                    "app.github_offer.count_new_review_comments_on_pr_pr_num",
+                    &[("count", &count), ("pr_num", &pr_num)],
+                )
             },
             if preview.is_empty() { format!("PR #{pr_num}") } else { preview.clone() },
-            "Ask the agent to review and address the new feedback.",
-            "Address comments",
+            tr("app.github_offer.ask_the_agent_to_review_and_address_the"),
+            tr("app.github_offer.address_comments"),
         ),
         PrOffer::ChecksAwaitingApproval { checks, .. } => (
-            format!("Checks on PR #{pr_num} await approval"),
+            tr_args_string("app.github_offer.checks_on_pr_pr_num_await_approval", &[("pr_num", &pr_num)]),
             if checks.is_empty() { "GitHub Actions".to_owned() } else { checks.join(", ") },
-            "A maintainer needs to approve workflow runs on GitHub.",
-            "Open on GitHub",
+            tr("app.github_offer.a_maintainer_needs_to_approve_workflow_r"),
+            tr("app.github_offer.open_on_github"),
         ),
         PrOffer::ReadyToMerge { pr, head_sha } => (
-            format!("PR #{pr} is ready to merge"),
-            format!("Approved \u{b7} checks passed \u{b7} {}", head_sha.get(..7).unwrap_or(head_sha)),
-            "Review and confirm merge with head-commit safety check.",
-            "Review & Merge",
+            tr_args_string("app.github_offer.pr_pr_is_ready_to_merge", &[("pr", &pr)]),
+            tr_args_string(
+                "app.github_offer.approved_checks_passed_title",
+                &[("title", &head_sha.get(..7).unwrap_or(head_sha))],
+            ),
+            tr("app.github_offer.review_and_confirm_merge_with_head_commi"),
+            tr("app.github_offer.review_merge"),
         ),
         PrOffer::ResolveConflicts { .. } | PrOffer::Unknown => return None,
     };
-    Some(ShownOffer { offer, title: title.into(), detail: detail.into(), what: what.into(), primary_label })
+    Some(ShownOffer { offer, title: title.into(), detail: detail.into(), what, primary_label })
 }
 
 pub(super) fn offer_banner_for(
@@ -173,9 +180,8 @@ pub(super) fn offer_banner_for(
             let title = move || watch_offer.with(|w| w.as_ref().map(|w| w.title.clone()).unwrap_or_default());
             let detail = move || watch_offer.with(|w| w.as_ref().map(|w| w.detail.clone()).unwrap_or_default());
             let what = move || watch_offer.with(|w| w.as_ref().map(|w| w.what.clone()).unwrap_or_default());
-            let primary_label = move || {
-                watch_offer.with(|w| w.as_ref().map(|w| SharedString::from(w.primary_label))).unwrap_or_default()
-            };
+            let primary_label =
+                move || watch_offer.with(|w| w.as_ref().map(|w| w.primary_label.clone())).unwrap_or_default();
             let do_primary_nav = do_primary.clone();
             let primary_btn = bindable(
                 ActionId::CardPrimary,

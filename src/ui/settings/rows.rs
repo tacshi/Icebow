@@ -1,6 +1,7 @@
 //! Core Settings layout primitives: cards, rules, group headings, setting rows, notes,
 //! toggles, status pills, action buttons, and OS allowance rows.
 
+use crate::i18n::Tr;
 use nsh_base::{ButtonElement, switch, theme};
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -247,7 +248,7 @@ pub fn status_note(live: impl Fn() -> bool + Copy + 'static, says: impl IntoReac
 
 /// A word or two marking a row: the agent new sessions start with, words the person changed,
 /// or a muted tag (`quiet = true`) when disabled.
-pub(in crate::ui) fn pill(says: &'static str, quiet: bool) -> View {
+pub(in crate::ui) fn pill(says: impl IntoReactive<SharedString>, quiet: bool) -> View {
     view()
         .flex_shrink_0()
         .px_1p5()
@@ -285,7 +286,7 @@ pub fn allowances(
                     .gap_1()
                     .text_color(|| tokens::ink(Ink::Live))
                     .child(icon(Icon::Check, 14.0))
-                    .child(label("Allowed", Type::Meta).font_weight(FontWeight::MEDIUM))
+                    .child(label(Tr("app.settings_rows.allowed"), Type::Meta).font_weight(FontWeight::MEDIUM))
                     .into_element(),
                 (_, false) => {
                     let key = one.with_untracked(|one| one.key.clone());
@@ -300,8 +301,8 @@ pub fn allowances(
                         })
                         .into_element()
                 }
-                (Some(false), true) => quiet_word("Not allowed").into_element(),
-                (None, true) => quiet_word("Not known").into_element(),
+                (Some(false), true) => quiet_word(Tr("app.settings_rows.not_allowed")).into_element(),
+                (None, true) => quiet_word(Tr("app.settings_rows.not_known")).into_element(),
             })
         });
         let words = move || one.with(|one| (one.name.clone(), one.about.clone()));
@@ -324,10 +325,14 @@ pub fn allowances(
             .child(known_as)
             .child(how)
     };
-    view().accessible(true).label(name).child(each(all, |one: &Allowance| one.key.clone(), row))
+    view().accessible(true).label(move || crate::i18n::tr_or_literal(name)).child(each(
+        all,
+        |one: &Allowance| one.key.clone(),
+        row,
+    ))
 }
 
-fn quiet_word(says: &'static str) -> Text {
+fn quiet_word(says: impl IntoReactive<SharedString>) -> Text {
     label(says, Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground)
 }
 

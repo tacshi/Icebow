@@ -1,6 +1,8 @@
 //! Flowcharts written in Mermaid's syntax (```` ```mermaid ````): read, laid out and turned into a
 //! picture of shapes and words, so a chart an agent writes shows as a chart.
 
+use crate::i18n::tr_args_string;
+
 mod lay;
 mod layers;
 mod read;
@@ -149,8 +151,10 @@ impl Chart {
             links.join(", ")
         };
         match &self.title {
-            Some(title) => format!("Flowchart {title}: {said}"),
-            None => format!("Flowchart: {said}"),
+            Some(title) => {
+                tr_args_string("app.drawing_flowchart.flowchart_title_said", &[("title", &title), ("said", &said)])
+            }
+            None => tr_args_string("app.drawing_flowchart.flowchart_said", &[("said", &said)]),
         }
     }
 

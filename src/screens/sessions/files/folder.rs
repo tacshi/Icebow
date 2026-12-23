@@ -1,6 +1,7 @@
 //! The Folder tab of the Right Stage's Files surface: a session's folders as a tree, each folder
 //! listed by its host when first opened, with what git says changed marked beside each name.
 
+use crate::i18n::{Tr, tr, tr_args};
 use std::collections::HashSet;
 
 use icebow_proto::{FileChangeKind, FileEntry, FileStatus, SessionId};
@@ -186,10 +187,11 @@ impl FolderTab {
 
     fn open_in_editor_name(&self) -> SharedString {
         match self.host() {
-            Some(host) if host.elsewhere() => {
-                format!("Open folder in {} (SSH)", self.desk.prefs().remote_editor_name()).into()
-            }
-            _ => "Open folder in editor".into(),
+            Some(host) if host.elsewhere() => tr_args(
+                "app.files_folder.open_folder_in_editor_ssh",
+                &[("editor", &self.desk.prefs().remote_editor_name())],
+            ),
+            _ => tr("app.files_folder.open_folder_in_editor"),
         }
     }
 
@@ -237,8 +239,13 @@ impl FolderTab {
         };
         let hidden = move || tab.show_hidden.get();
         let flip_hidden = move || tab.show_hidden.update(|shown| *shown = !*shown);
-        let hidden_name =
-            move || SharedString::from(if tab.show_hidden.get() { "Hide hidden files" } else { "Show hidden files" });
+        let hidden_name = move || {
+            if tab.show_hidden.get() {
+                tr("app.files_folder.hide_hidden_files")
+            } else {
+                tr("app.files_folder.show_hidden_files")
+            }
+        };
         view()
             .flex_row()
             .items_center()
@@ -253,7 +260,7 @@ impl FolderTab {
                         true
                     }),
             )
-            .child(small_icon_button(Icon::Refresh, || "Refresh".into()).on_press(refresh).nav_focus_scoped(
+            .child(small_icon_button(Icon::Refresh, || tr("common.refresh")).on_press(refresh).nav_focus_scoped(
                 NavZone::Stage,
                 0,
                 490,
@@ -283,8 +290,9 @@ impl FolderTab {
                     }
                 };
                 let count_text = move || SharedString::from(attached_count.get().unwrap_or(0).to_string());
-                let spoken =
-                    move || Some(SharedString::from(format!("Attached, {}", attached_count.get().unwrap_or(0))));
+                let spoken = move || {
+                    Some(tr_args("app.files_folder.attached_what", &[("what", &attached_count.get().unwrap_or(0))]))
+                };
                 view().px_1p5().pt_1p5().pb_1().border_b_1().border_color(|| theme().border.opacity(0.6)).child(
                     crate::ui::pressable()
                         .flex_row()
@@ -309,7 +317,12 @@ impl FolderTab {
                                 .text_color(|| theme().muted_foreground)
                                 .child(icon(Icon::Attach, 14.0)),
                         )
-                        .child(label("Attached", Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+                        .child(
+                            label(Tr("app.files_folder.attached"), Type::Step)
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .number_of_lines(1),
+                        )
                         .child(
                             view()
                                 .flex_shrink_0()
@@ -391,7 +404,7 @@ impl FolderTab {
                 .child(named)
                 .child(mark);
             let under = waiting.then(|| {
-                label("Listing\u{2026}", Type::Meta)
+                label(Tr("app.files_folder.listing"), Type::Meta)
                     .pl(px(34.0 + (depth + 1) as f32 * INDENT))
                     .py_0p5()
                     .text_color(|| theme().muted_foreground)
@@ -441,9 +454,17 @@ impl FolderTab {
                     .flex_1()
                     .min_h(px(0.0))
                     .relative()
-                    .child(scroll().flex_1().min_h(px(0.0)).label("Folder").child(view().px_1p5().py_1p5().child(rows)))
-                    .child(when(move || !roots_known(), || waiting("Listing\u{2026}")))
-                    .child(when(empty, || view().p_4().child(note("This session works in no folder.")))),
+                    .child(
+                        scroll()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .label(Tr("app.files_folder.folder"))
+                            .child(view().px_1p5().py_1p5().child(rows)),
+                    )
+                    .child(when(move || !roots_known(), || waiting(tr("app.files_folder.listing"))))
+                    .child(when(empty, || {
+                        view().p_4().child(note(tr("app.files_folder.this_session_works_in_no_folder")))
+                    })),
             )
             .child(foot)
             .into_element()

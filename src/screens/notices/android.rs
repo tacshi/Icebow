@@ -3,6 +3,7 @@
 //! once" / "Deny" actions for both local and remote push notifications, and end-to-end sealing key
 //! management (`notices.key` inside the app's private files directory).
 
+use crate::i18n::tr_string;
 use std::{
     path::{Path, PathBuf},
     sync::{Mutex, Once, OnceLock, PoisonError},
@@ -308,8 +309,8 @@ fn post_unreached_notice() {
         let cls = bridge_class(env)?;
         let ctx = app_context(env)?;
         let tag = env.new_string("unanswered")?;
-        let title = env.new_string("Your answer did not get through")?;
-        let body = env.new_string("Icebow could not reach your computer. Open it to answer there.")?;
+        let title = env.new_string(tr_string("app.notices_android.your_answer_did_not_get_through"))?;
+        let body = env.new_string(tr_string("app.notices_android.icebow_could_not_reach_your_computer_ope"))?;
         env.call_static_method(
             &cls,
             "postSimpleNotice",

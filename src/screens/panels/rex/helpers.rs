@@ -11,7 +11,7 @@ use crate::ui::{NavFocusable, Size, Type, Variant, button, label};
 
 pub(super) fn empty_state_with_action(
     says: impl Into<SharedString>,
-    action_title: &'static str,
+    action_title: impl IntoReactive<SharedString> + 'static,
     on_press: impl Fn() + 'static,
 ) -> AnyElement {
     let says: SharedString = says.into();

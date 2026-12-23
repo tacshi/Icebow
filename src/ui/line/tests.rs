@@ -234,10 +234,12 @@ fn on_ipad_software_return_picks_the_chosen_mention_instead_of_adding_a_line() {
                 *draft = format!("{kept} @codex ").trim_start().to_owned();
             });
         };
-        let over =
-            offer_list("Point at", offers, Choosing { at: || 0, by: |_: isize| {}, field }, move |_: &SharedString| {
-                pick()
-            });
+        let over = offer_list(
+            || "Point at".into(),
+            offers,
+            Choosing { at: || 0, by: |_: isize| {}, field },
+            move |_: &SharedString| pick(),
+        );
         let line = Line {
             draft,
             quotes: signal(Vec::new()),

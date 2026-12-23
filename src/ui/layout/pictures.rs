@@ -1,3 +1,6 @@
+use crate::i18n::l;
+use crate::i18n::tr;
+use crate::i18n::{Tr, tr_args};
 use nsh_core::time::unix_ms;
 
 use super::*;
@@ -226,7 +229,7 @@ fn desktop_picture_page(
 
 fn picture_step_button(
     glyph: Icon,
-    name: &'static str,
+    name: impl Fn() -> SharedString + Copy + 'static,
     at: Signal<usize>,
     count: impl Fn() -> usize + Copy + 'static,
     go: impl Fn(usize) + Copy + 'static,
@@ -272,10 +275,22 @@ fn picture_chevrons(
                 .ease_out()
                 .style_when(move || !over && !chrome.get(), |s| s.opacity(0.0))
                 .pointer_events(move || if over || chrome.get() { PointerEvents::BoxNone } else { PointerEvents::None })
-                .child(picture_step_button(Icon::ChevronLeft, "Previous picture", at, count, go, |at| {
-                    at.checked_sub(1)
-                }))
-                .child(picture_step_button(Icon::ChevronRight, "Next picture", at, count, go, |at| Some(at + 1)))
+                .child(picture_step_button(
+                    Icon::ChevronLeft,
+                    l("app.layout_pictures.previous_picture"),
+                    at,
+                    count,
+                    go,
+                    |at| at.checked_sub(1),
+                ))
+                .child(picture_step_button(
+                    Icon::ChevronRight,
+                    l("app.layout_pictures.next_picture"),
+                    at,
+                    count,
+                    go,
+                    |at| Some(at + 1),
+                ))
         },
     )
     .into_element()
@@ -430,7 +445,7 @@ fn mobile_pictures_dialog(
         .child(canvas)
         .child(chrome_layer);
     nsh_base::dialog()
-        .label("Pictures")
+        .label(Tr("app.layout_pictures.pictures"))
         .animation(move || if dismissing.get() { ModalAnimation::None } else { ModalAnimation::Fade })
         .presentation(ModalPresentation::FullScreen)
         .supported_orientations([Orientation::Portrait, Orientation::Landscape])
@@ -495,7 +510,7 @@ fn desktop_pictures_dialog(
         .child(chevrons)
         .child(corner);
     nsh_base::dialog()
-        .label("Pictures")
+        .label(Tr("app.layout_pictures.pictures"))
         .animation(ModalAnimation::Fade)
         .on_cancel(on_back)
         .child(backdrop)
@@ -540,8 +555,10 @@ pub fn pictures(
             .object_fit(nsh_core::ResizeMode::Contain)
             .fade_duration(motion::INSTANT)
             .on_load(move |size: &Size<DevicePixels>| natural.set(Some((size.width.0 as f32, size.height.0 as f32))));
-        let framed =
-            view().accessible(true).label(move || SharedString::from(format!("Picture: {}", name()))).child(picture);
+        let framed = view()
+            .accessible(true)
+            .label(move || tr_args("app.layout_pictures.picture_name", &[("name", &name())]))
+            .child(picture);
         let page = view().w(move || px(room.get().0)).h_full();
         if !over {
             return page.child(mobile_zoom_page(
@@ -559,7 +576,7 @@ pub fn pictures(
             .flex_1()
             .element_ref(&pager)
             .test_id("pictures")
-            .label("Pictures")
+            .label(Tr("app.layout_pictures.pictures"))
             .on_layout(move |bounds: &Bounds<Points>| {
                 let (w, h) = (bounds.size.width.0, bounds.size.height.0);
                 room.set((w, h));
@@ -619,16 +636,20 @@ pub fn pictures(
             }
         }) as std::rc::Rc<dyn Fn()>
     });
-    let quote_label = || SharedString::from("Quote picture");
+    let quote_label = || tr("app.layout_pictures.quote_picture");
     let copy_glyph = move || if copied.get() { Icon::Check } else { Icon::Copy };
-    let copy_label = move || -> SharedString { if copied.get() { "Copied".into() } else { "Copy picture".into() } };
+    let copy_label = move || -> SharedString {
+        if copied.get() { tr("common.copied") } else { tr("app.layout_pictures.copy_picture") }
+    };
     let save_glyph = move || if saved.get() { Icon::Check } else { Icon::Download };
-    let save_label = move || -> SharedString { if saved.get() { "Saved".into() } else { "Save picture".into() } };
+    let save_label = move || -> SharedString {
+        if saved.get() { tr("common.saved") } else { tr("app.layout_pictures.save_picture") }
+    };
     let name = move || all().get(at.get()).map(|shot| shot.name.clone()).unwrap_or_default();
     let of = move || SharedString::from(format!("{} of {}", at.get() + 1, count()));
     if !over {
         let chevrons = picture_chevrons(over, chrome, at, count, go);
-        let close = scrim_icon_button(|| Icon::Close, || "Close".into()).test_id("close-picture").on_press(on_back);
+        let close = scrim_icon_button(|| Icon::Close, || tr("common.close")).test_id("close-picture").on_press(on_back);
         let quote = quote_current.as_ref().map(|quote| {
             let quote = std::rc::Rc::clone(quote);
             scrim_icon_button(|| Icon::Quote, quote_label).test_id("quote-picture").on_press(move || quote())
@@ -670,7 +691,7 @@ pub fn pictures(
             let quote = quote_current.as_ref().map(|quote| {
                 let quote_press = std::rc::Rc::clone(quote);
                 let quote_nav = std::rc::Rc::clone(quote);
-                icon_button(Icon::Quote, "Quote picture")
+                icon_button(Icon::Quote, l("app.layout_pictures.quote_picture"))
                     .bg(|| theme().card)
                     .shadow_lg()
                     .test_id("quote-picture")
@@ -680,7 +701,7 @@ pub fn pictures(
                         true
                     })
             });
-            let close = icon_button(Icon::Close, "Close")
+            let close = icon_button(Icon::Close, l("common.close"))
                 .bg(|| theme().card)
                 .shadow_lg()
                 .on_press(on_back)

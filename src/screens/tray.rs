@@ -2,6 +2,8 @@
 //! popover on a computer, a sheet on a touch screen), each opening the view that shows it; what
 //! runs now also shows beside where the session runs, under the Line, until it ends.
 
+use crate::i18n::said;
+use crate::i18n::{tr, tr_args_string, tr_string};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{
@@ -33,7 +35,7 @@ use crate::{
 };
 
 /// What the button, its list and its sheet are called.
-const NAME: &str = "Results";
+const NAME: &str = "app.screens_tray.results";
 const TICKS: Duration = Duration::from_secs(1);
 const WIDE: f32 = 330.0;
 
@@ -120,7 +122,7 @@ fn dev_server_says(shell: &Shell) -> String {
     }
     match server.port {
         Some(port) => format!("{name} \u{b7} localhost:{port}"),
-        None => format!("{name} \u{b7} starting\u{2026}"),
+        None => tr_args_string("app.screens_tray.name_starting", &[("name", &name)]),
     }
 }
 
@@ -188,17 +190,17 @@ struct SidecarChipSummary {
     viewing: bool,
 }
 
-pub(super) fn sidecar_status_word(state: SessionState, connected: bool, viewing: bool, unread: bool) -> &'static str {
+pub(super) fn sidecar_status_word(state: SessionState, connected: bool, viewing: bool, unread: bool) -> SharedString {
     if !connected {
-        return "Offline";
+        return tr("common.offline");
     }
     match state {
-        SessionState::Waiting => "Needs you",
-        SessionState::Running => "Working",
-        SessionState::Stopped => "Stopped",
-        SessionState::Done if viewing => "Viewing",
-        SessionState::Done if unread => "New reply",
-        SessionState::Done => "Done",
+        SessionState::Waiting => tr("app.screens_tray.needs_you"),
+        SessionState::Running => tr("app.screens_tray.working"),
+        SessionState::Stopped => tr("common.stopped"),
+        SessionState::Done if viewing => tr("app.screens_tray.viewing"),
+        SessionState::Done if unread => tr("app.screens_tray.new_reply"),
+        SessionState::Done => tr("common.done"),
     }
 }
 
@@ -214,14 +216,14 @@ pub(super) fn sidecar_detail_line(
     unread: bool,
 ) -> String {
     let mut parts = Vec::with_capacity(4);
-    parts.push(sidecar_status_word(state, connected, viewing, unread));
+    parts.push(sidecar_status_word(state, connected, viewing, unread).to_string());
     let agent = agent.trim();
     if !agent.is_empty() && !agent.eq_ignore_ascii_case(handle.trim()) {
-        parts.push(agent);
+        parts.push(agent.to_owned());
     }
-    parts.push(access.label());
+    parts.push(said(access.label()).to_string());
     if let Some(computer) = computer.map(str::trim).filter(|c| !c.is_empty()) {
-        parts.push(computer);
+        parts.push(computer.to_owned());
     }
     parts.join(" \u{b7} ")
 }
@@ -365,21 +367,21 @@ fn open_sidecar(desk: Option<Desk>, parent_host: Host, host_key: &str, session: 
     if !untracked(|| target.connected()) {
         let name = untracked(|| target.computer_name());
         if name.is_empty() {
-            parent_host.say("Computer is offline.");
+            parent_host.say(tr("app.screens_tray.computer_is_offline"));
         } else {
-            parent_host.say(format!("{name} is offline."));
+            parent_host.say(tr_args_string("app.screens_tray.name_is_offline", &[("name", &name)]));
         }
         return;
     }
     desk.open_sidecar(&target, session);
 }
 
-fn ci_status_word(state: CiState) -> Option<&'static str> {
+fn ci_status_word(state: CiState) -> Option<SharedString> {
     match state {
-        CiState::Running => Some("Running"),
-        CiState::Passed => Some("Passed"),
-        CiState::Failed => Some("Failed"),
-        CiState::Merged => Some("Merged"),
+        CiState::Running => Some(tr("common.running")),
+        CiState::Passed => Some(tr("app.screens_tray.passed")),
+        CiState::Failed => Some(tr("app.screens_tray.failed")),
+        CiState::Merged => Some(tr("app.screens_tray.merged")),
         CiState::Offered | CiState::PrOffered | CiState::PrOpening | CiState::Unknown => None,
     }
 }
@@ -399,7 +401,11 @@ fn link_says(link: &GitHubLink, ci_state: Option<CiState>, repo_prefix: Option<&
 }
 
 fn pr_watch_says(watch: &PrWatchState) -> String {
-    if watch.auto_wake { format!("On (PR #{})", watch.number) } else { format!("Off (PR #{})", watch.number) }
+    if watch.auto_wake {
+        tr_args_string("app.screens_tray.on_pr_n", &[("n", &watch.number)])
+    } else {
+        tr_args_string("app.screens_tray.off_pr_n", &[("n", &watch.number)])
+    }
 }
 
 fn handed_says(handed: &icebow_proto::Handed) -> Option<String> {
@@ -495,9 +501,9 @@ fn artifact_rows(artifacts: &[ArtifactFile]) -> Vec<Row> {
         .filter(|artifact| artifact.source == "artifact")
         .map(|artifact| {
             let says = if artifact.bytes > 0 {
-                format!("Artifact \u{b7} {}", file_size(artifact.bytes))
+                tr_args_string("app.screens_tray.artifact_name", &[("name", &file_size(artifact.bytes))])
             } else {
-                "Artifact".to_owned()
+                tr_string("app.screens_tray.artifact")
             };
             Row {
                 kind: Kind::Artifact { path: artifact.path.clone(), name: artifact.name.clone() },
@@ -592,15 +598,15 @@ fn session_tray_summary(
 
 fn checks_say(ci: &Ci) -> Option<String> {
     let state = match ci.state {
-        CiState::Running => "Running",
-        CiState::Passed => "Passed",
-        CiState::Failed => "Failed",
-        CiState::Merged => "Merged",
+        CiState::Running => tr("common.running"),
+        CiState::Passed => tr("app.screens_tray.passed"),
+        CiState::Failed => tr("app.screens_tray.failed"),
+        CiState::Merged => tr("app.screens_tray.merged"),
         CiState::Offered | CiState::PrOffered | CiState::PrOpening | CiState::Unknown => return None,
     };
     Some(match &ci.pr {
         Some(pr) => format!("PR #{} \u{b7} {state}", pr.number),
-        None => state.to_owned(),
+        None => state.to_string(),
     })
 }
 
@@ -623,7 +629,7 @@ fn running_says(tasks: &[Task]) -> Option<String> {
     let live: Vec<&Task> = tasks.iter().filter(|task| timeline::live(task)).collect();
     Some(match live.as_slice() {
         [] => return None,
-        [one] if one.name.is_empty() => "Running".to_owned(),
+        [one] if one.name.is_empty() => tr_string("common.running"),
         [one] => one.name.clone(),
         many => format!("{} running", many.len()),
     })
@@ -639,7 +645,7 @@ fn running_for(tasks: &[Task], now_ms: u64) -> Option<String> {
 fn checks_running(ci: &Ci) -> String {
     match &ci.pr {
         Some(pr) => format!("PR #{} \u{b7} Running", pr.number),
-        None => "Checks running".to_owned(),
+        None => tr_string("app.screens_tray.checks_running"),
     }
 }
 
@@ -821,8 +827,8 @@ fn lines(
                     });
                     let logs_press = Rc::clone(&open_logs);
                     let logs_remote = Rc::clone(&open_logs);
-                    ui_button(Variant::Default, Size::Xs, "Logs")
-                        .accessibility_label("Open dev server logs")
+                    ui_button(Variant::Default, Size::Xs, tr("app.screens_tray.logs"))
+                        .accessibility_label(tr("app.screens_tray.open_dev_server_logs"))
                         .on_press(move || logs_press())
                         .nav_focus_scoped(NavZone::Session, row_num, 10, false, move || {
                             logs_remote();
@@ -836,8 +842,8 @@ fn lines(
                 let close_press = Rc::clone(&do_close);
                 let close_remote = Rc::clone(&do_close);
                 if live() {
-                    ui_button(Variant::Danger, Size::Xs, "Stop")
-                        .accessibility_label("Stop dev server")
+                    ui_button(Variant::Danger, Size::Xs, tr("app.screens_tray.stop"))
+                        .accessibility_label(tr("app.screens_tray.stop_dev_server"))
                         .on_press(move || close_press())
                         .nav_focus_scoped(NavZone::Session, row_num, 20, false, move || {
                             close_remote();
@@ -845,8 +851,8 @@ fn lines(
                         })
                         .into_element()
                 } else {
-                    ui_button(Variant::Ghost, Size::Xs, "Dismiss")
-                        .accessibility_label("Dismiss ended dev server")
+                    ui_button(Variant::Ghost, Size::Xs, tr("app.screens_tray.dismiss"))
+                        .accessibility_label(tr("app.screens_tray.dismiss_ended_dev_server"))
                         .on_press(move || close_press())
                         .nav_focus_scoped(NavZone::Session, row_num, 20, false, move || {
                             close_remote();
@@ -906,7 +912,7 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                             .py_2p5()
                             .border_b(px(1.0))
                             .border_color(|| theme().border)
-                            .child(label(NAME, Type::Step).font_weight(STRONG))
+                            .child(label(tr(NAME), Type::Step).font_weight(STRONG))
                             .child(label(count_text, Type::Micro).text_color(|| theme().muted_foreground));
                         view()
                             .w(px(WIDE))
@@ -949,13 +955,18 @@ pub(super) fn button(host: impl Fn() -> Host + Copy + 'static, gh: github::Open)
                 .accessibility_label(move || {
                     let (count, tone) = summary.get();
                     let note = match tone {
-                        TrayTone::Failed => "checks failed",
-                        TrayTone::Attention => "needs attention",
-                        TrayTone::Live => "running",
-                        TrayTone::Quiet if count == 1 => "1 item",
-                        TrayTone::Quiet => return Some(SharedString::from(format!("{NAME}: {count} items"))),
+                        TrayTone::Failed => tr("app.screens_tray.checks_failed"),
+                        TrayTone::Attention => tr("app.screens_tray.needs_attention"),
+                        TrayTone::Live => tr("app.screens_tray.running_lower"),
+                        TrayTone::Quiet if count == 1 => tr("app.screens_tray.one_item"),
+                        TrayTone::Quiet => {
+                            return Some(SharedString::from(tr_args_string(
+                                "app.screens_tray.name_count_items",
+                                &[("name", &tr(NAME)), ("count", &count)],
+                            )));
+                        }
                     };
-                    Some(SharedString::from(format!("{NAME}: {note}")))
+                    Some(SharedString::from(format!("{}: {note}", tr(NAME))))
                 })
                 .child(icon(Icon::Tray, 14.0))
                 .child(when(
@@ -1012,7 +1023,7 @@ pub(super) fn bar_button(desk: Desk, session: impl Fn() -> Option<(Host, Session
             session_tray_summary(Some(desk), host, &id, summary.as_ref()).0
         })
     };
-    BarButton::new("open-results", Icon::Tray, "tray.full", || NAME.into(), open).shown_when(move || count() > 0)
+    BarButton::new("open-results", Icon::Tray, "tray.full", || tr(NAME), open).shown_when(move || count() > 0)
 }
 
 /// The list as a sheet (touch screens), which a line pressed closes as its view opens.
@@ -1026,7 +1037,7 @@ pub(super) fn sheet(host: Host, gh: github::Open) -> impl IntoElement {
             };
             let body =
                 view().px_2().pt_3().pb_1().child(lines(host, gh, move || host.tray(), move || host.close_tray()));
-            dialog_frame(NAME, title, move || host.close_tray(), body)
+            dialog_frame(tr(NAME), title, move || host.close_tray(), body)
         },
     )
 }
@@ -1107,7 +1118,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
                 });
             };
             let order = 100_u16.saturating_add(idx.get_untracked().min(99) as u16);
-            running_chip(Running::Server, "Dev server", says, || None)
+            running_chip(Running::Server, "app.screens_tray.dev_server", says, || None)
                 .test_id("dev-server-chip")
                 .on_press(open_server)
                 .nav_focus_scoped_when(NavZone::Session, 2, order, false, pane_focusable, move || {
@@ -1132,7 +1143,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
             });
             let says = move || SharedString::from(tasks.with(|tasks| running_says(tasks)).unwrap_or_default());
             let lasted = move || tasks.with(|tasks| running_for(tasks, now.get() as u64)).map(SharedString::from);
-            running_chip(Running::Task, "In the background", says, lasted)
+            running_chip(Running::Task, "app.screens_tray.in_the_background", says, lasted)
                 .test_id("in-background")
                 .on_press(move || host.open_background(&id.get()))
                 .nav_focus_scoped_when(NavZone::Session, 2, 200, false, pane_focusable, move || {
@@ -1167,20 +1178,15 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
             let open_this = move || {
                 branch_ci.with_untracked(|ci| open_checks(ci.as_ref()));
             };
-            running_chip(Running::Checks, "Checks", says, || None).on_press(open_this).nav_focus_scoped_when(
-                NavZone::Session,
-                2,
-                300,
-                false,
-                pane_focusable,
-                move || {
+            running_chip(Running::Checks, "app.screens_tray.checks", says, || None)
+                .on_press(open_this)
+                .nav_focus_scoped_when(NavZone::Session, 2, 300, false, pane_focusable, move || {
                     open_this();
                     if let Some(kb) = crate::keybindings::current_keybindings() {
                         kb.nav().set_mode(NavMode::Session);
                     }
                     true
-                },
-            )
+                })
         },
     );
     let pr_chips = each(
@@ -1219,7 +1225,7 @@ pub(super) fn running(host: Host, gh: github::Open, id: SessionId, wrap: bool) -
                     };
                     bindable(
                         ActionId::SessionPr,
-                        running_chip(Running::Checks, "Checks", says, || None)
+                        running_chip(Running::Checks, "app.screens_tray.checks", says, || None)
                             .test_id("open-pull-request")
                             .on_press(open_this)
                             .child(action_badge(ActionId::SessionPr, false, is_primary))

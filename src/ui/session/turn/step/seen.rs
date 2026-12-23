@@ -136,11 +136,15 @@ fn card(
         match sight() {
             Sight::Seen(picture, 0) => picture.name,
             Sight::Seen(picture, more) => format!("{} and {more} more", picture.name).into(),
-            Sight::Nothing | Sight::Missing => "No copy was kept for this step".into(),
+            Sight::Nothing | Sight::Missing => tr("app.step_seen.no_copy_was_kept_for_this_step"),
         }
     };
     let note = move || -> SharedString {
-        if seen() { "As seen at this step".into() } else { "Press to open the file as it is now".into() }
+        if seen() {
+            tr("app.step_seen.as_seen_at_this_step")
+        } else {
+            tr("app.step_seen.press_to_open_the_file_as_it_is_now")
+        }
     };
     view()
         .w(px(crate::ui::floating(CARD_WIDE)))

@@ -3,6 +3,7 @@
 
 mod flowchart;
 
+use crate::i18n::{tr, tr_args};
 use std::rc::Rc;
 
 use nsh_base::{MarkdownExtension, text_view::CustomNode, theme};
@@ -41,7 +42,7 @@ pub(super) fn ink_svg(svg: &str) -> String {
 
 /// `visual` as a picture entry `(name, data_url)` for the fullscreen viewer.
 pub(super) fn shot(visual: &Visual) -> (SharedString, SharedString) {
-    let name = if visual.title.trim().is_empty() { SharedString::from("Sketch") } else { visual.title.clone() };
+    let name = if visual.title.trim().is_empty() { tr("app.turn_drawing.sketch") } else { visual.title.clone() };
     (name, data_url(&ink_svg(&visual.svg)).into())
 }
 
@@ -54,8 +55,8 @@ pub(super) fn drawn(
     let inked = move || ImageSrc::from(data_url(&ink_svg(&shown().svg)));
     let picture = image(inked).w_full().aspect_ratio(ratio).object_fit(ResizeMode::Contain);
     let spoken = move || match shown().title {
-        title if title.is_empty() => SharedString::from("Look at Sketch"),
-        title => SharedString::from(format!("Look at {title}")),
+        title if title.is_empty() => tr("app.turn_drawing.look_at_sketch"),
+        title => tr_args("app.turn_drawing.look_at_title", &[("title", &title)]),
     };
     let card = nsh_base::button()
         .w_full()

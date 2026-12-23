@@ -12,7 +12,7 @@ use nsh_core::{
 
 use crate::{
     host::Host,
-    i18n::{Tr, tr_args},
+    i18n::{Tr, said, tr_args},
     ui::{Corner, Icon, Ink, Size, Type, Variant, button, corner, icon, ink, label, note, pressable},
 };
 
@@ -79,7 +79,7 @@ fn page(host: Host, guiding: Guiding, one: Permission) -> impl IntoElement {
     let name = one.name;
     let head = view()
         .gap_0p5()
-        .child(label(one.title, Type::Title))
+        .child(label(said(&one.title), Type::Title))
         .child(muted(move || tr_args("settings.guide.privacy_path", &[("name", &name)])));
     let steps = one
         .steps
@@ -87,8 +87,9 @@ fn page(host: Host, guiding: Guiding, one: Permission) -> impl IntoElement {
         .enumerate()
         .map(|(number, step)| row(guiding.at, number, step, done).into_element())
         .collect::<Vec<_>>();
-    let warning = (!done)
-        .then(|| view().border_l(px(3.0)).border_color(|| ink(Ink::Attention)).pl_2p5().child(note(one.warning)));
+    let warning = (!done).then(|| {
+        view().border_l(px(3.0)).border_color(|| ink(Ink::Attention)).pl_2p5().child(note(said(&one.warning)))
+    });
     let body = view().gap_3().p_3().child(head).child(view().gap_1().children(steps)).child(warning);
     let foot = view().flex_shrink_0().p_3().border_t(px(1.0)).border_color(|| theme().border).child(if done {
         after(host, guiding, one.id).into_element()
@@ -126,8 +127,8 @@ fn row(at: Signal<usize>, number: usize, step: PermissionStep, done: bool) -> im
             })
         }));
     let tip = (!step.tip.is_empty())
-        .then(|| marked(&step.tip, Type::Meta).text_color(|| theme().muted_foreground).into_element());
-    let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(marked(&step.says, Type::Step)).child(tip);
+        .then(|| marked(&said(&step.tip), Type::Meta).text_color(|| theme().muted_foreground).into_element());
+    let words = view().flex_1().min_w(px(0.0)).gap_0p5().child(marked(&said(&step.says), Type::Step)).child(tip);
     pressable()
         .flex_row()
         .items_start()

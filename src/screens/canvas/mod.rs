@@ -4,6 +4,7 @@
 //! (`canvas:<plugin>:<id>`) inside an incognito, offline-CSP `WebView` with a bi-directional
 //! `window.icebow` bridge and live Icebow theme CSS variables.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -388,10 +389,10 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
             });
         })
         .on_unavailable(move |msg: &str| {
-            error_msg.set(Some(format!("WebView unavailable: {msg}")));
+            error_msg.set(Some(tr_args_string("app.screens_preview.webview_unavailable_msg", &[("msg", &msg)])));
         })
         .on_process_terminated(move |msg: &str| {
-            error_msg.set(Some(format!("Canvas process ended: {msg}")));
+            error_msg.set(Some(tr_args_string("app.screens_canvas.canvas_process_ended_msg", &[("msg", &msg)])));
         })
         .on_message(move |raw: &str| {
             let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return };
@@ -428,7 +429,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                             }) {
                                 Some(role) => {
                                     let Some(ph) = untracked(|| desk.resolve_sidecar_parent_host(host, &role)) else {
-                                        host.say("Main runs on another computer this device can't reach right now.");
+                                        host.say(tr("app.sessions_beside.main_runs_on_another_computer_this_devic"));
                                         return;
                                     };
                                     (ph, role.parent)
@@ -628,8 +629,9 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
             let file_name = sanitize_download_file_name(&pending.filename, pending.mime_type.as_deref());
             spawn(async move {
                 let prepared = off_thread(move || {
-                    std::fs::create_dir_all(&folder)
-                        .map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
+                    std::fs::create_dir_all(&folder).map_err(|why| {
+                        tr_args_string("app.screens_canvas.could_not_prepare_downloads_folder_why", &[("why", &why)])
+                    })?;
                     let unique = unique_file_name(&folder, &file_name);
                     Ok::<PathBuf, String>(folder.join(unique))
                 })
@@ -637,7 +639,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                 match prepared {
                     Some(Ok(place)) => {
                         if let Err(why) = pending.accept(DownloadDestination::new(place)).await {
-                            host.say(format!("Could not save file: {why}"));
+                            host.say(tr_args_string("app.screens_canvas.could_not_save_file_why", &[("why", &why)]));
                         }
                     }
                     Some(Err(why)) => {
@@ -646,7 +648,7 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                     }
                     None => {
                         let _ = pending.cancel().await;
-                        host.say("Could not prepare downloads folder.");
+                        host.say(tr("app.screens_canvas.could_not_prepare_downloads_folder"));
                     }
                 }
             });
@@ -664,12 +666,18 @@ fn mount_canvas_webview(opts: CanvasWebViewOpts) -> impl IntoElement {
                         let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
                     });
                 } else {
-                    host.say(format!("Saved {name} to {}.", folder_name(&place)));
+                    host.say(tr_args_string(
+                        "app.screens_canvas.saved_name_to_folder",
+                        &[("name", &name), ("folder", &folder_name(&place))],
+                    ));
                 }
             }
             WebDownloadState::Failed => {
-                let why = download.message.as_deref().unwrap_or("Download failed.");
-                host.say(format!("Could not save file: {why}"));
+                let why = download
+                    .message
+                    .as_deref()
+                    .map_or_else(|| tr("app.screens_canvas.download_failed"), |why| SharedString::from(why.to_owned()));
+                host.say(tr_args_string("app.screens_canvas.could_not_save_file_why", &[("why", &why)]));
             }
             WebDownloadState::Started | WebDownloadState::Cancelled | _ => {}
         })
@@ -728,7 +736,7 @@ impl Surface for CanvasSurface {
                 .unwrap_or_else(|| SharedString::from(title_id.clone()))
         });
 
-        let close_label = computed(move || SharedString::from(format!("Hide {}", title.get())));
+        let close_label = computed(move || tr_args("app.screens_canvas.hide_name", &[("name", &title.get())]));
 
         let avail_scope = scope.clone();
         let avail_producer = producer.clone();
@@ -832,7 +840,7 @@ impl Surface for CanvasSurface {
         });
         let on_published: Rc<dyn Fn(&CanvasShareResult)> = Rc::new(move |shared| {
             drop(set_clipboard_text(shared.url.clone()));
-            host.say("Published temporary link (copied to clipboard).");
+            host.say(tr("app.screens_canvas.published_temporary_link_copied_to_clipb"));
         });
 
         let export_scope = scope.clone();
@@ -900,7 +908,7 @@ impl Surface for CanvasSurface {
                                 .text_color(|| theme().muted_foreground),
                         )
                         .child(
-                            button(Variant::Default, Size::Sm, "Reload")
+                            button(Variant::Default, Size::Sm, Tr("app.screens_preview.reload"))
                                 .on_press(move || {
                                     error_msg.set(None);
                                     if let Some(n) = untracked(|| reload_nonce.try_get()) {
@@ -969,7 +977,7 @@ impl Surface for CanvasSurface {
                     move || {
                         let open_scope = open_browser_scope.clone();
                         let open_scope_nav = open_scope.clone();
-                        small_icon_button(Icon::External, || SharedString::from("Open in browser"))
+                        small_icon_button(Icon::External, || tr("app.screens_canvas.open_in_browser"))
                             .on_press(move || {
                                 if let Some(url) = view_url.get_untracked() {
                                     open_canvas_external_link(desk, host, open_scope.session_id().cloned(), &url);
@@ -984,7 +992,7 @@ impl Surface for CanvasSurface {
                     },
                 ))
                 .child(
-                    small_icon_button(Icon::Refresh, || SharedString::from("Reload canvas"))
+                    small_icon_button(Icon::Refresh, || tr("app.screens_canvas.reload_canvas"))
                         .on_press(move || {
                             if let Some(n) = untracked(|| reload_nonce.try_get()) {
                                 let _ = reload_nonce.try_set(n.wrapping_add(1));
@@ -1001,7 +1009,11 @@ impl Surface for CanvasSurface {
                     small_icon_button_of(
                         move || if copied_html.get() { Icon::Check } else { Icon::Copy },
                         move || {
-                            SharedString::from(if copied_html.get() { "Copied HTML" } else { "Copy standalone HTML" })
+                            if copied_html.get() {
+                                tr("app.screens_canvas.copied_html")
+                            } else {
+                                tr("app.screens_canvas.copy_standalone_html")
+                            }
                         },
                     )
                     .on_press(move || copy_html())
@@ -1011,18 +1023,22 @@ impl Surface for CanvasSurface {
                     }),
                 )
                 .child(
-                    tool_button(Icon::Share, || "Share canvas".into(), move || share_open.try_get().unwrap_or(false))
-                        .on_press(move || {
-                            if let Some(open) = untracked(|| share_open.try_get()) {
-                                let _ = share_open.try_set(!open);
-                            }
-                        })
-                        .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
-                            if let Some(open) = untracked(|| share_open.try_get()) {
-                                let _ = share_open.try_set(!open);
-                            }
-                            true
-                        }),
+                    tool_button(
+                        Icon::Share,
+                        || tr("app.screens_canvas.share_canvas"),
+                        move || share_open.try_get().unwrap_or(false),
+                    )
+                    .on_press(move || {
+                        if let Some(open) = untracked(|| share_open.try_get()) {
+                            let _ = share_open.try_set(!open);
+                        }
+                    })
+                    .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
+                        if let Some(open) = untracked(|| share_open.try_get()) {
+                            let _ = share_open.try_set(!open);
+                        }
+                        true
+                    }),
                 )
                 .into_element(),
         )
@@ -1173,7 +1189,7 @@ fn inline_canvas_card(
                         .py_0p5()
                         .rounded(|| corner(Corner::Small))
                         .bg(|| theme().muted)
-                        .child(label("App", Type::Micro).text_color(|| theme().muted_foreground))
+                        .child(label(Tr("app.screens_canvas.app"), Type::Micro).text_color(|| theme().muted_foreground))
                 }))
                 .child(when(has_rev, move || {
                     label(rev_label, Type::Micro).flex_shrink_0().text_color(|| theme().muted_foreground)
@@ -1188,7 +1204,7 @@ fn inline_canvas_card(
                 .child(when(
                     move || !collapsed.get() && !in_stage.get(),
                     move || {
-                        small_icon_button(Icon::Refresh, || SharedString::from("Reload card"))
+                        small_icon_button(Icon::Refresh, || tr("app.screens_canvas.reload_card"))
                             .on_press(move || {
                                 error_msg.set(None);
                                 reload_nonce.update(|n| *n += 1);
@@ -1205,7 +1221,7 @@ fn inline_canvas_card(
                     move || {
                         let s1 = browser_session.clone();
                         let s2 = browser_session_nav.clone();
-                        small_icon_button(Icon::External, || SharedString::from("Open in browser"))
+                        small_icon_button(Icon::External, || tr("app.screens_canvas.open_in_browser"))
                             .on_press(move || {
                                 if let Some(url) = untracked(view_url) {
                                     open_canvas_external_link(desk, host, Some(s1.clone()), &url);
@@ -1223,11 +1239,11 @@ fn inline_canvas_card(
                     small_icon_button_of(
                         move || if collapsed.get() { Icon::ChevronRight } else { Icon::ChevronDown },
                         move || {
-                            SharedString::from(if collapsed.get() {
-                                "Expand inline card"
+                            if collapsed.get() {
+                                tr("app.screens_canvas.expand_inline_card")
                             } else {
-                                "Collapse inline card"
-                            })
+                                tr("app.screens_canvas.collapse_inline_card")
+                            }
                         },
                     )
                     .on_press(move || collapsed.update(|v| *v = !*v))
@@ -1241,9 +1257,13 @@ fn inline_canvas_card(
                     move || {
                         let open_btn = Rc::clone(&open_stage_btn);
                         let open_nav = Rc::clone(&open_stage_nav);
-                        let text = if is_desktop() { "Open in side panel" } else { "Expand" };
+                        let text = if is_desktop() {
+                            tr("app.screens_canvas.open_in_side_panel")
+                        } else {
+                            tr("app.screens_canvas.expand")
+                        };
                         icon_text_button(Variant::Ghost, Size::Xs, Icon::StageDock, text)
-                            .accessibility_label(|| Some(SharedString::from("Open in side panel")))
+                            .accessibility_label(|| Some(tr("app.screens_canvas.open_in_side_panel")))
                             .on_press(move || open_btn())
                             .nav_focus_in_scope(10, 24, false, move || {
                                 open_nav();
@@ -1279,9 +1299,12 @@ fn inline_canvas_card(
                         .px_3p5()
                         .py_3()
                         .bg(|| theme().muted.opacity(0.35))
-                        .child(label("Viewing in side panel", Type::Meta).text_color(|| theme().muted_foreground))
                         .child(
-                            button(Variant::Default, Size::Xs, "Return inline")
+                            label(Tr("app.screens_canvas.viewing_in_side_panel"), Type::Meta)
+                                .text_color(|| theme().muted_foreground),
+                        )
+                        .child(
+                            button(Variant::Default, Size::Xs, Tr("app.screens_canvas.return_inline"))
                                 .on_press(move || close_press())
                                 .nav_focus_in_scope(10, 25, false, move || {
                                     close_nav();
@@ -1334,7 +1357,7 @@ fn inline_canvas_card(
                                         .text_color(|| theme().muted_foreground),
                                 )
                                 .child(
-                                    button(Variant::Default, Size::Xs, "Reload")
+                                    button(Variant::Default, Size::Xs, Tr("app.screens_preview.reload"))
                                         .on_press(move || {
                                             error_msg.set(None);
                                             reload_nonce.update(|n| *n += 1);

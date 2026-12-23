@@ -1,3 +1,4 @@
+use crate::i18n::tr_args;
 use nsh_base::theme;
 use nsh_core::{element::IntoChild, prelude::*};
 
@@ -47,7 +48,7 @@ pub fn waiting_list<S>(
         let key = waiting.with_untracked(|waiting| waiting.key.clone());
         let key_nav = key.clone();
         let text = move || waiting.with(|waiting| waiting.text.clone());
-        let name = move || SharedString::from(format!("Take back \u{201c}{}\u{201d}", text()));
+        let name = move || tr_args("app.ui_session.take_back_what", &[("what", &text())]);
         view()
             .flex_row()
             .items_start()
@@ -77,7 +78,7 @@ pub fn picture(src: impl Fn() -> SharedString + 'static, name: impl Fn() -> Shar
         .overflow_hidden()
         .bg(|| theme().muted)
         .accessible(true)
-        .label(move || SharedString::from(format!("Picture: {}", name())))
+        .label(move || tr_args("app.layout_pictures.picture_name", &[("name", &name())]))
         .child(
             image(move || nsh_core::element::ImageSrc::from(src()))
                 .flex_1()

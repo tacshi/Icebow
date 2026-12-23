@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_args, tr_args_string};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -874,8 +875,8 @@ impl Host {
         match self.link.get_untracked() {
             Link::Unpaired => self.try_code(&code),
             Link::Connecting => self.arrived.set(Some(code)),
-            _ if self.elsewhere => self.say("This device already has a host, and keeps it."),
-            _ => self.say("That pairing code is for another device. Open it there."),
+            _ if self.elsewhere => self.say(tr("app.host.this_device_already_has_a_host_and_keeps")),
+            _ => self.say(tr("app.host.that_pairing_code_is_for_another_device")),
         }
     }
 
@@ -1150,7 +1151,7 @@ impl Host {
 
     pub(crate) fn command(&self, call: Call) {
         if !self.ask(call) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1303,63 +1304,6 @@ impl Host {
 
     pub(crate) fn close_pictures(&self) {
         self.pictures.set(None);
-    }
-
-    /// Copies the picture at `src` to the system clipboard, calling `on_copied` once written.
-    /// Inline SVG sketches are rasterized to PNG on the current card background so pasting works everywhere.
-    pub(crate) fn copy_picture(&self, src: SharedString, on_copied: Rc<dyn Fn()>) {
-        if cfg!(target_os = "android") {
-            self.say("Copying pictures is not supported on Android.");
-            return;
-        }
-        let host = *self;
-        let src = src.to_string();
-        let bg = card_rgb();
-        self.task(async move {
-            match off_thread(move || picture_data_uri(&src, bg)).await {
-                Some(Ok(uri)) => {
-                    set_clipboard_image(uri);
-                    on_copied();
-                }
-                Some(Err(why)) => host.say(why),
-                None => host.say("That picture could not be copied."),
-            }
-        });
-    }
-
-    fn write_downloaded_picture(name: &str, src: &str, bg: [u8; 3]) -> Result<(PathBuf, String), String> {
-        let (bytes, ext) = picture_bytes(src, bg)?;
-        let folder = downloads();
-        std::fs::create_dir_all(&folder).map_err(|why| format!("Could not prepare downloads folder: {why}"))?;
-        let file_name = unique_file_name(&folder, &picture_file_name(name, ext));
-        let place = folder.join(&file_name);
-        std::fs::write(&place, bytes).map_err(|why| format!("That picture could not be saved: {why}"))?;
-        Ok((place, file_name))
-    }
-
-    /// Saves the picture (or sketch, rasterized to PNG) at `src` to downloads and, on mobile,
-    /// opens the system share sheet so it can be saved to Photos or Files.
-    pub(crate) fn save_picture(&self, name: SharedString, src: SharedString, on_saved: Rc<dyn Fn()>) {
-        let host = *self;
-        let name = name.to_string();
-        let src = src.to_string();
-        let bg = card_rgb();
-        self.task(async move {
-            let saved = off_thread(move || Self::write_downloaded_picture(&name, &src, bg)).await;
-            match saved {
-                Some(Ok((place, file_name))) => {
-                    if cfg!(any(target_os = "ios", target_os = "android")) {
-                        let _ = nsh_extra::share::show(nsh_extra::share::ShareRequest::new().file(&place)).await;
-                        on_saved();
-                    } else {
-                        on_saved();
-                        host.say(format!("Saved {file_name} to {}.", folder_name(&place)));
-                    }
-                }
-                Some(Err(why)) => host.say(why),
-                None => host.say("That picture could not be saved."),
-            }
-        });
     }
 
     pub(crate) fn background(&self) -> Option<Background> {
@@ -1618,8 +1562,8 @@ impl Host {
         }
         let (pending_role, pending_sidecar_message) = if let Some((sidecar_host, sidecar_id)) = existing_bound {
             let busy = match target_computer.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-                Some(comp) => SharedString::from(format!("Packing context \u{00b7} {comp}\u{2026}")),
-                None => SharedString::from("Sending\u{2026}"),
+                Some(comp) => tr_args("app.host.packing_context_computer", &[("computer", &comp)]),
+                None => tr("app.host.sending"),
             };
             let seq = sidecar_host.add_pending_sidecar_message(&sidecar_id, text.clone(), busy);
             (None, Some((sidecar_host, sidecar_id, seq)))
@@ -1668,11 +1612,9 @@ impl Host {
                 crate::drafts::DraftAttachment::Local(path) => local_files.push(path),
                 crate::drafts::DraftAttachment::Remote(remote) => {
                     if remote.host != home {
-                        let why = format!(
-                            "Remove files from {} before asking @{} on {}.",
-                            remote.host_name,
-                            agent,
-                            self.computer_name()
+                        let why = tr_args_string(
+                            "app.host.remove_files_from_host_before_asking_who",
+                            &[("host", &remote.host_name), ("who", &agent), ("computer", &self.computer_name())],
                         );
                         self.put_back(outgoing, why);
                         return;
@@ -1727,7 +1669,7 @@ impl Host {
             match uploaded {
                 Some(Ok(files)) => host.give(make_call(files), outgoing),
                 Some(Err(why)) => host.put_back(outgoing, why),
-                None => host.put_back(outgoing, "That could not be sent."),
+                None => host.put_back(outgoing, tr("app.host.that_could_not_be_sent")),
             }
         });
     }
@@ -1735,7 +1677,7 @@ impl Host {
     pub(crate) fn run(&self, session: &SessionId, command: SharedString) {
         match self.connected() {
             true => self.shells.run(session.clone(), command.to_string()),
-            false => self.say("The host did not hear that."),
+            false => self.say(tr("common.host_did_not_hear")),
         }
     }
 
@@ -1744,7 +1686,7 @@ impl Host {
         self.checking_agents.set(true);
         if !self.ask(Call::CheckAgents {}) {
             self.checking_agents.set(false);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1850,7 +1792,7 @@ impl Host {
             self.drafts.clear_preferred_option(self.place().home(), option_id);
         }
         if !self.ask(Call::Set { key: key.to_owned(), value: value.to_owned() }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1863,7 +1805,7 @@ impl Host {
         if self.ask(Call::UpdateAgents {}) {
             self.updating.set(Some((before.unwrap_or_default(), false)));
         } else {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1884,7 +1826,7 @@ impl Host {
         self.files.set(Some(open));
         if !self.ask(asks) {
             self.files.set(None);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1916,11 +1858,14 @@ impl Host {
     fn saved_outcome(called: &str, fetched: Option<Result<PathBuf, String>>) -> (Saved, Option<PathBuf>, String) {
         match fetched {
             Some(Ok(place)) => {
-                let says = format!("Saved {called} to {}.", folder_name(&place));
+                let says = tr_args_string(
+                    "app.host.saved_file_to_folder",
+                    &[("file", &called), ("folder", &folder_name(&place))],
+                );
                 (Saved::At(place.clone()), Some(place), says)
             }
             Some(Err(why)) => (Saved::Failed, None, why),
-            None => (Saved::Failed, None, format!("{called} could not be saved.")),
+            None => (Saved::Failed, None, tr_args_string("app.host.name_could_not_be_saved", &[("name", &called)])),
         }
     }
 
@@ -1969,7 +1914,7 @@ impl Host {
     /// Opens `path`, a file the words of `session` name, in the editor this computer opens things in.
     pub(crate) fn open_file(&self, session: &SessionId, path: &str) {
         if !self.ask(Call::OpenFile { session: session.clone(), path: path.to_owned() }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1995,6 +1940,7 @@ mod tunnels;
 mod types;
 #[cfg(test)]
 use pictures::linked_file_name;
-use pictures::{card_rgb, picture_bytes, picture_data_uri, picture_file_name, unique_file_name};
+#[cfg(test)]
+use pictures::{picture_bytes, picture_data_uri, picture_file_name};
 #[cfg(test)]
 mod tests;

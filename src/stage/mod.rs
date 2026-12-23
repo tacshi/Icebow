@@ -1030,9 +1030,7 @@ impl Stage {
         let last = self.state.with_untracked(|s| s.last_surface.clone());
         let is_available = |id: &SurfaceId| {
             self.registry.with(|all| {
-                all.iter()
-                    .find(|item| &item.spec.id == id)
-                    .is_some_and(|item| item.spec.available.get_untracked())
+                all.iter().find(|item| &item.spec.id == id).is_some_and(|item| item.spec.available.get_untracked())
             })
         };
         let target = last

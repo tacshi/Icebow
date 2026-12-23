@@ -3,6 +3,7 @@
 //! side by side while the column has room, each as large as it can be read at. A picture pressed
 //! opens to be looked at, with the conversation's others to turn to.
 
+use crate::i18n::tr_args;
 use std::rc::Rc;
 
 use nsh_base::{
@@ -27,7 +28,7 @@ const PICTURES: &str = "pictures";
 /// column is narrowed to it, its height following.
 const TALL: f32 = 320.0;
 /// What a picture with no words of its own is called.
-const UNNAMED: &str = "Picture";
+const UNNAMED: &str = "app.turn_words.picture";
 
 /// What a picture pressed opens: the pictures of its run, by name and address, and which of them.
 pub(super) type Look = Rc<dyn Fn(Vec<(SharedString, SharedString)>, usize)>;
@@ -147,8 +148,9 @@ fn pictures_in(blocks: &[Block], shown: &mut Vec<(SharedString, SharedString)>) 
 /// Picture `inline` by what it shows, and where it loads from.
 fn named(inline: &Inline) -> Option<(SharedString, SharedString)> {
     let Inline::Image(image) = inline else { return None };
+    let unnamed = crate::i18n::tr_string(UNNAMED);
     let name = match image.alt.trim() {
-        "" => UNNAMED,
+        "" => &unnamed,
         alt => alt,
     };
     Some((name.to_owned().into(), image.src.clone().into()))
@@ -234,7 +236,7 @@ fn picture(name: SharedString, address: SharedString, look: impl Fn() + 'static)
         );
         view().w_full().relative().child(frame).child(loading)
     };
-    let spoken = SharedString::from(format!("Look at {name}"));
+    let spoken = tr_args("app.line_file_browser.look_at_name", &[("name", &name)]);
     let unseen = move || label(name.clone(), Type::Meta).number_of_lines(1).text_color(|| theme().muted_foreground);
     let look = Rc::new(look);
     let look_nav = Rc::clone(&look);
@@ -326,7 +328,14 @@ mod tests {
         let names: Vec<(String, String)> =
             shown_in(words).into_iter().map(|(name, address)| (name.to_string(), address.to_string())).collect();
         let named = |name: &str, address: &str| (name.to_owned(), address.to_owned());
-        assert_eq!(names, [named("The chart", "chart.png"), named(UNNAMED, "list.png"), named("The page", "page.png")]);
+        assert_eq!(
+            names,
+            [
+                named("The chart", "chart.png"),
+                named(&crate::i18n::tr_string(UNNAMED), "list.png"),
+                named("The page", "page.png")
+            ]
+        );
         assert!(!may_show("Nothing to see here."));
         assert!(may_show("An <IMG src=\"a.png\"> tag"));
     }

@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args};
 use std::{rc::Rc, time::Duration};
 
 use icebow_proto::{Call, Task, TaskState};
@@ -22,15 +23,15 @@ fn lasted(task: &Task, now_ms: f64) -> String {
 const WATCHES: &str = "monitor";
 
 /// How a task stands, in a word.
-pub(in crate::screens) fn how(task: &Task) -> &'static str {
+pub(in crate::screens) fn how(task: &Task) -> SharedString {
     match task.state {
-        TaskState::Running if task.kind == WATCHES => "Watching",
-        TaskState::Running => "Running",
-        TaskState::Paused => "Paused",
-        TaskState::Completed => "Finished",
-        TaskState::Failed => "Failed",
-        TaskState::Stopped => "Stopped",
-        TaskState::Unknown => "Not known",
+        TaskState::Running if task.kind == WATCHES => tr("app.panels_background.watching"),
+        TaskState::Running => tr("common.running"),
+        TaskState::Paused => tr("app.panels_background.paused"),
+        TaskState::Completed => tr("app.panels_background.finished"),
+        TaskState::Failed => tr("app.sessions_team.failed"),
+        TaskState::Stopped => tr("common.stopped"),
+        TaskState::Unknown => tr("app.panels_background.not_known"),
     }
 }
 
@@ -57,21 +58,19 @@ fn printed(host: Host, task: ReadSignal<Task>) -> impl IntoElement {
     let id = stored(id);
     let shown = move || host.background().and_then(|open| open.printed).filter(|printed| printed.task == id.get());
     let text = move || shown().map(|printed| printed.text).unwrap_or_default();
-    let words = move || {
-        SharedString::from(match shown() {
-            None => "Looking\u{2026}",
-            Some(printed) if printed.unseen => "What this one notices goes to the agent alone.",
-            Some(printed) if printed.text.trim().is_empty() => "Nothing printed yet.",
-            Some(printed) if printed.cut => "The last of what it printed:",
-            Some(_) => "What it printed:",
-        })
+    let words = move || match shown() {
+        None => tr("app.panels_background.looking"),
+        Some(printed) if printed.unseen => tr("app.panels_background.what_this_one_notices_goes_to_the_agent"),
+        Some(printed) if printed.text.trim().is_empty() => tr("app.panels_background.nothing_printed_yet"),
+        Some(printed) if printed.cut => tr("app.panels_background.the_last_of_what_it_printed"),
+        Some(_) => tr("app.panels_background.what_it_printed"),
     };
     let alone = move || task.with(|task| timeline::live(task) && !task.can_stop);
     view()
         .gap_1p5()
         .pb_3()
         .child(note(words))
-        .child(when(alone, || note("Only the agent can stop it.")))
+        .child(when(alone, || note(tr("app.panels_background.only_the_agent_can_stop_it"))))
         .child(when(move || !text().trim().is_empty(), move || printout(move || SharedString::from(text()))))
 }
 
@@ -113,7 +112,7 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                             let key = key.clone();
                             let key_remote = key.clone();
                             view().pr_2().child(
-                                row_button("Stop", false)
+                                row_button(Tr("app.sessions_feed.stop"), false)
                                     .on_press(move || {
                                         if let Some(session) = id() {
                                             host.command(Call::StopTask { session, task: key.clone() });
@@ -142,7 +141,9 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                     let key_remote = key.clone();
                     tile_row(glyph_tile(Icon::Terminal), name, under, view())
                         .px_2()
-                        .accessibility_label(move || Some(SharedString::from(format!("Show what {} printed", name()))))
+                        .accessibility_label(move || {
+                            Some(tr_args("app.panels_background.show_what_name_printed", &[("name", &name())]))
+                        })
                         .on_press(move || host.look_at_task(Some(key.clone())))
                         .nav_focus_in_trap(row_num, 0, row_num == 1, move || {
                             host.look_at_task(Some(key_remote.clone()));
@@ -167,7 +168,12 @@ pub(in crate::screens) fn background(host: Host) -> impl IntoElement {
                         |task: &Task| task.id.clone(),
                         task_row,
                     ));
-                    dialog_frame("Background Tasks", title, move || host.close_background(), body)
+                    dialog_frame(
+                        tr("app.panels_background.background_tasks"),
+                        title,
+                        move || host.close_background(),
+                        body,
+                    )
                 },
             )
         },

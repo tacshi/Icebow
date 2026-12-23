@@ -1,5 +1,6 @@
 //! GitHub browser navigation state, link-to-project resolution, cache lookups, and detail fetching.
 
+use crate::i18n::tr_string;
 use icebow_proto::{
     Call, CheckItem, CiState, ForgeKind, GitHubDetail, GitHubKind, GitHubLink, Mergeability, PrOffer, Project,
     ProjectId, PullDetail, SessionId, SessionSummary,
@@ -322,7 +323,7 @@ pub(super) fn fetch_detail(host: Host, project: ProjectId, kind: GitHubKind, num
         host.github().update(|g| {
             g.detail_loading = false;
             g.detail_interrupted = true;
-            g.detail_error = Some("Waiting for connection to the host\u{2026}".to_owned());
+            g.detail_error = Some(tr_string("app.github_state.waiting_for_connection_to_the_host"));
         });
     }
 }
@@ -526,7 +527,7 @@ fn browse(host: Host, open: Open, next: Browse) {
         host.github().update(|g| {
             g.list_loading = false;
             g.list_interrupted = true;
-            g.list_error = Some("Waiting for connection to the host\u{2026}".to_owned());
+            g.list_error = Some(tr_string("app.github_state.waiting_for_connection_to_the_host"));
         });
     }
 }

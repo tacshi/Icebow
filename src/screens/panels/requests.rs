@@ -1,6 +1,8 @@
 //! What a session's agent asks the person, as cards in the session: leave to do something, a plan
 //! to read and approve, or questions to answer; and which answer each offers first.
 
+use crate::i18n::{Tr, tr_args};
+use crate::i18n::{said, tr, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, Choice, ChoiceKind, ErrandOffer, Request, SessionId};
@@ -189,8 +191,8 @@ fn planned(desk: Desk, host: Host, session: SessionId, request: Request, place: 
     let is_active = register_card_and_active(CardPriority::Request, handlers);
     effect(move || active_sig.set(is_active()));
     let tile = plan_tile_bound(move || plan.get(), active, move || open_plan());
-    let means = vec!["Or say below what to change in it, and it plans again.".into()];
-    asking_card(SharedString::from(request.title), tile, place, choices, means)
+    let means = vec![tr("app.panels_requests.or_say_below")];
+    asking_card(said(&request.title), tile, place, choices, means)
 }
 
 /// What the agent asks the person to answer: each question, its options to pick and room for the
@@ -217,7 +219,8 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
     });
     let primary_btn = primary.clone();
     let primary_nav = primary.clone();
-    let primary_label = move || SharedString::from(if nav.is_last() { "Answer" } else { "Next" });
+    let primary_label =
+        move || tr(if nav.is_last() { "app.panels_requests.answer" } else { "app.panels_requests.next" });
     let primary_disabled = move || if nav.is_last() { !answers.given() } else { !nav.current_answered() };
     let answer = bindable(
         ActionId::CardPrimary,
@@ -241,7 +244,7 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
         .iter()
         .enumerate()
         .map(|(idx, skip)| {
-            let (chosen, name) = (stored(skip.id.clone()), SharedString::from(skip.name.clone()));
+            let (chosen, name) = (stored(skip.id.clone()), said(&skip.name));
             let slot = if idx == 0 { ActionId::CardReject } else { ActionId::CardSecondary };
             let press = Rc::new(move || {
                 host.choose(&to.get(), &asked.get(), &chosen.get());
@@ -295,7 +298,7 @@ fn questions(host: Host, session: SessionId, request: Request, place: SharedStri
         );
     }
     let choices: Vec<AnyElement> = std::iter::once(answer).chain(skips).collect();
-    asking_card(SharedString::from(request.title), form, place, choices, Vec::new())
+    asking_card(said(&request.title), form, place, choices, Vec::new())
 }
 
 /// Errand approval card with interactive provider/model/effort spec strip and one-tap inline override.
@@ -312,16 +315,19 @@ fn errand_allows(
     let means = named.iter().filter_map(|(_, means)| means.clone()).collect();
     let title = if offer.folders.is_empty() {
         if offer.here {
-            SharedString::from("Start a session")
+            tr("app.panels_requests.start_a_session")
         } else {
-            SharedString::from(format!("Start a session on {}", offer.computer))
+            tr_args("app.panels_requests.start_a_session_on_where", &[("where", &offer.computer)])
         }
     } else {
         let joined = offer.folders.join(", ");
         if offer.here {
-            SharedString::from(format!("Start a session in {joined}"))
+            tr_args("app.panels_requests.start_a_session_in_joined", &[("joined", &joined)])
         } else {
-            SharedString::from(format!("Start a session in {joined} on {}", offer.computer))
+            tr_args(
+                "app.panels_requests.start_a_session_in_joined_on_where",
+                &[("joined", &joined), ("where", &offer.computer)],
+            )
         }
     };
     let active_sig = signal(false);
@@ -411,7 +417,7 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
     {
         let open_btn_url = url.to_owned();
         let open_nav_url = url.to_owned();
-        let open_btn = button(Variant::Default, Size::Sm, "Open in browser")
+        let open_btn = button(Variant::Default, Size::Sm, Tr("app.panels_requests.open_in_browser"))
             .on_press(move || drop(open_url(open_btn_url.clone())))
             .nav_focus_scoped(NavZone::Session, 10, 10, false, move || {
                 drop(open_url(open_nav_url.clone()));
@@ -459,7 +465,7 @@ fn allows(host: Host, session: SessionId, request: Request, place: SharedString)
     let is_active = register_card_and_active(CardPriority::Request, handlers);
     effect(move || active_sig.set(is_active()));
     request_card(
-        SharedString::from(request.title),
+        said(&request.title),
         SharedString::from(request.what.unwrap_or_default()),
         request.details,
         place,
@@ -490,9 +496,12 @@ fn named(choices: &[Choice]) -> Vec<(SharedString, Option<SharedString>)> {
                 Some((plain, more.strip_prefix("and ").unwrap_or(more)))
             });
             match further {
-                Some((plain, more)) => (format!("{plain}, always"), Some(more.to_owned())),
-                None if never => ("Never allow".to_owned(), Some(name.to_owned())),
-                None => ("Always allow".to_owned(), Some(name.to_owned())),
+                Some((plain, more)) => (
+                    tr_args_string("app.panels_requests.choice_always", &[("choice", &said(plain))]),
+                    Some(more.to_owned()),
+                ),
+                None if never => (tr_string("app.panels_requests.never_allow"), Some(name.to_owned())),
+                None => (tr_string("app.panels_requests.always_allow"), Some(name.to_owned())),
             }
         })
         .collect();
@@ -502,8 +511,12 @@ fn named(choices: &[Choice]) -> Vec<(SharedString, Option<SharedString>)> {
         .map(|((button, means), offered)| {
             let alone = named.iter().filter(|(other, _)| other == button).count() == 1;
             match means {
-                Some(means) if alone => (button.clone().into(), Some(format!("{button}: {means}").into())),
-                _ => (offered.name.trim().to_owned().into(), None),
+                Some(means) if alone => {
+                    let button = said(button);
+                    let means = format!("{button}: {}", said(means));
+                    (button, Some(means.into()))
+                }
+                _ => (said(offered.name.trim()), None),
             }
         })
         .collect()

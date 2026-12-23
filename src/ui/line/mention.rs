@@ -2,6 +2,7 @@
 //! the Line while they are written, and in the conversation after. A session's has its project's
 //! mark, its state and its id, and its title where asked; a file's has its glyph and its name.
 
+use crate::i18n::tr_args;
 use std::rc::Rc;
 
 use icebow_proto::SessionState;
@@ -177,8 +178,11 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
     let spoken = {
         let (id, explicit) = (id.clone(), on_trimmed.clone());
         move || match explicit.clone().or_else(resolved_on) {
-            Some(host) => SharedString::from(format!("Session {id} on {host}: {}", title())),
-            None => SharedString::from(format!("Session {id}: {}", title())),
+            Some(host) => tr_args(
+                "app.line_mention.session_id_on_host_title",
+                &[("id", &id), ("host", &host), ("title", &title())],
+            ),
+            None => tr_args("app.line_mention.session_id_title", &[("id", &id), ("title", &title())]),
         }
     };
     let chip_on = {
@@ -224,7 +228,7 @@ pub fn session_chip(id: &str, on: Option<&str>, titled: bool, fill: Fill, naming
 /// File `path`, called `name`, as a chip: its glyph and its name; pressing it opens the file, where
 /// `open` is given.
 pub fn file_chip(name: &str, path: &str, fill: Fill, open: Option<Rc<dyn Fn()>>) -> View {
-    let spoken = SharedString::from(format!("File {path}"));
+    let spoken = tr_args("app.line_mention.file_path", &[("path", &path)]);
     chip(fill, move || spoken.clone(), open)
         .copy_text(SharedString::from(format!("@{path}")))
         .child(view().text_color(|| theme().muted_foreground).child(icon(Icon::of_file(path), GLYPH)))
@@ -242,7 +246,7 @@ pub fn file_chip(name: &str, path: &str, fill: Fill, open: Option<Rc<dyn Fn()>>)
 /// Provider `@handle` as an inline chip inside the Line or conversation.
 pub fn role_chip(handle: &str, fill: Fill) -> View {
     let written = SharedString::from(format!("@{handle}"));
-    let spoken = SharedString::from(format!("Provider {handle}"));
+    let spoken = tr_args("app.line_mention.provider_handle", &[("handle", &handle)]);
     let glyph = match Icon::of_agent(handle) {
         Icon::Agent => Icon::At,
         brand => brand,
@@ -265,7 +269,7 @@ pub fn role_chip(handle: &str, fill: Fill) -> View {
 pub fn source_chip(prefix: &str, id: &str, fill: Fill) -> View {
     let display = format!("{prefix}:{id}");
     let written = SharedString::from(format!("@{display}"));
-    let spoken = SharedString::from(format!("Context {prefix} {id}"));
+    let spoken = tr_args("app.line_mention.context_prefix_id", &[("prefix", &prefix), ("id", &id)]);
     chip(fill, move || spoken.clone(), None)
         .copy_text(written)
         .child(view().text_color(|| theme().primary).child(icon(Icon::Plugin, GLYPH)))

@@ -1,5 +1,7 @@
 //! Rex-inspired pill-card server, session, and tab rows for the `Rex` sidebar and mobile list.
 
+use crate::i18n::tr_string;
+use crate::i18n::{Tr, tr, tr_args};
 use std::rc::Rc;
 
 use icebow_proto::RexAddMode;
@@ -252,11 +254,15 @@ pub(in crate::screens) fn sidebar_server_block(
         move || SharedString::from(format!("{} actions", name.get())),
         || {
             vec![MenuButtonItem::section(
-                "Server",
+                tr("app.rex_create.server"),
                 vec![
-                    MenuButtonItem::new("new", "New session").icon("plus").svg(Icon::Plus.bar_symbol()),
-                    MenuButtonItem::new("refresh", "Refresh").icon("arrow.clockwise").svg(Icon::Refresh.bar_symbol()),
-                    MenuButtonItem::new("settings", "Network settings\u{2026}")
+                    MenuButtonItem::new("new", tr("app.sessions_inbox.new_session"))
+                        .icon("plus")
+                        .svg(Icon::Plus.bar_symbol()),
+                    MenuButtonItem::new("refresh", "common.refresh")
+                        .icon("arrow.clockwise")
+                        .svg(Icon::Refresh.bar_symbol()),
+                    MenuButtonItem::new("settings", tr("app.rex_sidebar.network_settings"))
                         .icon("gearshape")
                         .svg(Icon::Settings.bar_symbol()),
                 ],
@@ -295,9 +301,11 @@ pub(in crate::screens) fn sidebar_server_block(
                     .active(|s| s.bg(|| theme().border.opacity(0.75)))
                     .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(-2.0)))
                     .test_id(&format!("rex-server-add-{sid}"))
-                    .accessibility_label(move || SharedString::from(format!("New Rex session on {}", name.get())))
+                    .accessibility_label(move || {
+                        tr_args("app.rex_sidebar.new_rex_session_on_name", &[("name", &name.get())])
+                    })
                     .on_press(move || open.start_creating_for(desk, host, Some(sid.clone())))
-                    .child(label("No sessions", if touch { Type::Body } else { Type::Meta }))
+                    .child(label(Tr("app.rex_sidebar.no_sessions"), if touch { Type::Body } else { Type::Meta }))
                     .child(
                         view()
                             .flex_row()
@@ -305,7 +313,7 @@ pub(in crate::screens) fn sidebar_server_block(
                             .gap_1()
                             .text_color(|| theme().foreground)
                             .child(icon(Icon::Plus, 14.0))
-                            .child(label("New", Type::Meta).font_weight(FontWeight::MEDIUM)),
+                            .child(label(Tr("app.rex_sidebar.new"), Type::Meta).font_weight(FontWeight::MEDIUM)),
                     ),
             )
         },
@@ -355,7 +363,7 @@ fn sidebar_session_block(
     let add_id = format!("rex-session-add-{host_id}-{session_id}");
     let add_btn = rex_session_add_button(
         &add_id,
-        move || SharedString::from(format!("New tab in {}", title_text.get())),
+        move || tr_args("app.rex_sidebar.new_tab_in_name", &[("name", &title_text.get())]),
         move || {
             let latest = row.get_untracked();
             let primary = latest.primary_pane();
@@ -448,7 +456,11 @@ fn sidebar_session_block(
                 .gap_1p5()
                 .rounded(|| corner(Corner::Medium))
                 .bg(wash)
-                .child(label("Rename session", small).font_weight(STRONG).text_color(|| theme().muted_foreground))
+                .child(
+                    label(Tr("app.rex_sidebar.rename_session"), small)
+                        .font_weight(STRONG)
+                        .text_color(|| theme().muted_foreground),
+                )
                 .child(
                     view()
                         .flex_row()
@@ -469,8 +481,8 @@ fn sidebar_session_block(
                                     input()
                                         .w_full()
                                         .test_id("rex-session-rename-input")
-                                        .label("Session name")
-                                        .placeholder("Blank restores default")
+                                        .label(Tr("app.rex_sidebar.session_name"))
+                                        .placeholder(tr_string("app.rex_sidebar.blank_restores_default"))
                                         .value(move || draft.get())
                                         .on_change(move |text: &str| draft.set(text.to_owned()))
                                         .on_submit(move |_: &str| commit_submit())
@@ -485,7 +497,7 @@ fn sidebar_session_block(
                                 ),
                         )
                         .child(
-                            small_icon_button(Icon::Check, || SharedString::from("Save session name"))
+                            small_icon_button(Icon::Check, || tr("app.rex_sidebar.save_session_name"))
                                 .test_id("rex-session-rename-save")
                                 .on_press(commit_btn)
                                 .nav_focus_in_scope(1, 30, false, move || {
@@ -494,7 +506,7 @@ fn sidebar_session_block(
                                 }),
                         )
                         .child(
-                            small_icon_button(Icon::Close, || SharedString::from("Cancel rename"))
+                            small_icon_button(Icon::Close, || tr("app.rex_sidebar.cancel_rename"))
                                 .test_id("rex-session-rename-cancel")
                                 .on_press(move || editing.set(false))
                                 .nav_focus_in_scope(1, 31, false, move || {
@@ -510,7 +522,7 @@ fn sidebar_session_block(
         move || expanded.get(),
         move || {
             let wrap_nav = Rc::clone(&wrap_nav);
-            let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill("No tabs"));
+            let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill(tr("app.rex_sidebar.no_tabs")));
             let populated = when(
                 move || row.with(|r| !r.tabs.is_empty()),
                 move || {
@@ -582,7 +594,7 @@ fn sidebar_tab_row(
         tab.with(|t| {
             let (primary, detail, detail_attention) = tab_primary_and_detail(t, |p| host.written(p).to_string());
             let badges = tab_badges(t);
-            let status_word = (kind != RexRowState::Idle).then(|| SharedString::from(kind.label()));
+            let status_word = (kind != RexRowState::Idle).then(|| kind.label());
             let host_badge = layout.show_host.then(|| {
                 let h = t.primary_pane().map_or("Rex", |p| p.target.host_display());
                 SharedString::from(if h.is_empty() { "Rex" } else { h }.to_owned())
@@ -640,7 +652,7 @@ fn sidebar_tab_row(
         leading: Rc::new(move || {
             can_ack.get_untracked().then(|| SwipeAct {
                 key: "ack",
-                label: "Ack",
+                label: "app.rex_sidebar.ack",
                 glyph: Icon::Settle,
                 tone: SwipeTone::Success,
                 on_press: Rc::new(do_ack),
@@ -657,7 +669,7 @@ fn sidebar_tab_row(
                 },
                 SwipeAct {
                     key: "close",
-                    label: "Close",
+                    label: "common.close",
                     glyph: Icon::Close,
                     tone: SwipeTone::Danger,
                     on_press: Rc::new(do_close),
@@ -741,7 +753,7 @@ pub(in crate::screens) fn sidebar_search_row(
             rex_pill_card(items)
         },
     );
-    let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill("No tabs"));
+    let empty = when(move || row.with(|r| r.tabs.is_empty()), || rex_empty_pill(tr("app.rex_sidebar.no_tabs")));
     view()
         .w_full()
         .gap_1()
@@ -758,23 +770,29 @@ pub(in crate::screens) fn sidebar_search_row(
 pub(super) fn session_context_acts(can_ack: bool) -> Vec<Act> {
     let mut acts = Vec::with_capacity(5);
     if can_ack {
-        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle").with_icon(Icon::Settle));
+        acts.push(Act::new("acknowledge", "app.rex_sidebar.acknowledge", "checkmark.circle").with_icon(Icon::Settle));
     }
-    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square").with_icon(Icon::MessageForward));
-    acts.push(Act::new("rename", "Rename session", "pencil").with_icon(Icon::Edit));
-    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise").with_icon(Icon::Refresh));
-    acts.push(Act::destructive("delete", "Delete session", "trash").with_icon(Icon::Close));
+    acts.push(
+        Act::new("continue", "app.sessions_bars.continue_in_icebow", "arrow.up.right.square")
+            .with_icon(Icon::MessageForward),
+    );
+    acts.push(Act::new("rename", "app.rex_sidebar.rename_session", "pencil").with_icon(Icon::Edit));
+    acts.push(Act::new("refresh", "common.refresh", "arrow.clockwise").with_icon(Icon::Refresh));
+    acts.push(Act::destructive("delete", "app.rex_sidebar.delete_session", "trash").with_icon(Icon::Close));
     acts
 }
 
 pub(super) fn tab_context_acts(can_ack: bool) -> Vec<Act> {
     let mut acts = Vec::with_capacity(4);
     if can_ack {
-        acts.push(Act::new("acknowledge", "Acknowledge", "checkmark.circle").with_icon(Icon::Settle));
+        acts.push(Act::new("acknowledge", "app.rex_sidebar.acknowledge", "checkmark.circle").with_icon(Icon::Settle));
     }
-    acts.push(Act::new("continue", "Continue in Icebow", "arrow.up.right.square").with_icon(Icon::MessageForward));
-    acts.push(Act::new("refresh", "Refresh", "arrow.clockwise").with_icon(Icon::Refresh));
-    acts.push(Act::destructive("close", "Close tab", "xmark.circle").with_icon(Icon::Close));
+    acts.push(
+        Act::new("continue", "app.sessions_bars.continue_in_icebow", "arrow.up.right.square")
+            .with_icon(Icon::MessageForward),
+    );
+    acts.push(Act::new("refresh", "common.refresh", "arrow.clockwise").with_icon(Icon::Refresh));
+    acts.push(Act::destructive("close", "app.sessions_bars.close_tab", "xmark.circle").with_icon(Icon::Close));
     acts
 }
 

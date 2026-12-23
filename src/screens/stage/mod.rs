@@ -3,6 +3,8 @@
 //! internal vertical split (e.g. Canvas/Simulator above Terminal), and degrades to a sheet on
 //! phones and narrow windows.
 
+use crate::i18n::l;
+use crate::i18n::{Tr, tr};
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use nsh_base::theme;
@@ -586,12 +588,15 @@ fn hand_back(whole: ElementRef, stage: Stage, field: LineField) {
 }
 
 fn fill_button(stage: Stage, focusable: impl Fn() -> bool + Copy + 'static) -> impl IntoElement {
-    let tool = |glyph: Icon, name: &'static str| stage_header_icon_button(glyph, move || name.into());
+    let tool = |glyph: Icon, name: &'static str| stage_header_icon_button(glyph, l(name));
     let is_full = computed(move || stage.is_full());
     dynamic(move || {
         let full = is_full.get();
-        let (glyph, name) =
-            if full { (Icon::StageDock, "Back to a window") } else { (Icon::StageExpand, "Fill the window") };
+        let (glyph, name) = if full {
+            (Icon::StageDock, "app.screens_simulator.back_to_a_window")
+        } else {
+            (Icon::StageExpand, "app.screens_stage.fill_the_window")
+        };
         untracked(|| {
             tool(glyph, name).on_press(move || stage.toggle_full()).nav_focus_scoped_when(
                 NavZone::Stage,
@@ -721,7 +726,7 @@ fn switcher_bar(
             let close_aria = spec
                 .as_ref()
                 .map(|s| s.close_label)
-                .unwrap_or_else(|| computed(|| SharedString::from("Close surface")));
+                .unwrap_or_else(|| computed(|| tr("app.screens_stage.close_surface")));
             let order = 100_u16.saturating_add((idx.get_untracked().min(99) as u16) * 2);
 
             let tab_ctx = surface_context(
@@ -875,37 +880,35 @@ fn switcher_bar(
         })
     });
 
-    let split_btn =
-        when(
-            move || !split_active() && can_split() && stage.splittable_candidate().is_some(),
-            move || {
-                let do_split = move || {
-                    if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
-                        animate_split();
-                        stage.toggle_split_below(candidate);
-                    }
-                };
-                stage_header_icon_button(Icon::Stacked, || "Split below".into())
-                    .on_press(do_split)
-                    .nav_focus_scoped_when(NavZone::Stage, 0, 750, false, focusable, move || {
-                        do_split();
-                        true
-                    })
-            },
-        );
-    let unsplit_btn =
-        when(split_active, move || {
-            let do_unsplit = move || {
-                animate_split();
-                stage.unsplit();
+    let split_btn = when(
+        move || !split_active() && can_split() && stage.splittable_candidate().is_some(),
+        move || {
+            let do_split = move || {
+                if let Some(candidate) = untracked(|| stage.splittable_candidate()) {
+                    animate_split();
+                    stage.toggle_split_below(candidate);
+                }
             };
-            stage_header_icon_button(Icon::Stacked, || "Unsplit panel".into())
-                .on_press(do_unsplit)
+            stage_header_icon_button(Icon::Stacked, || tr("app.screens_stage.split_below"))
+                .on_press(do_split)
                 .nav_focus_scoped_when(NavZone::Stage, 0, 750, false, focusable, move || {
-                    do_unsplit();
+                    do_split();
                     true
                 })
-        });
+        },
+    );
+    let unsplit_btn = when(split_active, move || {
+        let do_unsplit = move || {
+            animate_split();
+            stage.unsplit();
+        };
+        stage_header_icon_button(Icon::Stacked, || tr("app.screens_stage.unsplit_panel"))
+            .on_press(do_unsplit)
+            .nav_focus_scoped_when(NavZone::Stage, 0, 750, false, focusable, move || {
+                do_unsplit();
+                true
+            })
+    });
     let close_active = move || {
         if let Some(id) = untracked(|| stage.primary()) {
             stage.close_surface(&id);
@@ -925,7 +928,7 @@ fn switcher_bar(
             .primary()
             .and_then(|id| stage.spec_of(&id))
             .map(|spec| spec.close_label.get())
-            .unwrap_or_else(|| "Hide panel".into())
+            .unwrap_or_else(|| tr("app.screens_stage.hide_panel"))
     };
     view()
         .flex_row()
@@ -950,7 +953,7 @@ fn switcher_bar(
                 .flex_1()
                 .min_w(px(0.0))
                 .h_full()
-                .label("Stage surfaces")
+                .label(Tr("app.screens_stage.stage_surfaces"))
                 .child(view().flex_row().items_center().h_full().gap(px(if desktop { 4.0 } else { 6.0 })).child(pills)),
         )
         .child(hoisted_tools)
@@ -1104,7 +1107,7 @@ fn surface_pane(
                                         animate_split();
                                         stage.unsplit();
                                     };
-                                    stage_header_icon_button(Icon::Stacked, || "Unsplit panel".into())
+                                    stage_header_icon_button(Icon::Stacked, || tr("app.screens_stage.unsplit_panel"))
                                         .on_press(do_unsplit)
                                         .nav_focus_scoped_when(
                                             NavZone::Stage,

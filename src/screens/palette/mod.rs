@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, ForgeRemote, PluginDockIcon, ProjectId, SessionId, SessionState, SessionSummary};
@@ -192,13 +193,13 @@ enum Section {
 }
 
 impl Section {
-    fn title(self) -> &'static str {
+    fn title(self) -> SharedString {
         match self {
-            Self::Commands => "Commands",
-            Self::Rex => "Rex panes",
-            Self::Repos => "New session in",
-            Self::CodeHosts => "Code hosts",
-            Self::Sessions => "Sessions",
+            Self::Commands => tr("app.screens_palette.commands"),
+            Self::Rex => tr("app.screens_palette.rex_panes"),
+            Self::Repos => tr("app.screens_palette.new_session_in"),
+            Self::CodeHosts => tr("app.screens_palette.code_hosts"),
+            Self::Sessions => tr("app.screens_palette.sessions"),
         }
     }
 }
@@ -386,7 +387,7 @@ fn project_entry(project: &MatchedProject<'_>) -> Entry {
 }
 
 fn session_entry(row: &SessionRow) -> Entry {
-    let folder = row.folder.as_deref().unwrap_or("Chat");
+    let folder = row.folder.as_deref().map_or_else(|| tr_string("app.session_row.chat"), str::to_owned);
     let subtitle = format!("{folder} \u{00b7} {} \u{00b7} {}", row.id.0, row.computer);
     Entry {
         key: format!("session:{}:{}", row.host_idx, row.id.0),
@@ -479,10 +480,13 @@ struct SessionResults {
 
 impl SessionResults {
     fn from_session(session: &SessionSummary) -> Self {
-        let changes = session
-            .changes
-            .as_ref()
-            .map(|c| if c.files == 1 { "1 changed file".to_owned() } else { format!("{} changed files", c.files) });
+        let changes = session.changes.as_ref().map(|c| {
+            if c.files == 1 {
+                tr_string("app.screens_palette.1_changed_file")
+            } else {
+                tr_args_string("app.screens_palette.n_changed_files", &[("n", &c.files)])
+            }
+        });
         let pull_request = super::github::primary_pull_request(session).map(|link| {
             if link.title.is_empty() {
                 format!("PR #{}", link.number)
@@ -490,13 +494,20 @@ impl SessionResults {
                 format!("#{} {}", link.number, link.title)
             }
         });
-        let files = session
-            .handed
-            .as_ref()
-            .map(|h| if h.files == 1 { "1 file to save".to_owned() } else { format!("{} files to save", h.files) });
+        let files = session.handed.as_ref().map(|h| {
+            if h.files == 1 {
+                tr_string("app.screens_palette.1_file_to_save")
+            } else {
+                tr_args_string("app.screens_palette.n_files_to_save", &[("n", &h.files)])
+            }
+        });
         let background = (!session.tasks.is_empty()).then(|| {
             let count = session.tasks.len();
-            if count == 1 { "1 background task".to_owned() } else { format!("{count} background tasks") }
+            if count == 1 {
+                tr_string("app.screens_palette.1_background_task")
+            } else {
+                tr_args_string("app.screens_palette.count_background_tasks", &[("count", &count)])
+            }
         });
         Self { changes, pull_request, files, background, sidecars: Vec::new() }
     }
@@ -505,8 +516,8 @@ impl SessionResults {
 fn sidecar_entry(item: &SidecarPaletteRow) -> Entry {
     Entry {
         key: format!("sidecar:{}:{}", item.host_idx, item.id.0),
-        title: format!("Open @{}", item.handle),
-        subtitle: format!("Sidecar \u{00b7} {}", item.subtitle),
+        title: tr_args_string("app.screens_palette.open_name", &[("name", &item.handle)]),
+        subtitle: tr_args_string("app.screens_palette.sidecar_name", &[("name", &item.subtitle)]),
         shortcut: "",
         glyph: if item.agent.is_empty() { Icon::At } else { Icon::of_agent(&item.agent) },
         kind: EntryKind::Sidecar {
@@ -531,8 +542,8 @@ use commands::{PalettePlatform, build_commands, command_action};
 fn dock_entry(item: &DockPaletteRow) -> Entry {
     Entry {
         key: format!("dock:{}:{}:{}", item.host_idx, item.plugin, item.id),
-        title: format!("Open {}", item.label),
-        subtitle: format!("Plugin app \u{00b7} {}", item.plugin_name),
+        title: tr_args_string("app.screens_palette.open_name_2", &[("name", &item.label)]),
+        subtitle: tr_args_string("app.screens_palette.plugin_app_name", &[("name", &item.plugin_name)]),
         shortcut: "",
         glyph: Icon::of_dock(item.icon),
         kind: EntryKind::PluginDock {
@@ -676,8 +687,8 @@ fn build_entries_with_cloud(
     let mut ranked: Vec<&SessionRow> = sessions
         .iter()
         .filter(|row| {
-            let folder = row.folder.as_deref().unwrap_or("Chat");
-            matches_query(trimmed, &[&row.title, &row.id.0, folder, &row.computer])
+            let folder = row.folder.as_deref().map_or_else(|| tr_string("app.session_row.chat"), str::to_owned);
+            matches_query(trimmed, &[&row.title, &row.id.0, &folder, &row.computer])
         })
         .collect();
     ranked.sort_by_key(|row| (session_rank(row.state, row.archived, row.pinned), std::cmp::Reverse(row.updated_ms)));
@@ -751,8 +762,8 @@ fn build_entries_with_cloud(
         // Create session on the fly when user typed a query
         entries.push(Entry {
             key: format!("create:{trimmed}"),
-            title: format!("Start session: \u{201c}{trimmed}\u{201d}"),
-            subtitle: "Send to the Line on the current computer".to_owned(),
+            title: tr_args_string("app.screens_palette.start_session_trimmed", &[("trimmed", &trimmed)]),
+            subtitle: tr_string("app.screens_palette.send_to_the_line_on_the_current_computer"),
             shortcut: "\u{21a9}",
             glyph: Icon::Compose,
             kind: EntryKind::CreateSession(trimmed.to_owned()),
@@ -818,9 +829,9 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
                     let name = untracked(|| host.computer_name());
                     let current = untracked(|| desk.current());
                     if name.is_empty() {
-                        current.say("Computer is offline.");
+                        current.say(tr("app.screens_palette.computer_is_offline"));
                     } else {
-                        current.say(format!("{name} is offline."));
+                        current.say(tr_args_string("app.screens_palette.name_is_offline", &[("name", &name)]));
                     }
                     return;
                 }
@@ -967,13 +978,16 @@ fn run_entry(entry: &Entry, actions: Actions, hosts: &[Host]) {
 pub(crate) fn button(open: Open) -> impl IntoElement {
     bindable(
         ActionId::NavPaletteCommands,
-        small_icon_button(Icon::Command, action_tooltip(|| "Command palette".into(), ActionId::NavPaletteCommands))
-            .test_id("open-palette")
-            .on_press(move || open.set(Some(Mode::Commands)))
-            .nav_focus_scoped(NavZone::Session, 0, 350, false, move || {
-                open.set(Some(Mode::Commands));
-                true
-            }),
+        small_icon_button(
+            Icon::Command,
+            action_tooltip(|| tr("app.screens_palette.command_palette"), ActionId::NavPaletteCommands),
+        )
+        .test_id("open-palette")
+        .on_press(move || open.set(Some(Mode::Commands)))
+        .nav_focus_scoped(NavZone::Session, 0, 350, false, move || {
+            open.set(Some(Mode::Commands));
+            true
+        }),
     )
 }
 
@@ -1046,12 +1060,12 @@ fn render_row(
     if let EntryKind::Project { name, path, computer, other_computers, .. } = entry.kind {
         let mark = project_mark(&SharedString::from(name.clone()), if mobile { 22.0 } else { 20.0 });
         let spoken = if other_computers > 0 {
-            SharedString::from(format!(
-                "New session in {name}, {}",
-                crate::desk::merged_subtitle(&computer, other_computers)
-            ))
+            tr_args(
+                "app.screens_palette.new_session_in_name_computer",
+                &[("name", &name), ("computer", &crate::desk::merged_subtitle(&computer, other_computers))],
+            )
         } else {
-            SharedString::from(format!("New session in {name}, {computer}"))
+            tr_args("app.screens_palette.new_session_in_name_computer", &[("name", &name), ("computer", &computer)])
         };
         if mobile {
             return base
@@ -1602,7 +1616,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
         };
 
         let scope_bar = view().flex_shrink_0().test_id("palette-mode").child(segmented(
-            "Palette scope",
+            "app.screens_palette.palette_scope",
             SegmentedStyle::Compact,
             vec![
                 ("all", None, crate::i18n::Tr("palette.scope.all")),
@@ -1634,7 +1648,9 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             (Some(scope_bar), None)
         };
         let mobile_close = mobile.then(|| {
-            small_icon_button(Icon::Close, || "Close command palette".into()).test_id("palette-close").on_press(dismiss)
+            small_icon_button(Icon::Close, || tr("app.screens_palette.close_command_palette"))
+                .test_id("palette-close")
+                .on_press(dismiss)
         });
 
         let composing_ime = signal(false);
@@ -1644,7 +1660,7 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
             .h(px(if mobile { 36.0 } else { 30.0 }))
             .placeholder_color(|| color(theme().muted_foreground))
             .caret_color(|| color(theme().ring))
-            .label("Command palette search")
+            .label(Tr("app.screens_palette.command_palette_search"))
             .submit_behavior(SubmitBehavior::Submit)
             .when(mobile, |i| i.text_size(px(16.0)).return_key_type(ReturnKeyType::Go).auto_correct(false))
             .value(move || query.get())
@@ -1703,10 +1719,10 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                 if palette_view.entries.is_empty() {
                     row_refs.replace(Vec::new());
                     let empty_copy = match current_mode {
-                        Mode::Commands => "No matching commands.",
-                        Mode::Repos if palette_view.total_repos == 0 => "No repos added yet.",
-                        Mode::Repos => "No matching repos.",
-                        Mode::All => "No matching sessions or repos.",
+                        Mode::Commands => tr("app.screens_palette.no_matching_commands"),
+                        Mode::Repos if palette_view.total_repos == 0 => tr("app.screens_palette.no_repos_added_yet"),
+                        Mode::Repos => tr("app.screens_palette.no_matching_repos"),
+                        Mode::All => tr("app.screens_palette.no_matching_sessions_or_repos"),
                     };
                     return view()
                         .py_8()
@@ -1738,9 +1754,9 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             {
                                 Some(
                                     label(
-                                        format!(
-                                            "Top {EMPTY_SESSIONS_CAP} of {} \u{00b7} type to filter",
-                                            palette_view.total_sessions
+                                        tr_args_string(
+                                            "app.screens_palette.top_cap_of_n_type_to_filter",
+                                            &[("cap", &EMPTY_SESSIONS_CAP), ("n", &palette_view.total_sessions)],
                                         ),
                                         Type::Micro,
                                     )
@@ -1751,19 +1767,19 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             Section::Repos if current_mode == Mode::All && query_empty => {
                                 let hint = if mobile {
                                     if palette_view.total_repos > EMPTY_REPOS_CAP {
-                                        format!("All {}", palette_view.total_repos)
+                                        tr_args_string("app.screens_palette.all_n", &[("n", &palette_view.total_repos)])
                                     } else {
-                                        "All".to_owned()
+                                        tr_string("app.sessions_bars.all")
                                     }
                                 } else if palette_view.total_repos > EMPTY_REPOS_CAP {
-                                    format!("All {} \u{00b7} Tab", palette_view.total_repos)
+                                    tr_args_string("app.screens_palette.all_n_tab", &[("n", &palette_view.total_repos)])
                                 } else {
                                     "Tab".to_owned()
                                 };
                                 Some(
                                     crate::ui::pressable()
                                         .test_id("palette-all-repos")
-                                        .accessibility_label("Show all repos")
+                                        .accessibility_label(tr("app.screens_palette.show_all_repos"))
                                         .px_1p5()
                                         .py_0p5()
                                         .rounded(|| corner(Corner::Small))

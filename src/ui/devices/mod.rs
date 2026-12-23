@@ -2,6 +2,8 @@ mod finder;
 mod qr;
 mod screen;
 
+use crate::i18n::l;
+use crate::i18n::{Tr, tr, tr_args};
 use icebow_link::{Invitation, Ticket};
 use nsh_base::{ButtonElement, OtpInputCompleteEvent, input, otp_input, theme};
 use nsh_core::prelude::*;
@@ -43,7 +45,7 @@ const CODE_ACROSS: f32 = 176.0;
 
 const DIGITS: u32 = 8;
 
-fn action(glyph: Icon, says: &'static str) -> ButtonElement {
+fn action(glyph: Icon, says: impl IntoReactive<SharedString>) -> ButtonElement {
     nsh_base::button()
         .flex_row()
         .items_center()
@@ -87,7 +89,11 @@ where
             let key = device.with_untracked(|device| device.key.clone());
             let named_key = key.clone();
             let here = move || device.with(|device| device.here);
-            let state = label(move || if here() { "Here now" } else { "Away" }, Type::Micro).style_with(move |s| {
+            let state = label(
+                move || if here() { tr("app.ui_devices.here_now") } else { tr("app.ui_devices.away") },
+                Type::Micro,
+            )
+            .style_with(move |s| {
                 if here() { s.text_color(|| tokens::ink(Ink::Live)) } else { s.text_color(|| theme().muted_foreground) }
             });
             let typed = signal(None::<String>);
@@ -124,7 +130,7 @@ where
                         cancel_ref.blur();
                     }
                 })
-                .label("Device name")
+                .label(Tr("app.ui_devices.device_name"))
                 .caret_color(|| color(theme().ring))
                 .h(px(22.0))
                 .mx(px(-4.0))
@@ -137,7 +143,7 @@ where
             let named = view().flex_1().min_w(px(0.0)).child(name).child(state);
             let key_nav = key.clone();
             let remove = small_icon_button(Icon::Close, move || {
-                SharedString::from(format!("Remove {}", device.with(|device| device.name.clone())))
+                tr_args("app.ui_devices.remove_name", &[("name", &device.with(|device| device.name.clone()))])
             })
             .on_press(move || on_remove(&key))
             .nav_focus_in_scope(2, 15, false, move || {
@@ -149,7 +155,7 @@ where
         let none = when(
             move || devices().is_empty(),
             || {
-                label("No other devices yet.", Type::Step)
+                label(Tr("app.ui_devices.no_other_devices_yet"), Type::Step)
                     .px_1p5()
                     .pb_1p5()
                     .text_pretty()
@@ -157,7 +163,7 @@ where
             },
         );
         let adding = dynamic(move || match code() {
-            None => action(Icon::Plus, "Add a device\u{2026}")
+            None => action(Icon::Plus, Tr("app.ui_devices.add_a_device"))
                 .on_press(on_invite)
                 .nav_focus_in_scope(2, 20, false, move || {
                     on_invite();
@@ -175,44 +181,39 @@ where
                     .tabular_nums()
                     .selectable(true)
                     .accessible(true)
-                    .label(SharedString::from(format!("Pairing code: {}", spoken.join(" "))))
+                    .label(tr_args("app.ui_devices.pairing_code_code", &[("code", &spoken.join(" "))]))
                     .test_id("pairing-digits");
-                let picture = qr_code(&code.link(), CODE_ACROSS, "Pairing code, to scan")
+                let picture = qr_code(&code.link(), CODE_ACROSS, Tr("app.ui_devices.pairing_code_to_scan"))
                     .map(|picture| view().items_center().child(picture.test_id("pairing-code")));
                 let ways = view()
                     .flex_row()
                     .justify_center()
                     .gap_2()
                     .child(
-                        button(Variant::Default, Size::Sm, "Copy a long code")
+                        button(Variant::Default, Size::Sm, Tr("app.ui_devices.copy_a_long_code"))
                             .on_press(move || on_copy(&long))
                             .nav_focus_in_scope(2, 21, false, move || {
                                 on_copy(&long_nav);
                                 true
                             }),
                     )
-                    .child(button(Variant::Default, Size::Sm, "New code").on_press(on_invite).nav_focus_in_scope(
-                        2,
-                        22,
-                        false,
-                        move || {
-                            on_invite();
-                            true
-                        },
-                    ));
-                let muted =
-                    |says: &'static str| label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground);
+                    .child(
+                        button(Variant::Default, Size::Sm, Tr("app.ui_devices.new_code"))
+                            .on_press(on_invite)
+                            .nav_focus_in_scope(2, 22, false, move || {
+                                on_invite();
+                                true
+                            }),
+                    );
+                let muted = |says: Tr| label(says, Type::Step).text_pretty().text_color(|| theme().muted_foreground);
                 view()
                     .gap_2p5()
                     .p_1p5()
-                    .child(muted(
-                        "On the other device, type this code into Icebow, or scan it. It works on this network, once, \
-                         for five minutes.",
-                    ))
+                    .child(muted(Tr("app.devices.type_this_code")))
                     .child(shown)
                     .child(picture)
                     .child(ways)
-                    .child(muted("A long code pairs a computer on another network.").text_center())
+                    .child(muted(Tr("app.ui_devices.a_long_code_pairs_a_computer_on_another")).text_center())
                     .into_element()
             }
         });
@@ -225,10 +226,10 @@ where
     }
 }
 
-fn no_scan(seen: &Seen) -> Option<&'static str> {
+fn no_scan(seen: &Seen) -> Option<SharedString> {
     match seen {
-        Seen::Refused => Some("Icebow may not use the camera. Allow it in Settings, or type the code."),
-        Seen::NoCamera => Some("This device has no camera to scan with. Type the code instead."),
+        Seen::Refused => Some(tr("app.ui_devices.icebow_may_not_use_the_camera_allow_it_i")),
+        Seen::NoCamera => Some(tr("app.ui_devices.this_device_has_no_camera_to_scan_with_t")),
         Seen::Code(_) => None,
     }
 }
@@ -247,7 +248,7 @@ pub fn pairing(
         .value(move || Some(SharedString::from(code.get())))
         .on_change(move |digits: &SharedString| code.set(digits.to_string()))
         .on_complete(move |_: &OtpInputCompleteEvent| on_pair())
-        .accessibility_label("Pairing code")
+        .accessibility_label(l("app.devices.pairing_code"))
         .flex_row()
         .justify_center()
         .gap_3()
@@ -268,7 +269,7 @@ pub fn pairing(
         .cell_class("focus:border-ring")
         .caret_style(move |s| s.w(px(1.5)).h(px(cell.2)).bg(|| theme().foreground));
     let ready = move || !tried() && code.with(|code| code.len() == DIGITS as usize);
-    let says = move || SharedString::from(if tried() { "Pairing\u{2026}" } else { "Pair" });
+    let says = move || tr(if tried() { "app.devices.pairing" } else { "app.ui_devices.pair" });
     let pair = button(Variant::Primary, Size::Md, says)
         .disabled(move || !ready())
         .on_press(on_pair)
@@ -276,11 +277,11 @@ pub fn pairing(
             on_pair();
             true
         });
-    let trouble = signal(None::<&'static str>);
+    let trouble = signal(None::<SharedString>);
     let why = when(
         move || trouble.get().is_some(),
         move || {
-            label(move || SharedString::from(trouble.get().unwrap_or_default()), Type::Step)
+            label(move || trouble.get().unwrap_or_default(), Type::Step)
                 .text_center()
                 .text_pretty()
                 .text_color(|| theme().muted_foreground)
@@ -295,11 +296,11 @@ pub fn pairing(
             spawn(async move {
                 let pasted = clipboard_text().await;
                 if !tried() && !on_given(&pasted) {
-                    trouble.set(Some("There is no long code to paste. Copy it on the other computer first."));
+                    trouble.set(Some(tr("app.ui_devices.there_is_no_long_code_to_paste_copy_it_o")));
                 }
             });
         };
-        let paste = button(Variant::Default, Size::Md, "Paste a long code")
+        let paste = button(Variant::Default, Size::Md, Tr("app.ui_devices.paste_a_long_code"))
             .disabled(tried)
             .on_press(do_paste)
             .nav_focus_in_scope_when(
@@ -321,7 +322,7 @@ pub fn pairing(
             read.set(false);
         }
     });
-    let scan = icon_text_button(Variant::Default, Size::Md, Icon::Scan, "Scan")
+    let scan = icon_text_button(Variant::Default, Size::Md, Icon::Scan, tr("app.ui_devices.scan"))
         .on_press(move || {
             dismiss_keyboard();
             trouble.set(None);
@@ -357,7 +358,7 @@ pub fn pairing(
                 }
             });
             let caption =
-                move || SharedString::from(if read.get() { "Pairing\u{2026}" } else { "No code in view yet" });
+                move || tr(if read.get() { "app.devices.pairing" } else { "app.ui_devices.no_code_in_view_yet" });
             let caption = label(caption, Type::Step).style_with(move |s| {
                 if read.get() {
                     s.text_color(|| tokens::ink(Ink::Live))
@@ -365,7 +366,7 @@ pub fn pairing(
                     s.text_color(|| theme().muted_foreground)
                 }
             });
-            let cancel = button(Variant::Default, Size::Md, "Cancel")
+            let cancel = button(Variant::Default, Size::Md, Tr("common.cancel"))
                 .on_press(move || looking.set(false))
                 .nav_focus_in_scope(2, 32, false, move || {
                     looking.set(false);
@@ -377,7 +378,7 @@ pub fn pairing(
                 .child(
                     viewfinder(move || read.get(), picture.flex_1())
                         .accessible(true)
-                        .label("The camera, looking for a pairing code"),
+                        .label(Tr("app.ui_devices.the_camera_looking_for_a_pairing_code")),
                 )
                 .child(caption)
                 .child(cancel)

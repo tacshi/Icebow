@@ -1,4 +1,5 @@
 use super::{StepGlyphKind, short_file_name};
+use crate::i18n::{tr_args_string, tr_string};
 use StepGlyphKind::{Command, Read, Search};
 use icebow_proto::StepDetail;
 use nsh_core::prelude::SharedString;
@@ -47,17 +48,23 @@ pub(in crate::ui::session) fn command_summary(
             if query.is_empty() || query == "|" {
                 return None;
             }
-            (Search, format!("Search {query}"))
+            (Search, tr_args_string("app.step_command.search_query", &[("query", &query)]))
         }
         "find" if args.len() == 3 && matches!(args[1].as_str(), "-name" | "-iname") => {
-            (Search, format!("Find {}", args[2]))
+            (Search, tr_args_string("app.step_command.find_name", &[("name", &args[2])]))
         }
         "cat" | "head" | "tail" | "sed" if !first.contains(['|', '>', '<', '$', '`']) => {
             let (path, range) = match args {
                 [file] if tool != "sed" => (file, String::new()),
                 [flag, range, file] if tool == "sed" && flag == "-n" => {
                     let (start, end) = range.strip_suffix('p')?.split_once(',')?;
-                    (file, format!(" · lines {}–{}", start.parse::<u32>().ok()?, end.parse::<u32>().ok()?))
+                    (
+                        file,
+                        tr_args_string(
+                            "app.step_command.lines_start_end",
+                            &[("start", &start.parse::<u32>().ok()?), ("end", &end.parse::<u32>().ok()?)],
+                        ),
+                    )
                 }
                 [flag, n, file] if flag == "-n" && matches!(tool.as_str(), "head" | "tail") => (file, lines(tool, n)?),
                 [flag, file] if matches!(tool.as_str(), "head" | "tail") => {
@@ -68,7 +75,13 @@ pub(in crate::ui::session) fn command_summary(
             if path.starts_with('-') || path.is_empty() {
                 return None;
             }
-            (Read, format!("Read {}{range}", short_file_name(path)))
+            (
+                Read,
+                tr_args_string(
+                    "app.step_command.read_filerange",
+                    &[("file", &short_file_name(path)), ("range", &range)],
+                ),
+            )
         }
         "go" | "cargo" if args.first()? == "test" => {
             let target = match &args[1..] {
@@ -76,7 +89,7 @@ pub(in crate::ui::session) fn command_summary(
                 [target, ..] if !target.starts_with('-') => target,
                 _ => return None,
             };
-            (Command, format!("Test {target}"))
+            (Command, tr_args_string("app.step_command.test_target", &[("target", &target)]))
         }
         "python" | "python3" if args.iter().take(3).eq(["-m", "pip", "install"]) => {
             let package = match &args[3..] {
@@ -87,13 +100,14 @@ pub(in crate::ui::session) fn command_summary(
             if package.starts_with('-') {
                 return None;
             }
-            (Command, format!("Install {package}"))
+            (Command, tr_args_string("app.step_command.install_package", &[("package", &package)]))
         }
-        "git" if args.first()?.as_str() == "diff" => {
-            (Command, format!("Check diff {}", args[1..].join(" ")).trim_end().to_owned())
-        }
+        "git" if args.first()?.as_str() == "diff" => (
+            Command,
+            tr_args_string("app.step_command.check_diff_args", &[("args", &args[1..].join(" "))]).trim_end().to_owned(),
+        ),
         "python" | "python3" if first.contains("<<") && args.first()? == "-" => {
-            (Command, "Run Python script".to_owned())
+            (Command, tr_string("app.step_command.run_python_script"))
         }
         _ => return None,
     };
@@ -104,8 +118,8 @@ pub(in crate::ui::session) fn command_summary(
 }
 
 fn lines(tool: &str, n: &str) -> Option<String> {
-    let which = if tool == "head" { "first" } else { "last" };
-    Some(format!(" · {which} {} lines", n.parse::<u32>().ok()?))
+    let key = if tool == "head" { "app.step.first_lines" } else { "app.step.last_lines" };
+    Some(tr_args_string(key, &[("n", &n.parse::<u32>().ok()?)]))
 }
 
 #[cfg(test)]

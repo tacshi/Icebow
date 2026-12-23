@@ -1,3 +1,4 @@
+use crate::i18n::{l, tr, tr_args};
 use std::rc::Rc;
 
 use icebow_proto::{Base, Branching, Quote, SessionId};
@@ -243,8 +244,13 @@ fn sidebar_controls(
     rex_open: rex::Open,
     on_sidebar: impl Fn() -> bool + Copy + 'static,
 ) -> View {
-    let base =
-        move || SharedString::from(if desk.side() { "Hide the list of sessions" } else { "Show the list of sessions" });
+    let base = move || {
+        if desk.side() {
+            tr("app.sessions_bars.hide_the_list_of_sessions")
+        } else {
+            tr("app.sessions_bars.show_the_list_of_sessions")
+        }
+    };
     let name = action_tooltip(base, ActionId::NavSidebar);
     let toggle_side = move || glance::toggle_side(desk);
     let side = bindable(
@@ -296,7 +302,7 @@ fn top(
         let on_go = move || ways.go(go);
         bindable(
             action,
-            way_button(glyph, name, move || ways.can(go)).test_id(key).on_press(on_go).nav_focus_scoped_when(
+            way_button(glyph, l(name), move || ways.can(go)).test_id(key).on_press(on_go).nav_focus_scoped_when(
                 NavZone::Session,
                 0,
                 order,
@@ -309,8 +315,9 @@ fn top(
             ),
         )
     };
-    let back = way(Go::Back, Icon::ChevronLeft, "Back", "go-back", ActionId::NavBack, 10);
-    let forward = way(Go::Forward, Icon::ChevronRight, "Forward", "go-forward", ActionId::NavForward, 20);
+    let back = way(Go::Back, Icon::ChevronLeft, "app.screens_sessions.back", "go-back", ActionId::NavBack, 10);
+    let forward =
+        way(Go::Forward, Icon::ChevronRight, "app.screens_sessions.forward", "go-forward", ActionId::NavForward, 20);
     let arrows = view().flex_row().items_center().child(back).child(forward);
     // New session and Search top the list beside the open session, and are hidden with it; only a
     // window with no room for that list has them in its bar.
@@ -349,14 +356,17 @@ fn top(
             .gap_0p5()
             .child(bindable(
                 ActionId::NavSettings,
-                small_icon_button(Icon::Settings, action_tooltip(|| "Settings".into(), ActionId::NavSettings))
-                    .accessibility_label(|| Some("Settings".into()))
-                    .test_id("open-settings")
-                    .on_press(open_settings)
-                    .nav_focus_scoped(NavZone::Session, 0, 700, false, move || {
-                        open_settings();
-                        true
-                    }),
+                small_icon_button(
+                    Icon::Settings,
+                    action_tooltip(|| tr("app.screens_sessions.settings"), ActionId::NavSettings),
+                )
+                .accessibility_label(|| Some(tr("app.screens_sessions.settings")))
+                .test_id("open-settings")
+                .on_press(open_settings)
+                .nav_focus_scoped(NavZone::Session, 0, 700, false, move || {
+                    open_settings();
+                    true
+                }),
             ))
             .child(when(
                 move || desk.current().github_shown(),
@@ -1358,8 +1368,8 @@ fn rex_blocked_pill(desk: Desk, rex_open: rex::Open) -> impl IntoElement {
     when(
         move || blocked_total.get() > 0 && !viewing_only_blocked.get(),
         move || {
-            let caption = move || SharedString::from(format!("{} Rex blocked", blocked_total.get()));
-            let tip = action_tooltip(|| "Open blocked Rex pane".into(), ActionId::NavRex);
+            let caption = move || tr_args("app.screens_sessions.n_rex_blocked", &[("n", &blocked_total.get())]);
+            let tip = action_tooltip(|| tr("app.screens_sessions.open_blocked_rex_pane"), ActionId::NavRex);
             let open_blocked = move || {
                 let target_host = untracked(|| {
                     desk.hosts().into_iter().find(|h| h.rex_blocked_count() > 0).unwrap_or_else(|| desk.current())

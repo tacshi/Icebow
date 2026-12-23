@@ -2,6 +2,7 @@
 //! (`position = 0`) and worktree-backed folders while letting the person add or remove extra
 //! in-place context repositories on the session's host at any time.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, PopoverEvent, dialog, popover, theme};
@@ -79,7 +80,7 @@ fn session_selected_pill(
     let locked = item.with_untracked(|p| p.locked);
     let desktop = is_desktop();
     if locked {
-        let spoken = move || SharedString::from(format!("{}, primary folder, locked", name()));
+        let spoken = move || tr_args("app.line_session_picker.name_primary_folder_locked", &[("name", &name())]);
         let mut pill = view()
             .flex_row()
             .items_center()
@@ -98,7 +99,7 @@ fn session_selected_pill(
         }
         return pill.into_element();
     }
-    let remove_label = move || SharedString::from(format!("Remove {}", name()));
+    let remove_label = move || tr_args("app.line_session_picker.remove_name", &[("name", &name())]);
     let scale = motion::press_scale(false);
     let mut pill = nsh_base::button()
         .flex_row()
@@ -157,11 +158,11 @@ fn session_entry_row(
     let spoken = move || {
         let n = name();
         Some(SharedString::from(if locked() {
-            format!("{n}, primary folder, locked")
+            tr_args_string("app.line_session_picker.name_primary_folder_locked", &[("name", &n)])
         } else if ticked() {
-            format!("Remove {n} from session")
+            tr_args_string("app.line_session_picker.remove_n_from_session", &[("n", &n)])
         } else {
-            format!("Add {n} to session")
+            tr_args_string("app.line_session_picker.add_n_to_session", &[("n", &n)])
         }))
     };
     let trailing = view()
@@ -234,7 +235,9 @@ fn session_entry_row(
     if !desktop {
         row = row.min_h(px(tokens::touch_target()));
     } else {
-        row = row.child(when(locked, move || hint_on(|| SharedString::from("Primary session folder"), Placement::Top)));
+        row = row.child(when(locked, move || {
+            hint_on(|| tr("app.line_session_picker.primary_session_folder"), Placement::Top)
+        }));
     }
     view().element_ref(&reach).flex_row().items_center().child(row)
 }
@@ -337,7 +340,7 @@ where
                     .gap_2()
                     .px_1p5()
                     .py_1()
-                    .child(muted("Session folders", Type::Meta).font_weight(STRONG))
+                    .child(muted(tr("app.line_session_picker.session_folders"), Type::Meta).font_weight(STRONG))
                     .child(when(
                         move || active_count() > 1,
                         move || muted(move || SharedString::from(format!("{} active", active_count())), Type::Micro),
@@ -352,7 +355,7 @@ where
                 };
                 view().mx_1().mb_1().child(keyed_search(
                     element_ref(),
-                    "Search folders",
+                    Tr("app.line_picker.search_folders"),
                     typed,
                     on_type,
                     clear_search,
@@ -398,19 +401,23 @@ where
                 move || total_len() == 0,
                 move || {
                     let says = move || {
-                        SharedString::from(if searching() { "No matching folders." } else { "No projects yet." })
+                        if searching() {
+                            tr("app.line_picker.no_matching_folders")
+                        } else {
+                            tr("app.line_picker.no_projects_yet")
+                        }
                     };
                     muted(says, Type::Step).px_1p5().py_1p5().text_pretty()
                 },
             );
             let turn_note = when(working, move || {
-                muted("Search and permissions update now; agent workspace refreshes after this turn.", Type::Micro)
+                muted(tr("app.line_session_picker.search_and_permissions_update_now_agent"), Type::Micro)
                     .px_1p5()
                     .py_1()
                     .text_pretty()
             });
             let adding = view().child(rule()).child(
-                tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", view(), view())
+                tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), view(), view())
                     .on_press(add)
                     .nav_focus_in_trap(200, 10, false, move || {
                         add();
@@ -425,7 +432,7 @@ where
                 .child(
                     scroll()
                         .max_h(px(SECTIONS))
-                        .label("Session folders")
+                        .label(Tr("app.line_session_picker.session_folders"))
                         .child(view().gap_0p5().child(empty).child(entries)),
                 )
                 .child(turn_note)
@@ -443,9 +450,16 @@ where
         };
 
         if !is_desktop() || trigger.is_none() {
-            let title = move || SharedString::from(if browsing.get() { "Add a folder" } else { "Session folders" });
+            let title = move || {
+                if browsing.get() {
+                    tr("app.line_picker.add_a_folder_2")
+                } else {
+                    tr("app.line_session_picker.session_folders")
+                }
+            };
             let sheet_view = move || {
-                let done = BarButton::new("done-session-folders", Icon::Check, "checkmark", || "Done".into(), close);
+                let done =
+                    BarButton::new("done-session-folders", Icon::Check, "checkmark", || tr("common.done"), close);
                 let keyboard = || keyboard_height().0 > 0.0;
                 let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
                     view()

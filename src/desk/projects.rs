@@ -5,6 +5,7 @@
 //! maps selected projects across hosts when switching computers, and merges duplicate copies of
 //! the same repository across distinct hosts for project pickers and the Command Palette.
 
+use crate::i18n::tr_args;
 use std::collections::HashMap;
 
 use icebow_proto::{ForgeKind, ForgeRemote, Project, ProjectId};
@@ -98,10 +99,10 @@ pub(crate) fn matching_project_note(chosen: &[Project], target: &[Project]) -> O
                 .unwrap_or_else(|| chosen[0].name.as_str())
         };
         if !name.is_empty() {
-            return Some(SharedString::from(format!("Has {name}")));
+            return Some(tr_args("app.desk_projects.has_name", &[("name", &name)]));
         }
     }
-    Some(SharedString::from(format!("Has {} matching folders", matched.len())))
+    Some(tr_args("app.desk_projects.has_count_matching_folders", &[("count", &matched.len())]))
 }
 
 /// Result of resolving a composer target when switching from one paired computer to another.
@@ -156,13 +157,13 @@ pub(crate) fn matching_target_note(
             .map(|p| p.name.clone())
             .unwrap_or_else(|| remote_short_name(&active_remote.repo));
         if !name.is_empty() {
-            return Some(SharedString::from(format!("Has {name}")));
+            return Some(tr_args("app.desk_projects.has_name", &[("name", &name)]));
         }
     }
     if target_supports_managed && target_has_forge(&active_remote.host) {
         let name = remote_short_name(&active_remote.repo);
         if !name.is_empty() {
-            return Some(SharedString::from(format!("Will fetch {name}")));
+            return Some(tr_args("app.desk_projects.will_fetch_name", &[("name", &name)]));
         }
     }
     None

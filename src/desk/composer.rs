@@ -1,6 +1,7 @@
 //! Composer attachments, pasted files, file/photo pickers, @-mentions, / commands, and
 //! sending messages with `@provider` sidecar routing.
 
+use crate::i18n::{tr, tr_args_string, tr_string};
 use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
@@ -75,7 +76,9 @@ pub(super) fn now_nanos() -> u128 {
 }
 
 pub(super) fn fresh_slot(folder: &Path, stamp: u128, count: &mut usize, name: &str) -> Result<PathBuf, String> {
-    let unkept = |why: std::io::Error| format!("{name} could not be kept to attach it: {why}");
+    let unkept = |why: std::io::Error| {
+        tr_args_string("app.desk_composer.name_could_not_be_kept_to_attach_it_why", &[("name", &name), ("why", &why)])
+    };
     std::fs::create_dir_all(folder).map_err(unkept)?;
     loop {
         *count += 1;
@@ -94,7 +97,12 @@ fn keep_pasted(folder: &Path, named: Vec<(String, Vec<u8>)>) -> Result<Vec<PathB
     for (name, data) in named {
         let made = fresh_slot(folder, stamp, &mut count, &name)?;
         let file = made.join(&name);
-        std::fs::write(&file, data).map_err(|why| format!("{name} could not be kept to attach it: {why}"))?;
+        std::fs::write(&file, data).map_err(|why| {
+            tr_args_string(
+                "app.desk_composer.name_could_not_be_kept_to_attach_it_why",
+                &[("name", &name), ("why", &why)],
+            )
+        })?;
         kept.push(file);
     }
     Ok(kept)
@@ -146,7 +154,10 @@ pub(super) fn finish_staged(staged: Vec<(PathBuf, String)>, mut taken: Vec<Strin
         let dest = slot.join(&name);
         if let Err(why) = std::fs::rename(&temp, &dest) {
             let _ = std::fs::remove_dir_all(&slot);
-            return Err(format!("{name} could not be kept to attach it: {why}"));
+            return Err(tr_args_string(
+                "app.desk_composer.name_could_not_be_kept_to_attach_it_why",
+                &[("name", &name), ("why", &why)],
+            ));
         }
         taken.push(name);
         kept.push(dest);
@@ -163,10 +174,12 @@ async fn choose_gallery(
     const TYPES: [&str; 10] = ["jpg", "jpeg", "png", "gif", "webp", "heic", "mp4", "mov", "m4v", "webm"];
     let asks = OpenDialog::files()
         .multiple(true)
-        .title("Attach photos and videos")
-        .button_label("Attach")
-        .filter(FileFilter::new("Photos and videos", TYPES));
-    pick_paths(asks).await.map_err(|why| format!("The photo library could not open: {why}"))
+        .title(tr_string("app.desk_composer.attach_photos_and_videos"))
+        .button_label(tr_string("app.desk_composer.attach"))
+        .filter(FileFilter::new(tr_string("app.desk_composer.photos_and_videos"), TYPES));
+    pick_paths(asks)
+        .await
+        .map_err(|why| tr_args_string("app.desk_composer.the_photo_library_could_not_open_why", &[("why", &why)]))
 }
 
 #[cfg(target_os = "ios")]
@@ -756,7 +769,7 @@ impl Desk {
             if let Some(session) = untracked(|| host.open_session()) {
                 host.open_artifact(&session.id, query);
             } else {
-                host.say("Open a session to view its artifacts.");
+                host.say(tr("app.desk_composer.open_a_session_to_view_its_artifacts"));
             }
             return;
         }
@@ -976,7 +989,8 @@ impl Desk {
     pub(crate) fn paste(&self, made: Vec<PastedFile>, too_large: Vec<PastedFile>) {
         if let Some(file) = too_large.first() {
             let name = pasted_name(file, &self.names_taken());
-            self.current().say(format!("{name} is too large to paste. Attach it as a file from +."));
+            self.current()
+                .say(tr_args_string("app.desk_composer.name_is_too_large_to_paste_attach_it_as", &[("name", &name)]));
         }
         self.keep(made);
     }
@@ -998,7 +1012,7 @@ impl Desk {
             match off_thread(move || keep_pasted(&folder, named)).await {
                 Some(Ok(files)) => desk.drafts.attach_to(&target_line, files),
                 Some(Err(why)) => desk.current().say(why),
-                None => desk.current().say("What was added could not be kept to attach it."),
+                None => desk.current().say(tr("app.desk_composer.what_was_added_could_not_be_kept_to_atta")),
             }
         };
         self.owner.run(|| drop(spawn(keeps)));
@@ -1008,10 +1022,12 @@ impl Desk {
         let desk = *self;
         let target_line = untracked(|| self.current().line_of());
         let chooses = async move {
-            match pick_paths(asks.multiple(true).button_label("Attach")).await {
+            match pick_paths(asks.multiple(true).button_label(tr_string("app.desk_composer.attach"))).await {
                 Ok(Some(files)) => desk.drafts.attach_to(&target_line, files),
                 Ok(None) => {}
-                Err(why) => desk.current().say(format!("The file chooser could not open: {why}")),
+                Err(why) => desk
+                    .current()
+                    .say(tr_args_string("app.desk_composer.the_file_chooser_could_not_open_why", &[("why", &why)])),
             }
         };
         self.owner.run(|| drop(spawn(chooses)));

@@ -1,21 +1,22 @@
 //! Quiet context window progress ring, Compact popover/sheet, and dismissible high-context nudge
 //! bar for the composer Line.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{CompactMode, ContextUsage};
-use nsh_base::{dialog, input, popover, theme, ButtonElement, MenuButtonItem, PopoverEvent};
-use nsh_core::{color::Rgba, element::ImageSrc, prelude::*, ModalPresentation, SheetDetent};
+use nsh_base::{ButtonElement, MenuButtonItem, PopoverEvent, dialog, input, popover, theme};
+use nsh_core::{ModalPresentation, SheetDetent, color::Rgba, element::ImageSrc, prelude::*};
 
 use super::menu::card;
 use crate::{
-    keybindings::{focus_scope, NavZone},
+    keybindings::{NavZone, focus_scope},
     ui::{
-        button::{button, focus_ring, hint_on, small_icon_button, NavFocusable, Size as ButtonSize, Variant},
-        icons::{data_url, Icon},
-        layout::{stack, stacked, BarButton, PageBar},
+        button::{NavFocusable, Size as ButtonSize, Variant, button, focus_ring, hint_on, small_icon_button},
+        icons::{Icon, data_url},
+        layout::{BarButton, PageBar, stack, stacked},
         motion,
-        text::{label, Type, STRONG},
+        text::{STRONG, Type, label},
         tokens::{self, Corner, Ink},
     },
 };
@@ -71,10 +72,10 @@ pub fn context_nudge_reason(used: u64, size: u64, resting: bool, idle_ms: u64) -
     }
     let pct = (ContextUsage { used, size, ..ContextUsage::default() }).percent()?;
     if pct >= NUDGE_PCT {
-        return Some(format!("Context at {pct}%").into());
+        return Some(tr_args("app.line_context.context_at_pct", &[("pct", &pct)]));
     }
     if pct >= IDLE_NUDGE_PCT && used >= IDLE_NUDGE_TOKENS && idle_ms >= IDLE_NUDGE_MS {
-        return Some(format!("Context at {pct}% \u{00b7} idle").into());
+        return Some(tr_args("app.line_context.context_at_pct_idle", &[("pct", &pct)]));
     }
     None
 }
@@ -104,7 +105,7 @@ pub(super) fn context_menu_item(snap: &ContextSnapshot) -> MenuButtonItem {
         Some(pct) => format!("{pct}% \u{00b7} {}", token_summary(snap)).into(),
         None => token_summary(snap),
     };
-    MenuButtonItem::new(CONTEXT_MENU_ID, "Context window\u{2026}")
+    MenuButtonItem::new(CONTEXT_MENU_ID, tr("app.line_context.context_window"))
         .icon("gauge.medium")
         .svg(Icon::Gauge.bar_symbol())
         .subtitle(subtitle)
@@ -130,7 +131,7 @@ pub(super) fn context_sheet(
     when(
         move || open.get(),
         move || {
-            let done = BarButton::new("done-context", Icon::Check, "checkmark", || "Done".into(), close);
+            let done = BarButton::new("done-context", Icon::Check, "checkmark", || tr("common.done"), close);
             let keyboard = || keyboard_height().0 > 0.0;
             let body = view().flex_1().min_h(px(0.0)).pb_keyboard().child(
                 scroll().flex_1().min_h(px(0.0)).keyboard_taps(KeyboardTaps::Handled).child(
@@ -141,7 +142,8 @@ pub(super) fn context_sheet(
                         .child(view().p_4().child(popover_body(snapshot, focus, run))),
                 ),
             );
-            let page = stacked("context", Some(PageBar::new(|| "Context".into()).trail([done])), || {}, body);
+            let page =
+                stacked("context", Some(PageBar::new(|| tr("app.line_context.context")).trail([done])), || {}, body);
             dialog()
                 .presentation(ModalPresentation::FormSheet)
                 .detents(vec![SheetDetent::Medium, SheetDetent::Large])
@@ -192,13 +194,18 @@ fn token_summary(snap: &ContextSnapshot) -> SharedString {
 
 fn trigger_spoken(snap: &ContextSnapshot) -> SharedString {
     match snap.percent() {
-        Some(pct) => format!(
-            "Context window: {} of {} tokens, {pct}%",
-            ContextUsage::format_tokens(snap.used),
-            ContextUsage::format_tokens(snap.size),
+        Some(pct) => tr_args_string(
+            "app.line_context.context_window_used_of_total_tokens_pct",
+            &[
+                ("used", &ContextUsage::format_tokens(snap.used)),
+                ("total", &ContextUsage::format_tokens(snap.size)),
+                ("pct", &pct),
+            ],
         )
         .into(),
-        None => format!("Context window: {} tokens", ContextUsage::format_tokens(snap.used)).into(),
+        None => {
+            tr_args("app.line_context.context_window_used_tokens", &[("used", &ContextUsage::format_tokens(snap.used))])
+        }
     }
 }
 
@@ -216,7 +223,7 @@ fn trigger_chip(
     };
     let tip = move || -> SharedString {
         let snap = snapshot();
-        format!("Context window \u{00b7} {}", token_summary(&snap)).into()
+        tr_args("app.line_context.context_window_model", &[("model", &token_summary(&snap))])
     };
     let tone = move || tone_ink(pct());
     let show_text = move || !tokens::compact();
@@ -260,8 +267,8 @@ fn popover_body(
         }
         match snap.compactions {
             0 => {}
-            1 => parts.push("Compacted once".to_owned()),
-            n => parts.push(format!("Compacted {n} times")),
+            1 => parts.push(tr_string("app.line_context.compacted_once")),
+            n => parts.push(tr_args_string("app.line_context.compacted_n_times", &[("n", &n)])),
         }
         SharedString::from(parts.join(" \u{00b7} "))
     };
@@ -274,7 +281,7 @@ fn popover_body(
         .items_center()
         .justify_between()
         .gap_2()
-        .child(label("Context window", Type::Step).font_weight(STRONG))
+        .child(label(Tr("app.line_context.context_window_2"), Type::Step).font_weight(STRONG))
         .child(when(
             move || pct().is_some(),
             move || label(pct_label, Type::Step).font_weight(STRONG).tabular_nums().text_color(move || tone_ink(pct())),
@@ -311,10 +318,10 @@ fn popover_body(
                 on_run(CompactMode::Auto);
             }
         })
-        .placeholder("Keep focus on\u{2026} (optional)")
+        .placeholder(tr_string("app.line_context.keep_focus_on_optional"))
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label("Focus instructions for compaction")
+        .label(Tr("app.line_context.focus_instructions_for_compaction"))
         .w_full()
         .h(px(tokens::small() + 4.0))
         .px_2p5()
@@ -331,7 +338,7 @@ fn popover_body(
         .items_center()
         .gap_1p5()
         .child(
-            button(Variant::Primary, ButtonSize::Sm, || SharedString::from("Compact now"))
+            button(Variant::Primary, ButtonSize::Sm, || tr("app.line_context.compact_now"))
                 .test_id("compact-now")
                 .disabled(working)
                 .on_press(move || on_run(CompactMode::Auto))
@@ -348,7 +355,7 @@ fn popover_body(
                 ),
         )
         .child(
-            button(Variant::Ghost, ButtonSize::Sm, || SharedString::from("Compact & reset"))
+            button(Variant::Ghost, ButtonSize::Sm, || tr("app.line_context.compact_reset"))
                 .test_id("compact-reset")
                 .disabled(working)
                 .on_press(move || on_run(CompactMode::FreshHandoff))
@@ -366,7 +373,7 @@ fn popover_body(
         );
 
     let busy_note = when(working, move || {
-        label("Wait for the current turn to finish before compacting.", Type::Micro)
+        label(Tr("app.line_context.wait_for_the_current_turn_to_finish_befo"), Type::Micro)
             .text_pretty()
             .text_color(|| theme().muted_foreground)
     });
@@ -482,7 +489,7 @@ where
                     .text_color(|| theme().muted_foreground),
             )
             .child(
-                button(Variant::Default, ButtonSize::Sm, || SharedString::from("Compact"))
+                button(Variant::Default, ButtonSize::Sm, || tr("app.line_context.compact"))
                     .test_id("context-nudge-compact")
                     .on_press(on_compact)
                     .nav_focus_scoped(NavZone::Session, 1, 70, false, move || {
@@ -491,7 +498,7 @@ where
                     }),
             )
             .child(
-                small_icon_button(Icon::Close, || "Dismiss context suggestion".into())
+                small_icon_button(Icon::Close, || tr("app.line_context.dismiss_context_suggestion"))
                     .test_id("context-nudge-dismiss")
                     .on_press(on_dismiss)
                     .nav_focus_scoped(NavZone::Session, 1, 72, false, move || {

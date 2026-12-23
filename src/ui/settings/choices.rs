@@ -313,7 +313,11 @@ pub fn swatches<S: IntoReactive<SharedString> + 'static>(
             );
         let spoken = move || {
             let label_text = says_spoken.get();
-            Some(SharedString::from(if on.get() { format!("{label_text}, chosen") } else { label_text.to_string() }))
+            Some(if on.get() {
+                crate::i18n::tr_args("app.settings_general.name_chosen", &[("name", &label_text)])
+            } else {
+                label_text
+            })
         };
         nsh_base::button()
             .items_center()

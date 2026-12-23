@@ -1,3 +1,5 @@
+use crate::i18n::{tr_args_string, tr_string};
+
 use std::ffi::{c_char, c_void};
 
 type Ref = *const c_void;
@@ -111,7 +113,8 @@ pub(super) fn kept(host: &str) -> bool {
 }
 
 pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
-    let (account, service) = names(host).ok_or("That computer has no name to keep it under.")?;
+    let (account, service) =
+        names(host).ok_or_else(|| tr_string("app.unlock.that_computer_has_no_name_to_keep_it_und"))?;
     let mut error: Ref = std::ptr::null();
     let access = Owned::new(unsafe {
         SecAccessControlCreateWithFlags(
@@ -122,25 +125,28 @@ pub(super) fn keep(host: &str, password: &str) -> Result<(), String> {
         )
     });
     drop(Owned::new(error));
-    let access = access.ok_or("This device has no passcode, so it cannot keep a password behind Face ID.")?;
+    let access = access.ok_or_else(|| tr_string("app.unlock.this_device_has_no_passcode_so_it_cannot"))?;
     let data = Owned::new(unsafe { CFDataCreate(std::ptr::null(), password.as_ptr(), password.len() as isize) })
-        .ok_or("The password could not be kept.")?;
+        .ok_or_else(|| tr_string("app.unlock.the_password_could_not_be_kept"))?;
     let more = unsafe { [(kSecValueData, data.0), (kSecAttrAccessControl, access.0)] };
-    let item = query(&account, &service, &more).ok_or("The password could not be kept.")?;
+    let item =
+        query(&account, &service, &more).ok_or_else(|| tr_string("app.unlock.the_password_could_not_be_kept"))?;
     forget(host);
     match unsafe { SecItemAdd(item.0, std::ptr::null_mut()) } {
         FOUND => Ok(()),
-        status => Err(format!("This device would not keep the password ({status}). Is Face ID set up?")),
+        status => Err(tr_args_string("app.unlock.this_device_would_not_keep_the_password", &[("status", &status)])),
     }
 }
 
 pub(super) fn recall(host: &str, reason: &str) -> Result<Option<String>, String> {
-    let (account, service) = names(host).ok_or("That computer has no name it was kept under.")?;
-    let reason = string(reason).ok_or("The password could not be read.")?;
+    let (account, service) =
+        names(host).ok_or_else(|| tr_string("app.unlock.that_computer_has_no_name_it_was_kept_un"))?;
+    let reason = string(reason).ok_or_else(|| tr_string("app.unlock.the_password_could_not_be_read"))?;
     let more = unsafe {
         [(kSecReturnData, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne), (kSecUseOperationPrompt, reason.0)]
     };
-    let asked = query(&account, &service, &more).ok_or("The password could not be read.")?;
+    let asked =
+        query(&account, &service, &more).ok_or_else(|| tr_string("app.unlock.the_password_could_not_be_read"))?;
     let mut found: Ref = std::ptr::null();
     let status = unsafe { SecItemCopyMatching(asked.0, &mut found) };
     let found = Owned::new(found);
@@ -156,7 +162,7 @@ pub(super) fn recall(host: &str, reason: &str) -> Result<Option<String>, String>
         }
         (NOT_FOUND, _) => Ok(None),
         (status, _) if NOT_THEM.contains(&status) => Ok(None),
-        (status, _) => Err(format!("The password could not be read ({status}).")),
+        (status, _) => Err(tr_args_string("app.unlock.the_password_could_not_be_read_status", &[("status", &status)])),
     }
 }
 

@@ -1,6 +1,7 @@
 //! Session pages: the start page (recent projects and keyboard shortcuts), empty/offline/pairing
 //! states, the single-column navigation stack, and the split-pane content switcher.
 
+use crate::i18n::{Tr, tr, tr_args};
 use icebow_client::Link;
 use icebow_proto::ProjectId;
 use nsh_base::theme;
@@ -90,18 +91,20 @@ pub(super) fn quiet_head(desk: Desk, settings_open: Open) -> impl IntoElement {
     offline_peers_banner(desk, settings_open)
 }
 
-const TRY: [&str; 3] = [
-    "What can you do for me here?",
-    "Find the largest files in my Downloads folder",
-    "Summarise the PDFs in my Documents folder",
-];
+fn suggested_asks() -> [SharedString; 3] {
+    [
+        tr("app.sessions_pages.what_can_you_do_for_me_here"),
+        tr("app.sessions_pages.find_the_largest_files_in_my_downloads_f"),
+        tr("app.sessions_pages.summarise_the_pdfs_in_my_documents_folde"),
+    ]
+}
 
 pub(super) fn connecting_headline(names: &[&str]) -> SharedString {
     match names {
-        [] => "Connecting\u{2026}".into(),
-        [only] if !only.is_empty() => format!("Connecting to {only}\u{2026}").into(),
-        [_] => "Connecting\u{2026}".into(),
-        [_, _, ..] => "Connecting to your computers\u{2026}".into(),
+        [] => tr("app.status.connecting"),
+        [only] if !only.is_empty() => tr_args("app.sessions_pages.connecting_to_only", &[("only", &only)]),
+        [_] => tr("app.status.connecting"),
+        [_, _, ..] => tr("app.sessions_pages.connecting_to_your_computers"),
     }
 }
 
@@ -125,13 +128,13 @@ fn connecting_page(desk: Desk, host: Host, settings_open: Open) -> AnyElement {
     };
     let settled_note = move || -> SharedString {
         if offline_hosts().len() > 1 {
-            "Still trying. They may be asleep or on another network.".into()
+            tr("app.sessions_pages.still_trying_they_may_be_asleep_or_on_an")
         } else {
-            "Still trying. It may be asleep or on another network.".into()
+            tr("app.sessions_pages.still_trying_it_may_be_asleep_or_on_anot")
         }
     };
     connecting_notice(headline, peers, settled, settled_note, move || {
-        button(Variant::Default, Size::Md, "Add another computer")
+        button(Variant::Default, Size::Md, Tr("app.sessions_pages.add_another_computer"))
             .on_press(move || settings_open.set(Some(settings::PAIRED)))
             .nav_focus_scoped(NavZone::Session, 1, 10, true, move || {
                 settings_open.set(Some(settings::PAIRED));
@@ -153,15 +156,16 @@ fn nothing(
         Showing::Sessions => view().flex_1().into_element(),
         Showing::Reaching => connecting_page(desk, host, settings_open),
         Showing::Nothing => {
-            let offer = move |(idx, says): (usize, &'static str)| {
+            let offer = move |(idx, says): (usize, SharedString)| {
+                let chosen = says.clone();
                 let take = move || {
-                    desk.drafts().draft().set(says.to_owned());
+                    desk.drafts().draft().set(chosen.to_string());
                     if !panes() && !is_desktop() {
                         composing.set(true);
                     }
                     field.focus();
                 };
-                suggestion(says).self_center().on_press(take).nav_focus_scoped(
+                suggestion(says).self_center().on_press(take.clone()).nav_focus_scoped(
                     NavZone::Session,
                     (idx + 1) as u8,
                     10,
@@ -172,12 +176,12 @@ fn nothing(
                     },
                 )
             };
-            let tries = view().gap_2().child(TRY.into_iter().enumerate().map(offer).collect::<Vec<_>>());
-            home("Nothing here yet", tries).into_element()
+            let tries = view().gap_2().child(suggested_asks().into_iter().enumerate().map(offer).collect::<Vec<_>>());
+            home(tr("app.sessions_pages.nothing_here_yet"), tries).into_element()
         }
         Showing::NoHost => dynamic(move || match desk.start_failed() {
             Some(why) => untracked(|| {
-                let again = button(Variant::Primary, Size::Md, "Try again")
+                let again = button(Variant::Primary, Size::Md, Tr("common.try_again"))
                     .on_press(move || desk.start_host())
                     .nav_focus_ring_scoped_when(
                         NavZone::Session,
@@ -190,15 +194,15 @@ fn nothing(
                             true
                         },
                     );
-                notice("Icebow\u{2019}s host did not start", why, again).into_element()
+                notice(tr("app.sessions_pages.icebows_host_did_not_start"), why, again).into_element()
             }),
-            None => {
-                untracked(|| view().flex_1().child(waiting("Starting Icebow\u{2019}s host\u{2026}")).into_element())
-            }
+            None => untracked(|| {
+                view().flex_1().child(waiting(tr("app.sessions_pages.starting_icebows_host"))).into_element()
+            }),
         })
         .into_element(),
         Showing::Lost => notice(
-            "The host cannot be reached",
+            tr("app.sessions_pages.the_host_cannot_be_reached"),
             move || match host.link() {
                 Link::Lost(why) => SharedString::from(why),
                 _ => SharedString::default(),
@@ -209,7 +213,11 @@ fn nothing(
         Showing::Unpaired if asking_mode(desk) => settings::role(desk).into_element(),
         Showing::Unpaired => {
             let asking = asking_mode(desk);
-            let title = if asking { "How will you use Icebow here?" } else { "Pair with your computer" };
+            let title = if asking {
+                tr("app.sessions_pages.how_will_you_use_icebow_here")
+            } else {
+                tr("app.sessions_pages.pair_with_your_computer")
+            };
             let about = if asking {
                 "Connect to a computer that already runs Icebow, or start a local host on this one. You can change \
                  this anytime in Settings \u{2192} General."
@@ -226,11 +234,15 @@ fn nothing(
                     .to_owned()
             };
             let local_option = is_desktop().then(|| {
-                let label = if asking { "Start local host" } else { "Start local host instead" };
-                let hint = if asking {
-                    "Or run agents directly on this computer\u{2019}s folders."
+                let label = if asking {
+                    tr("app.sessions_pages.start_local_host")
                 } else {
-                    "You can also run a local host on this computer."
+                    tr("app.sessions_pages.start_local_host_instead")
+                };
+                let hint = if asking {
+                    tr("app.sessions_pages.or_run_agents_directly_on_this_computers")
+                } else {
+                    tr("app.sessions_pages.you_can_also_run_a_local_host_on_this_co")
                 };
                 view()
                     .mt_5()
@@ -478,14 +490,11 @@ pub(super) fn keep_order<T, K: PartialEq>(kept: &mut Vec<K>, ranked: Vec<T>, key
     first
 }
 
-/// The start page's heading. The Line beneath says how to answer it.
-const HOME_ASKS: &str = "What should we work on?";
-
-fn shortcut_hint() -> &'static str {
+fn shortcut_hint() -> SharedString {
     if os() == nsh_core::platform::Os::MacOs {
-        "\u{2318}0 for no project \u{00b7} \u{2318}1 to \u{2318}5 picks a project"
+        tr("app.sessions_pages.0_for_no_project_1_to_5_picks_a_project")
     } else {
-        "Ctrl+0 for no project \u{00b7} Ctrl+1 to Ctrl+5 picks a project"
+        tr("app.sessions_pages.ctrl_0_for_no_project_ctrl_1_to_ctrl_5_p")
     }
 }
 
@@ -598,9 +607,12 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
                     let primary = entry.host.computer_name();
                     let others: Vec<String> =
                         entry.copies.iter().skip(1).map(|copy| copy.host.computer_name().to_string()).collect();
-                    SharedString::from(format!("Work in {title} on {primary}, also on {}", others.join(", ")))
+                    tr_args(
+                        "app.sessions_pages.work_in_title_on_primary_also_on_others",
+                        &[("title", &title), ("primary", &primary), ("others", &others.join(", "))],
+                    )
                 } else {
-                    SharedString::from(format!("Work in {title}"))
+                    tr_args("app.sessions_pages.work_in_title", &[("title", &title)])
                 }
             })
         };
@@ -632,7 +644,7 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
     });
     let key = |entry: &MergedProject| entry.key.clone();
     let all = move || merged_all.with(Vec::len);
-    let more = move || SharedString::from(format!("All projects ({})", all()));
+    let more = move || tr_args("app.sessions_pages.all_projects_n", &[("n", &all())]);
     let where_listed = use_context::<WhereListed>();
     let open_all = move || {
         if let Some(listed) = where_listed {
@@ -644,13 +656,15 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         let current = desk.current();
         let multiple = desk.hosts().into_iter().filter(|h| h.has_host() || *h == current).count() > 1;
         if multiple && desk.remote_attachment_host().is_none() {
-            SharedString::from("Full agent \u{00b7} routes to the best computer")
+            tr("app.sessions_pages.full_agent_routes_to_the_best_computer")
         } else {
-            SharedString::from("Full agent, not tied to a folder")
+            tr("app.sessions_pages.full_agent_not_tied_to_a_folder")
         }
     };
     let listed = move || {
-        let head = label("Where to run", Type::Meta).font_weight(STRONG).text_color(|| theme().muted_foreground);
+        let head = label(Tr("app.sessions_pages.where_to_run"), Type::Meta)
+            .font_weight(STRONG)
+            .text_color(|| theme().muted_foreground);
         let chat_shortcut = desktop.then(|| if os() == nsh_core::platform::Os::MacOs { "\u{2318}0" } else { "Ctrl+0" });
         let just_chat = just_chat_row(chat_subtitle, folderless, chat_shortcut, choose_chat);
         let pinned_row = dynamic(move || pinned.get().map(|entry| project(signal(entry).read_only()).into_element()));
@@ -665,7 +679,11 @@ fn start(desk: Desk, field: LineField) -> impl IntoElement {
         view().gap_3().child(listed).child(hint)
     };
     let listed = view().child(when(move || !recent.with(Vec::is_empty), listed));
-    if panes() { home_around_line(HOME_ASKS, listed).into_element() } else { home(HOME_ASKS, listed).into_element() }
+    if panes() {
+        home_around_line(tr("app.sessions_pages.what_should_we_work_on"), listed).into_element()
+    } else {
+        home(tr("app.sessions_pages.what_should_we_work_on"), listed).into_element()
+    }
 }
 
 /// Maximum number of recently opened session feeds kept mounted (hidden) for instant tab switches.

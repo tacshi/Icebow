@@ -2,6 +2,7 @@
 //! primitives so border gaps, rounded cards, unified headers, floating overlays, minimized dock,
 //! 5-zone drag-to-rearrange, split dividers, and 60fps resize clipping match Rex by construction.
 
+use crate::i18n::{Tr, tr, tr_args, tr_string};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -232,7 +233,7 @@ fn pane_title_meta(host: Host, shells: Shells, slot: &Slot) -> PaneTitleMeta {
             shells.can_fallback_local(),
             shells.pending_error(slot.pane).is_some(),
         );
-        let prog = SharedString::from(waiting);
+        let prog = waiting;
         return PaneTitleMeta {
             prog: prog.clone(),
             display_pwd: SharedString::default(),
@@ -258,7 +259,7 @@ fn pane_title_meta(host: Host, shells: Shells, slot: &Slot) -> PaneTitleMeta {
     };
     let mut prog = if shell.agent {
         let t = shell.title.trim();
-        if t.is_empty() { "Agent".to_owned() } else { t.to_owned() }
+        if t.is_empty() { tr_string("app.terminal_stage.agent") } else { t.to_owned() }
     } else if let Some(ref server) = shell.dev_server {
         let name = clipped(server.display_name(shell.command.as_deref()));
         match server.port {
@@ -397,7 +398,9 @@ fn shell_view(
         let quote = selected.with(|raw| !terminal_quote_text(raw).is_empty()).then(|| quote_selection.clone());
         let is_agent = shells.shell(&menu_id).is_some_and(|shell| shell.agent);
         if is_agent {
-            quote.map(|q| vec![MenuItem::new("Quote").on_select(move || q())]).unwrap_or_default()
+            quote
+                .map(|q| vec![MenuItem::new(tr_string("app.terminal_stage.quote")).on_select(move || q())])
+                .unwrap_or_default()
         } else {
             terminal_selection_menu(
                 quote,
@@ -668,7 +671,7 @@ fn pane(
                     .py(px(1.0))
                     .rounded(|| corner(Corner::Small))
                     .bg(|| theme().muted)
-                    .child(label("Local", Type::Micro).text_color(|| theme().muted_foreground))
+                    .child(label(Tr("app.screens_terminal.local"), Type::Micro).text_color(|| theme().muted_foreground))
             }))
             .claim_touches(TouchClaim::on_start().ask(move |request: &ClaimRequest| {
                 if can_drag_tiled() {
@@ -1044,7 +1047,10 @@ fn dock_tabs_for(shells: Shells, titles: Memo<Vec<SharedString>>) -> Vec<Termina
         .into_iter()
         .enumerate()
         .map(|(i, head)| {
-            let title = all_titles.get(i).cloned().unwrap_or_else(|| format!("Shell {}", i + 1).into());
+            let title = all_titles
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| tr_args("app.screens_terminal.shell_n", &[("n", &(i + 1))]));
             let split_rects = head
                 .split_rects
                 .into_iter()
@@ -1358,7 +1364,9 @@ pub(super) fn body(
             keys::TerminalKeyTarget::new(
                 move || {
                     let shown = shells.shown_tab();
-                    let tab = titles.with(|all| all.get(shown).cloned()).unwrap_or_else(|| "Terminal".into());
+                    let tab = titles
+                        .with(|all| all.get(shown).cloned())
+                        .unwrap_or_else(|| tr("app.screens_terminal.terminal"));
                     if desk.several() {
                         SharedString::from(format!("{} \u{00b7} {tab}", host.computer_name()))
                     } else {
@@ -1511,7 +1519,7 @@ pub(super) fn body(
                     terminal_tab_switcher(
                         move || dock_tabs.get(),
                         move || shells.shown_tab(),
-                        "Shells",
+                        "app.screens_terminal.shells",
                         on_select,
                         on_active,
                     )
@@ -1521,8 +1529,8 @@ pub(super) fn body(
                     move || dock_tabs.get(),
                     move || shells.shown_tab(),
                     || false,
-                    "Shells",
-                    "New shell",
+                    "app.screens_terminal.shells",
+                    "app.screens_terminal.new_shell",
                     "terminal-tab-add",
                     on_select,
                     on_active,

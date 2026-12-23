@@ -1,4 +1,6 @@
 use super::*;
+use crate::i18n::tr;
+use crate::i18n::{tr_args_string, tr_string};
 
 /// Orders `projects` by when each was last used: the latest `updated_ms` across `sessions` working
 /// in that project, falling back to `project.added_ms` so a newly added folder counts as just used.
@@ -45,7 +47,7 @@ impl Host {
             self.ask(Call::Patch { session: session.clone(), turn: None, all_turns: false, project: None, file: None });
         if !asked || !self.ask(Call::Open { session: session.clone() }) {
             self.shown.set(None);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -57,7 +59,7 @@ impl Host {
     pub(crate) fn show_patch(&self, turn: Option<u64>, all_turns: bool, project: Option<u32>, file: Option<String>) {
         let Some(shown) = self.shown.get_untracked() else { return };
         if !self.ask(Call::Patch { session: shown.session, turn, all_turns, project, file }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -77,7 +79,7 @@ impl Host {
             }
         });
         if !self.ask(Call::OpenIn { session: shown.session, opener: opener.to_owned() }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             return;
         }
         self.surface_plugin_opener_canvas(opener);
@@ -114,7 +116,11 @@ impl Host {
     }
 
     pub(crate) fn computer_name(&self) -> SharedString {
-        if self.elsewhere { self.host_name().unwrap_or_else(|| "Your host".into()) } else { this_computer().into() }
+        if self.elsewhere {
+            self.host_name().unwrap_or_else(|| tr("settings.workspace.your_host"))
+        } else {
+            this_computer()
+        }
     }
 
     /// What words call this computer: its name in Settings (else the device's) when it is this one,
@@ -122,7 +128,7 @@ impl Host {
     pub(crate) fn called(&self) -> SharedString {
         let own = || self.settings().map(|settings| settings.name).filter(|name| !name.is_empty());
         match self.elsewhere {
-            true => self.host_name().unwrap_or_else(|| "another computer".into()),
+            true => self.host_name().unwrap_or_else(|| tr("app.host_send.another_computer")),
             false => own().unwrap_or_else(device_name).into(),
         }
     }
@@ -304,7 +310,7 @@ impl Host {
 
     pub(crate) fn set_screen_clipboard_sync(&self, enabled: bool) {
         self.screen_clipboard_sync.set(enabled);
-        let msg = if enabled { "Clipboard sync on" } else { "Clipboard sync off" };
+        let msg = if enabled { tr("app.host_send.clipboard_sync_on") } else { tr("app.host_send.clipboard_sync_off") };
         self.flash_clipboard_status(msg);
     }
 
@@ -386,7 +392,7 @@ impl Host {
     pub(crate) fn pull_remote_clipboard(&self, notify: bool) {
         if !self.screen_control.get_untracked() {
             if notify {
-                self.flash_clipboard_status("Update host for clipboard sync");
+                self.flash_clipboard_status(tr("app.host_send.update_host_for_clipboard_sync"));
             }
             return;
         }
@@ -400,15 +406,19 @@ impl Host {
         if !self.screen_control.get_untracked() {
             if paste {
                 self.send_screen_input([Call::Type { text }]);
-                self.flash_clipboard_status("Typed clipboard");
+                self.flash_clipboard_status(tr("app.host_send.typed_clipboard"));
             } else {
-                self.flash_clipboard_status("Update host for clipboard sync");
+                self.flash_clipboard_status(tr("app.host_send.update_host_for_clipboard_sync"));
             }
             return;
         }
         self.last_pushed_clipboard.replace(Some(text.clone()));
         self.send_screen_input([Call::ClipboardSet { text, paste }]);
-        self.flash_clipboard_status(if paste { "Pasted clipboard" } else { "Sent to clipboard" });
+        self.flash_clipboard_status(if paste {
+            tr("app.host_send.pasted_clipboard")
+        } else {
+            tr("app.host_send.sent_to_clipboard")
+        });
     }
 
     pub(crate) fn paste_local_clipboard_to_screen(&self, paste: bool) {
@@ -416,7 +426,7 @@ impl Host {
         self.task(async move {
             let text = clipboard_text().await;
             if text.is_empty() {
-                host.flash_clipboard_status("Clipboard is empty");
+                host.flash_clipboard_status(tr("app.host_send.clipboard_is_empty"));
                 return;
             }
             host.push_remote_clipboard(text, paste);
@@ -425,7 +435,7 @@ impl Host {
 
     pub(crate) fn copy_from_screen_to_local(&self, cut: bool) {
         if !self.screen_control.get_untracked() {
-            self.flash_clipboard_status("Update host for clipboard sync");
+            self.flash_clipboard_status(tr("app.host_send.update_host_for_clipboard_sync"));
             return;
         }
         let key = if cut { "x" } else { "c" };
@@ -733,7 +743,9 @@ impl Host {
                 }
             }
             Ok(None) => {}
-            Err(why) => self.say(format!("The folder picker could not open: {why}")),
+            Err(why) => {
+                self.say(tr_args_string("app.host_send.the_folder_picker_could_not_open_why", &[("why", &why)]))
+            }
         }
     }
 
@@ -765,7 +777,7 @@ impl Host {
     pub(crate) fn browse(&self, path: Option<String>) {
         self.listing.set(None);
         if !self.ask(Call::Folders { path }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -781,7 +793,7 @@ impl Host {
         if self.ask(Call::BrowseFiles { path, session, show_hidden, sort }) {
             self.browse_queue.with(|q| q.push_back(super::tree::BrowseTarget::Picker));
         } else {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -789,7 +801,7 @@ impl Host {
     pub(crate) fn look_kept(&self, since_ms: u64) {
         self.kept.set(None);
         if !self.ask(Call::Kept { since_ms }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -885,7 +897,7 @@ impl Host {
         let asked = match going {
             Going::Fork { before, words } => {
                 self.drafts.hold_for_fork(words.map(|words| words.to_string()));
-                self.say("Forking\u{2026}");
+                self.say(tr("app.host_send.forking"));
                 Call::Fork { session, before }
             }
             Going::Rewind(to) => Call::Rewind { session, to, then: None },
@@ -904,7 +916,7 @@ impl Host {
         };
         if !self.ask(asked) {
             self.drafts.hold_for_fork(None);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
         }
     }
 
@@ -1094,7 +1106,7 @@ impl Host {
         let (open, home) = (self.open.get_untracked(), self.place().home().clone());
         let starts = open.is_none();
         if starts && untracked(|| self.start_unanswered()) {
-            self.say("A session is still starting. Send this once it opens.");
+            self.say(tr("app.host_send.a_session_is_still_starting_send_this_on"));
             return;
         }
         let chosen_names = if starts { untracked(|| self.chosen_names()) } else { Vec::new() };
@@ -1117,10 +1129,9 @@ impl Host {
                 crate::drafts::DraftAttachment::Local(path) => local_files.push(path),
                 crate::drafts::DraftAttachment::Remote(remote) => {
                     if remote.host != home {
-                        let why = format!(
-                            "Remove files from {} before sending to {}.",
-                            remote.host_name,
-                            self.computer_name()
+                        let why = tr_args_string(
+                            "app.host_send.remove_files_from_from_before_sending_to",
+                            &[("from", &remote.host_name), ("to", &self.computer_name())],
                         );
                         self.put_back(outgoing, why);
                         return;
@@ -1177,7 +1188,11 @@ impl Host {
         let address = self.place().host();
         let sending = self.begin_sending();
         if crosses {
-            self.say(if local_files.len() == 1 { "Sending the file\u{2026}" } else { "Sending the files\u{2026}" });
+            self.say(if local_files.len() == 1 {
+                tr("app.host_send.sending_the_file")
+            } else {
+                tr("app.host_send.sending_the_files")
+            });
         }
         let host = *self;
         self.task(async move {
@@ -1202,7 +1217,7 @@ impl Host {
                     host.give(said(files, brought), outgoing);
                 }
                 Some(Err(why)) => host.put_back(outgoing, why),
-                None => host.put_back(outgoing, "That could not be sent."),
+                None => host.put_back(outgoing, tr("app.host.that_could_not_be_sent")),
             }
         });
     }
@@ -1211,18 +1226,20 @@ impl Host {
     pub(super) fn give(&self, call: Call, outgoing: Outgoing) {
         match self.client.with(|client| client.say(call)) {
             Some(said) => self.outgoing.with(|all| drop(all.insert(said, outgoing))),
-            None => self.put_back(outgoing, "The host did not hear that."),
+            None => self.put_back(outgoing, tr("common.host_did_not_hear")),
         }
     }
 
     fn put_back_note(&self, session: Option<&SessionId>, shown: bool) -> String {
         match session {
-            _ if shown => "What you said is back in the line.".to_owned(),
+            _ if shown => tr_string("app.host_send.what_you_said_is_back_in_the_line"),
             Some(session) => match untracked(|| self.session(session)) {
-                Some(known) => format!("What you said to \u{201c}{}\u{201d} is back in its line.", known.title),
-                None => "What you said to that session is back in its line.".to_owned(),
+                Some(known) => {
+                    tr_args_string("app.host_send.what_you_said_to_title_is_back_in_its_li", &[("title", &known.title)])
+                }
+                None => tr_string("app.host_send.what_you_said_to_that_session_is_back_in"),
             },
-            None => "What you said for a new session is back in its line.".to_owned(),
+            None => tr_string("app.host_send.what_you_said_for_a_new_session_is_back"),
         }
     }
 
@@ -1348,7 +1365,7 @@ impl Host {
         {
             base.push(AgentCommand {
                 name: "artifact".to_owned(),
-                about: "Review session artifacts".to_owned(),
+                about: tr_string("app.host_send.review_session_artifacts"),
                 hint: "[name]".to_owned(),
             });
         }
@@ -1366,7 +1383,7 @@ impl Host {
         if let Some(session) = self.open.get_untracked() {
             let asks = Call::Prefer { session, option: option.to_owned(), value: value.to_owned() };
             if !self.ask(asks) {
-                self.say("The host did not hear that.");
+                self.say(tr("common.host_did_not_hear"));
             }
             return;
         }
@@ -1429,7 +1446,7 @@ impl Host {
         self.quiet_sends.with(|all| all.push(session.clone()));
         if !self.ask(Call::Send(saying)) {
             self.remove_last_quiet_send(session);
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             return false;
         }
         true
@@ -1439,7 +1456,7 @@ impl Host {
     /// session summary so the offer card disappears immediately without waiting on round-trips.
     pub(crate) fn dismiss_pr_offer(&self, session: &SessionId) -> bool {
         if !self.ask(Call::GitHubDismissOffer { session: session.clone() }) {
-            self.say("The host did not hear that.");
+            self.say(tr("common.host_did_not_hear"));
             return false;
         }
         if self.sessions.with_untracked(|all| {

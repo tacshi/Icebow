@@ -1,6 +1,8 @@
 //! Remote host file & folder picker (`RemoteFilePicker`): lets mobile and desktop clients browse
 //! any directory on the target paired computer and attach files or folders with zero upload.
 
+use crate::i18n::Tr;
+use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{BrowseSort, FileEntry, FileListing};
@@ -83,15 +85,15 @@ fn format_age(modified_ms: u64, now_ms: u64) -> Option<String> {
     }
     let secs = (now_ms - modified_ms) / 1000;
     let text = if secs < 60 {
-        "Just now".to_owned()
+        tr_string("app.line_file_browser.just_now")
     } else if secs < 3600 {
-        format!("{}m ago", secs / 60)
+        tr_args_string("app.line_file_browser.nm_ago", &[("n", &(secs / 60))])
     } else if secs < 86_400 {
-        format!("{}h ago", secs / 3600)
+        tr_args_string("app.line_file_browser.nh_ago", &[("n", &(secs / 3600))])
     } else if secs < 2 * 86_400 {
-        "Yesterday".to_owned()
+        tr_string("app.line_file_browser.yesterday")
     } else {
-        format!("{}d ago", secs / 86_400)
+        tr_args_string("app.line_file_browser.nd_ago", &[("n", &(secs / 86_400))])
     };
     Some(text)
 }
@@ -102,20 +104,20 @@ fn entry_subtitle(entry: &FileEntry, at_root: bool, now_ms: u64) -> SharedString
     }
     if entry.is_dir {
         let kind = if entry.project {
-            "Project"
+            tr("app.line_file_browser.project")
         } else if entry.repository {
-            "Repository"
+            tr("app.line_file_browser.repository")
         } else {
-            "Folder"
+            tr("app.line_along.folder")
         };
         return match format_age(entry.modified_ms, now_ms) {
             Some(age) => format!("{kind} \u{00b7} {age}").into(),
-            None => kind.into(),
+            None => kind,
         };
     }
     let ext = std::path::Path::new(&entry.name)
         .extension()
-        .map_or_else(|| "File".to_owned(), |ext| ext.to_string_lossy().to_uppercase());
+        .map_or_else(|| tr_string("app.line_along.file"), |ext| ext.to_string_lossy().to_uppercase());
     let size = file_size(entry.bytes);
     match format_age(entry.modified_ms, now_ms) {
         Some(age) => format!("{ext} \u{00b7} {size} \u{00b7} {age}").into(),
@@ -123,13 +125,13 @@ fn entry_subtitle(entry: &FileEntry, at_root: bool, now_ms: u64) -> SharedString
     }
 }
 
-fn group_heading(group: &str) -> &'static str {
+fn group_heading(group: &str) -> SharedString {
     match group {
-        "session" => "Current session",
-        "place" => "Quick places",
-        "project" => "Projects",
-        "drive" => "Drives",
-        _ => "",
+        "session" => tr("app.line_file_browser.current_session"),
+        "place" => tr("app.line_file_browser.quick_places"),
+        "project" => tr("app.line_file_browser.projects"),
+        "drive" => tr("app.line_file_browser.drives"),
+        _ => SharedString::default(),
     }
 }
 
@@ -206,7 +208,7 @@ fn selected_pill(item: ReadSignal<PickedRemoteFile>, on_remove: impl Fn(&str) + 
         .hover(|s| s.bg(|| theme().border))
         .active(move |s| s.scale(scale))
         .focus_visible(focus_ring)
-        .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
+        .accessibility_label(move || Some(tr_args("app.line_session_picker.remove_name", &[("name", &name())])))
         .on_press(move || on_remove(&remove_path))
         .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(glyph, 13.0)))
         .child(label(name, Type::Micro).font_weight(STRONG).number_of_lines(1).max_w(px(150.0)))
@@ -345,7 +347,7 @@ where
 
             let heading = move || match at() {
                 Some(path) => leaf_name(&path),
-                None => SharedString::from(format!("Files on {}", host_name())),
+                None => tr_args("app.line_file_browser.files_on_name", &[("name", &host_name())]),
             };
 
             let search_bar = {
@@ -359,7 +361,7 @@ where
                 };
                 view().child(keyed_search(
                     element_ref(),
-                    "Filter files and folders",
+                    Tr("app.line_file_browser.filter_files_and_folders"),
                     typed,
                     on_type,
                     clear,
@@ -386,11 +388,9 @@ where
                     };
                     let go_places = move || navigate(None);
                     let path_text = move || short_path(&at().unwrap_or_default());
-                    let sort_label = move || {
-                        SharedString::from(match sort.get() {
-                            BrowseSort::Recent => "Recent",
-                            BrowseSort::Name => "A\u{2013}Z",
-                        })
+                    let sort_label = move || match sort.get() {
+                        BrowseSort::Recent => tr("app.line_file_browser.recent"),
+                        BrowseSort::Name => tr("app.files.a_to_z"),
                     };
                     let hidden_glyph = move || if show_hidden.get() { Icon::Eye } else { Icon::EyeOff };
                     view()
@@ -409,8 +409,8 @@ where
                                     toggle_pill(
                                         || false,
                                         || Icon::Home,
-                                        || "Places".into(),
-                                        || "Back to quick places".into(),
+                                        || tr("app.line_file_browser.places"),
+                                        || tr("app.line_file_browser.back_to_quick_places"),
                                         go_places,
                                     )
                                     .flex_shrink_0(),
@@ -429,18 +429,20 @@ where
                                     move || sort.get() == BrowseSort::Recent,
                                     || Icon::Sliders,
                                     sort_label,
-                                    move || format!("Sort order: {}", sort_label()).into(),
+                                    move || {
+                                        tr_args("app.line_file_browser.sort_order_order", &[("order", &sort_label())])
+                                    },
                                     toggle_sort,
                                 ))
                                 .child(toggle_pill(
                                     move || show_hidden.get(),
                                     hidden_glyph,
-                                    || "Hidden".into(),
+                                    || tr("app.line_file_browser.hidden"),
                                     move || {
                                         if show_hidden.get() {
-                                            "Hide hidden files".into()
+                                            tr("app.line_file_browser.hide_hidden_files")
                                         } else {
-                                            "Show hidden files".into()
+                                            tr("app.line_file_browser.show_hidden_files")
                                         }
                                     },
                                     toggle_hidden,
@@ -460,11 +462,14 @@ where
                     return view()
                         .py_6()
                         .px_2()
-                        .child(muted(format!("{} is offline.", host_name()), Type::Step))
+                        .child(muted(
+                            tr_args_string("app.line_file_browser.name_is_offline", &[("name", &host_name())]),
+                            Type::Step,
+                        ))
                         .into_element();
                 }
                 match listing() {
-                    None => waiting("Looking\u{2026}").into_element(),
+                    None => waiting(tr("app.line_file_browser.looking")).into_element(),
                     Some(FileListing { unreadable: Some(why), .. }) => {
                         view().py_4().px_2().child(muted(why, Type::Step).text_pretty()).into_element()
                     }
@@ -475,7 +480,7 @@ where
                         let rows = move || {
                             let entries = filtered_entries.get();
                             let searching = !query.with(String::is_empty);
-                            let mut out: Vec<(String, Option<&'static str>, FileEntry, String)> =
+                            let mut out: Vec<(String, Option<SharedString>, FileEntry, String)> =
                                 Vec::with_capacity(entries.len());
                             let mut prev_group = String::new();
                             for entry in entries {
@@ -496,15 +501,15 @@ where
                                 let msg = move || {
                                     let q = query.get();
                                     if q.trim().is_empty() {
-                                        SharedString::from("No files in this folder.")
+                                        tr("app.line_file_browser.no_files_in_this_folder")
                                     } else {
-                                        SharedString::from(format!("No matches for \u{201c}{}\u{201d}.", q.trim()))
+                                        tr_args("app.line_file_browser.no_matches_for_query", &[("query", &q.trim())])
                                     }
                                 };
                                 view().py_6().px_2().child(muted(msg, Type::Step))
                             },
                         );
-                        let row_view = move |item: ReadSignal<(String, Option<&'static str>, FileEntry, String)>, _| {
+                        let row_view = move |item: ReadSignal<(String, Option<SharedString>, FileEntry, String)>, _| {
                             dynamic(move || {
                                 let (path, header, entry, from) = item.get();
                                 let name: SharedString = entry.name.clone().into();
@@ -552,16 +557,26 @@ where
                                             .focus_visible(focus_ring)
                                             .accessibility_label(move || {
                                                 Some(SharedString::from(if picked() {
-                                                    format!("Remove folder {label_name}")
+                                                    tr_args_string(
+                                                        "app.line_file_browser.remove_folder_name",
+                                                        &[("name", &label_name)],
+                                                    )
                                                 } else {
-                                                    format!("Attach folder {label_name}")
+                                                    tr_args_string(
+                                                        "app.line_file_browser.attach_folder_name",
+                                                        &[("name", &label_name)],
+                                                    )
                                                 }))
                                             })
                                             .on_press(move || toggle_pick(folder_pick.clone()))
                                             .child(
                                                 label(
                                                     move || {
-                                                        SharedString::from(if picked() { "Added" } else { "+ Attach" })
+                                                        if picked() {
+                                                            tr("app.line_file_browser.added")
+                                                        } else {
+                                                            tr("app.files.plus_attach")
+                                                        }
                                                     },
                                                     Type::Micro,
                                                 )
@@ -584,7 +599,10 @@ where
                                         .hover(|s| s.bg(|| theme().muted))
                                         .active(|s| s.bg(|| theme().muted))
                                         .focus_visible(focus_ring)
-                                        .accessibility_label(Some(SharedString::from(format!("Open folder {name}"))))
+                                        .accessibility_label(Some(tr_args(
+                                            "app.line_file_browser.open_folder_name",
+                                            &[("name", &name)],
+                                        )))
                                         .on_press(move || navigate(Some(open_path.clone())))
                                         .child(tile)
                                         .child(
@@ -647,7 +665,10 @@ where
                                                 .active(|s| s.bg(|| theme().muted))
                                                 .focus_visible(focus_ring)
                                                 .accessibility_label(move || {
-                                                    Some(SharedString::from(format!("Look at {look_name}")))
+                                                    Some(tr_args(
+                                                        "app.line_file_browser.look_at_name",
+                                                        &[("name", &look_name)],
+                                                    ))
                                                 })
                                                 .on_press(move || {
                                                     let shots: Vec<(SharedString, SharedString)> = filtered_entries
@@ -682,7 +703,10 @@ where
                                                     Some(SharedString::from(if picked() {
                                                         format!("{spoken_name}, selected")
                                                     } else {
-                                                        format!("Select {spoken_name}")
+                                                        tr_args_string(
+                                                            "app.line_file_browser.select_name",
+                                                            &[("name", &spoken_name)],
+                                                        )
                                                     }))
                                                 })
                                                 .on_press(move || toggle_pick(file_pick.clone()))
@@ -717,7 +741,10 @@ where
                                                 Some(SharedString::from(if picked() {
                                                     format!("{spoken_name}, selected")
                                                 } else {
-                                                    format!("Select {spoken_name}")
+                                                    tr_args_string(
+                                                        "app.line_file_browser.select_name",
+                                                        &[("name", &spoken_name)],
+                                                    )
                                                 }))
                                             })
                                             .on_press(move || toggle_pick(file_pick.clone()))
@@ -766,14 +793,16 @@ where
                     let cur_picked = move || at().is_some_and(|p| is_picked(&p));
                     let label_text = move || {
                         if cur_picked() {
-                            SharedString::from("Folder added")
+                            tr("app.line_file_browser.folder_added")
                         } else {
-                            SharedString::from("Attach folder")
+                            tr("app.line_file_browser.attach_folder")
                         }
                     };
                     button(Variant::Soft, Size::Md, label_text)
                         .accessibility_label(move || {
-                            at().map(|p| SharedString::from(format!("Attach folder {}", leaf_name(&p))))
+                            at().map(|p| {
+                                tr_args("app.line_file_browser.attach_folder_name", &[("name", &leaf_name(&p))])
+                            })
                         })
                         .on_press(move || {
                             if let Some(path) = at() {
@@ -786,9 +815,9 @@ where
 
             let confirm_label = move || {
                 selected.with(|all| match all.as_slice() {
-                    [] => SharedString::from("Select files to attach"),
-                    [only] => SharedString::from(format!("Attach {}", only.name)),
-                    many => SharedString::from(format!("Attach {} items", many.len())),
+                    [] => tr("app.line_file_browser.select_files_to_attach"),
+                    [only] => tr_args("app.line_file_browser.attach_name", &[("name", &only.name)]),
+                    many => tr_args("app.line_file_browser.attach_n_items", &[("n", &many.len())]),
                 })
             };
 
@@ -809,7 +838,7 @@ where
                 )
                 .child(
                     muted(
-                        move || SharedString::from(format!("Stays on {} \u{00b7} zero upload", host_name())),
+                        move || tr_args("app.line_file_browser.stays_on_host_zero_upload", &[("host", &host_name())]),
                         Type::Micro,
                     )
                     .px_0p5(),
@@ -821,7 +850,8 @@ where
         let present = move || {
             if !is_desktop() {
                 let (heading, at_root, search_bar, toolbar, list_body, footer) = content();
-                let close_btn = BarButton::new("remote-files-close", Icon::Close, "xmark", || "Close".into(), close);
+                let close_btn =
+                    BarButton::new("remote-files-close", Icon::Close, "xmark", || tr("common.close"), close);
                 let keyboard = || keyboard_height().0 > 0.0;
                 let back_row = when(
                     move || !at_root(),
@@ -830,7 +860,7 @@ where
                             .flex_row()
                             .items_center()
                             .gap_1p5()
-                            .child(small_icon_button(Icon::Back, || "Back".into()).on_press(go_up))
+                            .child(small_icon_button(Icon::Back, || tr("app.line_file_browser.back")).on_press(go_up))
                             .child(label(heading, Type::Step).font_weight(STRONG).number_of_lines(1).flex_1())
                     },
                 );
@@ -898,14 +928,17 @@ where
                                 .gap_2()
                                 .child(when(
                                     move || !at_root(),
-                                    move || small_icon_button(Icon::Back, || "Back".into()).on_press(go_up),
+                                    move || {
+                                        small_icon_button(Icon::Back, || tr("app.line_file_browser.back"))
+                                            .on_press(go_up)
+                                    },
                                 ))
                                 .child(when(at_root, || {
                                     view().text_color(|| theme().muted_foreground).child(icon(Icon::Computer, 16.0))
                                 }))
                                 .child(label(heading, Type::Step).font_weight(STRONG).number_of_lines(1).flex_1()),
                         )
-                        .child(small_icon_button(Icon::Close, || "Close".into()).on_press(close));
+                        .child(small_icon_button(Icon::Close, || tr("common.close")).on_press(close));
 
                     view()
                         .w(|| px(tokens::floating(DIALOG_WIDTH)))
@@ -953,7 +986,7 @@ where
                 .pointer_events(PointerEvents::BoxNone)
                 .child(middle);
             dialog()
-                .label(move || SharedString::from(format!("Files on {}", host_name())))
+                .label(move || tr_args("app.line_file_browser.files_on_name", &[("name", &host_name())]))
                 .animation(ModalAnimation::Fade)
                 .on_cancel(close)
                 .child(backdrop)

@@ -1,5 +1,6 @@
 //! Pull request / issue detail view registered as a built-in [`Surface`] inside the Right Stage.
 
+use crate::i18n::{tr, tr_args};
 use icebow_proto::{GitHubDetail, GitHubKind};
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -21,13 +22,14 @@ use super::{
 
 pub(super) fn stage_surface_title(kind: GitHubKind, number: u64) -> SharedString {
     match kind {
-        GitHubKind::Issue => format!("Issue #{number}").into(),
+        GitHubKind::Issue => tr_args("app.github_surface.issue_number", &[("number", &number)]),
         _ => format!("PR #{number}").into(),
     }
 }
 
 pub(super) fn stage_header_subtitle(project: &str, state: Option<&str>, loading: bool) -> SharedString {
-    let status = state.or(loading.then_some("Loading\u{2026}"));
+    let loading_says = tr("app.github_surface.loading");
+    let status = state.or(loading.then_some(loading_says.as_str()));
     match (project.is_empty(), status) {
         (true, Some(status)) => SharedString::from(status.to_owned()),
         (true, None) => SharedString::default(),
@@ -58,13 +60,13 @@ impl Surface for GitHubSurface {
                 stage
                     .opened_github_item()
                     .map(|item| stage_surface_title(item.kind, item.number))
-                    .unwrap_or_else(|| SharedString::from("Pull request"))
+                    .unwrap_or_else(|| tr("app.github_surface.pull_request"))
             }),
             close_label: computed(move || {
                 if stage.opened_github_item().is_some_and(|item| item.kind == GitHubKind::Issue) {
-                    SharedString::from("Close issue")
+                    tr("app.github_surface.close_issue")
                 } else {
-                    SharedString::from("Close pull request")
+                    tr("app.github_surface.close_pull_request")
                 }
             }),
             icon: Icon::PullRequest,
@@ -180,38 +182,37 @@ impl Surface for GitHubSurface {
                 fetch_detail(item.host, item.project, item.kind, item.number);
             }
         };
-        let refresh_btn = small_icon_button(Icon::Refresh, || "Refresh GitHub".into())
+        let refresh_btn = small_icon_button(Icon::Refresh, || tr("app.screens_github.refresh_github"))
             .on_press(do_refresh)
             .nav_focus_scoped(NavZone::Stage, 0, 500, false, move || {
                 do_refresh();
                 true
             });
-        let external_btn =
-            when(
-                move || url.with(Option::is_some),
-                move || {
-                    let do_external = move || {
-                        if let Some(u) = url.get_untracked()
-                            && is_safe_http_url(&u)
-                        {
-                            drop(open_url(u));
-                        }
-                    };
-                    small_icon_button(Icon::External, || "Open on GitHub".into())
-                        .on_press(do_external)
-                        .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
-                            do_external();
-                            true
-                        })
-                },
-            );
+        let external_btn = when(
+            move || url.with(Option::is_some),
+            move || {
+                let do_external = move || {
+                    if let Some(u) = url.get_untracked()
+                        && is_safe_http_url(&u)
+                    {
+                        drop(open_url(u));
+                    }
+                };
+                small_icon_button(Icon::External, || tr("app.ui_github.open_on_github"))
+                    .on_press(do_external)
+                    .nav_focus_scoped(NavZone::Stage, 0, 520, false, move || {
+                        do_external();
+                        true
+                    })
+            },
+        );
         let do_browse = move || {
             if let Some(item) = untracked(|| stage.opened_github_item()) {
                 stage.close_opened_github_item();
                 open.open_item(item.host, item.project, item.kind, item.number);
             }
         };
-        let browse_btn = small_icon_button(Icon::Sidebar, || "Browse all PRs and issues".into())
+        let browse_btn = small_icon_button(Icon::Sidebar, || tr("app.github_surface.browse_all_prs_and_issues"))
             .on_press(do_browse)
             .nav_focus_scoped(NavZone::Stage, 0, 540, false, move || {
                 do_browse();

@@ -94,9 +94,9 @@ enum Heard {
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
-const ALLOW: &str = "Allow once";
+const ALLOW: &str = "app.screens_notices.allow_once";
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
-const DENY: &str = "Deny";
+const DENY: &str = "app.screens_notices.deny";
 const BETWEEN: char = '\u{1f}';
 
 pub(super) fn local_notice_token() -> &'static str {

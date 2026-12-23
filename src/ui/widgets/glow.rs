@@ -1,3 +1,4 @@
+use crate::i18n::{tr_args_string, tr_string};
 use std::path::PathBuf;
 
 use icebow_proto::{HostActivity, SessionId};
@@ -61,9 +62,11 @@ pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<
     let pick_computer = hosts.iter().filter(|host| host.activity.computer).min_by_key(|host| host.elsewhere);
     if let Some(host) = pick_computer {
         let mut text = match (&host.activity.computer_session, host.activity.computer_device.as_deref()) {
-            (Some(id), _) => format!("Using screen \u{b7} {}", id.0),
-            (None, Some(device)) if !device.is_empty() => format!("{device} using screen"),
-            _ => "Using screen".to_owned(),
+            (Some(id), _) => tr_args_string("app.widgets_glow.using_screen_where", &[("where", &id.0)]),
+            (None, Some(device)) if !device.is_empty() => {
+                tr_args_string("app.widgets_glow.device_using_screen", &[("device", &device)])
+            }
+            _ => tr_string("app.widgets_glow.using_screen"),
         };
         if many_hosts && host.elsewhere && !host.computer_name.is_empty() {
             text.push_str(&format!(" on {}", host.computer_name));
@@ -77,9 +80,9 @@ pub(crate) fn resolve_glow(hosts: &[HostGlowInput], many_hosts: bool) -> Option<
     if let Some(host) = pick_browser {
         let count = host.activity.browser_sessions.len();
         let mut text = if count == 1 {
-            format!("Using browser \u{b7} {}", host.activity.browser_sessions[0].0)
+            tr_args_string("app.widgets_glow.using_browser_where", &[("where", &host.activity.browser_sessions[0].0)])
         } else {
-            format!("Using browser \u{b7} {count} sessions")
+            tr_args_string("app.widgets_glow.using_browser_count_sessions", &[("count", &count)])
         };
         if many_hosts && host.elsewhere && !host.computer_name.is_empty() {
             text.push_str(&format!(" on {}", host.computer_name));

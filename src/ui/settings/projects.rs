@@ -1,5 +1,7 @@
 //! Folder browser and project-folder management rows for Settings and folder pickers.
 
+use crate::i18n::tr_args;
+use crate::i18n::{Tr, tr, tr_args_string, tr_string};
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -82,35 +84,38 @@ where
             Some(Listing { at: Some(_), up, .. }) => on_open(up),
             Some(Listing { at: None, .. }) | None => on_leave(),
         };
-        let heading = move || at().map_or_else(|| SharedString::from("Choose a folder"), |at| named(&at));
-        let top = view()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_0p5()
-            .child(small_icon_button(Icon::Back, || "Back".into()).on_press(back).nav_focus_in_scope(
-                1,
-                10,
-                false,
-                move || {
-                    back();
-                    true
-                },
-            ))
-            .child(
-                label(heading, Type::Meta)
-                    .number_of_lines(1)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .font_weight(STRONG)
-                    .text_color(|| theme().muted_foreground),
-            );
+        let heading = move || at().map_or_else(|| tr("app.settings_projects.choose_a_folder"), |at| named(&at));
+        let top =
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_0p5()
+                .child(
+                    small_icon_button(Icon::Back, || tr("app.line_file_browser.back"))
+                        .on_press(back)
+                        .nav_focus_in_scope(1, 10, false, move || {
+                            back();
+                            true
+                        }),
+                )
+                .child(
+                    label(heading, Type::Meta)
+                        .number_of_lines(1)
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .font_weight(STRONG)
+                        .text_color(|| theme().muted_foreground),
+                );
         let folder = move |folder: ReadSignal<Folder>, _| {
             let path = folder.with_untracked(|folder| folder.path.clone());
             let glyph = if folder.with_untracked(|folder| folder.repository) { Icon::Branch } else { Icon::Folder };
             let under = when(
                 move || folder.with(|folder| folder.project),
-                || label("A project already", Type::Meta).text_color(|| theme().muted_foreground),
+                || {
+                    label(Tr("app.settings_projects.a_project_already"), Type::Meta)
+                        .text_color(|| theme().muted_foreground)
+                },
             );
             let opens =
                 view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::ChevronRight, 16.0));
@@ -126,14 +131,16 @@ where
             label(says, Type::Step).px_1p5().py_1().text_pretty().text_color(|| theme().muted_foreground)
         };
         let body = dynamic(move || match listing() {
-            None => quiet("Looking\u{2026}".into()).into_element(),
+            None => quiet(tr("app.panels_background.looking")).into_element(),
             Some(Listing { unreadable: Some(why), .. }) => quiet(why).into_element(),
-            Some(Listing { folders, .. }) if folders.is_empty() => quiet("No folders in here.".into()).into_element(),
+            Some(Listing { folders, .. }) if folders.is_empty() => {
+                quiet(tr("app.settings_projects.no_folders_in_here")).into_element()
+            }
             Some(_) => {
                 let folders = move || listing().map(|listing| listing.folders).unwrap_or_default();
                 scroll()
                     .max_h(px(320.0))
-                    .label("Folders")
+                    .label(Tr("app.settings_projects.folders"))
                     .child(view().gap_0p5().child(each(folders, |folder: &Folder| folder.path.clone(), folder)))
                     .into_element()
             }
@@ -146,9 +153,12 @@ where
                         && at.is_some_and(|at| listing.folders.iter().any(|f| f.path == at && f.project))
                 });
                 SharedString::from(if already {
-                    "Add it again".to_owned()
+                    tr_string("app.settings_projects.add_it_again")
                 } else {
-                    format!("Add {}", at().map(|at| named(&at)).unwrap_or_default())
+                    tr_args_string(
+                        "app.settings_projects.add_name",
+                        &[("name", &at().map(|at| named(&at)).unwrap_or_default())],
+                    )
                 })
             };
             view().pt_1().child(
@@ -207,9 +217,9 @@ where
             let key = kept.with_untracked(|kept| kept.key.clone());
             let name = move || kept.with(|kept| kept.name.clone());
             let key_nav = key.clone();
-            let remove = row_button("Remove", true)
+            let remove = row_button(Tr("common.remove"), true)
                 .disabled(move || !here())
-                .accessibility_label(move || Some(SharedString::from(format!("Remove {}", name()))))
+                .accessibility_label(move || Some(tr_args("app.line_session_picker.remove_name", &[("name", &name())])))
                 .on_press(move || on_remove(&key))
                 .nav_focus_in_scope_when(2, 100, false, here, move || {
                     on_remove(&key_nav);
@@ -218,8 +228,8 @@ where
             let mark = project_mark(&kept.with_untracked(|kept| kept.name.clone()), TILE);
             named_row(mark, name, path_line(move || kept.with(|kept| kept.path.clone())), remove)
         };
-        let none = when(move || projects().is_empty(), || note("No projects yet."));
-        let away = when(move || !here(), || note("Away just now. Its projects can be changed once it is back."));
+        let none = when(move || projects().is_empty(), || note(tr("app.line_picker.no_projects_yet")));
+        let away = when(move || !here(), || note(tr("app.settings_projects.away_just_now_its_projects_can_be_change")));
         let add = dynamic(move || {
             if browsing.get() {
                 return view()
@@ -238,7 +248,7 @@ where
                     on_add();
                 }
             };
-            let add = tile_row(glyph_tile(Icon::Plus), "Add a folder\u{2026}", None::<View>, view())
+            let add = tile_row(glyph_tile(Icon::Plus), tr("app.line_picker.add_a_folder"), None::<View>, view())
                 .disabled(move || !here())
                 .disabled_style(|s| s.opacity(0.55))
                 .on_press(start)

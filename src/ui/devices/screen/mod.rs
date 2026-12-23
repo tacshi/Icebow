@@ -1,3 +1,4 @@
+use crate::i18n::Tr;
 use std::time::Duration;
 
 use icebow_proto::{Key, KeyModifiers, MouseButton, PointerPhase};
@@ -1139,7 +1140,7 @@ fn screen_picture_with(
         .bg(|| theme().muted)
         .accessible(true)
         .role(AccessibilityRole::Button)
-        .label("The computer\u{2019}s screen")
+        .label(Tr("app.devices_screen.the_computers_screen"))
         .focusable(move || taking.get())
         .capture_keys(move || if taking.get() { KeyCapture::All } else { KeyCapture::None })
         .on_layout(move |bounds: &Bounds<Points>| {
@@ -1366,7 +1367,7 @@ fn device_picture_with(
         .overflow_hidden()
         .accessible(true)
         .role(AccessibilityRole::Button)
-        .label("The simulator\u{2019}s screen")
+        .label(Tr("app.devices_screen.the_simulators_screen"))
         .on_layout(move |bounds: &Bounds<Points>| {
             if room.get_untracked() != bounds.size {
                 room.set(bounds.size);
@@ -1493,7 +1494,7 @@ pub fn secret_field_with_focus(
         .placeholder(invites)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(name)
+        .label(crate::i18n::tr_or_literal(name))
         .flex_1()
         .min_w(px(0.0))
         .h(px(tokens::control()))
@@ -1507,7 +1508,7 @@ pub fn secret_field_with_focus(
         Some(handle) => field.element_ref(handle),
         None => field,
     };
-    let go = inline_commit_icon_button(|| Icon::Onward, acts)
+    let go = inline_commit_icon_button(|| Icon::Onward, move || crate::i18n::tr_or_literal(acts()))
         .disabled(move || typed.with(String::is_empty))
         .on_press(send)
         .nav_focus_in_scope_when(
@@ -1619,7 +1620,7 @@ pub fn live_text_field(
         .placeholder(invites)
         .placeholder_color(|| color(theme().muted_foreground))
         .caret_color(|| color(theme().ring))
-        .label(name)
+        .label(crate::i18n::tr_or_literal(name))
         .flex_1()
         .min_w(px(0.0))
         .h(px(tokens::control()))

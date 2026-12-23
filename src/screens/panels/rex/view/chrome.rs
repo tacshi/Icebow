@@ -1,5 +1,7 @@
 //! Top-bar window/pane tabs, context strip, mobile pane menu, and blocked-attention banner.
 
+use crate::i18n::{Tr, tr};
+use crate::i18n::{l, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{RexAddMode, RexLayoutNode, RexPaneSnapshot, clean_rex_pwd};
@@ -123,23 +125,24 @@ pub(super) fn top_bar_windows_strip(
 ) -> View {
     let on_add = Rc::new(on_add);
     let on_add_remote = on_add.clone();
-    let add_btn = small_icon_button(Icon::Plus, action_tooltip(|| "New tab".into(), ActionId::TerminalNewTab))
-        .size(px(26.0))
-        .flex_shrink_0()
-        .test_id("rex-pane-add")
-        .disabled(adding)
-        .on_press(move || on_add())
-        .nav_focus_scoped_when(
-            NavZone::Session,
-            0,
-            190,
-            false,
-            move || !adding(),
-            move || {
-                on_add_remote();
-                true
-            },
-        );
+    let add_btn =
+        small_icon_button(Icon::Plus, action_tooltip(|| tr("app.sessions_bars.new_tab"), ActionId::TerminalNewTab))
+            .size(px(26.0))
+            .flex_shrink_0()
+            .test_id("rex-pane-add")
+            .disabled(adding)
+            .on_press(move || on_add())
+            .nav_focus_scoped_when(
+                NavZone::Session,
+                0,
+                190,
+                false,
+                move || !adding(),
+                move || {
+                    on_add_remote();
+                    true
+                },
+            );
 
     if windows.len() <= 1 {
         return view().flex_row().items_center().flex_shrink_0().window_drag(false).child(add_btn);
@@ -175,8 +178,12 @@ pub(super) fn top_bar_windows_strip(
                 }
             };
 
-            let close_tip = if close_window.panes.len() > 1 { "Close this tab" } else { "Close this pane" };
-            let close_btn = small_icon_button(Icon::Close, move || close_tip.into())
+            let close_tip = l(if close_window.panes.len() > 1 {
+                "app.view_chrome.close_this_tab"
+            } else {
+                "app.view_chrome.close_this_pane"
+            });
+            let close_btn = small_icon_button(Icon::Close, close_tip)
                 .size(px(20.0))
                 .test_id(&close_key)
                 .on_press(move || on_close(close_window.clone()))
@@ -232,7 +239,7 @@ pub(super) fn top_bar_windows_strip(
 
     let tab_list = base_tabs()
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label("Session tabs")
+        .accessibility_label(tr("app.view_chrome.session_tabs"))
         .indicator_style(|s| s.top(px(0.0)).bottom(px(0.0)).rounded(|| corner(Corner::Small)).bg(|| theme().muted))
         .flex_row()
         .items_center()
@@ -261,7 +268,14 @@ pub(super) fn top_bar_windows_strip(
         .window_drag(false)
         .test_id("rex-pane-tabs")
         .child(sep)
-        .child(scroll().horizontal().flex_shrink(1.0).min_w(px(0.0)).label("Session tabs").child(tab_list))
+        .child(
+            scroll()
+                .horizontal()
+                .flex_shrink(1.0)
+                .min_w(px(0.0))
+                .label(Tr("app.view_chrome.session_tabs"))
+                .child(tab_list),
+        )
         .child(add_btn)
 }
 
@@ -325,47 +339,48 @@ pub(in crate::screens::panels::rex) fn mobile_pane_menu_items_with(
         let entries = panes.iter().zip(titles).enumerate().map(|(i, (pane, title))| {
             MenuButtonItem::new(format!("pane:{i}"), title).checked(pane.target.block_id == active_block)
         });
-        sections.push(MenuButtonItem::section("Panes", entries).single_selection(true));
+        sections.push(MenuButtonItem::section(tr("app.view_chrome.panes"), entries).single_selection(true));
     }
     let mut actions = Vec::new();
     if show_continue {
         actions.push(
-            MenuButtonItem::new("act:continue", "Continue in Icebow")
+            MenuButtonItem::new("act:continue", tr("app.sessions_bars.continue_in_icebow"))
                 .icon("arrow.up.right.square")
                 .svg(Icon::MessageForward.bar_symbol()),
         );
     }
     actions.extend([
-        MenuButtonItem::new("act:add", "New tab").icon("plus").svg(Icon::Plus.bar_symbol()),
-        MenuButtonItem::new("act:split-right", "Split right")
+        MenuButtonItem::new("act:add", tr("app.sessions_bars.new_tab")).icon("plus").svg(Icon::Plus.bar_symbol()),
+        MenuButtonItem::new("act:split-right", tr("app.view_chrome.split_right"))
             .icon("rectangle.split.2x1")
             .svg(Icon::SideBySide.bar_symbol()),
-        MenuButtonItem::new("act:split-down", "Split down").icon("rectangle.split.1x2").svg(Icon::Stacked.bar_symbol()),
+        MenuButtonItem::new("act:split-down", tr("app.view_chrome.split_down"))
+            .icon("rectangle.split.1x2")
+            .svg(Icon::Stacked.bar_symbol()),
     ]);
     if is_split || is_zoomed {
         actions.push(
-            MenuButtonItem::new("act:zoom", if is_zoomed { "Restore split" } else { "Zoom pane" })
-                .icon(if is_zoomed {
-                    "arrow.down.right.and.arrow.up.left"
-                } else {
-                    "arrow.up.left.and.arrow.down.right"
-                })
-                .svg(if is_zoomed { Icon::Shrink.bar_symbol() } else { Icon::Expand.bar_symbol() }),
+            MenuButtonItem::new(
+                "act:zoom",
+                if is_zoomed { tr("app.view_chrome.restore_split") } else { tr("app.view_chrome.zoom_pane") },
+            )
+            .icon(if is_zoomed { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" })
+            .svg(if is_zoomed { Icon::Shrink.bar_symbol() } else { Icon::Expand.bar_symbol() }),
         );
     }
     actions.push(
-        MenuButtonItem::new("act:reconnect", "Reconnect terminal stream")
+        MenuButtonItem::new("act:reconnect", tr("app.split_chrome.reconnect_terminal_stream"))
             .icon("arrow.clockwise")
             .svg(Icon::Refresh.bar_symbol())
             .disabled(loading),
     );
     actions.push(
-        MenuButtonItem::new("act:close", "Close this pane")
+        MenuButtonItem::new("act:close", tr("app.view_chrome.close_this_pane"))
             .icon("xmark")
             .svg(Icon::Close.bar_symbol())
             .destructive(true),
     );
-    sections.push(MenuButtonItem::section("Actions", actions));
+    sections.push(MenuButtonItem::section(tr("app.split_chrome.actions"), actions));
     sections
 }
 
@@ -510,7 +525,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
             .gap_1()
             .flex_shrink_0()
             .child(view().size(px(6.0)).rounded_full().bg(|| ink(Ink::Live)))
-            .child(label("Live", Type::Micro).text_color(|| theme().muted_foreground))
+            .child(label(Tr("app.view_chrome.live"), Type::Micro).text_color(|| theme().muted_foreground))
     });
 
     let pwd_el = (!pwd_shared.is_empty())
@@ -519,9 +534,9 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
     let desktop_continue = on_continue.clone();
     let continue_btn = (is_desktop() && show_continue).then(move || {
         let desktop_continue_remote = desktop_continue.clone();
-        icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, "Continue")
-            .accessibility_label(|| Some("Continue in Icebow".into()))
-            .child(hint_on("Continue in Icebow", Placement::Bottom))
+        icon_text_button(Variant::Ghost, Size::Xs, Icon::MessageForward, tr("common.continue"))
+            .accessibility_label(|| Some(tr("app.sessions_bars.continue_in_icebow")))
+            .child(hint_on(tr("app.sessions_bars.continue_in_icebow"), Placement::Bottom))
             .test_id("rex-continue-icebow")
             .on_press(move || desktop_continue())
             .nav_focus_scoped(NavZone::Session, 1, 100, true, move || {
@@ -533,7 +548,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
     let desktop_reconnect = on_reconnect.clone();
     let refresh_btn = is_desktop().then(move || {
         let desktop_reconnect_remote = desktop_reconnect.clone();
-        small_icon_button(Icon::Refresh, || "Reconnect terminal stream".into())
+        small_icon_button(Icon::Refresh, || tr("app.split_chrome.reconnect_terminal_stream"))
             .test_id("rex-refresh-pane")
             .disabled(move || loading)
             .on_press(move || desktop_reconnect())
@@ -563,7 +578,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
     let desktop_float = on_float_pane;
     let float_btn = (is_desktop() && can_float).then(move || {
         let desktop_float_remote = desktop_float.clone();
-        small_icon_button(Icon::FloatPane, || "Float pane".into())
+        small_icon_button(Icon::FloatPane, || tr("app.view_chrome.float_pane"))
             .test_id("rex-float-pane")
             .on_press(move || desktop_float())
             .nav_focus_scoped(NavZone::Session, 1, 140, false, move || {
@@ -575,41 +590,47 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
     let desktop_split_r = on_split_right.clone();
     let split_right_btn = is_desktop().then(move || {
         let desktop_split_r_remote = desktop_split_r.clone();
-        small_icon_button(Icon::SideBySide, action_tooltip(|| "Split right".into(), ActionId::StageSplitTerminal))
-            .test_id("rex-split-right")
-            .disabled(adding_pane)
-            .on_press(move || desktop_split_r())
-            .nav_focus_scoped_when(
-                NavZone::Session,
-                1,
-                160,
-                false,
-                move || !adding_pane(),
-                move || {
-                    desktop_split_r_remote();
-                    true
-                },
-            )
+        small_icon_button(
+            Icon::SideBySide,
+            action_tooltip(|| tr("app.view_chrome.split_right"), ActionId::StageSplitTerminal),
+        )
+        .test_id("rex-split-right")
+        .disabled(adding_pane)
+        .on_press(move || desktop_split_r())
+        .nav_focus_scoped_when(
+            NavZone::Session,
+            1,
+            160,
+            false,
+            move || !adding_pane(),
+            move || {
+                desktop_split_r_remote();
+                true
+            },
+        )
     });
 
     let desktop_split_d = on_split_down.clone();
     let split_down_btn = is_desktop().then(move || {
         let desktop_split_d_remote = desktop_split_d.clone();
-        small_icon_button(Icon::Stacked, action_tooltip(|| "Split down".into(), ActionId::StageSplitTerminalDown))
-            .test_id("rex-split-down")
-            .disabled(adding_pane)
-            .on_press(move || desktop_split_d())
-            .nav_focus_scoped_when(
-                NavZone::Session,
-                1,
-                180,
-                false,
-                move || !adding_pane(),
-                move || {
-                    desktop_split_d_remote();
-                    true
-                },
-            )
+        small_icon_button(
+            Icon::Stacked,
+            action_tooltip(|| tr("app.view_chrome.split_down"), ActionId::StageSplitTerminalDown),
+        )
+        .test_id("rex-split-down")
+        .disabled(adding_pane)
+        .on_press(move || desktop_split_d())
+        .nav_focus_scoped_when(
+            NavZone::Session,
+            1,
+            180,
+            false,
+            move || !adding_pane(),
+            move || {
+                desktop_split_d_remote();
+                true
+            },
+        )
     });
 
     let fit_chip = size_mismatch.map(|mismatch| rex_fit_chip(mismatch, "rex-fit-size", on_fit));
@@ -617,7 +638,9 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
     let mobile_copy_btn = (!is_desktop()).then(move || {
         small_icon_button_of(
             move || if copied.get() { Icon::Check } else { Icon::Copy },
-            move || SharedString::from(if copied.get() { "Copied" } else { "Copy terminal output" }),
+            move || {
+                if copied.get() { tr("common.copied") } else { tr("app.view_chrome.copy_terminal_output") }
+            },
         )
         .style_when(move || copied.get(), |s| s.text_color(|| ink(Ink::Success)))
         .test_id("rex-copy-output")
@@ -629,7 +652,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
     let tablet_add_btn = (!is_desktop()).then(move || {
         when(panes, move || {
             let on_add = tablet_add.clone();
-            small_icon_button(Icon::Plus, || "New tab".into())
+            small_icon_button(Icon::Plus, || tr("app.sessions_bars.new_tab"))
                 .disabled(adding_pane)
                 .test_id("rex-pane-add")
                 .on_press(move || on_add())
@@ -646,7 +669,7 @@ pub(in crate::screens::panels::rex) fn context_strip_view(
             .child(icon_of(|| Icon::More, 16.0));
         let active_block_for_items = active_block;
         system_menu(
-            || "Pane actions".into(),
+            || tr("app.split_chrome.pane_actions"),
             move || {
                 let panes = session_tabs.get();
                 mobile_pane_menu_items_with(
@@ -772,7 +795,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
         )
         .child({
             let dismiss_remote = dismiss_cb.clone();
-            small_icon_button(Icon::Close, || "Dismiss attention banner".into())
+            small_icon_button(Icon::Close, || tr("app.view_chrome.dismiss_attention_banner"))
                 .test_id("rex-attention-dismiss")
                 .on_press(move || dismiss_cb())
                 .nav_focus_scoped(NavZone::Session, 2, 900, false, move || {
@@ -800,7 +823,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                 .items_center()
                 .gap_2()
                 .child(
-                    button(Variant::Primary, btn_size, "Type in terminal")
+                    button(Variant::Primary, btn_size, Tr("app.view_chrome.type_in_terminal"))
                         .test_id("rex-auth-focus")
                         .on_press(move || focus_cb())
                         .nav_focus_ring_scoped_when(
@@ -816,9 +839,9 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                         ),
                 )
                 .child(
-                    button(Variant::Danger, btn_size, "Cancel (^C)")
+                    button(Variant::Danger, btn_size, Tr("app.view_chrome.cancel_c"))
                         .test_id("rex-quick-ctrl-c")
-                        .accessibility_label(|| Some("Cancel with Control C".into()))
+                        .accessibility_label(|| Some(tr("app.view_chrome.cancel_with_control_c")))
                         .on_press(move || cancel_cb("\u{0003}"))
                         .nav_focus_scoped(NavZone::Session, 3, 20, false, move || {
                             cancel_remote("\u{0003}");
@@ -868,7 +891,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
             let ctrl_c_remote = ctrl_c_cb.clone();
             return row
                 .child(
-                    button(Variant::Ghost, btn_size, "Reply\u{2026}")
+                    button(Variant::Ghost, btn_size, Tr("app.view_chrome.reply"))
                         .test_id("rex-reply-toggle")
                         .on_press(move || force_reply.set(true))
                         .nav_focus_scoped(NavZone::Session, 3, 200, false, move || {
@@ -879,7 +902,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                 .child(
                     button(Variant::Ghost, btn_size, "Esc")
                         .test_id("rex-quick-esc")
-                        .accessibility_label(|| Some("Send Escape".into()))
+                        .accessibility_label(|| Some(tr("app.view_chrome.send_escape")))
                         .on_press(move || esc_cb("\x1b"))
                         .nav_focus_scoped(NavZone::Session, 3, 210, false, move || {
                             esc_remote("\x1b");
@@ -889,7 +912,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                 .child(
                     button(Variant::Danger, btn_size, "Ctrl+C")
                         .test_id("rex-quick-ctrl-c")
-                        .accessibility_label(|| Some("Send Control C".into()))
+                        .accessibility_label(|| Some(tr("app.view_chrome.send_control_c")))
                         .on_press(move || ctrl_c_cb("\u{0003}"))
                         .nav_focus_scoped(NavZone::Session, 3, 220, false, move || {
                             ctrl_c_remote("\u{0003}");
@@ -932,10 +955,10 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                             .w_full()
                             .test_id("rex-reply-input")
                             .value(move || reply_draft.get())
-                            .placeholder("Reply to pane\u{2026}")
+                            .placeholder(tr_string("app.view_chrome.reply_to_pane"))
                             .placeholder_color(|| color(theme().muted_foreground))
                             .caret_color(|| color(theme().ring))
-                            .label("Reply to pane")
+                            .label(Tr("app.view_chrome.reply_to_pane_2"))
                             .on_change(move |text: &str| reply_draft.set(text.to_owned()))
                             .on_submit(move |_: &str| submit_enter())
                             .text_size(px(14.0))
@@ -943,7 +966,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
                     ),
             )
             .child(
-                button(Variant::Primary, btn_size, "Send")
+                button(Variant::Primary, btn_size, Tr("app.view_chrome.send_2"))
                     .test_id("rex-reply-send")
                     .disabled(move || reply_draft.with(|s| s.trim().is_empty()))
                     .on_press(move || submit_btn())
@@ -960,7 +983,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
             );
 
         let back_to_choices = matches!(mode_for_body, BlockedMode::VerifiedChoices { .. }).then(|| {
-            button(Variant::Ghost, Size::Xs, "Choices")
+            button(Variant::Ghost, Size::Xs, Tr("app.view_chrome.choices"))
                 .test_id("rex-choices-toggle")
                 .on_press(move || force_reply.set(false))
                 .nav_focus_in_scope(2, 20, false, move || {
@@ -981,7 +1004,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
             .child(
                 button(Variant::Ghost, Size::Xs, "Esc")
                     .test_id("rex-quick-esc")
-                    .accessibility_label(|| Some("Send Escape".into()))
+                    .accessibility_label(|| Some(tr("app.view_chrome.send_escape")))
                     .on_press(move || esc_cb("\x1b"))
                     .nav_focus_in_scope(2, 30, false, move || {
                         esc_nav("\x1b");
@@ -991,7 +1014,7 @@ pub(in crate::screens::panels::rex) fn blocked_attention_banner(
             .child(
                 button(Variant::Danger, Size::Xs, "Ctrl+C")
                     .test_id("rex-quick-ctrl-c")
-                    .accessibility_label(|| Some("Send Control C".into()))
+                    .accessibility_label(|| Some(tr("app.view_chrome.send_control_c")))
                     .on_press(move || ctrl_c_cb("\u{0003}"))
                     .nav_focus_in_scope(2, 40, false, move || {
                         ctrl_c_nav("\u{0003}");

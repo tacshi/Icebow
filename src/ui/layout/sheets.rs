@@ -1,4 +1,5 @@
 use super::*;
+use crate::i18n::{l, tr};
 
 fn result_tile(glyph: Reactive<Icon>) -> View {
     view()
@@ -110,11 +111,15 @@ pub fn result_frame_with<M, T, B>(
         return result_sheet_with(name, of, middle, on_back, tools, bar_tools, body, Vec::new()).into_element();
     }
     let opens = motion().entering(motion::result_opens());
-    let back =
-        icon_button(Icon::Back, "Back to sessions").on_press(on_back).nav_focus_in_trap(0, 0, false, move || {
+    let back = icon_button(Icon::Back, l("app.layout_sheets.back_to_sessions")).on_press(on_back).nav_focus_in_trap(
+        0,
+        0,
+        false,
+        move || {
             on_back();
             true
-        });
+        },
+    );
     let bar = result_bar(back, Some(glyph.into_reactive()), name, of, middle, tools);
     view()
         .absolute()
@@ -174,13 +179,14 @@ where
     let full_screen = expandable.as_ref().is_some_and(|(full, _)| *full);
     if let Some((full, toggle)) = expandable {
         let (icon, symbol, label) = if full {
-            (Icon::Shrink, "arrow.down.right.and.arrow.up.left", "Exit full screen")
+            (Icon::Shrink, "arrow.down.right.and.arrow.up.left", tr("app.layout_sheets.exit_full_screen"))
         } else {
-            (Icon::Expand, "arrow.up.left.and.arrow.down.right", "Full screen")
+            (Icon::Expand, "arrow.up.left.and.arrow.down.right", tr("app.layout_sheets.full_screen"))
         };
-        bar_tools.push(BarButton::new("toggle-full-screen", icon, symbol, move || label.into(), toggle));
+        bar_tools.push(BarButton::new("toggle-full-screen", icon, symbol, move || label.clone(), toggle));
     }
-    let close = BarButton::new("close-result", Icon::Close, "xmark", || "Back to sessions".into(), on_back);
+    let close =
+        BarButton::new("close-result", Icon::Close, "xmark", || tr("app.layout_sheets.back_to_sessions"), on_back);
     bar_tools.push(close);
     let (lead, below) = if !has_bar_tools { (middle, None) } else { (None, middle) };
     let head = (!has_bar_tools).then(|| {

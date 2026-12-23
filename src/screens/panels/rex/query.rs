@@ -1,5 +1,6 @@
 //! Pure query, grouping, sorting, filtering, and handoff-prompt helpers for Rex snapshots.
 
+use crate::i18n::{tr_args_string, tr_string};
 use icebow_proto::{ProjectId, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
 
 use super::{
@@ -94,15 +95,15 @@ pub(in crate::screens) fn status_badge(
     match normalized.as_deref() {
         Some("blocked") => {
             let text = match clean_kind {
-                Some(k) => format!("Blocked \u{00b7} {k}"),
-                None => "Blocked".to_owned(),
+                Some(k) => tr_args_string("app.rex_query.blocked_k", &[("k", &k)]),
+                None => tr_string("app.sessions_glance.blocked"),
             };
             (Icon::Eye, Some(GitHubTone::Warning), text)
         }
-        Some("error") => (Icon::Conflict, Some(GitHubTone::Danger), "Error".to_owned()),
-        Some("working") => (Icon::Arc, Some(GitHubTone::Accent), "Working".to_owned()),
-        Some("done") => (Icon::Check, Some(GitHubTone::Success), "Done".to_owned()),
-        Some("idle") | None => (Icon::Terminal, None, "Idle".to_owned()),
+        Some("error") => (Icon::Conflict, Some(GitHubTone::Danger), tr_string("common.error")),
+        Some("working") => (Icon::Arc, Some(GitHubTone::Accent), tr_string("app.glance_tile.working")),
+        Some("done") => (Icon::Check, Some(GitHubTone::Success), tr_string("common.done")),
+        Some("idle") | None => (Icon::Terminal, None, tr_string("app.panels_rex.idle")),
         Some(other) => (Icon::Terminal, None, title_case_token(other)),
     }
 }

@@ -2,6 +2,7 @@
 //! sidebar with path filter and viewed tracking, mobile one-thumb file stepper, on-demand per-file
 //! loading (avoiding whole-patch truncation), and inline line-range commenting into session replies.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::collections::HashSet;
 
 use icebow_proto::{FileChangeKind, PatchedFile, PatchedProject, PatchedTurn};
@@ -103,7 +104,7 @@ impl ChangesTab {
                     .min_h(px(0.0))
                     .relative()
                     .test_id("changes-view")
-                    .child(when(move || host.patched().is_none(), || waiting("Opening\u{2026}")))
+                    .child(when(move || host.patched().is_none(), || waiting(tr("app.sessions_feed.opening"))))
                     .child(when(move || host.patched().is_some(), move || changed(desk, host, ctx, state)))
                     .into_element()
             })
@@ -255,25 +256,28 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
         let turns = patched.with(|p| p.as_ref().map(|p| p.turns.clone()).unwrap_or_default());
         let named = |(idx, turn): (usize, PatchedTurn)| {
             let said = turn.said.lines().next().unwrap_or_default().to_owned();
-            let name = if idx == 0 { format!("Latest: {said}") } else { format!("Turn {}: {said}", turn.turn) };
+            let name = if idx == 0 {
+                tr_args_string("app.files_changes.latest_said", &[("said", &said)])
+            } else {
+                tr_args_string("app.files_changes.turn_n_said", &[("n", &turn.turn), ("said", &said)])
+            };
             Pick { key: turn.turn.to_string().into(), name: name.into(), about: SharedString::default() }
         };
         turns.into_iter().enumerate().map(named).collect::<Vec<_>>()
     };
 
-    let make_wrap_toggle =
-        move || {
-            small_icon_button(Icon::WrapText, move || {
-                if wrap() { "Turn off line wrap".into() } else { "Wrap long lines".into() }
-            })
-            .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
-            .selected(wrap)
-            .on_press(move || wrap_pref.set(Some(!wrap())))
-            .nav_focus_scoped(NavZone::Stage, 1, 500, false, move || {
-                wrap_pref.set(Some(!wrap()));
-                true
-            })
-        };
+    let make_wrap_toggle = move || {
+        small_icon_button(Icon::WrapText, move || {
+            if wrap() { tr("app.files_changes.turn_off_line_wrap") } else { tr("app.files_changes.wrap_long_lines") }
+        })
+        .style_when(wrap, |s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+        .selected(wrap)
+        .on_press(move || wrap_pref.set(Some(!wrap())))
+        .nav_focus_scoped(NavZone::Stage, 1, 500, false, move || {
+            wrap_pref.set(Some(!wrap()));
+            true
+        })
+    };
 
     let has_narrow_scope = move || turns().len() > 1 || projects().len() > 1;
     let controls = when(
@@ -283,7 +287,11 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 move || wide_view() && place().is_some_and(|p| !p.files.is_empty()),
                 move || {
                     small_icon_button(Icon::Sidebar, move || {
-                        if sidebar_open.get() { "Hide files".into() } else { "Show files".into() }
+                        if sidebar_open.get() {
+                            tr("app.files_changes.hide_files")
+                        } else {
+                            tr("app.files_changes.show_files")
+                        }
                     })
                     .on_press(move || sidebar_open.update(|open| *open = !*open))
                     .nav_focus_scoped(NavZone::Stage, 1, 10, false, move || {
@@ -296,9 +304,12 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 move || turns().len() > 1,
                 move || {
                     segmented(
-                        "Diff scope",
+                        "app.files_changes.diff_scope",
                         SegmentedStyle::Standard,
-                        vec![(ALL_TURNS, None, "All turns"), (ONE_TURN, None, "One turn")],
+                        vec![
+                            (ALL_TURNS, None, tr("app.files_changes.all_turns")),
+                            (ONE_TURN, None, tr("app.files_changes.one_turn")),
+                        ],
                         move || if all_turns() { ALL_TURNS } else { ONE_TURN },
                         move |scope| {
                             let want_all = scope == ALL_TURNS;
@@ -313,7 +324,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 move || {
                     pick(
                         PickStyle::Quiet,
-                        || "Turn".into(),
+                        || tr("app.files_changes.turn"),
                         turns,
                         move || current_turn().map(|t| t.to_string()).unwrap_or_default().into(),
                         || false,
@@ -341,7 +352,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 move || {
                     pick(
                         PickStyle::Quiet,
-                        || "Project".into(),
+                        || tr("app.files_changes.project"),
                         named_projects,
                         move || {
                             let count = projects().len();
@@ -378,9 +389,12 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 .child(view().flex_1())
                 .child(when(wide_view, move || {
                     let laid = segmented(
-                        "How the changes are laid out",
+                        "app.files_changes.how_the_changes_are_laid_out",
                         SegmentedStyle::Standard,
-                        vec![(BESIDE, Some(Icon::SideBySide), "Side by side"), (INLINE, Some(Icon::Stacked), "Inline")],
+                        vec![
+                            (BESIDE, Some(Icon::SideBySide), tr("app.files_changes.side_by_side")),
+                            (INLINE, Some(Icon::Stacked), tr("app.files_changes.inline")),
+                        ],
                         move || if beside() { BESIDE } else { INLINE },
                         move |way| side_pref.set(Some(way == BESIDE)),
                     );
@@ -396,10 +410,10 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             let search = input()
                 .value(move || filter_text.get())
                 .on_change(move |text: &str| filter_text.set(text.to_owned()))
-                .placeholder("Filter files\u{2026}")
+                .placeholder(tr_string("app.files_changes.filter_files"))
                 .placeholder_color(|| color(theme().muted_foreground))
                 .caret_color(|| color(theme().ring))
-                .label("Filter changed files")
+                .label(Tr("app.files_changes.filter_changed_files"))
                 .px_2p5()
                 .py_1p5()
                 .rounded(|| corner(Corner::Small))
@@ -434,8 +448,8 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     .rounded(|| corner(Corner::Small))
                     .style_when(is_all, |s| s.bg(|| theme().muted))
                     .hover(|s| s.bg(|| theme().muted.opacity(0.6)))
-                    .accessibility_label("All changed files")
-                    .child(label("All files", Type::Step).font_weight(FontWeight::MEDIUM))
+                    .accessibility_label(tr("app.files_changes.all_changed_files"))
+                    .child(label(Tr("app.files_changes.all_files"), Type::Step).font_weight(FontWeight::MEDIUM))
             };
 
             let list = dynamic(move || {
@@ -445,7 +459,11 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 let current = selected_file.get();
                 let viewed_set = viewed.get();
                 if filtered.is_empty() {
-                    return view().px_2p5().py_4().child(note("No files match that filter.")).into_element();
+                    return view()
+                        .px_2p5()
+                        .py_4()
+                        .child(note(tr("app.files_changes.no_files_match_that_filter")))
+                        .into_element();
                 }
                 let rows: Vec<AnyElement> = filtered
                     .into_iter()
@@ -553,7 +571,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 let Some(p) = place() else { return Vec::new() };
                 let mut items = vec![Pick {
                     key: ALL_FILES_KEY.into(),
-                    name: format!("All files ({})", p.files.len()).into(),
+                    name: tr_args("app.files_changes.all_files_n", &[("n", &p.files.len())]),
                     about: totals_summary(&p.files).into(),
                 }];
                 let viewed_set = viewed.get();
@@ -578,7 +596,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     choose_file(Some(next));
                 }
             };
-            let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into())
+            let prev = small_icon_button(Icon::ChevronLeft, || tr("app.files_changes.previous_file"))
                 .on_press(do_prev)
                 .nav_focus_scoped(NavZone::Stage, 2, 10, false, move || {
                     do_prev();
@@ -591,19 +609,15 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     choose_file(Some(next));
                 }
             };
-            let next = small_icon_button(Icon::ChevronRight, || "Next file".into()).on_press(do_next).nav_focus_scoped(
-                NavZone::Stage,
-                2,
-                30,
-                false,
-                move || {
+            let next = small_icon_button(Icon::ChevronRight, || tr("app.files_changes.next_file"))
+                .on_press(do_next)
+                .nav_focus_scoped(NavZone::Stage, 2, 30, false, move || {
                     do_next();
                     true
-                },
-            );
+                });
             let picker = pick(
                 PickStyle::Quiet,
-                || "File".into(),
+                || tr("app.files_changes.file"),
                 file_picks,
                 current_key,
                 || false,
@@ -623,7 +637,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                         viewed.with(|set| set.contains(&viewed_key(p.at, &path)))
                     };
                     let words = move || -> SharedString {
-                        if is_viewed() { "\u{2713} Viewed".into() } else { "Mark viewed".into() }
+                        if is_viewed() { "\u{2713} Viewed".into() } else { tr("app.files_changes.mark_viewed") }
                     };
                     let do_toggle = move || {
                         if let (Some(p), Some(path)) = (place(), selected_file.get_untracked()) {
@@ -643,9 +657,12 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 },
             );
             let compact_laid = segmented(
-                "How the changes are laid out",
+                "app.files_changes.how_the_changes_are_laid_out",
                 SegmentedStyle::Icons,
-                vec![(BESIDE, Some(Icon::SideBySide), "Side by side"), (INLINE, Some(Icon::Stacked), "Inline")],
+                vec![
+                    (BESIDE, Some(Icon::SideBySide), tr("app.files_changes.side_by_side")),
+                    (INLINE, Some(Icon::Stacked), tr("app.files_changes.inline")),
+                ],
                 move || if beside() { BESIDE } else { INLINE },
                 move |way| side_pref.set(Some(way == BESIDE)),
             );
@@ -710,8 +727,9 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                 let Some((project_at, file)) = current() else { return false };
                 viewed.with(|set| set.contains(&viewed_key(project_at, &file.path)))
             };
-            let viewed_label =
-                move || -> SharedString { if is_viewed() { "\u{2713} Viewed".into() } else { "Mark viewed".into() } };
+            let viewed_label = move || -> SharedString {
+                if is_viewed() { "\u{2713} Viewed".into() } else { tr("app.files_changes.mark_viewed") }
+            };
             let do_prev = move || {
                 if let Some(p) = place()
                     && let Some(next) = step_file(&p.files, selected_file.get_untracked().as_deref(), -1)
@@ -719,7 +737,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     choose_file(Some(next));
                 }
             };
-            let prev = small_icon_button(Icon::ChevronLeft, || "Previous file".into())
+            let prev = small_icon_button(Icon::ChevronLeft, || tr("app.files_changes.previous_file"))
                 .on_press(do_prev)
                 .nav_focus_scoped(NavZone::Stage, 2, 100, false, move || {
                     do_prev();
@@ -732,16 +750,12 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     choose_file(Some(next));
                 }
             };
-            let next = small_icon_button(Icon::ChevronRight, || "Next file".into()).on_press(do_next).nav_focus_scoped(
-                NavZone::Stage,
-                2,
-                110,
-                false,
-                move || {
+            let next = small_icon_button(Icon::ChevronRight, || tr("app.files_changes.next_file"))
+                .on_press(do_next)
+                .nav_focus_scoped(NavZone::Stage, 2, 110, false, move || {
                     do_next();
                     true
-                },
-            );
+                });
             let do_mark = move || {
                 if let Some((project_at, file)) = current() {
                     toggle_viewed(project_at, file.path);
@@ -784,11 +798,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
 
     let cut = when(
         move || place().is_some_and(|p| p.cut),
-        || {
-            view().px_4().pt_2().child(note(
-                "Only the start of this diff shows at once. Pick an individual file from the list to view it in full.",
-            ))
-        },
+        || view().px_4().pt_2().child(note(tr("app.files_changes.only_the_start_in_full"))),
     );
 
     let diff_ref = component_ref::<DiffView>();
@@ -823,7 +833,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             .bg(|| theme().primary)
             .text_color(|| theme().primary_foreground)
             .hover(|s| s.opacity(0.9))
-            .accessibility_label("Comment on selected lines")
+            .accessibility_label(tr("app.files_changes.comment_on_selected_lines"))
             .on_press(move || {
                 comment_text.set(String::new());
                 commenting.set(Some(range));
@@ -836,7 +846,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             let api = diff_ref.api::<DiffViewApi>();
             range
                 .and_then(|r| index.with(|idx| idx.describe(r, api.as_deref())).map(|sel| sel.label))
-                .unwrap_or_else(|| "Selected lines".to_owned())
+                .unwrap_or_else(|| tr_string("app.files_changes.selected_lines"))
         };
         let submit = move || {
             let Some(range) = commenting.get_untracked() else { return };
@@ -847,7 +857,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
             desk.ask_about(&host, &shown.session, quote);
             commenting.set(None);
             comment_text.set(String::new());
-            host.say("Added comment to reply.");
+            host.say(tr("app.files_changes.added_comment_to_reply"));
         };
         crate::keybindings::focus_scope(
             NavZone::Stage,
@@ -863,10 +873,10 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     .multiline(true)
                     .value(move || comment_text.get())
                     .on_change(move |text: &str| comment_text.set(text.to_owned()))
-                    .placeholder("Comment on these lines")
+                    .placeholder(tr_string("app.files_changes.comment_on_these_lines"))
                     .placeholder_color(|| color(theme().muted_foreground))
                     .caret_color(|| color(theme().ring))
-                    .label("Comment on selected diff lines")
+                    .label(Tr("app.files_changes.comment_on_selected_diff_lines"))
                     .max_h(px(120.0))
                     .px_2p5()
                     .py_1p5()
@@ -879,17 +889,16 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(button(Variant::Primary, Size::Sm, "Add to reply").on_press(submit).nav_focus_in_trap(
-                        0,
-                        10,
-                        true,
-                        move || {
-                            submit();
-                            true
-                        },
-                    ))
                     .child(
-                        button(Variant::Default, Size::Sm, "Cancel")
+                        button(Variant::Primary, Size::Sm, Tr("app.files_changes.add_to_reply"))
+                            .on_press(submit)
+                            .nav_focus_in_trap(0, 10, true, move || {
+                                submit();
+                                true
+                            }),
+                    )
+                    .child(
+                        button(Variant::Default, Size::Sm, Tr("common.cancel"))
                             .on_press(move || {
                                 commenting.set(None);
                                 comment_text.set(String::new());
@@ -918,7 +927,7 @@ fn changed(desk: Desk, host: Host, ctx: SurfaceContext, state: ChangesState) -> 
 
     let empty_net = when(
         move || place().is_some_and(|p| p.text.is_empty() && p.files.is_empty()),
-        || view().p_5().child(note("No net changes across this range.")),
+        || view().p_5().child(note(tr("app.files_changes.no_net_changes_across_this_range"))),
     );
 
     let shown_diff = diff_view()

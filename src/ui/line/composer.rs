@@ -1,3 +1,4 @@
+use crate::i18n::Tr;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -51,7 +52,7 @@ pub(super) struct Composer {
     pub chose_files: Signal<u64>,
     pub blank: Signal<bool>,
     pub handle: LineField,
-    pub label: &'static str,
+    pub label: SharedString,
     pub on_files: Option<Rc<dyn Fn(Given)>>,
     /// What the words can name, to show the sessions they name as chips.
     pub naming: Option<Naming>,
@@ -1333,7 +1334,7 @@ impl Composer {
                 }
                 if current.suggestions.is_empty() {
                     rows.push(
-                        label("No Guesses Found", Type::Step)
+                        label(Tr("app.line_composer.no_guesses_found"), Type::Step)
                             .px_2()
                             .py_1p5()
                             .text_color(|| theme().muted_foreground)
@@ -1372,7 +1373,7 @@ impl Composer {
                                 ignore_recheck(spell::CheckMode::Full);
                                 handle.focus();
                             })
-                            .child(label("Ignore Spelling", Type::Step))
+                            .child(label(Tr("app.line_composer.ignore_spelling"), Type::Step))
                             .into_element(),
                     );
                     let learn_word = current.issue.word.clone();
@@ -1386,7 +1387,7 @@ impl Composer {
                                 learn_recheck(spell::CheckMode::Full);
                                 handle.focus();
                             })
-                            .child(label("Learn Spelling", Type::Step))
+                            .child(label(Tr("app.line_composer.learn_spelling"), Type::Step))
                             .into_element(),
                     );
                 }

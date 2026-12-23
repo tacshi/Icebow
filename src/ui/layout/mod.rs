@@ -1,3 +1,5 @@
+use crate::i18n::Tr;
+use crate::i18n::{tr, tr_args};
 use std::time::Duration;
 
 use nsh_base::{ButtonElement, Input, input, nav_page, nav_stack, tab, tabs, theme, title_bar};
@@ -498,7 +500,7 @@ fn build_sidebar_tabs(
     let sessions_tab = tab()
         .test_id("sidebar-tab-sessions")
         .selected(move || !selected.get())
-        .accessibility_label("Sessions")
+        .accessibility_label(tr("app.screens_palette.sessions"))
         .on_press(move || on_pick(false))
         .nav_focus_scoped(NavZone::Sidebar, 1, 10, false, move || {
             on_pick(false);
@@ -573,10 +575,10 @@ fn build_sidebar_tabs(
 
     let rex_spoken = move || match badge_memo.get() {
         Some(SidebarTabBadge { count, tone: Tone::Attention }) if count > 0 => {
-            SharedString::from(format!("Rex, {count} need attention"))
+            tr_args("app.ui_layout.rex_count_need_attention", &[("count", &count)])
         }
         Some(SidebarTabBadge { count, tone: Tone::Live }) if count > 0 => {
-            SharedString::from(format!("Rex, {count} working"))
+            tr_args("app.ui_layout.rex_count_working", &[("count", &count)])
         }
         Some(SidebarTabBadge { count, .. }) if count > 0 => SharedString::from(format!("Rex, {count}")),
         _ => SharedString::from("Rex"),
@@ -620,7 +622,7 @@ fn build_sidebar_tabs(
     let track = tabs()
         .test_id("sidebar-tabs")
         .orientation(Some(Axis::Horizontal))
-        .accessibility_label("Sidebar view")
+        .accessibility_label(tr("app.ui_layout.sidebar_view"))
         .relative()
         .flex_row()
         .p(px(pad))
@@ -1560,7 +1562,7 @@ pub fn filling<C, B>(
         .child(view().flex_1().min_h(px(0.0)).child(body))
         .child(corner);
     nsh_base::dialog()
-        .label(name)
+        .label(crate::i18n::tr_or_literal(name))
         .animation(ModalAnimation::Fade)
         .presentation(ModalPresentation::FullScreen)
         .supported_orientations([Orientation::Portrait, Orientation::Landscape])
@@ -1671,7 +1673,7 @@ fn following_with<M>(
     let settled = follow;
     let scroll = scrolling()
         .test_id(test_id)
-        .label("Conversation")
+        .label(Tr("app.ui_layout.conversation"))
         .element_ref(&list)
         .fading_edge_length(move || if under_line { touch_bottom_fade() } else { FadingEdge::default() })
         .event_throttle(50.0)
@@ -1710,13 +1712,13 @@ fn following_with<M>(
                 .shadow_lg()
                 .hover(|s| s.bg(|| theme().muted))
                 .focus_visible(focus_ring)
-                .accessibility_label(|| Some(SharedString::from("Scroll to the latest")))
+                .accessibility_label(|| Some(tr("app.ui_layout.scroll_to_the_latest")))
                 .on_press(move || press())
                 .nav_focus_in_scope(15, 50, false, move || {
                     to_end();
                     true
                 })
-                .child(hint_on("Scroll to the latest", Placement::Top))
+                .child(hint_on(tr("app.ui_layout.scroll_to_the_latest"), Placement::Top))
                 .child(when(live, || to_the_end(true)))
                 .child(when(move || !live(), || to_the_end(false)))
         },

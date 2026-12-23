@@ -30,7 +30,7 @@ fn markup(text: &str) -> Option<String> {
     ))
 }
 
-pub fn qr_code(text: &str, side: f32, says: &'static str) -> Option<View> {
+pub fn qr_code(text: &str, side: f32, says: impl IntoReactive<SharedString>) -> Option<View> {
     let picture = svg(data_url(&markup(text)?)).size(px(side));
     Some(
         view()

@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use std::{
     cell::Cell,
     rc::Rc,
@@ -865,12 +866,20 @@ fn attach_menu_button(actions: TerminalKeyActions) -> View {
         let mut list = Vec::new();
         if (can_upload)() {
             list.push(
-                MenuButtonItem::new("photo", "Photo Library").icon("photo.on.rectangle").svg(Icon::Photo.bar_symbol()),
+                MenuButtonItem::new("photo", tr("app.terminal_keys.photo_library"))
+                    .icon("photo.on.rectangle")
+                    .svg(Icon::Photo.bar_symbol()),
             );
-            list.push(MenuButtonItem::new("files", "Choose Files").icon("doc").svg(Icon::File.bar_symbol()));
+            list.push(
+                MenuButtonItem::new("files", tr("app.terminal_keys.choose_files"))
+                    .icon("doc")
+                    .svg(Icon::File.bar_symbol()),
+            );
         }
         list.push(
-            MenuButtonItem::new("paste", "Paste").icon("doc.on.clipboard").svg(Icon::ClipboardPaste.bar_symbol()),
+            MenuButtonItem::new("paste", tr("app.terminal_keys.paste"))
+                .icon("doc.on.clipboard")
+                .svg(Icon::ClipboardPaste.bar_symbol()),
         );
         list
     };
@@ -892,7 +901,8 @@ fn visible_bar_with_target<F>(
 where
     F: Fn() -> SharedString + Copy + 'static,
 {
-    let hide_keyboard = key_circle_button(|| Icon::ChevronDown, || "Hide keyboard".into(), dismiss_keyboard);
+    let hide_keyboard =
+        key_circle_button(|| Icon::ChevronDown, || tr("app.terminal_keys.hide_keyboard"), dismiss_keyboard);
 
     // Clear an armed `cmd` modifier automatically if the user disables the optional Cmd key pref.
     effect(move || {
@@ -932,10 +942,10 @@ where
         .child(action_key(sink.clone(), modifiers, "PgDn", "Page Down", ToolKey::PageDown, false))
         // High-frequency shell punctuation buried behind symbol pages on mobile keyboards.
         .child(key_bar_divider())
-        .child(action_key(sink.clone(), modifiers, "/", "Slash", ToolKey::Char('/'), true))
-        .child(action_key(sink.clone(), modifiers, "-", "Hyphen", ToolKey::Char('-'), true))
-        .child(action_key(sink.clone(), modifiers, "|", "Pipe", ToolKey::Char('|'), true))
-        .child(action_key(sink.clone(), modifiers, "~", "Tilde", ToolKey::Char('~'), true));
+        .child(action_key(sink.clone(), modifiers, "/", "app.terminal_keys.slash", ToolKey::Char('/'), true))
+        .child(action_key(sink.clone(), modifiers, "-", "app.terminal_keys.hyphen", ToolKey::Char('-'), true))
+        .child(action_key(sink.clone(), modifiers, "|", "app.terminal_keys.pipe", ToolKey::Char('|'), true))
+        .child(action_key(sink.clone(), modifiers, "~", "app.terminal_keys.tilde", ToolKey::Char('~'), true));
 
     let wheel = direction_wheel(sink, modifiers);
     let leading = actions.map(attach_menu_button);

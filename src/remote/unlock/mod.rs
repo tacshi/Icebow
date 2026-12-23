@@ -30,7 +30,7 @@ mod system {
     }
 
     pub(super) fn keep(_: &str, _: &str) -> Result<(), String> {
-        Err("This device does not keep a computer\u{2019}s password.".into())
+        Err(crate::i18n::tr_string("app.unlock.this_device_does_not_keep_a_computers_pa"))
     }
 
     pub(super) fn recall(_: &str, _: &str) -> Result<Option<String>, String> {

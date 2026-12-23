@@ -10,6 +10,7 @@
 //! 3. The target machine disables `"Allow paired computers to preview here"` (`allow_tunnels =
 //!    false` or `PortProbe::Denied`).
 
+use crate::i18n::{tr, tr_args_string};
 use std::{collections::HashMap, time::Duration};
 
 use icebow_client::PortProbe;
@@ -167,21 +168,30 @@ pub(super) fn tunnel_release_notice(host: &str, released: &[Tunnel], reason: Tun
         [] => None,
         [tunnel] => {
             let why = match reason {
-                TunnelReleaseReason::ServerStopped => "server stopped",
-                TunnelReleaseReason::TunnelsDisabled => "previews turned off",
+                TunnelReleaseReason::ServerStopped => tr("app.host_tunnels.server_stopped"),
+                TunnelReleaseReason::TunnelsDisabled => tr("app.host_tunnels.previews_turned_off"),
             };
             if tunnel.local == tunnel.remote {
-                Some(format!("Released tunnel :{} \u{2192} {host} ({why}).", tunnel.local))
+                Some(tr_args_string(
+                    "app.host_tunnels.released_tunnel_port_host_why",
+                    &[("port", &tunnel.local), ("host", &host), ("why", &why)],
+                ))
             } else {
-                Some(format!("Released tunnel :{} \u{2192} {host}:{} ({why}).", tunnel.local, tunnel.remote))
+                Some(tr_args_string(
+                    "app.host_tunnels.released_tunnel_port_host_remote_why",
+                    &[("port", &tunnel.local), ("host", &host), ("remote", &tunnel.remote), ("why", &why)],
+                ))
             }
         }
         many => {
             let why = match reason {
-                TunnelReleaseReason::ServerStopped => "servers stopped",
-                TunnelReleaseReason::TunnelsDisabled => "previews turned off",
+                TunnelReleaseReason::ServerStopped => tr("app.host_tunnels.servers_stopped"),
+                TunnelReleaseReason::TunnelsDisabled => tr("app.host_tunnels.previews_turned_off"),
             };
-            Some(format!("Released {} tunnels to {host} ({why}).", many.len()))
+            Some(tr_args_string(
+                "app.host_tunnels.released_count_tunnels_to_host_why",
+                &[("count", &many.len()), ("host", &host), ("why", &why)],
+            ))
         }
     }
 }
@@ -216,7 +226,7 @@ impl Host {
     }
 
     pub(super) fn announce_released_tunnels(&self, released: &[Tunnel], reason: TunnelReleaseReason) {
-        let host = self.host_name.get_untracked().unwrap_or_else(|| "your host".into());
+        let host = self.host_name.get_untracked().unwrap_or_else(|| tr("app.host_tunnels.your_host"));
         if let Some(msg) = tunnel_release_notice(&host, released, reason) {
             self.say(msg);
         }

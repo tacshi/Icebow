@@ -1,3 +1,4 @@
+use crate::i18n::tr_string;
 use std::sync::{Mutex, Once, OnceLock, PoisonError};
 
 use block2::RcBlock;
@@ -164,8 +165,8 @@ impl ForeignNotificationHandler for Hears {
             home,
             Call::Choose { session, request, choice, override_agent: None, override_chosen: Vec::new() },
             || {
-                let says = "Icebow could not reach your computer. Open it to answer there.";
-                post("unanswered", "Your answer did not get through", says, |_| {});
+                let says = tr_string("app.notices_android.icebow_could_not_reach_your_computer_ope");
+                post("unanswered", &tr_string("app.notices_android.your_answer_did_not_get_through"), &says, |_| {});
             },
         );
     }
@@ -178,12 +179,11 @@ fn register_categories() {
         return;
     };
     unsafe {
-        let allow: Retained<AnyObject> =
-            msg_send![action, actionWithIdentifier: &*text(ALLOWS), title: &*text(ALLOW), options: UNLOCKED];
+        let allow: Retained<AnyObject> = msg_send![action, actionWithIdentifier: &*text(ALLOWS), title: &*text(&tr_string(ALLOW)), options: UNLOCKED];
         let deny: Retained<AnyObject> = msg_send![
             action,
             actionWithIdentifier: &*text(DENIES),
-            title: &*text(DENY),
+            title: &*text(&tr_string(DENY)),
             options: UNLOCKED | DESTRUCTIVE
         ];
         let actions = NSArray::<AnyObject>::from_retained_slice(&[allow, deny]);

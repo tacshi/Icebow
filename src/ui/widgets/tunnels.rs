@@ -1,6 +1,7 @@
 //! Compact sidebar card showing active cross-computer localhost tunnels, matching `quota_strip`'s
 //! card geometry so it sits harmoniously above it in the desktop sidebar footer.
 
+use crate::i18n::{Tr, tr, tr_args};
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -54,18 +55,20 @@ impl TunnelRow {
     /// Spoken label for the primary open-in-browser row action.
     pub fn open_spoken(&self) -> SharedString {
         match &self.service {
-            Some(name) if !name.is_empty() => {
-                SharedString::from(format!("Open {name} on {} at localhost port {} in browser", self.host, self.local))
-            }
-            _ => {
-                SharedString::from(format!("Open tunnel to {} at localhost port {} in browser", self.host, self.local))
-            }
+            Some(name) if !name.is_empty() => tr_args(
+                "app.widgets_tunnels.open_name_on_host_at_localhost_port_port",
+                &[("name", &name), ("host", &self.host), ("port", &self.local)],
+            ),
+            _ => tr_args(
+                "app.widgets_tunnels.open_tunnel_to_host_at_localhost_port_po",
+                &[("host", &self.host), ("port", &self.local)],
+            ),
         }
     }
 
     /// Spoken label for the trailing stop-tunnel button.
     pub fn stop_spoken(&self) -> SharedString {
-        SharedString::from(format!("Stop tunnel on port {} to {}", self.local, self.host))
+        tr_args("app.widgets_tunnels.stop_tunnel_on_port_port_to_host", &[("port", &self.local), ("host", &self.host)])
     }
 }
 
@@ -108,14 +111,14 @@ pub fn tunnels_card(
                             s.bg(|| tokens::ink(Ink::DangerWash)).text_color(|| theme().destructive).scale(scale)
                         })
                         .focus_visible(focus_ring)
-                        .accessibility_label("Stop all active tunnels")
+                        .accessibility_label(tr("app.widgets_tunnels.stop_all_active_tunnels"))
                         .on_press(on_stop_all)
                         .nav_focus_scoped(NavZone::Sidebar, 5, 10, false, move || {
                             on_stop_all();
                             true
                         })
                         .test_id("stop-all-tunnels")
-                        .child(label("Stop all", Type::Micro).font_weight(FontWeight::MEDIUM))
+                        .child(label(Tr("app.widgets_tunnels.stop_all"), Type::Micro).font_weight(FontWeight::MEDIUM))
                 },
             );
 
@@ -134,7 +137,11 @@ pub fn tunnels_card(
                         .items_center()
                         .gap_1p5()
                         .child(broadcast_arcs(Ink::Success, 14.0))
-                        .child(label("Tunnels", Type::Micro).font_weight(STRONG).text_color(|| theme().foreground))
+                        .child(
+                            label(Tr("app.widgets_tunnels.tunnels"), Type::Micro)
+                                .font_weight(STRONG)
+                                .text_color(|| theme().foreground),
+                        )
                         .child(label(count, Type::Micro).tabular_nums().text_color(|| theme().muted_foreground)),
                 )
                 .child(stop_all);
@@ -228,7 +235,7 @@ pub fn tunnels_card(
                             entry.with_untracked(|row| on_stop_nav(row));
                             true
                         })
-                        .child(hint_on("Stop tunnel", Placement::Top))
+                        .child(hint_on(tr("app.widgets_tunnels.stop_tunnel"), Placement::Top))
                         .child(icon(Icon::Close, 12.0));
 
                     view().flex_row().items_center().gap_1().child(open_row).child(stop_btn)

@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::collections::HashMap;
 
 use icebow_client::Link;
@@ -43,13 +44,13 @@ pub(super) fn tab_base_name_with(shell: Option<&Shell>, waiting: &str) -> String
         Some(Shell { command: Some(command), .. }) => clipped(command),
         Some(shell) => {
             let name = folder_name(&shell.folder);
-            if name.is_empty() { "Shell".to_owned() } else { name }
+            if name.is_empty() { tr_string("app.terminal_status.shell") } else { name }
         }
     }
 }
 
 fn tab_base_name(shell: Option<&Shell>) -> String {
-    tab_base_name_with(shell, "Starting\u{2026}")
+    tab_base_name_with(shell, &tr("app.terminal_status.starting"))
 }
 
 fn format_tab_title(base: &str, panes: usize, ended: bool) -> SharedString {
@@ -146,7 +147,7 @@ pub(super) fn resolved_titles(host: Host, shells: Shells) -> Vec<SharedString> {
             let custom = shells.label(head.first);
             let has_error = shell.is_none() && shells.pending_error(head.first).is_some();
             let waiting_label = waiting_tab_name(&link, offline_settled, can_fallback_local, has_error);
-            let base = tab_base_name_with(shell.as_ref(), waiting_label);
+            let base = tab_base_name_with(shell.as_ref(), &waiting_label);
             let ended = shell.is_some_and(|s| s.ended.is_some());
             (custom, base, head.panes, ended)
         })
@@ -196,7 +197,7 @@ pub(super) fn screen() -> nsh_base::TerminalElement {
         .line_height(px(17.0))
         .cursor_class("bg-foreground/60")
         .cursor_blink(crate::prefs::terminal_cursor_blink)
-        .accessibility_label("Terminal")
+        .accessibility_label(tr("app.screens_terminal.terminal"))
         .flex_1()
         .px(px(pad_x))
         .py(px(pad_y))
@@ -213,20 +214,20 @@ pub(super) fn waiting_tab_name(
     offline_settled: bool,
     can_fallback_local: bool,
     has_error: bool,
-) -> &'static str {
+) -> SharedString {
     if has_error {
-        return "Unavailable";
+        return tr("app.terminal_status.unavailable");
     }
     if *link == Link::Connected || can_fallback_local {
-        return "Starting\u{2026}";
+        return tr("app.terminal_status.starting");
     }
     match link {
-        Link::Connecting => "Connecting\u{2026}",
-        Link::Unreachable if !offline_settled => "Connecting\u{2026}",
-        Link::Unreachable | Link::Lost(_) => "Offline",
-        Link::NoHost => "Not running",
-        Link::Unpaired => "Unpaired",
-        Link::Connected => "Starting\u{2026}",
+        Link::Connecting => tr("app.terminal_status.connecting"),
+        Link::Unreachable if !offline_settled => tr("app.terminal_status.connecting"),
+        Link::Unreachable | Link::Lost(_) => tr("common.offline"),
+        Link::NoHost => tr("app.terminal_status.not_running"),
+        Link::Unpaired => tr("app.terminal_status.unpaired"),
+        Link::Connected => tr("app.terminal_status.starting"),
     }
 }
 
@@ -258,20 +259,22 @@ pub(super) fn waiting_state(
         Link::Connecting => PaneWaitingState::Connecting { computer: computer.clone() },
         Link::Unreachable if !offline_settled => PaneWaitingState::Connecting { computer: computer.clone() },
         Link::Unreachable => PaneWaitingState::Offline {
-            title: format!("{computer} is offline").into(),
-            detail: format!("Check that {computer} is awake and running Icebow.").into(),
+            title: tr_args("app.terminal_status.name_is_offline", &[("name", &computer)]),
+            detail: tr_args("app.terminal_status.check_that_computer_is_awake_and_running", &[("computer", &computer)]),
         },
         Link::Lost(why) => PaneWaitingState::Offline {
-            title: format!("Cannot reach {computer}").into(),
+            title: tr_args("app.terminal_status.cannot_reach_computer", &[("computer", &computer)]),
             detail: if why.trim().is_empty() {
-                format!("The connection to {computer} was lost.").into()
+                tr_args("app.terminal_status.the_connection_to_computer_was_lost", &[("computer", &computer)])
             } else {
                 why.clone().into()
             },
         },
         Link::NoHost => PaneWaitingState::HostDown {
-            title: "Icebow\u{2019}s host is not running".into(),
-            detail: start_failed.unwrap_or_else(|| "Start Icebow\u{2019}s host to open a shell.".to_owned()).into(),
+            title: tr("app.terminal_status.icebows_host_is_not_running"),
+            detail: start_failed
+                .unwrap_or_else(|| tr_string("app.terminal_status.start_icebows_host_to_open_a_shell"))
+                .into(),
         },
         Link::Unpaired => PaneWaitingState::Unpaired,
         Link::Connected => PaneWaitingState::Starting,
@@ -298,7 +301,10 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
                 .items_center()
                 .justify_center()
                 .pointer_events(PointerEvents::None)
-                .child(label("Starting a shell\u{2026}", Type::Meta).text_color(|| theme().muted_foreground))
+                .child(
+                    label(Tr("app.terminal_status.starting_a_shell"), Type::Meta)
+                        .text_color(|| theme().muted_foreground),
+                )
                 .into_element()
         }),
         PaneWaitingState::Connecting { computer } => untracked(move || {
@@ -308,11 +314,14 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
                 .bg(|| theme().background)
                 .pointer_events(PointerEvents::None)
                 .test_id("terminal-connecting-state")
-                .child(waiting(format!("Connecting to {computer}\u{2026}")))
+                .child(waiting(tr_args_string(
+                    "app.terminal_status.connecting_to_computer",
+                    &[("computer", &computer)],
+                )))
                 .into_element()
         }),
         PaneWaitingState::Offline { title, detail } => untracked(move || {
-            let reconnect = ui_button(Variant::Default, ButtonSize::Md, "Reconnect")
+            let reconnect = ui_button(Variant::Default, ButtonSize::Md, tr("common.reconnect"))
                 .test_id("terminal-reconnect")
                 .on_press(move || host.reconnect())
                 .nav_focus_in_scope_when(
@@ -334,7 +343,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
                 .into_element()
         }),
         PaneWaitingState::HostDown { title, detail } => untracked(move || {
-            let start_host = ui_button(Variant::Primary, ButtonSize::Md, "Try again")
+            let start_host = ui_button(Variant::Primary, ButtonSize::Md, tr("common.try_again"))
                 .test_id("terminal-start-host")
                 .on_press(move || {
                     desk.start_host();
@@ -365,11 +374,15 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
                 .inset(px(0.0))
                 .bg(|| theme().background)
                 .test_id("terminal-offline-state")
-                .child(notice("Computer is not paired", "Pair a computer in Settings to open a shell.", None::<View>))
+                .child(notice(
+                    tr("app.terminal_status.computer_is_not_paired"),
+                    tr("app.terminal_status.pair_a_computer_in_settings_to_open_a_sh"),
+                    None::<View>,
+                ))
                 .into_element()
         }),
         PaneWaitingState::Error { detail } => untracked(move || {
-            let retry = ui_button(Variant::Default, ButtonSize::Md, "Try again")
+            let retry = ui_button(Variant::Default, ButtonSize::Md, tr("common.try_again"))
                 .test_id("terminal-retry")
                 .on_press(move || shells.retry_pane(pane))
                 .nav_focus_in_scope_when(
@@ -387,7 +400,7 @@ pub(super) fn waiting_view(desk: Desk, host: Host, shells: Shells, slot: ReadSig
                 .inset(px(0.0))
                 .bg(|| theme().background)
                 .test_id("terminal-error-state")
-                .child(notice("Shell could not start", detail, retry))
+                .child(notice(tr("app.terminal_status.shell_could_not_start"), detail, retry))
                 .into_element()
         }),
     });
@@ -415,18 +428,18 @@ pub(super) fn shell_status_strip(
                 let link = host.link();
                 if is_local {
                     if link == Link::NoHost && desk.start_failed().is_none() {
-                        "Local shell \u{b7} Starting Icebow\u{2019}s host\u{2026}".into()
+                        tr("app.terminal_status.local_shell_starting_icebows_host")
                     } else {
-                        "Local shell \u{b7} Icebow\u{2019}s host is offline".into()
+                        tr("app.terminal_status.local_shell_icebows_host_is_offline")
                     }
                 } else if !host.elsewhere() && shells.can_fallback_local() {
-                    "Icebow\u{2019}s host disconnected".into()
+                    tr("app.terminal_status.icebows_host_disconnected")
                 } else {
                     let name = host.computer_name();
                     if link == Link::Connecting || (link == Link::Unreachable && !host.offline_settled()) {
-                        format!("Reconnecting to {name}\u{2026}").into()
+                        tr_args("app.terminal_status.reconnecting_to_name", &[("name", &name)])
                     } else {
-                        format!("{name} is offline").into()
+                        tr_args("app.terminal_status.name_is_offline", &[("name", &name)])
                     }
                 }
             };
@@ -434,7 +447,7 @@ pub(super) fn shell_status_strip(
                 when(
                     move || !(host.link() == Link::NoHost && desk.start_failed().is_none()),
                     move || {
-                        ui_button(Variant::Ghost, ButtonSize::Xs, "Restart host")
+                        ui_button(Variant::Ghost, ButtonSize::Xs, tr("app.terminal_status.restart_host"))
                             .test_id("terminal-restart-host")
                             .on_press(move || {
                                 desk.start_host();
@@ -449,12 +462,12 @@ pub(super) fn shell_status_strip(
                     .items_center()
                     .gap_1()
                     .child(
-                        ui_button(Variant::Soft, ButtonSize::Xs, "New local shell")
+                        ui_button(Variant::Soft, ButtonSize::Xs, tr("app.terminal_status.new_local_shell"))
                             .test_id("terminal-new-local-shell")
                             .on_press(move || shells.new_local_tab(start())),
                     )
                     .child(
-                        ui_button(Variant::Ghost, ButtonSize::Xs, "Restart host")
+                        ui_button(Variant::Ghost, ButtonSize::Xs, tr("app.terminal_status.restart_host"))
                             .test_id("terminal-restart-host")
                             .on_press(move || {
                                 desk.start_host();
@@ -463,7 +476,7 @@ pub(super) fn shell_status_strip(
                     )
                     .into_element()
             } else {
-                ui_button(Variant::Ghost, ButtonSize::Xs, "Reconnect")
+                ui_button(Variant::Ghost, ButtonSize::Xs, tr("common.reconnect"))
                     .test_id("terminal-strip-reconnect")
                     .on_press(move || host.reconnect())
                     .into_element()

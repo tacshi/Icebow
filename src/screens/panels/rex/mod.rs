@@ -18,6 +18,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
+use crate::i18n::tr;
 use std::collections::{HashMap, HashSet};
 
 use icebow_proto::{
@@ -355,13 +356,13 @@ impl RexRowState {
         matches!(self, Self::Blocked | Self::Error)
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub(super) fn label(self) -> SharedString {
         match self {
-            Self::Blocked => "Blocked",
-            Self::Error => "Error",
-            Self::Working => "Working",
-            Self::Done => "Done",
-            Self::Idle => "Idle",
+            Self::Blocked => tr("app.sessions_glance.blocked"),
+            Self::Error => tr("common.error"),
+            Self::Working => tr("app.glance_tile.working"),
+            Self::Done => tr("common.done"),
+            Self::Idle => tr("app.panels_rex.idle"),
         }
     }
 
@@ -517,7 +518,7 @@ impl ActiveRex {
     pub(in crate::screens) fn bar_title(&self) -> BarTitle {
         match self {
             Self::Pane { target, .. } => BarTitle::rex(target.host_display().to_owned(), target.bar_pane_name()),
-            Self::Creating { .. } => BarTitle::rex("Rex", "New pane"),
+            Self::Creating { .. } => BarTitle::rex("Rex", tr("app.panels_rex.new_pane")),
         }
     }
 
@@ -878,7 +879,7 @@ impl Open {
                 let text = if multi_windows { target.session_display().to_owned() } else { target.bar_pane_name() };
                 Some(BarTitle::rex(target.host_display().to_owned(), text))
             }
-            ActiveRex::Creating { .. } => Some(BarTitle::rex("Rex", "New pane")),
+            ActiveRex::Creating { .. } => Some(BarTitle::rex("Rex", tr("app.panels_rex.new_pane"))),
         }
     }
 

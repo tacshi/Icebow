@@ -5,6 +5,8 @@
 #[cfg(target_os = "ios")]
 mod ios;
 
+use crate::i18n::tr_string;
+
 #[cfg(test)]
 use icebow_proto::HostSettings;
 use icebow_proto::{AgentOffer, AgentQuota, OptionKind, QuotaWindow, SessionState, SessionSummary};
@@ -173,7 +175,7 @@ fn short_window_label(window: &QuotaWindow) -> String {
     if !label.is_empty() {
         return label.to_owned();
     }
-    compact_duration(window.window_mins).unwrap_or_else(|| "Limit".to_owned())
+    compact_duration(window.window_mins).unwrap_or_else(|| tr_string("app.presence.limit"))
 }
 
 fn ordered_windows(quota: &AgentQuota, primary: Option<&QuotaWindow>) -> Vec<WidgetWindow> {

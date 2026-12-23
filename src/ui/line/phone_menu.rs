@@ -2,6 +2,7 @@
 //! options, and Context window compaction into one native platform menu so the phone composer
 //! stays a single capsule row matching the bottom tools dock height.
 
+use crate::i18n::{tr, tr_args};
 use icebow_proto::CompactMode;
 use nsh_base::MenuButtonItem;
 use nsh_core::prelude::*;
@@ -60,9 +61,9 @@ pub(super) fn phone_menu_spoken(context: Option<&ContextSnapshot>) -> SharedStri
         && let Some(pct) = snap.percent()
         && context_is_high(Some(pct))
     {
-        return SharedString::from(format!("More actions, Context {pct}%"));
+        return tr_args("app.line_phone_menu.more_actions_context_pct", &[("pct", &pct)]);
     }
-    SharedString::from("More actions")
+    tr("app.line_phone_menu.more_actions")
 }
 
 /// Unified `+` button beside the phone capsule composer. Opens one native platform menu for
@@ -240,7 +241,8 @@ mod tests {
 
     #[test]
     fn phone_menu_attach_includes_remote_computer_row_with_style_a_labels() {
-        let ways = vec![Adding::Photos, Adding::DeviceFiles("On this iPhone"), Adding::Computer("RockyMac".into())];
+        let ways =
+            vec![Adding::Photos, Adding::DeviceFiles("On this iPhone".into()), Adding::Computer("RockyMac".into())];
         let items = phone_menu_items(&ways, &[], "For this session", &[], None, None);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "Attach");
@@ -254,7 +256,7 @@ mod tests {
             attach.iter().all(|item| item.svg.as_deref().is_some_and(|s| s.starts_with("<svg "))),
             "every attach menu item should carry an inline SVG icon for Android"
         );
-        assert_eq!(added(&ways, &attach[1].id), Some(Adding::DeviceFiles("On this iPhone")));
+        assert_eq!(added(&ways, &attach[1].id), Some(Adding::DeviceFiles("On this iPhone".into())));
         assert_eq!(added(&ways, &attach[2].id), Some(Adding::Computer("RockyMac".into())));
     }
 }

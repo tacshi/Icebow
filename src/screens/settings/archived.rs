@@ -291,7 +291,7 @@ pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
         let subtitle = move || item.with(|listed| archived_subtitle(listed, desk.several()));
         let under = label(subtitle, Type::Micro).number_of_lines(1).text_color(|| theme().muted_foreground);
         let open_row = tile_row(glyph_tile(Icon::Archive), title, under, view())
-            .accessibility_label(move || Some(SharedString::from(format!("Open {}", title()))))
+            .accessibility_label(move || Some(tr_args("app.settings_sessions.open_title", &[("title", &title())])))
             .on_press(move || {
                 open.set(None);
                 desk.open_on(&host, &id.get());
@@ -302,7 +302,9 @@ pub(super) fn archived(desk: Desk, open: Open) -> impl IntoElement {
                 true
             });
         let restore = row_button(Tr("settings.sessions.bring_back"), false)
-            .accessibility_label(move || Some(SharedString::from(format!("Bring back {}", title()))))
+            .accessibility_label(move || {
+                Some(tr_args("app.settings_sessions.bring_back_title", &[("title", &title())]))
+            })
             .on_press(move || host.command(Call::Archive { session: id.get(), archived: false }))
             .nav_focus_in_trap(2, 11, false, move || {
                 host.command(Call::Archive { session: id.get(), archived: false });

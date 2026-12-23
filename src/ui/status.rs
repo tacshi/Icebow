@@ -1,3 +1,5 @@
+use crate::i18n::tr;
+use crate::i18n::tr_args;
 use std::collections::HashMap;
 
 use icebow_proto::SessionState;
@@ -428,7 +430,7 @@ pub fn offline_peers_strip(
         .active(|s| s.bg(|| theme().border))
         .focus_visible(super::button::focus_ring)
         .test_id("offline-peers-strip")
-        .accessibility_label(move || Some(SharedString::from(format!("{}, open Computers settings", says()))))
+        .accessibility_label(move || Some(tr_args("app.ui_status.what_open_computers_settings", &[("what", &says())])))
         .on_press(on_press)
         .nav_focus_in_scope(2, 10, false, move || {
             on_press();
@@ -460,12 +462,12 @@ pub fn offline_peers_strip(
 }
 
 /// A session's state in words, as its badge says it.
-pub(super) fn spoken(state: SessionState) -> &'static str {
+pub(super) fn spoken(state: SessionState) -> SharedString {
     match state {
-        SessionState::Running => "Running",
-        SessionState::Waiting => "Waiting for you",
-        SessionState::Done => "Done",
-        SessionState::Stopped => "Stopped",
+        SessionState::Running => tr("common.running"),
+        SessionState::Waiting => tr("app.glance_tile.waiting_for_you"),
+        SessionState::Done => tr("common.done"),
+        SessionState::Stopped => tr("common.stopped"),
     }
 }
 

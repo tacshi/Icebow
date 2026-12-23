@@ -1,6 +1,7 @@
 //! Remote screen input state, pointer/keyboard dispatch, controls guide, mobile thumb HUD,
 //! clipboard/shortcuts popovers, and quick-key strip.
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, Key, KeyModifiers, MouseButton, PointerPhase};
@@ -389,7 +390,7 @@ pub(super) fn zoom_reset_pill(host: Host, controls: RemoteControls) -> impl Into
             .ease_out()
             .hover(|s| s.bg(|| theme().muted))
             .test_id("screen-zoom-reset")
-            .accessibility_label(move || Some(SharedString::from(format!("Reset zoom ({})", caption()))))
+            .accessibility_label(move || Some(tr_args("app.looking_controls.reset_zoom_zoom", &[("zoom", &caption())])))
             .on_press(move || controls.reset_zoom(host))
             .nav_focus_in_trap(1, 5, false, move || {
                 controls.reset_zoom(host);
@@ -407,7 +408,7 @@ pub(super) fn zoom_reset_pill(host: Host, controls: RemoteControls) -> impl Into
 
 /// Scannable gesture & shortcut reference tailored to mobile vs desktop and remote OS.
 fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
-    let row = |gesture: &'static str, action: &'static str| {
+    let row = |gesture: SharedString, action: SharedString| {
         view()
             .flex_row()
             .items_center()
@@ -428,45 +429,51 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
                     .min_w(px(0.0)),
             )
     };
-    let section = |title: &'static str, items: &[(&'static str, &'static str)]| {
+    let section = |title: SharedString, items: &[(SharedString, SharedString)]| {
         let mut col = view()
             .gap_0p5()
             .child(label(title, Type::Micro).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().muted_foreground));
-        for &(gesture, action) in items {
+        for (gesture, action) in items.iter().cloned() {
             col = col.child(row(gesture, action));
         }
         col
     };
 
     if mobile {
-        let launcher =
-            if is_mac_remote { "Switch app, Spotlight, Paste & Copy" } else { "Switch app, Start, Paste & Copy" };
+        let launcher = if is_mac_remote {
+            tr("app.looking_controls.switch_app_spotlight_paste_copy")
+        } else {
+            tr("app.looking_controls.switch_app_start_paste_copy")
+        };
         view()
             .gap_2p5()
             .child(section(
-                "Trackpad mode (default)",
+                tr("app.looking_controls.trackpad_mode_default"),
                 &[
-                    ("1-finger glide", "Move cursor"),
-                    ("Tap / Double-tap", "Click / Double-click"),
-                    ("Double-tap & drag", "Drag (or tap Drag)"),
-                    ("2-finger tap", "Right-click"),
-                    ("2-finger drag", "Scroll"),
-                    ("Pinch", "Zoom up to 4\u{00d7} & pan"),
+                    (tr("app.looking_controls.1_finger_glide"), tr("app.looking_controls.move_cursor")),
+                    (tr("app.looking_controls.tap_double_tap"), tr("app.looking_controls.click_double_click")),
+                    (tr("app.looking_controls.double_tap_drag"), tr("app.looking_controls.drag_or_tap_drag")),
+                    (tr("app.looking_controls.2_finger_tap"), tr("app.looking_controls.right_click")),
+                    (tr("app.looking_controls.2_finger_drag"), tr("app.looking_controls.scroll")),
+                    (tr("app.looking_controls.pinch"), tr("app.looking_controls.zoom_up_to_4_pan")),
                 ],
             ))
             .child(view().h(px(1.0)).bg(|| theme().border))
             .child(section(
-                "Direct touch mode",
+                tr("app.looking_controls.direct_touch_mode"),
                 &[
-                    ("Tap / Drag", "Click / Drag directly"),
-                    ("Press & hold", "Right-click"),
-                    ("2-finger drag / Pinch", "Scroll / Zoom"),
+                    (tr("app.looking_controls.tap_drag"), tr("app.looking_controls.click_drag_directly")),
+                    (tr("app.looking_controls.press_hold"), tr("app.looking_controls.right_click")),
+                    (tr("app.looking_controls.2_finger_drag_pinch"), tr("app.looking_controls.scroll_zoom")),
                 ],
             ))
             .child(view().h(px(1.0)).bg(|| theme().border))
             .child(section(
-                "Typing & shortcuts",
-                &[("Keys", "Live typing, modifiers & arrows"), ("\u{2318} & Clipboard", launcher)],
+                tr("app.looking_controls.typing_shortcuts"),
+                &[
+                    (tr("app.looking_controls.keys"), tr("app.looking_controls.live_typing_modifiers_arrows")),
+                    (tr("app.looking_controls.cmd_and_clipboard"), launcher),
+                ],
             ))
     } else {
         let clip = if cfg!(target_os = "macos") {
@@ -474,26 +481,33 @@ fn controls_guide_content(mobile: bool, is_mac_remote: bool) -> View {
         } else {
             "Ctrl+C \u{00b7} X \u{00b7} V"
         };
-        let sys = if is_mac_remote { "Switch app, Spotlight, Close tab" } else { "Switch app, Start menu, Close tab" };
+        let sys = if is_mac_remote {
+            tr("app.looking_controls.switch_app_spotlight_close_tab")
+        } else {
+            tr("app.looking_controls.switch_app_start_menu_close_tab")
+        };
         view()
             .gap_2p5()
             .child(section(
-                "Mouse & trackpad",
+                tr("app.looking_controls.mouse_trackpad"),
                 &[
-                    ("Click / Double-click", "Left-click"),
-                    ("Right / Middle click", "Context menu / Middle-click"),
-                    ("Click & drag", "Live drag & select"),
-                    ("Scroll wheel / 2-finger", "Scroll"),
-                    ("Pinch", "Zoom up to 4\u{00d7}"),
+                    (tr("app.looking_controls.click_double_click"), tr("app.looking_controls.left_click")),
+                    (
+                        tr("app.looking_controls.right_middle_click"),
+                        tr("app.looking_controls.context_menu_middle_click"),
+                    ),
+                    (tr("app.looking_controls.click_drag"), tr("app.looking_controls.live_drag_select")),
+                    (tr("app.looking_controls.scroll_wheel_2_finger"), tr("app.looking_controls.scroll")),
+                    (tr("app.looking_controls.pinch"), tr("app.looking_controls.zoom_up_to_4")),
                 ],
             ))
             .child(view().h(px(1.0)).bg(|| theme().border))
             .child(section(
-                "Keyboard & clipboard",
+                tr("app.looking_controls.keyboard_clipboard"),
                 &[
-                    ("Type directly", "Forward keys & shortcuts"),
-                    (clip, "Sync local & remote clipboard"),
-                    ("Shortcuts menu (\u{2318})", sys),
+                    (tr("app.looking_controls.type_directly"), tr("app.looking_controls.forward_keys_shortcuts")),
+                    (clip.into(), tr("app.looking_controls.sync_local_remote_clipboard")),
+                    (tr("app.looking_controls.shortcuts_menu"), sys),
                 ],
             ))
     }
@@ -505,7 +519,7 @@ pub(super) fn controls_guide_button(
     looking: impl Fn() -> Looking + Copy + 'static,
     controls: RemoteControls,
 ) -> impl IntoElement {
-    let trigger = small_icon_button(Icon::About, || "How to control".into())
+    let trigger = small_icon_button(Icon::About, || tr("app.looking_controls.how_to_control"))
         .test_id("screen-controls-guide")
         .selected(move || controls.is_guide_open())
         .nav_focus_in_trap(0, 50, false, move || {
@@ -547,12 +561,12 @@ pub(super) fn controls_guide_button(
                             .items_center()
                             .justify_between()
                             .child(
-                                label("How to control", Type::Step)
+                                label(Tr("app.looking_controls.how_to_control"), Type::Step)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(|| theme().foreground),
                             )
                             .child(
-                                small_icon_button(Icon::Close, || "Close guide".into())
+                                small_icon_button(Icon::Close, || tr("app.looking_controls.close_guide"))
                                     .on_press(move || controls.set_guide_open(false))
                                     .nav_focus_in_trap(0, 10, true, move || {
                                         controls.set_guide_open(false);
@@ -623,15 +637,18 @@ pub(super) fn mobile_guide_overlay(
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                    label("How to control", Type::Step)
+                                    label(Tr("app.looking_controls.how_to_control"), Type::Step)
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(|| theme().foreground),
                                 )
-                                .child(small_icon_button(Icon::Close, || "Close guide".into()).on_press(dismiss)),
+                                .child(
+                                    small_icon_button(Icon::Close, || tr("app.looking_controls.close_guide"))
+                                        .on_press(dismiss),
+                                ),
                         )
                         .child(controls_guide_content(true, is_mac_remote))
                         .child(
-                            button(Variant::Primary, Size::Sm, "Got it")
+                            button(Variant::Primary, Size::Sm, Tr("app.looking_controls.got_it"))
                                 .w_full()
                                 .test_id("screen-guide-dismiss")
                                 .on_press(dismiss),
@@ -710,13 +727,14 @@ pub(super) fn mobile_thumb_hud(
             move || controls.is_hud_shown(),
             move || {
                 let mode_glyph = move || if is_trackpad() { Icon::Move } else { Icon::Crosshair };
-                let mode_caption =
-                    move || -> SharedString { if is_trackpad() { "Trackpad".into() } else { "Touch".into() } };
+                let mode_caption = move || -> SharedString {
+                    if is_trackpad() { tr("app.looking_controls.trackpad") } else { tr("app.looking_controls.touch") }
+                };
                 let mode_name = move || -> SharedString {
                     if is_trackpad() {
-                        "Trackpad mode (tap to switch to direct touch)".into()
+                        tr("app.looking_controls.trackpad_mode_tap_to_switch_to_direct_to")
                     } else {
-                        "Direct touch mode (tap to switch to trackpad)".into()
+                        tr("app.looking_controls.direct_touch_mode_tap_to_switch_to_track")
                     }
                 };
                 let mode_btn = hud_pill(mode_glyph, mode_caption, mode_name, is_trackpad, false)
@@ -728,9 +746,15 @@ pub(super) fn mobile_thumb_hud(
 
                 let drag_lock_btn = when(is_trackpad, move || {
                     let locked = move || controls.is_drag_locked();
-                    let caption = move || -> SharedString { if locked() { "Drop".into() } else { "Drag".into() } };
+                    let caption = move || -> SharedString {
+                        if locked() { tr("app.looking_controls.drop") } else { tr("app.looking_controls.drag") }
+                    };
                     let name = move || -> SharedString {
-                        if locked() { "Release drag lock".into() } else { "Hold mouse button to drag".into() }
+                        if locked() {
+                            tr("app.looking_controls.release_drag_lock")
+                        } else {
+                            tr("app.looking_controls.hold_mouse_button_to_drag")
+                        }
                     };
                     hud_pill(|| Icon::Pin, caption, name, locked, true).test_id("screen-drag-lock").on_press(
                         move || {
@@ -743,9 +767,13 @@ pub(super) fn mobile_thumb_hud(
                 let right_click_btn = {
                     let armed = move || !is_trackpad() && controls.is_right_click_armed();
                     let name = move || -> SharedString {
-                        if is_trackpad() { "Right-click at cursor".into() } else { "Right-click next tap".into() }
+                        if is_trackpad() {
+                            tr("app.looking_controls.right_click_at_cursor")
+                        } else {
+                            tr("app.looking_controls.right_click_next_tap")
+                        }
                     };
-                    key_toggle_button("R-Click", "Right-click", armed)
+                    key_toggle_button("R-Click", "app.looking_controls.right_click", armed)
                         .test_id("screen-mobile-right-click")
                         .accessibility_label(move || Some(name()))
                         .on_press(move || {
@@ -768,36 +796,42 @@ pub(super) fn mobile_thumb_hud(
                         })
                 };
 
-                let keyboard_btn =
-                    hud_pill(|| Icon::Keyboard, || "Keys".into(), || "Open live keyboard".into(), || false, false)
-                        .test_id("screen-mobile-keyboard")
-                        .on_press(move || {
-                            controls.set_mobile_typing(true);
-                            haptic(Haptic::Selection);
-                            spawn(async move {
-                                timer(std::time::Duration::from_millis(30)).await;
-                                live_field.focus();
-                            });
-                        });
+                let keyboard_btn = hud_pill(
+                    || Icon::Keyboard,
+                    || tr("app.looking_controls.keys"),
+                    || tr("app.looking_controls.open_live_keyboard"),
+                    || false,
+                    false,
+                )
+                .test_id("screen-mobile-keyboard")
+                .on_press(move || {
+                    controls.set_mobile_typing(true);
+                    haptic(Haptic::Selection);
+                    spawn(async move {
+                        timer(std::time::Duration::from_millis(30)).await;
+                        live_field.focus();
+                    });
+                });
 
-                let collapse_btn =
-                    small_icon_button_sized(Icon::ChevronDown, mobile_hud_button_height(), || "Hide controls".into())
-                        .rounded_full()
-                        .test_id("screen-hud-collapse")
-                        .on_press(move || {
-                            controls.set_hud_shown(false);
-                            haptic(Haptic::Selection);
-                        });
+                let collapse_btn = small_icon_button_sized(Icon::ChevronDown, mobile_hud_button_height(), || {
+                    tr("app.looking_controls.hide_controls")
+                })
+                .rounded_full()
+                .test_id("screen-hud-collapse")
+                .on_press(move || {
+                    controls.set_hud_shown(false);
+                    haptic(Haptic::Selection);
+                });
 
                 let status_hint = move || -> SharedString {
                     if controls.is_drag_locked() {
-                        "Dragging \u{00b7} Glide to move \u{00b7} Tap to drop".into()
+                        tr("app.looking_controls.dragging_glide_to_move_tap_to_drop")
                     } else if is_trackpad() {
-                        "Glide cursor \u{00b7} Tap click \u{00b7} 2-finger scroll \u{00b7} Guide".into()
+                        tr("app.looking_controls.glide_cursor_tap_click_2_finger_scroll_g")
                     } else if controls.is_right_click_armed() {
-                        "Direct touch \u{00b7} Next tap will right-click".into()
+                        tr("app.looking_controls.direct_touch_next_tap_will_right_click")
                     } else {
-                        "Tap click \u{00b7} Hold right-click \u{00b7} Pinch zoom \u{00b7} Guide".into()
+                        tr("app.looking_controls.tap_click_hold_right_click_pinch_zoom_gu")
                     }
                 };
                 view()
@@ -816,7 +850,7 @@ pub(super) fn mobile_thumb_hud(
                             .bg(|| theme().card.opacity(0.92))
                             .border_1()
                             .border_color(|| theme().border)
-                            .accessibility_label(|| Some("Open controls guide".into()))
+                            .accessibility_label(|| Some(tr("app.looking_controls.open_controls_guide")))
                             .test_id("screen-mobile-hint-guide")
                             .on_press(move || {
                                 controls.set_guide_open(true);
@@ -858,7 +892,7 @@ pub(super) fn mobile_thumb_hud(
             move || !controls.is_hud_shown(),
             move || {
                 view().w_full().flex_row().justify_end().px_2p5().child(
-                    corner_icon_button_of(|| Icon::ChevronUp, || "Show controls".into())
+                    corner_icon_button_of(|| Icon::ChevronUp, || tr("app.looking_controls.show_controls"))
                         .test_id("screen-hud-expand")
                         .on_press(move || {
                             controls.set_hud_shown(true);
@@ -899,9 +933,9 @@ pub(super) fn mobile_keyboard_bar(
         let name = move || host.host_name().unwrap_or_else(|| "computer".into());
         let invites = move || {
             if !controls.modifiers().is_empty() {
-                "Type a key for shortcut\u{2026}".to_owned()
+                tr_string("app.looking_controls.type_a_key_for_shortcut")
             } else {
-                format!("Type live on {}\u{2026}", name())
+                tr_args_string("app.looking_controls.type_live_on_name", &[("name", &name())])
             }
         };
         let send_key = move |key: Key| {
@@ -913,7 +947,7 @@ pub(super) fn mobile_keyboard_bar(
             }
         };
         let field = live_text_field(
-            "Type live on the computer",
+            "app.looking_controls.type_live_on_the_computer",
             invites,
             &live_field,
             move |text| {
@@ -993,7 +1027,9 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
     let listed = signal(false);
     let synced = move || host.screen_clipboard_sync();
     let computer = move || host.computer_name();
-    let spoken = move || -> SharedString { if synced() { "Clipboard (sync on)".into() } else { "Clipboard".into() } };
+    let spoken = move || -> SharedString {
+        if synced() { tr("app.looking_controls.clipboard_sync_on") } else { tr("app.looking_controls.clipboard") }
+    };
     let trigger = if is_desktop() {
         small_icon_button(Icon::Clipboard, spoken)
     } else {
@@ -1011,16 +1047,25 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
             let name = computer();
             vec![
                 MenuButtonItem::section(
-                    "Clipboard",
+                    tr("app.looking_controls.clipboard"),
                     [
-                        MenuButtonItem::new("paste", format!("Paste to {name}")),
-                        MenuButtonItem::new("push", format!("Send to {name}")),
-                        MenuButtonItem::new("pull", format!("Copy from {name}")),
+                        MenuButtonItem::new(
+                            "paste",
+                            tr_args_string("app.looking_controls.paste_to_name", &[("name", &name)]),
+                        ),
+                        MenuButtonItem::new(
+                            "push",
+                            tr_args_string("app.looking_controls.send_to_name", &[("name", &name)]),
+                        ),
+                        MenuButtonItem::new(
+                            "pull",
+                            tr_args_string("app.looking_controls.copy_from_name", &[("name", &name)]),
+                        ),
                     ],
                 ),
                 MenuButtonItem::section(
-                    "Sync",
-                    [MenuButtonItem::new("sync", "Auto-sync remote copies").checked(synced())],
+                    tr("app.looking_controls.sync"),
+                    [MenuButtonItem::new("sync", tr("app.looking_controls.auto_sync_remote_copies")).checked(synced())],
                 ),
             ]
         };
@@ -1082,7 +1127,7 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                     .rounded(|| corner(Corner::Small))
                     .hover(|s| s.bg(|| theme().muted))
                     .test_id("screen-clipboard-sync")
-                    .accessibility_label(|| Some("Auto-sync remote copies".into()))
+                    .accessibility_label(|| Some(tr("app.looking_controls.auto_sync_remote_copies")))
                     .on_press(move || {
                         host.set_screen_clipboard_sync(!untracked(|| host.screen_clipboard_sync()));
                     })
@@ -1091,7 +1136,12 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                         true
                     })
                     .child(view().text_color(|| theme().muted_foreground).child(icon_of(|| Icon::Refresh, 13.0)))
-                    .child(label("Auto-sync remote copies", Type::Step).flex_1().min_w(px(0.0)).number_of_lines(1))
+                    .child(
+                        label(Tr("app.looking_controls.auto_sync_remote_copies"), Type::Step)
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .number_of_lines(1),
+                    )
                     .child(when(synced, || {
                         view().text_color(|| theme().foreground).child(icon_of(|| Icon::Check, 13.0))
                     }));
@@ -1104,25 +1154,30 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
                     .border_color(|| theme().border)
                     .bg(|| theme().card)
                     .shadow_lg()
-                    .child(label("Clipboard", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground))
+                    .child(
+                        label(Tr("app.looking_controls.clipboard"), Type::Meta)
+                            .px_2()
+                            .py_1()
+                            .text_color(|| theme().muted_foreground),
+                    )
                     .child(row(
                         0,
                         Icon::ClipboardPaste,
-                        format!("Paste to {name}").into(),
+                        tr_args("app.looking_controls.paste_to_name", &[("name", &name)]),
                         "screen-clipboard-paste",
                         Rc::new(move || host.paste_local_clipboard_to_screen(true)),
                     ))
                     .child(row(
                         1,
                         Icon::Onward,
-                        format!("Send to {name}").into(),
+                        tr_args("app.looking_controls.send_to_name", &[("name", &name)]),
                         "screen-clipboard-push",
                         Rc::new(move || host.paste_local_clipboard_to_screen(false)),
                     ))
                     .child(row(
                         2,
                         Icon::Copy,
-                        format!("Copy from {name}").into(),
+                        tr_args("app.looking_controls.copy_from_name", &[("name", &name)]),
                         "screen-clipboard-pull",
                         Rc::new(move || host.pull_remote_clipboard(true)),
                     ))
@@ -1156,10 +1211,12 @@ pub(super) fn clipboard_control(host: Host) -> impl IntoElement {
 pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy + 'static) -> impl IntoElement {
     let listed = signal(false);
     let trigger = if is_desktop() {
-        small_icon_button(Icon::Command, || "Keyboard shortcuts".into())
+        small_icon_button(Icon::Command, || tr("app.looking_controls.keyboard_shortcuts"))
     } else {
-        small_icon_button_sized(Icon::Command, mobile_hud_button_height(), || "Keyboard shortcuts".into())
-            .rounded_full()
+        small_icon_button_sized(Icon::Command, mobile_hud_button_height(), || {
+            tr("app.looking_controls.keyboard_shortcuts")
+        })
+        .rounded_full()
     }
     .test_id("screen-shortcuts-menu")
     .selected(move || listed.get())
@@ -1170,18 +1227,22 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
     let entries = move || {
         let is_mac = looking().is_macos();
         let edit = [
-            ("undo", "Undo", if is_mac { "\u{2318}Z" } else { "Ctrl+Z" }),
-            ("redo", "Redo", if is_mac { "\u{21e7}\u{2318}Z" } else { "Ctrl+Y" }),
-            ("select_all", "Select all", if is_mac { "\u{2318}A" } else { "Ctrl+A" }),
-            ("find", "Find", if is_mac { "\u{2318}F" } else { "Ctrl+F" }),
-            ("save", "Save", if is_mac { "\u{2318}S" } else { "Ctrl+S" }),
+            ("undo", tr("app.looking_controls.undo"), if is_mac { "\u{2318}Z" } else { "Ctrl+Z" }),
+            ("redo", tr("app.looking_controls.redo"), if is_mac { "\u{21e7}\u{2318}Z" } else { "Ctrl+Y" }),
+            ("select_all", tr("app.looking_controls.select_all"), if is_mac { "\u{2318}A" } else { "Ctrl+A" }),
+            ("find", tr("app.looking_controls.find"), if is_mac { "\u{2318}F" } else { "Ctrl+F" }),
+            ("save", tr("common.save"), if is_mac { "\u{2318}S" } else { "Ctrl+S" }),
         ];
         let system = [
-            ("switch_app", "Switch app", if is_mac { "\u{2318}Tab" } else { "Alt+Tab" }),
-            ("launcher", if is_mac { "Spotlight" } else { "Start menu" }, if is_mac { "\u{2318}Space" } else { "Win" }),
-            ("close_tab", "Close remote tab", if is_mac { "\u{2318}W" } else { "Ctrl+W" }),
-            ("refresh", "Refresh", if is_mac { "\u{2318}R" } else { "F5" }),
-            ("interrupt", "Interrupt", "Ctrl+C"),
+            ("switch_app", tr("app.looking_controls.switch_app"), if is_mac { "\u{2318}Tab" } else { "Alt+Tab" }),
+            (
+                "launcher",
+                if is_mac { tr("app.looking_controls.spotlight") } else { tr("app.looking_controls.start_menu") },
+                if is_mac { "\u{2318}Space" } else { "Win" },
+            ),
+            ("close_tab", tr("app.looking_controls.close_remote_tab"), if is_mac { "\u{2318}W" } else { "Ctrl+W" }),
+            ("refresh", tr("common.refresh"), if is_mac { "\u{2318}R" } else { "F5" }),
+            ("interrupt", tr("app.looking_controls.interrupt"), "Ctrl+C"),
         ];
         (edit, system)
     };
@@ -1190,17 +1251,17 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
             let (edit, system) = entries();
             vec![
                 MenuButtonItem::section(
-                    "Editing",
+                    tr("app.looking_controls.editing"),
                     edit.into_iter().map(|(id, name, keys)| MenuButtonItem::new(id, format!("{name} ({keys})"))),
                 ),
                 MenuButtonItem::section(
-                    "System",
+                    tr("app.looking_controls.system"),
                     system.into_iter().map(|(id, name, keys)| MenuButtonItem::new(id, format!("{name} ({keys})"))),
                 ),
             ]
         };
         let pick = move |key: &str| send_named_shortcut(host, looking, key);
-        return system_menu(|| "Keyboard shortcuts".into(), items, pick, trigger).into_element();
+        return system_menu(|| tr("app.looking_controls.keyboard_shortcuts"), items, pick, trigger).into_element();
     }
     let menu = move || {
         let (edit, system) = untracked(entries);
@@ -1213,7 +1274,7 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
                 true
             })),
             move || {
-                let row = move |row_idx: u8, id: &'static str, title: &'static str, keys: &'static str| {
+                let row = move |row_idx: u8, id: &'static str, title: SharedString, keys: &'static str| {
                     crate::ui::pressable()
                         .flex_row()
                         .items_center()
@@ -1224,7 +1285,10 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
                         .rounded(|| corner(Corner::Small))
                         .hover(|s| s.bg(|| theme().muted))
                         .test_id(&format!("screen-shortcut-{id}"))
-                        .accessibility_label(move || Some(SharedString::from(format!("{title} ({keys})"))))
+                        .accessibility_label({
+                            let title = title.clone();
+                            move || Some(SharedString::from(format!("{title} ({keys})")))
+                        })
                         .on_press(move || {
                             listed.set(false);
                             send_named_shortcut(host, looking, id);
@@ -1246,14 +1310,19 @@ pub(super) fn shortcuts_control(host: Host, looking: impl Fn() -> Looking + Copy
                     .border_color(|| theme().border)
                     .bg(|| theme().card)
                     .shadow_lg()
-                    .child(label("Shortcuts", Type::Meta).px_2().py_1().text_color(|| theme().muted_foreground));
+                    .child(
+                        label(Tr("app.looking_controls.shortcuts"), Type::Meta)
+                            .px_2()
+                            .py_1()
+                            .text_color(|| theme().muted_foreground),
+                    );
                 let mut row_idx = 0_u8;
-                for (id, title, keys) in edit {
+                for (id, title, keys) in edit.clone() {
                     list = list.child(row(row_idx, id, title, keys));
                     row_idx = row_idx.saturating_add(1);
                 }
                 list = list.child(view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border));
-                for (id, title, keys) in system {
+                for (id, title, keys) in system.clone() {
                     list = list.child(row(row_idx, id, title, keys));
                     row_idx = row_idx.saturating_add(1);
                 }
@@ -1312,13 +1381,17 @@ pub(super) fn quick_keys_strip(
     let right_click_btn = when(
         move || !mobile_accessory,
         move || {
-            key_toggle_button("Right-click", "Right-click next tap", move || controls.is_right_click_armed())
-                .test_id("screen-right-click-toggle")
-                .on_press(move || controls.toggle_right_click())
-                .nav_focus_in_trap(3, 10, false, move || {
-                    controls.toggle_right_click();
-                    true
-                })
+            key_toggle_button(
+                "app.looking_controls.right_click",
+                "app.looking_controls.right_click_next_tap",
+                move || controls.is_right_click_armed(),
+            )
+            .test_id("screen-right-click-toggle")
+            .on_press(move || controls.toggle_right_click())
+            .nav_focus_in_trap(3, 10, false, move || {
+                controls.toggle_right_click();
+                true
+            })
         },
     );
     let mobile_clipboard = when(
@@ -1329,12 +1402,12 @@ pub(super) fn quick_keys_strip(
                 .items_center()
                 .gap_1()
                 .child(
-                    small_icon_button(Icon::ClipboardPaste, || "Paste clipboard".into())
+                    small_icon_button(Icon::ClipboardPaste, || tr("app.looking_controls.paste_clipboard"))
                         .test_id("screen-mobile-paste")
                         .on_press(move || host.paste_local_clipboard_to_screen(true)),
                 )
                 .child(
-                    small_icon_button(Icon::Copy, || "Copy remote clipboard".into())
+                    small_icon_button(Icon::Copy, || tr("app.looking_controls.copy_remote_clipboard"))
                         .test_id("screen-mobile-copy")
                         .on_press(move || host.pull_remote_clipboard(true)),
                 )
@@ -1342,7 +1415,7 @@ pub(super) fn quick_keys_strip(
         },
     );
     let primary_btn = when(is_mac, move || {
-        key_toggle_button("\u{2318}", "Command modifier", move || controls.modifiers().primary)
+        key_toggle_button("\u{2318}", "app.looking_controls.command_modifier", move || controls.modifiers().primary)
             .test_id("screen-mod-primary")
             .on_press(move || controls.update_modifiers(|m| m.primary = !m.primary))
             .nav_focus_in_trap(3, 30, false, move || {
@@ -1353,7 +1426,7 @@ pub(super) fn quick_keys_strip(
     let win_ctrl_btn = when(
         move || !is_mac(),
         move || {
-            key_toggle_button("Ctrl", "Control modifier", move || controls.modifiers().primary)
+            key_toggle_button("Ctrl", "app.looking_controls.control_modifier", move || controls.modifiers().primary)
                 .test_id("screen-mod-primary")
                 .on_press(move || controls.update_modifiers(|m| m.primary = !m.primary))
                 .nav_focus_in_trap(3, 30, false, move || {
@@ -1363,7 +1436,7 @@ pub(super) fn quick_keys_strip(
         },
     );
     let mac_ctrl_btn = when(is_mac, move || {
-        key_toggle_button("Ctrl", "Control modifier", move || controls.modifiers().ctrl)
+        key_toggle_button("Ctrl", "app.looking_controls.control_modifier", move || controls.modifiers().ctrl)
             .test_id("screen-mod-ctrl")
             .on_press(move || controls.update_modifiers(|m| m.ctrl = !m.ctrl))
             .nav_focus_in_trap(3, 31, false, move || {
@@ -1371,20 +1444,22 @@ pub(super) fn quick_keys_strip(
                 true
             })
     });
-    let alt_btn = key_toggle_button("Alt", "Alt or Option modifier", move || controls.modifiers().alt)
-        .test_id("screen-mod-alt")
-        .on_press(move || controls.update_modifiers(|m| m.alt = !m.alt))
-        .nav_focus_in_trap(3, 32, false, move || {
-            controls.update_modifiers(|m| m.alt = !m.alt);
-            true
-        });
-    let shift_btn = key_toggle_button("Shift", "Shift modifier", move || controls.modifiers().shift)
-        .test_id("screen-mod-shift")
-        .on_press(move || controls.update_modifiers(|m| m.shift = !m.shift))
-        .nav_focus_in_trap(3, 33, false, move || {
-            controls.update_modifiers(|m| m.shift = !m.shift);
-            true
-        });
+    let alt_btn =
+        key_toggle_button("Alt", "app.looking_controls.alt_or_option_modifier", move || controls.modifiers().alt)
+            .test_id("screen-mod-alt")
+            .on_press(move || controls.update_modifiers(|m| m.alt = !m.alt))
+            .nav_focus_in_trap(3, 32, false, move || {
+                controls.update_modifiers(|m| m.alt = !m.alt);
+                true
+            });
+    let shift_btn =
+        key_toggle_button("Shift", "app.looking_controls.shift_modifier", move || controls.modifiers().shift)
+            .test_id("screen-mod-shift")
+            .on_press(move || controls.update_modifiers(|m| m.shift = !m.shift))
+            .nav_focus_in_trap(3, 33, false, move || {
+                controls.update_modifiers(|m| m.shift = !m.shift);
+                true
+            });
     scroll().horizontal().scrollbar(false).max_w(relative(1.0)).child(
         view()
             .flex_row()
@@ -1394,7 +1469,7 @@ pub(super) fn quick_keys_strip(
             .child(mobile_clipboard)
             .child(right_click_btn)
             .child(
-                small_icon_button(Icon::ChevronHigh, || "Scroll up".into())
+                small_icon_button(Icon::ChevronHigh, || tr("app.looking_controls.scroll_up"))
                     .test_id("screen-scroll-up")
                     .on_press(move || send_scroll(-BUTTON_SCROLL_DELTA))
                     .nav_focus_in_trap(3, 20, false, move || {
@@ -1403,7 +1478,7 @@ pub(super) fn quick_keys_strip(
                     }),
             )
             .child(
-                small_icon_button(Icon::ChevronLow, || "Scroll down".into())
+                small_icon_button(Icon::ChevronLow, || tr("app.looking_controls.scroll_down"))
                     .test_id("screen-scroll-down")
                     .on_press(move || send_scroll(BUTTON_SCROLL_DELTA))
                     .nav_focus_in_trap(3, 21, false, move || {
@@ -1424,7 +1499,7 @@ pub(super) fn quick_keys_strip(
             .child(cap(43, "Return", "Return", Key::Return, false))
             .child(key_bar_divider())
             .child(
-                small_icon_button(Icon::ChevronLeft, || "Left arrow".into())
+                small_icon_button(Icon::ChevronLeft, || tr("app.looking_controls.left_arrow"))
                     .on_press(move || send_key(Key::Left))
                     .nav_focus_in_trap(3, 50, false, move || {
                         send_key(Key::Left);
@@ -1432,7 +1507,7 @@ pub(super) fn quick_keys_strip(
                     }),
             )
             .child(
-                small_icon_button(Icon::ChevronUp, || "Up arrow".into())
+                small_icon_button(Icon::ChevronUp, || tr("app.looking_controls.up_arrow"))
                     .on_press(move || send_key(Key::Up))
                     .nav_focus_in_trap(3, 51, false, move || {
                         send_key(Key::Up);
@@ -1440,7 +1515,7 @@ pub(super) fn quick_keys_strip(
                     }),
             )
             .child(
-                small_icon_button(Icon::ChevronDown, || "Down arrow".into())
+                small_icon_button(Icon::ChevronDown, || tr("app.looking_controls.down_arrow"))
                     .on_press(move || send_key(Key::Down))
                     .nav_focus_in_trap(3, 52, false, move || {
                         send_key(Key::Down);
@@ -1448,7 +1523,7 @@ pub(super) fn quick_keys_strip(
                     }),
             )
             .child(
-                small_icon_button(Icon::ChevronRight, || "Right arrow".into())
+                small_icon_button(Icon::ChevronRight, || tr("app.looking_controls.right_arrow"))
                     .on_press(move || send_key(Key::Right))
                     .nav_focus_in_trap(3, 53, false, move || {
                         send_key(Key::Right);

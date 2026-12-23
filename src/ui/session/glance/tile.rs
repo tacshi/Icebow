@@ -1,6 +1,7 @@
 //! A session as a tile of Glance: its row's top line and its title, then what it is doing or
 //! asks, what its agent said last, how far through its to-dos it is, and where it runs.
 
+use crate::i18n::{tr, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::SessionState;
@@ -121,10 +122,12 @@ enum TileMark {
 fn now(seen: Memo<Glanced>, state: impl Fn() -> SessionState + Copy + 'static) -> View {
     let words = move || {
         seen.with(|seen| match seen.face.state {
-            SessionState::Running => seen.glimpse.doing.clone().unwrap_or_else(|| "Working\u{2026}".into()),
-            SessionState::Waiting => seen.asks.clone().unwrap_or_else(|| "Waiting for you".into()),
-            SessionState::Done => "Done".into(),
-            SessionState::Stopped => "Stopped".into(),
+            SessionState::Running => {
+                seen.glimpse.doing.as_deref().map_or_else(|| tr("host.working"), crate::i18n::said)
+            }
+            SessionState::Waiting => seen.asks.clone().unwrap_or_else(|| tr("app.glance_tile.waiting_for_you")),
+            SessionState::Done => tr("common.done"),
+            SessionState::Stopped => tr("common.stopped"),
         })
     };
     let mark = |stands: TileMark| match stands {
@@ -258,16 +261,18 @@ fn spoken(seen: &Glanced) -> SharedString {
     }
     said.push(face.title.to_string());
     let stands = match face.state {
-        SessionState::Running => {
-            glimpse.doing.as_ref().map_or("Working".to_owned(), |doing| format!("Working: {doing}"))
-        }
-        SessionState::Waiting => asks.as_ref().map_or("Needs you".to_owned(), |asks| format!("Needs you: {asks}")),
-        SessionState::Done => "Done".to_owned(),
-        SessionState::Stopped => "Stopped".to_owned(),
+        SessionState::Running => glimpse.doing.as_ref().map_or(tr_string("app.glance_tile.working"), |doing| {
+            tr_args_string("app.glance_tile.working_doing", &[("doing", &doing)])
+        }),
+        SessionState::Waiting => asks.as_ref().map_or(tr_string("app.glance_tile.needs_you"), |asks| {
+            tr_args_string("app.glance_tile.needs_you_asks", &[("asks", &asks)])
+        }),
+        SessionState::Done => tr_string("common.done"),
+        SessionState::Stopped => tr_string("common.stopped"),
     };
     said.push(stands);
     if let Some((done, all)) = glimpse.todos {
-        said.push(format!("{done} of {all} to-dos done"));
+        said.push(tr_args_string("app.glance_tile.done_of_all_to_dos_done", &[("done", &done), ("all", &all)]));
     }
     if let Some(pull) = pull {
         said.push(pull.to_string());

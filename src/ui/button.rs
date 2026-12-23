@@ -1,3 +1,4 @@
+use crate::i18n::{Tr, tr, tr_args};
 use std::rc::Rc;
 
 use nsh_base::{ButtonElement, MenuButtonElement, MenuButtonItem, theme};
@@ -524,17 +525,17 @@ pub fn bindable(action: ActionId, trigger: impl IntoElement + 'static) -> AnyEle
     let items = move || {
         let mut list = Vec::with_capacity(4);
         let bind_label = match kb.primary_badge(action) {
-            Some(badge) if !badge.is_empty() => SharedString::from(format!("Bind key ({badge})\u{2026}")),
-            _ => SharedString::from("Bind key\u{2026}"),
+            Some(badge) if !badge.is_empty() => tr_args("app.ui_button.bind_key_badge", &[("badge", &badge)]),
+            _ => tr("app.ui_button.bind_key"),
         };
         list.push(BindItem { key: "bind", name: bind_label });
         if !kb.bindings_for(action).is_empty() {
-            list.push(BindItem { key: "clear", name: SharedString::from("Unbind") });
+            list.push(BindItem { key: "clear", name: tr("app.ui_button.unbind") });
         }
         if kb.is_customized(action) {
-            list.push(BindItem { key: "reset", name: SharedString::from("Reset to default") });
+            list.push(BindItem { key: "reset", name: tr("app.ui_button.reset_to_default") });
         }
-        list.push(BindItem { key: "all", name: SharedString::from("All shortcuts\u{2026}") });
+        list.push(BindItem { key: "all", name: tr("app.widgets_key_recorder.all_shortcuts") });
         list
     };
     let on_select = move |key: &str| match key {
@@ -798,10 +799,10 @@ pub fn hint_with_detail(
     nsh_base::tooltip().placement(on).offset(px(6.0)).disabled(move || name().is_empty()).child(says)
 }
 
-pub fn icon_button(glyph: Icon, name: &'static str) -> ButtonElement {
+pub fn icon_button(glyph: Icon, name: impl Fn() -> SharedString + Copy + 'static) -> ButtonElement {
     let scale = motion::press_scale(true);
     square(nsh_base::button())
-        .accessibility_label(name)
+        .accessibility_label(move || Some(name()))
         .child(hint(name))
         .text_color(|| theme().muted_foreground)
         .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
@@ -899,8 +900,12 @@ pub fn waiting_icon_button(
     small_button(name, Placement::Bottom).child(icon(glyph, 16.0)).child(when(waits, dot))
 }
 
-pub fn way_button(glyph: Icon, name: &'static str, open: impl Fn() -> bool + 'static) -> ButtonElement {
-    small_button(move || name.into(), Placement::Bottom)
+pub fn way_button(
+    glyph: Icon,
+    name: impl Fn() -> SharedString + Copy + 'static,
+    open: impl Fn() -> bool + 'static,
+) -> ButtonElement {
+    small_button(name, Placement::Bottom)
         .disabled(move || !open())
         .disabled_style(|s| s.opacity(0.4))
         .child(icon(glyph, 16.0))
@@ -1069,7 +1074,7 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
         when(
             move || stands.with(|stands| *stands == Updates::Unheard),
             move || {
-                small_button(|| "Check for updates".into(), Placement::Top)
+                small_button(|| tr("app.ui_button.check_for_updates"), Placement::Top)
                     .hover(|s| {
                         s.bg(|| {
                             if is_desktop() && tokens::panes() {
@@ -1105,14 +1110,14 @@ pub fn update_button(stands: impl Fn() -> Updates + 'static, on_press: impl Fn()
                 .hover(|s| s.bg(|| theme().muted))
                 .active(move |s| s.bg(|| theme().border).scale(scale))
                 .focus_visible(focus_ring)
-                .accessibility_label(|| Some(SharedString::from("Install updates")))
+                .accessibility_label(|| Some(tr("app.ui_button.install_updates")))
                 .on_press(on_press)
                 .nav_focus_scoped(crate::keybindings::NavZone::Sidebar, 30, 30, false, move || {
                     on_press();
                     true
                 })
                 .child(icon(Icon::Update, 14.0))
-                .child(label("Update", Type::Meta).font_weight(STRONG))
+                .child(label(Tr("common.update"), Type::Meta).font_weight(STRONG))
         },
     );
     let busy = when(move || updating().is_some(), move || update_progress(move || updating().unwrap_or_default()));
@@ -1311,7 +1316,7 @@ pub fn commit_icon_button<S: Into<SharedString>>(
 /// keeping full platform touch targets via `hit_slop`).
 pub fn inline_commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
-    name: impl Fn() -> &'static str + 'static,
+    name: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
     let side = tokens::control() - 6.0;
     let glyph_size = if tokens::fingers() { 18.0 } else { 16.0 };
@@ -1328,7 +1333,7 @@ pub fn inline_commit_icon_button(
         .ease_out()
         .focus_visible(focus_ring)
         .active(move |s| s.scale(scale))
-        .accessibility_label(move || Some(SharedString::from(name())))
+        .accessibility_label(move || Some(name()))
         .bg(|| theme().primary)
         .text_color(|| theme().primary_foreground)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))
@@ -1340,7 +1345,7 @@ pub fn inline_commit_icon_button(
 /// target via `hit_slop`) inside the phone capsule composer.
 pub fn capsule_commit_icon_button(
     glyph: impl Fn() -> Icon + 'static,
-    name: impl Fn() -> &'static str + 'static,
+    name: impl Fn() -> SharedString + 'static,
 ) -> ButtonElement {
     let scale = motion::press_scale(true);
     let side = capsule_action_size();
@@ -1356,7 +1361,7 @@ pub fn capsule_commit_icon_button(
         .ease_out()
         .focus_visible(focus_ring)
         .active(move |s| s.scale(scale))
-        .accessibility_label(move || Some(SharedString::from(name())))
+        .accessibility_label(move || Some(name()))
         .bg(|| theme().primary)
         .text_color(|| theme().primary_foreground)
         .hover(|s| s.bg(|| tokens::ink(Ink::PrimaryHover)))

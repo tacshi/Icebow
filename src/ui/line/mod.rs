@@ -30,6 +30,7 @@ pub use picker::{
 pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};
 
+use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use std::{path::PathBuf, rc::Rc};
 
 use icebow_proto::Quote;
@@ -176,7 +177,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
         let flat = |words: &str| words.split_whitespace().collect::<Vec<_>>().join(" ");
         let what = match (&picture, &role) {
             (Some((name, _)), _) if name.is_empty() => "a picture".to_owned(),
-            (Some((name, _)), _) => format!("the picture {name}"),
+            (Some((name, _)), _) => tr_args_string("app.ui_line.the_picture_name", &[("name", &name)]),
             (None, Some((handle, body))) => format!("@{handle}: {}", flat(body)),
             (None, None) => quote.with_untracked(|quote| quote.words.clone()),
         };
@@ -189,7 +190,7 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
                 (None, None)
             }
         }) {
-            (Some(name), _) if name.is_empty() => SharedString::from("Picture"),
+            (Some(name), _) if name.is_empty() => tr("app.ui_line.picture"),
             (Some(name), _) => SharedString::from(name),
             (None, Some(body)) => SharedString::from(body),
             (None, None) => SharedString::from(format!("\u{201c}{}\u{201d}", quote.with(|quote| flat(&quote.words)))),
@@ -199,8 +200,10 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
         let replied = move || quote.with(|quote| !quote.reply.trim().is_empty());
         let name = move || {
             quote.with(|quote| match quote.reply.trim() {
-                "" => SharedString::from(format!("Quoted: {what}")),
-                reply => SharedString::from(format!("Quoted: {what}, with your reply: {reply}")),
+                "" => tr_args("app.ui_line.quoted_what", &[("what", &what)]),
+                reply => {
+                    tr_args("app.ui_line.quoted_what_with_your_reply_reply", &[("what", &what), ("reply", &reply)])
+                }
             })
         };
         let failed = signal(false);
@@ -289,9 +292,10 @@ fn quotes_going_with(quotes: Signal<Vec<Quote>>, picture_at: Option<PictureAt>, 
             .child({
                 let gone_nav = gone.clone();
                 let close = if capsule {
-                    small_icon_button_sized(Icon::Close, capsule_h, || "Ask without this".into()).rounded_full()
+                    small_icon_button_sized(Icon::Close, capsule_h, || tr("app.ui_line.ask_without_this"))
+                        .rounded_full()
                 } else {
-                    small_icon_button(Icon::Close, || "Ask without this".into())
+                    small_icon_button(Icon::Close, || tr("app.ui_line.ask_without_this"))
                         .rounded(|| tokens::corner(Corner::Medium))
                 };
                 close
@@ -444,7 +448,7 @@ where
             chose_files,
             blank,
             handle,
-            label: "Say what you want",
+            label: tr("app.ui_line.say_what_you_want"),
             on_files: on_files.clone(),
             naming,
             spell_check,
@@ -542,7 +546,7 @@ where
                             .focus_visible(|s| {
                                 s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(1.0))
                             })
-                            .accessibility_label(|| Some(SharedString::from("Use suggestion")))
+                            .accessibility_label(|| Some(tr("app.ui_line.use_suggestion")))
                             .on_press(take)
                             .nav_focus_scoped(crate::keybindings::NavZone::Session, 1, 800, false, move || {
                                 take();
@@ -576,7 +580,7 @@ where
                         .border_1()
                         .border_color(|| theme().border)
                         .child(
-                            label("Use", Type::Meta)
+                            label(Tr("app.ui_line.use"), Type::Meta)
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(|| theme().muted_foreground),
                         );
@@ -619,9 +623,9 @@ where
             _ => Icon::Send,
         };
         let name = move || match (stops(), talks()) {
-            (true, _) => "Stop",
-            (_, true) => "Talk",
-            _ => "Send",
+            (true, _) => tr("app.ui_line.stop"),
+            (_, true) => tr("app.ui_line.talk"),
+            _ => tr("app.ui_line.send"),
         };
         let talk_commit = on_talk.clone();
         let on_stop: Option<Rc<dyn Fn()>> = on_stop.map(Rc::from);
@@ -712,7 +716,7 @@ where
                 .hover(|s| s.bg(|| theme().destructive.opacity(0.20)))
                 .active(move |s| s.bg(|| theme().destructive.opacity(0.26)).scale(scale))
                 .focus_visible(|s| s.outline(px(2.0)).outline_color(|| theme().ring).outline_offset(px(2.0)))
-                .accessibility_label(|| Some(SharedString::from("Stop listening")))
+                .accessibility_label(|| Some(tr("app.ui_line.stop_listening")))
                 .on_press(move || {
                     if let Some(talk) = talk_pill.as_ref() {
                         talk();
@@ -725,7 +729,11 @@ where
                     true
                 })
                 .child(waveform)
-                .child(label("Done", Type::Meta).font_weight(FontWeight::SEMIBOLD).text_color(|| theme().destructive));
+                .child(
+                    label(Tr("common.done"), Type::Meta)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(|| theme().destructive),
+                );
             if is_desktop() {
                 pill
             } else {
@@ -739,9 +747,10 @@ where
                 move || {
                     let talk = talk.clone();
                     if capsule {
-                        capsule_secondary_commit_icon_button(Icon::Talk, || "Talk".into()).on_press(move || talk())
+                        capsule_secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk"))
+                            .on_press(move || talk())
                     } else {
-                        secondary_commit_icon_button(Icon::Talk, || "Talk".into()).on_press(move || talk())
+                        secondary_commit_icon_button(Icon::Talk, || tr("app.ui_line.talk")).on_press(move || talk())
                     }
                 },
             )

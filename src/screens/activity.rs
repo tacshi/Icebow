@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{SessionId, SessionState};
@@ -28,11 +29,11 @@ impl Kind {
         }
     }
 
-    fn text(self) -> &'static str {
+    fn text(self) -> SharedString {
         match self {
-            Kind::NeedsYou => "Needs you",
-            Kind::Working => "Working",
-            Kind::Done => "Done",
+            Kind::NeedsYou => tr("app.glance_tile.needs_you"),
+            Kind::Working => tr("app.glance_tile.working"),
+            Kind::Done => tr("common.done"),
         }
     }
 }
@@ -77,7 +78,11 @@ fn classify_rex(state: rex::RexRowState) -> Option<Kind> {
 }
 
 fn attention_count(needs: usize) -> String {
-    if needs == 1 { "1 needs you".to_owned() } else { format!("{needs} need you") }
+    if needs == 1 {
+        tr_string("app.screens_activity.1_needs_you")
+    } else {
+        tr_args_string("app.screens_activity.needs_need_you", &[("needs", &needs)])
+    }
 }
 
 fn activity_summary(needs: usize, working: usize, done: usize) -> String {
@@ -91,7 +96,7 @@ fn activity_summary(needs: usize, working: usize, done: usize) -> String {
     if done > 0 {
         parts.push(format!("{done} done"));
     }
-    if parts.is_empty() { "All quiet".to_owned() } else { parts.join(" \u{00b7} ") }
+    if parts.is_empty() { tr_string("app.screens_activity.all_quiet") } else { parts.join(" \u{00b7} ") }
 }
 
 fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
@@ -109,7 +114,7 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
             let effective_state = sc.map_or(own_state, |s| s.effective_state(own_state));
             let settled = session.settled && !sc.is_some_and(SidecarActivity::is_active);
             let kind = classify(effective_state, settled, session.archived)?;
-            let folder = session.projects.first().cloned().unwrap_or_else(|| "Chat".to_owned());
+            let folder = session.projects.first().cloned().unwrap_or_else(|| tr_string("app.screens_activity.chat"));
             let title = if session.title.is_empty() { session.id.0.clone() } else { session.title };
             let id_label = session.id.0.clone();
             Some(ActivityItem {
@@ -132,7 +137,7 @@ fn collect_activity(desk: Desk, rex_open: rex::Open) -> Vec<ActivityItem> {
             let state = rex_open.effective_session_state(host, &row);
             let Some(kind) = classify_rex(state) else { continue };
             let title = rex::sidebar_session_title(&row);
-            let folder = format!("Rex \u{00b7} {}", row.host_display());
+            let folder = tr_args_string("app.screens_activity.rex_name", &[("name", &row.host_display())]);
             let id_label = row.session_id.clone();
             items.push(ActivityItem {
                 host,
@@ -234,7 +239,10 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                 })
                 .accessibility_label(move || {
                     let (needs, working, done, _) = counts.get();
-                    Some(SharedString::from(format!("Activity: {}", activity_summary(needs, working, done))))
+                    Some(tr_args(
+                        "app.screens_activity.activity_what",
+                        &[("what", &activity_summary(needs, working, done))],
+                    ))
                 })
                 .child(view().size(px(6.0)).rounded_full().bg(dot_tone))
                 .child(
@@ -279,7 +287,7 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                             )
                             .child(quiet_search(
                                 element_ref(),
-                                "Search activity",
+                                tr("app.screens_activity.search_activity"),
                                 move || filter.get(),
                                 move |text| filter.set(text),
                                 move || filter.set(String::new()),
@@ -290,8 +298,11 @@ pub(crate) fn button(desk: Desk, rex_open: rex::Open, visible: impl Fn() -> bool
                             let filtered: Vec<ActivityItem> =
                                 items.with(|all| all.iter().filter(|item| matches_filter(item, &q)).cloned().collect());
                             if filtered.is_empty() {
-                                let empty =
-                                    if q.trim().is_empty() { "No active sessions" } else { "No matching sessions" };
+                                let empty = if q.trim().is_empty() {
+                                    tr("app.screens_activity.no_active_sessions")
+                                } else {
+                                    tr("app.screens_activity.no_matching_sessions")
+                                };
                                 return view()
                                     .py_8()
                                     .px_4()
