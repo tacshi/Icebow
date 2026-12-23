@@ -675,10 +675,11 @@ impl Desk {
             if let Some(parent_id) = active_session {
                 let active_key = (current_home, parent_id.clone());
                 let pane = self.sidecar_panes.with_untracked(|panes| panes.get(&active_key).cloned());
-                let bound_keys = self.ordered_bound_sidecar_keys(current, &parent_id);
-                if let Some((sidecar_home, sidecar_id)) =
-                    sidecars::resolve_session_sidecar_to_show(pane.as_ref(), &bound_keys)
-                {
+                let target = pane.as_ref().filter(|pane| pane.open).and_then(|pane| {
+                    let bound_keys = self.ordered_bound_sidecar_keys(current, &parent_id);
+                    sidecars::resolve_session_sidecar_to_show(Some(pane), &bound_keys)
+                });
+                if let Some((sidecar_home, sidecar_id)) = target {
                     let already_showing = stage_session_open
                         && stage_beside_parent.as_ref() == Some(&active_key)
                         && stage_beside
@@ -1657,12 +1658,15 @@ impl Desk {
             if self.glancing.get_untracked() {
                 self.glancing.set(false);
             }
-            if untracked(|| self.is_open(host, session)) {
-                return;
-            }
-            for other in self.hosts.get_untracked() {
-                if other != *host {
-                    other.close_session();
+            // show() already closes the other hosts on a cross-host switch.
+            if untracked(|| self.current()) == *host {
+                if untracked(|| host.is_open(session)) {
+                    return;
+                }
+                for other in self.hosts.get_untracked() {
+                    if other != *host {
+                        other.close_session();
+                    }
                 }
             }
             if untracked(|| self.stage.beside()).is_some_and(|(h, id)| h == *host && id == *session) {
