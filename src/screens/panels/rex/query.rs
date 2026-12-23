@@ -1,5 +1,7 @@
 //! Pure query, grouping, sorting, filtering, and handoff-prompt helpers for Rex snapshots.
 
+use std::collections::HashSet;
+
 use crate::i18n::{tr_args_string, tr_string};
 use icebow_proto::{ProjectId, RexHostDetail, RexHostState, RexListSnapshot, RexPaneSnapshot, clean_rex_pwd};
 
@@ -165,8 +167,17 @@ fn flatten_panes_with(list: &RexListSnapshot, label_of: impl Fn(&RexHostDetail) 
     rows
 }
 
-/// Groups all terminal panes of connected Rex hosts by session (preserving pane order within each
-/// session for stable pane tabs) and sorts sessions by highest severity state, host, and name.
+fn ordered_panes_from_tabs(tabs: &[RexTabRow]) -> Vec<RexPaneRow> {
+    let mut seen = HashSet::new();
+    tabs.iter()
+        .flat_map(|tab| tab.panes.iter().cloned())
+        .filter(|pane| seen.insert(pane.target.block_id.clone()))
+        .collect()
+}
+
+/// Groups all terminal panes of connected Rex hosts by session (preserving window and layout
+/// order within each session for stable pane tabs) and sorts sessions by highest severity state,
+/// host, and name.
 pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessionRow> {
     let mut sessions = Vec::new();
     for host in &list.hosts {
@@ -174,32 +185,12 @@ pub(in crate::screens) fn group_sessions(list: &RexListSnapshot) -> Vec<RexSessi
             continue;
         }
         for sess in &host.sessions {
-            let panes: Vec<RexPaneRow> = sess
-                .blocks
-                .iter()
-                .filter(|blk| is_terminal_block(blk))
-                .map(|blk| RexPaneRow {
-                    target: RexTarget {
-                        host_id: host.id.clone(),
-                        host_label: host.label.clone(),
-                        session_id: sess.session_id.clone(),
-                        session_label: sess.label.clone(),
-                        block_id: blk.block_id.clone(),
-                        block_label: blk.label.clone(),
-                    },
-                    title: blk.title.clone(),
-                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
-                    program_state: blk.program_state.clone(),
-                    program_kind: blk.program_kind.clone(),
-                    program_detail: blk.program_detail.clone(),
-                    process: blk.process.clone(),
-                    process_ancestors: blk.process_ancestors.clone(),
-                })
-                .collect();
+            let tabs: Vec<RexTabRow> =
+                layout::windows_for_session(host, sess).into_iter().map(RexTabRow::from_window).collect();
+            let panes = ordered_panes_from_tabs(&tabs);
             if panes.is_empty() {
                 continue;
             }
-            let tabs = layout::windows_for_session(host, sess).into_iter().map(RexTabRow::from_window).collect();
             sessions.push(RexSessionRow {
                 host_id: host.id.clone(),
                 host_label: host.label.clone(),
@@ -235,32 +226,11 @@ pub(super) fn server_group_from_detail_with(
 ) -> RexServerGroup {
     let mut sessions = Vec::new();
     for sess in &host.sessions {
-        let panes: Vec<RexPaneRow> = sess
-            .blocks
-            .iter()
-            .filter(|blk| is_terminal_block(blk))
-            .map(|blk| RexPaneRow {
-                target: RexTarget {
-                    host_id: host.id.clone(),
-                    host_label: host_label.to_owned(),
-                    session_id: sess.session_id.clone(),
-                    session_label: sess.label.clone(),
-                    block_id: blk.block_id.clone(),
-                    block_label: blk.label.clone(),
-                },
-                title: blk.title.clone(),
-                pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
-                program_state: blk.program_state.clone(),
-                program_kind: blk.program_kind.clone(),
-                program_detail: blk.program_detail.clone(),
-                process: blk.process.clone(),
-                process_ancestors: blk.process_ancestors.clone(),
-            })
-            .collect();
-        let tabs = layout::windows_for_session_labeled(host, host_label, sess)
+        let tabs: Vec<RexTabRow> = layout::windows_for_session_labeled(host, host_label, sess)
             .into_iter()
             .map(RexTabRow::from_window)
             .collect();
+        let panes = ordered_panes_from_tabs(&tabs);
         sessions.push(RexSessionRow {
             host_id: host.id.clone(),
             host_label: host_label.to_owned(),
@@ -311,7 +281,8 @@ pub(in crate::screens) fn group_by_server(list: &RexListSnapshot) -> Vec<RexServ
     groups
 }
 
-/// Returns all terminal panes belonging to one Rex session in server order (for pane tabs).
+/// Returns all terminal panes belonging to one Rex session in window and layout order (matching
+/// the Rex sidebar, desktop tab bar, phone dock, and minimap).
 pub(super) fn session_panes(
     list: &RexListSnapshot,
     host_id: &str,
@@ -344,27 +315,11 @@ fn session_panes_with(
         }
         let resolved_label = label_of(host);
         if let Some(sess) = host.sessions.iter().find(|s| s.session_id == session_id) {
-            return sess
-                .blocks
-                .iter()
-                .filter(|blk| is_terminal_block(blk))
-                .map(|blk| RexPaneRow {
-                    target: RexTarget {
-                        host_id: host.id.clone(),
-                        host_label: resolved_label.clone(),
-                        session_id: sess.session_id.clone(),
-                        session_label: sess.label.clone(),
-                        block_id: blk.block_id.clone(),
-                        block_label: blk.label.clone(),
-                    },
-                    title: blk.title.clone(),
-                    pwd: blk.pwd.as_deref().map(clean_rex_pwd).filter(|s| !s.is_empty()),
-                    program_state: blk.program_state.clone(),
-                    program_kind: blk.program_kind.clone(),
-                    program_detail: blk.program_detail.clone(),
-                    process: blk.process.clone(),
-                    process_ancestors: blk.process_ancestors.clone(),
-                })
+            let mut seen = HashSet::new();
+            return layout::windows_for_session_labeled(host, &resolved_label, sess)
+                .into_iter()
+                .flat_map(|win| win.panes)
+                .filter(|pane| seen.insert(pane.target.block_id.clone()))
                 .collect();
         }
     }
