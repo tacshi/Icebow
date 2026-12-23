@@ -1748,16 +1748,18 @@ impl Host {
         asking: &[SessionId],
     ) -> Result<String> {
         let told = self.claims.claim(session, what, why, wait, asking).await?;
-        Ok(match self.load_now() {
+        let setup = Arc::clone(&self.setup);
+        let load = tokio::task::spawn_blocking(move || Self::load_now(&setup)).await.ok().flatten();
+        Ok(match load {
             Some(load) => format!("{told}\n\n{load}"),
             None => told,
         })
     }
 
     /// This computer's load now, in words for an agent: resources, and Rust compiles at rustc-gate.
-    fn load_now(&self) -> Option<String> {
+    fn load_now(setup: &Setup) -> Option<String> {
         let queue = crate::machine::resources::rust_compile_queue();
-        crate::agent::load_now(&self.setup.machine(), self.setup.resources().as_ref(), queue.as_deref())
+        crate::agent::load_now(&setup.machine(), setup.resources().as_ref(), queue.as_deref())
     }
 
     /// Lets go of what the session's agent claimed: `what`, or else all of it.
