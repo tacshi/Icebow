@@ -7,11 +7,17 @@ const NEAR: f32 = 40.0;
 /// scrolls up by any means, and again once they come back down to the end.
 #[derive(Debug, Default)]
 pub(super) struct Follow {
-    /// The offset last seen, and the furthest it goes.
+    /// The offset last seen (clamped to `[0, end]`), the unclamped offset, and the furthest it goes.
     pub at: f32,
+    raw_at: f32,
     end: f32,
     /// A finger is on it, or it coasts from one: nothing else may move it.
-    pub held: bool,
+    held: bool,
+    /// The conversation grew while `held`, so catch up once the scroll settles.
+    behind: bool,
+    /// Programmatically scrolling back to the end (after tapping Latest or sending): ignore stale
+    /// throttled upward offsets until it arrives or the person intervenes.
+    seeking: bool,
     away: bool,
 }
 
@@ -28,31 +34,88 @@ impl Follow {
     pub fn resume_following(&mut self) {
         self.away = false;
         self.held = false;
+        self.behind = false;
+        self.seeking = self.end - self.at > NEAR;
+    }
+
+    pub fn drag_started(&mut self) {
+        self.held = true;
+        self.seeking = false;
+    }
+
+    pub fn drag_ended(&mut self) {
+        self.held = false;
+    }
+
+    pub fn momentum_started(&mut self) {
+        self.held = true;
+        self.seeking = false;
+    }
+
+    pub fn momentum_ended(&mut self) {
+        self.held = false;
+    }
+
+    /// Called when the conversation's layout changed. Returns `true` if the caller should scroll to
+    /// the end now; while held and following, remembers to catch up once the scroll settles.
+    pub fn layout_changed(&mut self) -> bool {
+        if self.keeps_up() {
+            self.behind = false;
+            true
+        } else {
+            if self.follows() && self.held {
+                self.behind = true;
+            }
+            false
+        }
+    }
+
+    /// Called when scrolling comes to rest (`on_scroll_end`). Returns `true` if the conversation
+    /// grew while held and is still following, so the caller should catch up to the end.
+    pub fn settled(&mut self) -> bool {
+        self.held = false;
+        self.seeking = false;
+        std::mem::take(&mut self.behind) && self.keeps_up()
     }
 
     /// A wheel turned by `down`. Up leaves the end at once: while words stream in, the next growth
     /// would otherwise scroll back down before the scroll itself is heard of.
     pub fn wheel(&mut self, down: f32) {
+        self.seeking = false;
         if down < 0.0 && self.at > 0.0 {
             self.away = true;
+            self.behind = false;
+        } else if down > 0.0 && self.end - self.at <= NEAR {
+            self.away = false;
         }
     }
 
-    /// Scrolled to `at` of `end`, by whatever moved it. Nothing but the person scrolls up, unless
-    /// the conversation itself got shorter.
-    pub fn moved(&mut self, at: f32, end: f32) {
-        let (up, down) = (at < self.at - 1.0, at > self.at + 1.0);
+    /// Scrolled to `raw_at` of `end`, by whatever moved it. Nothing but the person scrolls up,
+    /// unless the conversation itself got shorter. Offsets outside `[0, end]` (iOS/macOS
+    /// rubber-banding, top/bottom content insets, or clamping after a shrink) are clamped before
+    /// comparing so bouncing back to an edge never reads as scrolling up.
+    pub fn moved(&mut self, raw_at: f32, end: f32) {
+        let end = end.max(0.0);
+        let at = raw_at.clamp(0.0, end);
+        let up = at < self.at - 1.0;
+        let down = at > self.at + 1.0 || (raw_at > end + 1.0 && raw_at > self.raw_at + 1.0);
         let shorter = end < self.end - 1.0;
-        (self.at, self.end) = (at, end);
-        if up && !shorter {
+        let at_end = end - at <= 1.0;
+        (self.at, self.raw_at, self.end) = (at, raw_at, end);
+        if end - at <= NEAR {
+            self.seeking = false;
+        }
+        if up && !shorter && !at_end && !self.seeking {
             self.away = true;
-        } else if (down && end - at <= NEAR) || (shorter && end - at <= 1.0) {
+            self.behind = false;
+        } else if (down && end - at <= NEAR) || (shorter && at_end) {
             self.away = false;
         }
     }
 
     /// Steps by `delta` from the keyboard or a remote.
     pub fn step(&mut self, delta: f32) {
+        self.seeking = false;
         let to = (self.at + delta).clamp(0.0, self.end);
         self.moved(to, self.end);
     }
@@ -97,8 +160,11 @@ mod tests {
     #[test]
     fn a_finger_on_it_is_never_scrolled_against() {
         let mut follow = at_end();
-        follow.held = true;
+        follow.drag_started();
         assert!(follow.follows() && !follow.keeps_up());
+        assert!(!follow.layout_changed(), "growth while held does not scroll immediately");
+        assert!(follow.settled(), "catches up once released if still following");
+        assert!(!follow.settled(), "does not catch up again without new growth");
     }
 
     #[test]
@@ -106,5 +172,103 @@ mod tests {
         let mut follow = at_end();
         follow.moved(600.0, 600.0);
         assert!(follow.follows());
+    }
+
+    #[test]
+    fn rubber_band_bounce_at_the_bottom_keeps_following() {
+        // Already at the end: overscroll past `end` and spring back to `end`.
+        let mut follow = at_end();
+        follow.moved(1035.0, 1000.0);
+        assert!(follow.follows());
+        follow.moved(1000.0, 1000.0);
+        assert!(follow.follows(), "bouncing back from overscroll must not unpin");
+
+        // Scrolled up, then flicked down to the end with elastic bounce.
+        let mut follow = at_end();
+        follow.moved(500.0, 1000.0);
+        assert!(!follow.follows());
+        follow.moved(1040.0, 1000.0);
+        assert!(follow.follows());
+        follow.moved(1000.0, 1000.0);
+        assert!(follow.follows(), "returning to the end with bounce must stay pinned");
+
+        // Pulling down past the bottom while already at `end` with `away` set resumes following.
+        let mut follow = at_end();
+        follow.wheel(-1.0);
+        assert!(!follow.follows());
+        follow.moved(1025.0, 1000.0);
+        assert!(follow.follows());
+        follow.moved(1000.0, 1000.0);
+        assert!(follow.follows());
+
+        // Wheeling up during overscroll stays unpinned as the overscroll decreases.
+        let mut follow = at_end();
+        follow.moved(1030.0, 1000.0);
+        follow.wheel(-10.0);
+        follow.moved(1015.0, 1000.0);
+        assert!(!follow.follows());
+    }
+
+    #[test]
+    fn negative_inset_offset_on_open_keeps_following() {
+        let mut follow = Follow::default();
+        follow.moved(-103.0, 0.0);
+        assert!(follow.follows(), "initial iOS nav bar inset must not unpin");
+        follow.moved(-103.0, 1200.0);
+        assert!(follow.follows(), "growth before first scroll_to_end stays pinned");
+
+        let mut follow = Follow::default();
+        follow.moved(0.0, 0.0);
+        follow.moved(-103.0, 0.0);
+        assert!(follow.follows(), "adjustedContentInset applying after mount must not unpin");
+    }
+
+    #[test]
+    fn two_step_and_subpixel_shrink_keep_following() {
+        // Content shrinks in one event, then the platform clamps the offset in the next.
+        let mut follow = at_end();
+        follow.moved(1000.0, 940.0);
+        assert!(follow.follows());
+        follow.moved(940.0, 940.0);
+        assert!(follow.follows(), "clamping to a shorter end must not unpin");
+
+        // Sub-pixel shrink where end shrinks < 1pt but rounded offset drops > 1pt.
+        let mut follow = at_end();
+        follow.moved(998.9, 999.3);
+        assert!(follow.follows(), "sub-pixel shrink at the end must not unpin");
+
+        // Bottom content inset shrinks (e.g. keyboard or safe area).
+        let mut follow = at_end();
+        follow.moved(1034.0, 1000.0);
+        follow.moved(1000.0, 1000.0);
+        assert!(follow.follows());
+    }
+
+    #[test]
+    fn stale_upward_scroll_after_resume_following_does_not_unpin() {
+        let mut follow = at_end();
+        follow.moved(700.0, 1000.0);
+        assert!(!follow.follows());
+        follow.resume_following();
+        assert!(follow.follows());
+        // Throttled upward scroll arrives before programmatic scroll_to_end begins.
+        follow.moved(650.0, 1000.0);
+        assert!(follow.follows());
+        follow.moved(980.0, 1000.0);
+        assert!(follow.follows());
+        // Once back at the end, dragging up stops following again.
+        follow.moved(700.0, 1000.0);
+        assert!(!follow.follows());
+    }
+
+    #[test]
+    fn scrolling_up_while_held_cancels_pending_catch_up() {
+        let mut follow = at_end();
+        follow.drag_started();
+        assert!(!follow.layout_changed());
+        follow.moved(700.0, 1000.0);
+        assert!(!follow.follows());
+        follow.drag_ended();
+        assert!(!follow.settled(), "must not jump to end after person dragged up");
     }
 }
