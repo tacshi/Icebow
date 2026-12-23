@@ -95,6 +95,31 @@ pub fn parse_executor_error(text: &str) -> Option<AgentError> {
     Some(classify_raw_error(body))
 }
 
+/// Splits an assistant message that either is an ACP executor error or ends with a trailing
+/// unquoted executor error (such as Antigravity appending `⚠ agent executor error: ...` directly
+/// onto prose written earlier in the same turn). Returns `(leading_prose, error)` where
+/// `leading_prose` is trimmed and empty when the entire message was the error.
+pub fn split_executor_error(text: &str) -> Option<(&str, AgentError)> {
+    if let Some(err) = parse_executor_error(text) {
+        return Some(("", err));
+    }
+    let trimmed = text.trim();
+    let idx = trimmed.rfind('\u{26a0}')?;
+    let prefix = &trimmed[..idx];
+    let tail = &trimmed[idx..];
+    if tail.contains('`') {
+        return None;
+    }
+    if prefix.chars().next_back().is_some_and(|c| matches!(c, '`' | '"' | '\'' | '(' | '[' | '<')) {
+        return None;
+    }
+    if prefix.bytes().filter(|&b| b == b'`').count() % 2 == 1 {
+        return None;
+    }
+    let err = parse_executor_error(tail)?;
+    Some((prefix.trim_end(), err))
+}
+
 /// Parses a stopped-session `why` string into structured display metadata for the inline stopped
 /// banner. Returns `None` for empty strings or deliberate user stops (`"Stopped by you."`) so
 /// those keep the quiet neutral inline row.
@@ -852,6 +877,39 @@ mod tests {
                 .is_none()
         );
         assert!(parse_executor_error("\u{26a0} Watch out for stale caches.").is_none());
+
+        assert!(split_executor_error("Fixed the bug in `agent executor error:` handling.").is_none());
+        assert!(
+            split_executor_error("The error `\u{26a0} agent executor error: foo` happens when VPN drops.").is_none()
+        );
+        assert!(split_executor_error("When VPN drops, agy prints \"\u{26a0} agent executor error: foo\"").is_none());
+        assert!(split_executor_error("```text\n\u{26a0} agent executor error: foo\n```").is_none());
+        assert!(
+            split_executor_error("\u{26a0} agent executor error: foo\n\nHere is why this happened in detail.")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn splits_trailing_executor_error_appended_after_assistant_prose() {
+        let raw = "Fixed the `Option<Result<_, _>>` match in rex.rs and restarted the Icebow test run. \
+                   Waiting for completion. \u{26a0} agent executor error: generating and executing: \
+                   request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": Service Unavailable";
+        let (prefix, err) = split_executor_error(raw).expect("trailing executor error should split");
+        assert_eq!(
+            prefix,
+            "Fixed the `Option<Result<_, _>>` match in rex.rs and restarted the Icebow test run. Waiting for completion."
+        );
+        assert_eq!(err.kind, AgentErrorKind::Network);
+        assert_eq!(err.badge.as_deref(), Some("Service Unavailable"));
+        assert!(err.retryable);
+
+        let standalone =
+            "\u{26a0} agent executor error: generating and executing: RESOURCE_EXHAUSTED (429): Too Many Requests";
+        let (empty_prefix, rate_err) =
+            split_executor_error(standalone).expect("standalone executor error should split");
+        assert!(empty_prefix.is_empty());
+        assert_eq!(rate_err.kind, AgentErrorKind::RateLimit);
     }
 
     #[test]

@@ -90,6 +90,10 @@ impl Speaking {
         self.seen.has_running_non_swarm_subagent()
     }
 
+    pub(super) fn has_in_flight_calls(&self) -> bool {
+        self.seen.has_in_flight_calls()
+    }
+
     pub(super) fn take_running_subagents(&mut self) -> shape::RunningSubagents {
         self.seen.take_running_subagents()
     }

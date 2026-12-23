@@ -394,6 +394,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             is_plan,
             is_preview_eval,
         });
+        self.refresh_implicit_settle();
         (self.did)(self.last, Did::Asked(request));
         Ok(())
     }
@@ -438,6 +439,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
             is_plan: false,
             is_preview_eval: false,
         });
+        self.refresh_implicit_settle();
         (self.did)(self.last, Did::Asked(request));
         Ok(())
     }
@@ -447,6 +449,7 @@ impl<F: Fn(u64, Did)> Runner<F> {
         let Some(at) = self.pending.iter().position(|pending| pending.request == request) else { return Ok(()) };
         let Some(result) = answer(&self.pending[at]) else { return Ok(()) };
         let pending = self.pending.remove(at);
+        self.refresh_implicit_settle();
         wire(&mut self.session)?.send(json!({ "jsonrpc": "2.0", "id": pending.asked, "result": result })).await
     }
 }
