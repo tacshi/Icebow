@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     desk::Desk,
-    i18n::{Tr, tr, tr_args, tr_string},
+    i18n::{Tr, plugin_description, plugin_name, tr, tr_args, tr_string},
     stage::SurfaceId,
     ui::{
         Ink, NavFocusable, STRONG, Size, Type, Variant, button, group_of, ink, label, note, pressable, rule, spaced,
@@ -114,10 +114,11 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
 
         let title = move || {
             item.with(|m| {
+                let name = plugin_name(&m.id, &m.canonical.name);
                 if m.canonical.version.is_empty() {
-                    SharedString::from(m.canonical.name.clone())
+                    name
                 } else {
-                    SharedString::from(format!("{} \u{00b7} v{}", m.canonical.name, m.canonical.version))
+                    SharedString::from(format!("{name} \u{00b7} v{}", m.canonical.version))
                 }
             })
         };
@@ -172,7 +173,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
 
         let badges = installed_badges(desk, item);
 
-        let row_desc = move || item.with(|m| SharedString::from(m.canonical.description.clone()));
+        let row_desc = move || item.with(|m| plugin_description(&m.id, &m.canonical.description));
         let has_row_desc = move || item.with(|m| !m.canonical.description.is_empty());
         let narrow = crate::ui::compact();
 
@@ -401,7 +402,12 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
     let render_built_in = move |item: ReadSignal<BuiltInPlugin>, _| {
         let id = item.with_untracked(|p| p.id.clone());
         let id_stored = stored(id.clone());
-        let title = move || item.with(|p| SharedString::from(format!("{} \u{00b7} v{}", p.name, p.version)));
+        let title = move || {
+            item.with(|p| {
+                let name = plugin_name(&p.id, &p.name);
+                SharedString::from(format!("{name} \u{00b7} v{}", p.version))
+            })
+        };
         let tier_label = move || {
             item.with(|p| match p.tier {
                 PluginTier::Declarative => tr("settings.plugins.tier.declarative"),
@@ -410,7 +416,7 @@ fn plugins_body(desk: Desk, open: Open, connect: Signal<Option<String>>) -> impl
                 PluginTier::Unknown => tr("settings.plugins.tier.unknown"),
             })
         };
-        let desc = move || item.with(|p| SharedString::from(p.description.clone()));
+        let desc = move || item.with(|p| plugin_description(&p.id, &p.description));
         let has_desc = move || item.with(|p| !p.description.is_empty());
         let is_installing = move || installing.with(|cur| cur.as_deref() == Some(id_stored.get().as_str()));
 

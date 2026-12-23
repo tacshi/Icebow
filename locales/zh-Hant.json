@@ -351,6 +351,7 @@
     },
     "host_send": {
       "a_session_is_still_starting_send_this_on": "工作階段仍在啟動中。打開後再傳送。",
+      "add_folder_title": "將資料夾加入 Icebow",
       "another_computer": "另一部電腦",
       "clipboard_is_empty": "剪貼簿是空的",
       "clipboard_sync_off": "剪貼簿同步已關閉",
@@ -729,11 +730,13 @@
       "allow_edits_and_commands_in_place_then_r": "允許原地編輯和執行指令，然後重試被攔截的操作",
       "allow_edits_commands_then_retry": "允許編輯和指令後重試",
       "allow_retry": "允許並重試",
+      "auto_context": "自動脈絡",
       "blocked_in_read_only": "唯讀模式下已攔截",
       "blocked_n_actions_in_read_only": "唯讀模式下攔截了 %{n} 個操作",
       "bounded_parent_chat_recap": "主對話的簡要回顧",
       "can_edit_files_and_run_commands": "可編輯檔案並執行指令",
       "computer_right_pane": "%{computer} · 右側窗格",
+      "context_for_name_mode": "@%{name} 的脈絡：%{context}",
       "context_packed": "打包的脈絡",
       "diff_goal": "差異 + 目標",
       "diff_when_dirty_repo_when_clean": "有變更時看差異，否則看儲存庫",
@@ -1305,14 +1308,14 @@
       "new_tab": "新增分頁",
       "refresh_rex": "重新整理 Rex",
       "rex_actions": "Rex 操作",
+      "rex_drop_hint": "拖放到工作階段或主機上",
+      "rex_drop_session": "+ 在 %{label} 新增工作階段",
+      "rex_drop_tab": "+ 在 %{label} 新增分頁",
+      "rex_plus_a11y": "新增 Rex 分頁、工作階段或主機（拖曳至工作階段或主機）",
       "screen": "螢幕",
       "screen_its_system_is_asking": "螢幕：系統正在要求",
       "screen_name": "螢幕 · %{name}",
-      "show_the_list_of_sessions": "顯示工作階段列表",
-      "rex_plus_a11y": "新增 Rex 分頁、工作階段或主機（拖曳至工作階段或主機）",
-      "rex_drop_hint": "拖放到工作階段或主機上",
-      "rex_drop_tab": "+ 在 %{label} 新增分頁",
-      "rex_drop_session": "+ 在 %{label} 新增工作階段"
+      "show_the_list_of_sessions": "顯示工作階段列表"
     },
     "sessions_beside": {
       "close_side_session": "關閉側邊工作階段",
@@ -1701,9 +1704,11 @@
       "unpaired": "未配對"
     },
     "terminal_upload": {
+      "choose_files_title": "上傳檔案到終端機",
       "clipboard_is_empty": "剪貼簿是空的。",
       "the_file_chooser_could_not_open_why": "無法開啟檔案選擇器：%{why}",
       "the_file_could_not_be_uploaded": "檔案無法上傳。",
+      "upload_button": "上傳",
       "upload_file": "上傳檔案…",
       "upload_photo": "上傳照片…"
     },
@@ -2476,6 +2481,195 @@
       "all": "全部",
       "commands": "指令",
       "repos": "儲存庫"
+    }
+  },
+  "plugins": {
+    "atlassian": {
+      "config": {
+        "site_url": {
+          "description": "你的 Jira/Confluence 站點 URL（例如 https://your-team.atlassian.net）。",
+          "label": "Atlassian 站點 URL"
+        }
+      },
+      "description": "使用你的 Atlassian 連接器搜尋並讀取 Jira 議題、建立議題，以及搜尋 Confluence 頁面。",
+      "name": "Atlassian Jira 與 Confluence"
+    },
+    "azure-devops": {
+      "config": {
+        "organizations": {
+          "description": "用於瀏覽存放庫的 Azure DevOps 組織名稱（取自 dev.azure.com/<org>），以逗號分隔。留空將自動探索帳號下的組織。",
+          "label": "組織"
+        }
+      },
+      "description": "將 Azure DevOps 存放庫、拉取請求、審查討論串、狀態與合併整合至 Icebow 的原生程式碼託管檢視。",
+      "name": "Azure DevOps"
+    },
+    "discord": {
+      "description": "使用你的 Discord 連接器列出伺服器與頻道、讀取訊息並發送訊息。",
+      "name": "Discord 頻道與訊息"
+    },
+    "figma": {
+      "description": "使用你的 Figma 連接器檢視 Figma 檔案、瀏覽團隊專案，以及讀取或發表設計留言。",
+      "name": "Figma 設計稿與留言"
+    },
+    "linear": {
+      "canvases": {
+        "board": {
+          "slug": "看板",
+          "title": "Linear 看板"
+        }
+      },
+      "commands": {
+        "linear-triage": {
+          "description": "發布互動式議題卡片並在此工作階段開始分流"
+        }
+      },
+      "config": {
+        "include_comments": {
+          "description": "解析 @linear: 提及時一併附帶最近的討論留言。",
+          "label": "包含議題留言"
+        },
+        "team_key": {
+          "description": "選填的 Linear 團隊代碼（例如 ENG），用於限定看板查詢與新議題範圍。留空則使用工作區的第一個團隊。",
+          "label": "預設團隊代碼"
+        }
+      },
+      "description": "使用你的 Linear 連接器在輸入欄搜尋 @linear: 議題、執行 /linear-triage、管理專案與議題、發布互動時間軸卡片，並於 Linear 看板中協作。",
+      "dock": {
+        "board": {
+          "label": "Linear"
+        }
+      },
+      "name": "Linear 議題與分流",
+      "sources": {
+        "linear": {
+          "label": "Linear 議題",
+          "placeholder": "搜尋 Linear 議題（ICE-12、reconnect）…"
+        }
+      }
+    },
+    "mobile-ota": {
+      "canvases": {
+        "installer": {
+          "slug": "安裝器",
+          "title": "行動裝置 OTA 安裝器"
+        }
+      },
+      "config": {
+        "android_build_command": {
+          "description": "當專案未於行動裝置 OTA 安裝器面板設定自訂 Android Debug 建置腳本時使用的備援 Shell 指令。",
+          "label": "備援 Android Debug 建置指令（選填）"
+        },
+        "android_release_build_command": {
+          "description": "選擇 Android Release 模式且專案未設定自訂 Android Release 建置腳本時使用的備援 Shell 指令。",
+          "label": "備援 Android Release 建置指令（選填）"
+        },
+        "apk_rel_path": {
+          "description": "相對於專案資料夾的備援 .apk 路徑（留空則自動偵測常見建置輸出資料夾）。",
+          "label": "備援 APK 相對路徑（選填）"
+        },
+        "default_ttl": {
+          "description": "新 OTA 安裝連結的預設到期時間。",
+          "label": "預設連結有效時間",
+          "options": {
+            "15": {
+              "name": "15 分鐘"
+            },
+            "30": {
+              "name": "30 分鐘"
+            },
+            "60": {
+              "name": "60 分鐘（1 小時）"
+            }
+          }
+        },
+        "ios_build_command": {
+          "description": "當專案未於行動裝置 OTA 安裝器面板設定自訂 iOS Debug 建置腳本時使用的備援 Shell 指令。",
+          "label": "備援 iOS Debug 建置指令（選填）"
+        },
+        "ios_release_build_command": {
+          "description": "選擇 iOS Release 模式且專案未設定自訂 iOS Release 建置腳本時使用的備援 Shell 指令。",
+          "label": "備援 iOS Release 建置指令（選填）"
+        },
+        "ipa_rel_path": {
+          "description": "相對於專案資料夾的備援 .ipa 路徑（留空則自動偵測常見建置輸出資料夾）。",
+          "label": "備援 IPA 相對路徑（選填）"
+        }
+      },
+      "description": "一鍵建置 iOS .ipa 與 Android .apk（透過主機工作執行器執行，無需 LLM），並產生含 QR 碼與一鍵卡片的短期 OTA 安裝連結。",
+      "dock": {
+        "ota": {
+          "label": "行動 OTA"
+        }
+      },
+      "name": "行動裝置 OTA 安裝器"
+    },
+    "notion": {
+      "description": "使用你的 Notion 連接器在輸入欄搜尋 @notion: 頁面與資料庫、讀取頁面內容、附加筆記並建立頁面。",
+      "name": "Notion 頁面與搜尋",
+      "sources": {
+        "notion": {
+          "label": "Notion 頁面",
+          "placeholder": "搜尋 Notion 頁面與資料庫…"
+        }
+      }
+    },
+    "preview-tunnel": {
+      "canvases": {
+        "panel": {
+          "slug": "面板",
+          "title": "預覽通道"
+        }
+      },
+      "description": "透過 HTTPS 公開本機開發伺服器，可私密開放給 tailnet（Tailscale Serve）或公開分享（Cloudflare Quick Tunnel 或 Tailscale Funnel），並附帶即時右側舞台控制面板。",
+      "dock": {
+        "panel": {
+          "label": "通道"
+        }
+      },
+      "name": "預覽通道"
+    },
+    "slack": {
+      "description": "使用你的 Slack 連接器列出頻道、讀取歷史訊息、搜尋訊息並傳送訊息。",
+      "name": "Slack 頻道與訊息"
+    },
+    "tv-remote": {
+      "config": {
+        "background_mode": {
+          "description": "Icebow 最小化時釋放遙控器，或允許按電源鍵將 Icebow 帶回前景。",
+          "label": "最小化時的遙控行為",
+          "options": {
+            "pause": {
+              "about": "最小化或退至背景時完整釋放 HID 擷取。",
+              "name": "安全暫停"
+            },
+            "wake_on_power": {
+              "about": "在背景時暫停操作派發，但按電源鍵可將 Icebow 帶回前景。",
+              "name": "電源鍵喚醒"
+            }
+          }
+        },
+        "exclusive_capture": {
+          "description": "Icebow 處於前景時獨佔接管支援的電視遙控器，避免語音鍵與媒體鍵誤觸或發出提示音。",
+          "label": "獨佔擷取遙控器"
+        },
+        "voice_release": {
+          "description": "在輸入欄檢視聽寫文字並按確定傳送，或於 1.2 秒後自動傳送。",
+          "label": "放開語音鍵時",
+          "options": {
+            "auto_send": {
+              "about": "在 1.2 秒可取消倒數後自動傳送轉錄文字。",
+              "name": "自動傳送"
+            },
+            "confirm": {
+              "about": "將轉錄文字放進輸入欄，按確定即可傳送或按返回放棄。",
+              "name": "按確定傳送"
+            }
+          }
+        }
+      },
+      "description": "在 macOS 上透過小米藍牙語音遙控器（RC003 / 2 Pro）或相容的 Android TV HID 遙控器操作 Icebow，支援方向鍵空間導覽、對講式 BLE 麥克風與螢幕操作指南。",
+      "name": "小米 / Android TV 遙控器"
     }
   },
   "results": {
@@ -3389,25 +3583,32 @@
         "computer": "電腦",
         "connect_a11y": "新增並連線 Rex 伺服器",
         "connect_peer_a11y": "連線 Rex 伺服器 %{name}",
+        "copied_cli": "已複製 CLI 指令",
+        "copied_mcp": "已複製 MCP 設定",
+        "edit_addresses": "位址（依序嘗試，以逗號分隔）",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} 個備援位址",
         "endpoint_via": "%{endpoint} · 透過 %{parent}",
         "enter_host_heading": "或輸入主機名稱或 ssh:// 端點",
         "error": {
+          "camera_denied": "相機存取權限遭拒。",
           "enter_host": "請輸入 Rex Tailscale 主機名稱（例如 rex.your-tailnet.ts.net）或端點（例如 ssh://user@host）。",
           "host_spaces": "Rex 主機名稱不可包含空白或控制字元。",
           "invalid_port": "連接埠必須為 1 至 65535 之間的數字（預設為 443）。",
           "invalid_qr": "此 QR 碼不是 rex://pair 連結。",
-          "camera_denied": "相機存取權限遭拒。",
           "no_camera": "此裝置沒有可用相機。"
         },
+        "fallback_addresses": "備援位址（依序嘗試）",
+        "hide_qr": "隱藏 QR 掃描器",
         "host_a11y": "Rex 主機名稱或端點",
         "host_placeholder": "rex.your-tailnet.ts.net 或 ssh://user@host",
+        "icon": "圖示",
         "looking_peers": "正在尋找你 tailnet 上的裝置…",
         "menu": {
           "copy_cli": "拷貝代理 CLI 指令",
           "copy_mcp": "拷貝 MCP 伺服器設定",
+          "edit_server": "編輯伺服器…",
           "more_a11y": "Rex 伺服器 %{title} 的更多操作",
-          "remove_server": "移除伺服器",
-          "edit_server": "編輯伺服器…"
+          "remove_server": "移除伺服器"
         },
         "name_a11y": "Rex 顯示名稱",
         "name_and_port": "名稱與連接埠",
@@ -3415,11 +3616,19 @@
         "no_peers": "目前在你的 tailnet 上找不到其他裝置，請在下方手動輸入主機名稱。",
         "on_tailnet": "在你的 tailnet 上（輕點即可連線）",
         "open_a11y": "開啟 Rex 窗格檢視器",
+        "pair_confirm_on_computer": "於 %{computer}",
+        "pair_confirm_title": "新增 Rex 伺服器？",
+        "pair_confirm_warning": "僅在信任此連結時確認。Icebow 將把上述位址作為 Rex 伺服器進行連線或 SSH 存取。",
+        "pair_failed_toast": "無法新增 Rex 伺服器：%{error}",
+        "pair_fallback_tag": "備援",
+        "pair_primary_tag": "主要",
+        "paired_toast": "已新增 Rex 伺服器 %{name}",
         "peer_offline": "%{name}（離線）",
         "port": "連接埠",
         "port_a11y": "Rex HTTPS 連接埠",
         "refresh_peers_a11y": "重新整理 Tailscale 裝置列表",
         "refreshing": "重新整理中…",
+        "scan_qr": "掃描配對 QR 碼",
         "servers_title": "Rex 伺服器",
         "status": {
           "could_not_connect": "無法連線至 Rex。",
@@ -3439,22 +3648,7 @@
           "remote_waiting_ts": "正在等待 %{computer} 上的內建 Tailscale。",
           "sign_in_ts": "請在上方登入內建 Tailscale，或新增 ssh:// Rex 伺服器。",
           "waiting_ts": "正在等待內建 Tailscale。"
-        },
-        "copied_cli": "已複製 CLI 指令",
-        "copied_mcp": "已複製 MCP 設定",
-        "hide_qr": "隱藏 QR 掃描器",
-        "scan_qr": "掃描配對 QR 碼",
-        "icon": "圖示",
-        "fallback_addresses": "備援位址（依序嘗試）",
-        "edit_addresses": "位址（依序嘗試，以逗號分隔）",
-        "endpoint_fallbacks": "%{endpoint} · +%{count} 個備援位址",
-        "paired_toast": "已新增 Rex 伺服器 %{name}",
-        "pair_failed_toast": "無法新增 Rex 伺服器：%{error}",
-        "pair_confirm_title": "新增 Rex 伺服器？",
-        "pair_confirm_on_computer": "於 %{computer}",
-        "pair_primary_tag": "主要",
-        "pair_fallback_tag": "備援",
-        "pair_confirm_warning": "僅在信任此連結時確認。Icebow 將把上述位址作為 Rex 伺服器進行連線或 SSH 存取。"
+        }
       },
       "ts": {
         "about": "無須安裝 Tailscale App，並可與其他 VPN 並存運作。",

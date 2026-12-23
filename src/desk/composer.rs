@@ -500,19 +500,12 @@ pub(crate) struct SidecarDraft {
     pub agent_id: String,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub access: SidecarAccess,
     pub context_mode: SidecarContextMode,
 }
 
 impl SidecarDraft {
     pub(crate) fn for_agent(agent_id: &str) -> Self {
-        Self {
-            agent_id: agent_id.to_owned(),
-            model: None,
-            effort: None,
-            access: SidecarAccess::ReadOnly,
-            context_mode: SidecarContextMode::Auto,
-        }
+        Self { agent_id: agent_id.to_owned(), model: None, effort: None, context_mode: SidecarContextMode::Auto }
     }
 }
 
@@ -821,7 +814,7 @@ impl Desk {
                             body,
                             draft.model,
                             draft.effort,
-                            draft.access,
+                            SidecarAccess::Workspace,
                             draft.context_mode,
                             None,
                             None,
@@ -847,7 +840,7 @@ impl Desk {
                     body,
                     draft.model,
                     draft.effort,
-                    draft.access,
+                    SidecarAccess::Workspace,
                     draft.context_mode,
                     Some(target_host_id),
                     offer.remote_computer.clone().map(SharedString::from),
@@ -872,7 +865,7 @@ impl Desk {
                 body,
                 draft.model,
                 draft.effort,
-                draft.access,
+                SidecarAccess::Workspace,
                 draft.context_mode,
                 None,
                 None,
@@ -912,9 +905,7 @@ impl Desk {
         host.send(text, pointed, mentioned_ids);
     }
 
-    /// Current inline sidecar overrides for `agent_id` scoped to the active composer target,
-    /// seeding `access` from any active bound sidecar on the open session when no explicit
-    /// per-session draft override is set.
+    /// Current inline sidecar overrides for `agent_id` scoped to the active composer target.
     pub(crate) fn sidecar_draft_for(&self, agent_id: &str) -> SidecarDraft {
         let host = self.current();
         let target = host.line_of();
@@ -923,13 +914,7 @@ impl Desk {
         {
             return draft;
         }
-        let mut draft = SidecarDraft::for_agent(agent_id);
-        if let Some(open) = host.open_session()
-            && let Some(bound) = self.active_sidecar_for_agent(host, &open.id, agent_id)
-        {
-            draft.access = bound.sidecar.access;
-        }
-        draft
+        SidecarDraft::for_agent(agent_id)
     }
 
     /// Updates inline sidecar overrides for `agent_id` scoped to the active composer target from

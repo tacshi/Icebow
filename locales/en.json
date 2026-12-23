@@ -351,6 +351,7 @@
     },
     "host_send": {
       "a_session_is_still_starting_send_this_on": "A session is still starting. Send this once it opens.",
+      "add_folder_title": "Add a folder to Icebow",
       "another_computer": "another computer",
       "clipboard_is_empty": "Clipboard is empty",
       "clipboard_sync_off": "Clipboard sync off",
@@ -729,11 +730,13 @@
       "allow_edits_and_commands_in_place_then_r": "Allow edits and commands in place, then retry blocked actions",
       "allow_edits_commands_then_retry": "Allow edits & commands, then retry",
       "allow_retry": "Allow & retry",
+      "auto_context": "Auto context",
       "blocked_in_read_only": "Blocked in Read-only",
       "blocked_n_actions_in_read_only": "Blocked %{n} actions in Read-only",
       "bounded_parent_chat_recap": "Bounded parent chat recap",
       "can_edit_files_and_run_commands": "Can edit files and run commands",
       "computer_right_pane": "%{computer} · Right pane",
+      "context_for_name_mode": "Context for @%{name}: %{context}",
       "context_packed": "Context packed",
       "diff_goal": "Diff + Goal",
       "diff_when_dirty_repo_when_clean": "Diff when dirty, repo when clean",
@@ -1305,14 +1308,14 @@
       "new_tab": "New tab",
       "refresh_rex": "Refresh Rex",
       "rex_actions": "Rex actions",
+      "rex_drop_hint": "Drop on session or host",
+      "rex_drop_session": "+ Session on %{label}",
+      "rex_drop_tab": "+ Tab in %{label}",
+      "rex_plus_a11y": "New Rex tab, session, or host (drag onto a session or host)",
       "screen": "Screen",
       "screen_its_system_is_asking": "Screen: its system is asking",
       "screen_name": "Screen · %{name}",
-      "show_the_list_of_sessions": "Show the list of sessions",
-      "rex_plus_a11y": "New Rex tab, session, or host (drag onto a session or host)",
-      "rex_drop_hint": "Drop on session or host",
-      "rex_drop_tab": "+ Tab in %{label}",
-      "rex_drop_session": "+ Session on %{label}"
+      "show_the_list_of_sessions": "Show the list of sessions"
     },
     "sessions_beside": {
       "close_side_session": "Close side session",
@@ -1701,9 +1704,11 @@
       "unpaired": "Unpaired"
     },
     "terminal_upload": {
+      "choose_files_title": "Upload files to terminal",
       "clipboard_is_empty": "Clipboard is empty.",
       "the_file_chooser_could_not_open_why": "The file chooser could not open: %{why}",
       "the_file_could_not_be_uploaded": "The file could not be uploaded.",
+      "upload_button": "Upload",
       "upload_file": "Upload File…",
       "upload_photo": "Upload Photo…"
     },
@@ -2476,6 +2481,195 @@
       "all": "All",
       "commands": "Commands",
       "repos": "Repos"
+    }
+  },
+  "plugins": {
+    "atlassian": {
+      "config": {
+        "site_url": {
+          "description": "Your Jira/Confluence site URL (e.g. https://your-team.atlassian.net).",
+          "label": "Atlassian Site URL"
+        }
+      },
+      "description": "Search and read Jira issues, create issues, and search Confluence pages using your Atlassian connector.",
+      "name": "Atlassian Jira & Confluence"
+    },
+    "azure-devops": {
+      "config": {
+        "organizations": {
+          "description": "Comma-separated Azure DevOps organization names (from dev.azure.com/<org>) for repository browsing. Leave blank to auto-discover organizations on your account.",
+          "label": "Organizations"
+        }
+      },
+      "description": "Connect Azure DevOps repositories, pull requests, review threads, statuses, and merges into Icebow's native Forge view.",
+      "name": "Azure DevOps"
+    },
+    "discord": {
+      "description": "List Discord servers and channels, read messages, and post messages using your Discord connector.",
+      "name": "Discord Channels & Messages"
+    },
+    "figma": {
+      "description": "Inspect Figma files, browse team projects, and read or post design comments using your Figma connector.",
+      "name": "Figma Designs & Comments"
+    },
+    "linear": {
+      "canvases": {
+        "board": {
+          "slug": "board",
+          "title": "Linear Board"
+        }
+      },
+      "commands": {
+        "linear-triage": {
+          "description": "Post an interactive issue card and start triage in this session"
+        }
+      },
+      "config": {
+        "include_comments": {
+          "description": "Include recent discussion comments when resolving @linear: mentions.",
+          "label": "Include Issue Comments"
+        },
+        "team_key": {
+          "description": "Optional Linear team key (e.g. ENG) to scope board queries and new issues. Leave blank to use your workspace's first team.",
+          "label": "Default Team Key"
+        }
+      },
+      "description": "Search @linear: issues in the Line, run /linear-triage, manage projects and issues, post interactive timeline cards, and work from the Linear Board using your Linear connector.",
+      "dock": {
+        "board": {
+          "label": "Linear"
+        }
+      },
+      "name": "Linear Issues & Triage",
+      "sources": {
+        "linear": {
+          "label": "Linear Issues",
+          "placeholder": "Search Linear issues (ICE-12, reconnect)…"
+        }
+      }
+    },
+    "mobile-ota": {
+      "canvases": {
+        "installer": {
+          "slug": "installer",
+          "title": "Mobile OTA Installer"
+        }
+      },
+      "config": {
+        "android_build_command": {
+          "description": "Optional fallback shell command when a project has no custom Android debug build script configured in the Mobile OTA Installer panel.",
+          "label": "Fallback Android Debug Build Command (optional)"
+        },
+        "android_release_build_command": {
+          "description": "Optional fallback shell command when Android Release mode is selected and a project has no custom Android release build script.",
+          "label": "Fallback Android Release Build Command (optional)"
+        },
+        "apk_rel_path": {
+          "description": "Optional fallback .apk path relative to the project folder (leave blank to auto-detect common build output folders).",
+          "label": "Fallback APK Relative Path (optional)"
+        },
+        "default_ttl": {
+          "description": "Default expiration window for new OTA install links.",
+          "label": "Default Link TTL",
+          "options": {
+            "15": {
+              "name": "15 minutes"
+            },
+            "30": {
+              "name": "30 minutes"
+            },
+            "60": {
+              "name": "60 minutes (1 hour)"
+            }
+          }
+        },
+        "ios_build_command": {
+          "description": "Optional fallback shell command when a project has no custom iOS debug build script configured in the Mobile OTA Installer panel.",
+          "label": "Fallback iOS Debug Build Command (optional)"
+        },
+        "ios_release_build_command": {
+          "description": "Optional fallback shell command when iOS Release mode is selected and a project has no custom iOS release build script.",
+          "label": "Fallback iOS Release Build Command (optional)"
+        },
+        "ipa_rel_path": {
+          "description": "Optional fallback .ipa path relative to the project folder (leave blank to auto-detect common build output folders).",
+          "label": "Fallback IPA Relative Path (optional)"
+        }
+      },
+      "description": "One-click iOS .ipa and Android .apk builds (zero-LLM via host job runner) and short-lived OTA install links with QR codes and one-tap cards.",
+      "dock": {
+        "ota": {
+          "label": "Mobile OTA"
+        }
+      },
+      "name": "Mobile OTA Installer"
+    },
+    "notion": {
+      "description": "Search @notion: pages and databases in the Line, read page content, append notes, and create pages using your Notion connector.",
+      "name": "Notion Pages & Search",
+      "sources": {
+        "notion": {
+          "label": "Notion Pages",
+          "placeholder": "Search Notion pages and databases..."
+        }
+      }
+    },
+    "preview-tunnel": {
+      "canvases": {
+        "panel": {
+          "slug": "panel",
+          "title": "Preview Tunnel"
+        }
+      },
+      "description": "Opens local dev servers over HTTPS, privately to your tailnet (Tailscale Serve) or publicly (Cloudflare Quick Tunnel or Tailscale Funnel), with a live Right Stage control surface.",
+      "dock": {
+        "panel": {
+          "label": "Tunnels"
+        }
+      },
+      "name": "Preview Tunnel"
+    },
+    "slack": {
+      "description": "List Slack channels, read channel history, search messages, and post messages using your Slack connector.",
+      "name": "Slack Channels & Messages"
+    },
+    "tv-remote": {
+      "config": {
+        "background_mode": {
+          "description": "Release the remote cleanly when Icebow is minimized, or allow Power to bring Icebow forward.",
+          "label": "Remote while minimized",
+          "options": {
+            "pause": {
+              "about": "Release HID capture cleanly while minimized or backgrounded.",
+              "name": "Pause safely"
+            },
+            "wake_on_power": {
+              "about": "Pause action dispatch while backgrounded, except tapping Power brings Icebow forward.",
+              "name": "Power wakes"
+            }
+          }
+        },
+        "exclusive_capture": {
+          "description": "Seize supported TV remotes while Icebow is active so voice and media buttons never leak or beep.",
+          "label": "Exclusive remote capture"
+        },
+        "voice_release": {
+          "description": "Review dictated text in the Line and tap OK to send, or auto-send after 1.2 s.",
+          "label": "Voice button on release",
+          "options": {
+            "auto_send": {
+              "about": "Automatically send the transcript after a short 1.2 s cancelable countdown.",
+              "name": "Auto-send"
+            },
+            "confirm": {
+              "about": "Land the transcript in the Line so you can tap OK to send or Back to discard.",
+              "name": "Confirm with OK"
+            }
+          }
+        }
+      },
+      "description": "Control Icebow on macOS from a Xiaomi Bluetooth Voice Remote (RC003 / 2 Pro) or compatible Android TV HID remote with D-pad spatial navigation, walkie-talkie BLE mic, and on-screen guide.",
+      "name": "Xiaomi / Android TV Remote"
     }
   },
   "results": {
@@ -3389,25 +3583,32 @@
         "computer": "Computer",
         "connect_a11y": "Add and connect Rex server",
         "connect_peer_a11y": "Connect Rex server %{name}",
+        "copied_cli": "Copied CLI command",
+        "copied_mcp": "Copied MCP config",
+        "edit_addresses": "Addresses (tried in order, comma-separated)",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} fallback",
         "endpoint_via": "%{endpoint} · via %{parent}",
         "enter_host_heading": "Or enter hostname or ssh:// endpoint",
         "error": {
+          "camera_denied": "Camera access was denied.",
           "enter_host": "Enter a Rex Tailscale hostname (e.g. rex.your-tailnet.ts.net) or endpoint (e.g. ssh://user@host).",
           "host_spaces": "Rex hostname must not contain spaces or control characters.",
           "invalid_port": "Port must be a number between 1 and 65535 (default 443).",
           "invalid_qr": "QR code is not a rex://pair link.",
-          "camera_denied": "Camera access was denied.",
           "no_camera": "No camera available on this device."
         },
+        "fallback_addresses": "Fallback addresses (tried in order)",
+        "hide_qr": "Hide QR scanner",
         "host_a11y": "Rex hostname or endpoint",
         "host_placeholder": "rex.your-tailnet.ts.net or ssh://user@host",
+        "icon": "Icon",
         "looking_peers": "Looking for devices on your tailnet…",
         "menu": {
           "copy_cli": "Copy agent CLI command",
           "copy_mcp": "Copy MCP server config",
+          "edit_server": "Edit server…",
           "more_a11y": "More actions for Rex server %{title}",
-          "remove_server": "Remove server",
-          "edit_server": "Edit server…"
+          "remove_server": "Remove server"
         },
         "name_a11y": "Rex display label",
         "name_and_port": "Name and port",
@@ -3415,11 +3616,19 @@
         "no_peers": "No other tailnet devices found yet. Enter a hostname below.",
         "on_tailnet": "On your tailnet (tap to connect)",
         "open_a11y": "Open Rex pane inspector",
+        "pair_confirm_on_computer": "On %{computer}",
+        "pair_confirm_title": "Add Rex server?",
+        "pair_confirm_warning": "Only confirm if you trust this link. Icebow will connect or SSH to the addresses listed above as a Rex server.",
+        "pair_failed_toast": "Could not add Rex server: %{error}",
+        "pair_fallback_tag": "Fallback",
+        "pair_primary_tag": "Primary",
+        "paired_toast": "Added Rex server %{name}",
         "peer_offline": "%{name} (offline)",
         "port": "Port",
         "port_a11y": "Rex HTTPS port",
         "refresh_peers_a11y": "Refresh Tailscale peers",
         "refreshing": "Refreshing…",
+        "scan_qr": "Scan pairing QR",
         "servers_title": "Rex servers",
         "status": {
           "could_not_connect": "Could not connect to Rex.",
@@ -3439,22 +3648,7 @@
           "remote_waiting_ts": "Waiting for built-in Tailscale on %{computer}.",
           "sign_in_ts": "Sign in to built-in Tailscale above or add an ssh:// Rex server.",
           "waiting_ts": "Waiting for built-in Tailscale."
-        },
-        "copied_cli": "Copied CLI command",
-        "copied_mcp": "Copied MCP config",
-        "hide_qr": "Hide QR scanner",
-        "scan_qr": "Scan pairing QR",
-        "icon": "Icon",
-        "fallback_addresses": "Fallback addresses (tried in order)",
-        "edit_addresses": "Addresses (tried in order, comma-separated)",
-        "endpoint_fallbacks": "%{endpoint} · +%{count} fallback",
-        "paired_toast": "Added Rex server %{name}",
-        "pair_failed_toast": "Could not add Rex server: %{error}",
-        "pair_confirm_title": "Add Rex server?",
-        "pair_confirm_on_computer": "On %{computer}",
-        "pair_primary_tag": "Primary",
-        "pair_fallback_tag": "Fallback",
-        "pair_confirm_warning": "Only confirm if you trust this link. Icebow will connect or SSH to the addresses listed above as a Rex server."
+        }
       },
       "ts": {
         "about": "Works without the Tailscale app and alongside other VPNs.",

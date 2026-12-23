@@ -1,4 +1,4 @@
-use crate::i18n::{Tr, tr, tr_args, tr_args_string, tr_string};
+use crate::i18n::{Tr, plugin_dock_label, plugin_name, tr, tr_args, tr_args_string, tr_string};
 use std::rc::Rc;
 
 use icebow_proto::{Call, ForgeRemote, PluginDockIcon, ProjectId, SessionId, SessionState, SessionSummary};
@@ -1305,15 +1305,18 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             .into_iter()
                             .filter(|p| p.enabled)
                             .flat_map(|p| {
-                                let pname = p.name;
-                                p.dock.into_iter().map(move |item| DockPaletteRow {
-                                    host_idx: 0,
-                                    plugin: item.plugin,
-                                    plugin_name: pname.clone(),
-                                    id: item.id,
-                                    label: item.label,
-                                    icon: item.icon,
-                                    canvas: item.canvas,
+                                let pname = plugin_name(&p.id, &p.name).to_string();
+                                p.dock.into_iter().map(move |item| {
+                                    let label = plugin_dock_label(&item.plugin, &item.id, &item.label).to_string();
+                                    DockPaletteRow {
+                                        host_idx: 0,
+                                        plugin: item.plugin,
+                                        plugin_name: pname.clone(),
+                                        id: item.id,
+                                        label,
+                                        icon: item.icon,
+                                        canvas: item.canvas,
+                                    }
                                 })
                             })
                             .collect()
@@ -1432,15 +1435,18 @@ pub(crate) fn screen(open: Open, actions: Actions) -> impl IntoElement {
                             .into_iter()
                             .filter(|p| p.enabled)
                             .flat_map(|p| {
-                                let pname = p.name;
-                                p.dock.into_iter().map(move |item| DockPaletteRow {
-                                    host_idx,
-                                    plugin: item.plugin,
-                                    plugin_name: pname.clone(),
-                                    id: item.id,
-                                    label: item.label,
-                                    icon: item.icon,
-                                    canvas: item.canvas,
+                                let pname = plugin_name(&p.id, &p.name).to_string();
+                                p.dock.into_iter().map(move |item| {
+                                    let label = plugin_dock_label(&item.plugin, &item.id, &item.label).to_string();
+                                    DockPaletteRow {
+                                        host_idx,
+                                        plugin: item.plugin,
+                                        plugin_name: pname.clone(),
+                                        id: item.id,
+                                        label,
+                                        icon: item.icon,
+                                        canvas: item.canvas,
+                                    }
                                 })
                             })
                             .collect()

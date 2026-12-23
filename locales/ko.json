@@ -351,6 +351,7 @@
     },
     "host_send": {
       "a_session_is_still_starting_send_this_on": "세션이 아직 시작 중입니다. 열린 후에 보내세요.",
+      "add_folder_title": "Icebow에 폴더 추가",
       "another_computer": "다른 컴퓨터",
       "clipboard_is_empty": "클립보드가 비어 있습니다",
       "clipboard_sync_off": "클립보드 동기화 꺼짐",
@@ -729,11 +730,13 @@
       "allow_edits_and_commands_in_place_then_r": "현재 위치에서 편집과 명령을 허용한 뒤 차단된 작업을 다시 시도",
       "allow_edits_commands_then_retry": "편집과 명령을 허용한 뒤 재시도",
       "allow_retry": "허용 후 재시도",
+      "auto_context": "자동 컨텍스트",
       "blocked_in_read_only": "읽기 전용에서 차단됨",
       "blocked_n_actions_in_read_only": "읽기 전용에서 작업 %{n}개를 차단했습니다",
       "bounded_parent_chat_recap": "상위 대화의 간략한 요약",
       "can_edit_files_and_run_commands": "파일 편집 및 명령 실행 가능",
       "computer_right_pane": "%{computer} · 오른쪽 패널",
+      "context_for_name_mode": "@%{name}의 컨텍스트: %{context}",
       "context_packed": "전달할 컨텍스트",
       "diff_goal": "Diff + 목표",
       "diff_when_dirty_repo_when_clean": "변경이 있으면 diff, 없으면 저장소",
@@ -1305,14 +1308,14 @@
       "new_tab": "새 탭",
       "refresh_rex": "Rex 새로 고침",
       "rex_actions": "Rex 작업",
+      "rex_drop_hint": "세션 또는 호스트에 놓기",
+      "rex_drop_session": "+ %{label}에서 세션 시작",
+      "rex_drop_tab": "+ %{label}에 탭 추가",
+      "rex_plus_a11y": "새 Rex 탭, 세션 또는 호스트(세션이나 호스트로 드래그)",
       "screen": "화면",
       "screen_its_system_is_asking": "화면: 시스템이 요청 중",
       "screen_name": "화면 · %{name}",
-      "show_the_list_of_sessions": "세션 목록 보기",
-      "rex_plus_a11y": "새 Rex 탭, 세션 또는 호스트(세션이나 호스트로 드래그)",
-      "rex_drop_hint": "세션 또는 호스트에 놓기",
-      "rex_drop_tab": "+ %{label}에 탭 추가",
-      "rex_drop_session": "+ %{label}에서 세션 시작"
+      "show_the_list_of_sessions": "세션 목록 보기"
     },
     "sessions_beside": {
       "close_side_session": "보조 세션 닫기",
@@ -1701,9 +1704,11 @@
       "unpaired": "페어링 안 됨"
     },
     "terminal_upload": {
+      "choose_files_title": "터미널에 파일 업로드",
       "clipboard_is_empty": "클립보드가 비어 있습니다.",
       "the_file_chooser_could_not_open_why": "파일 선택기를 열 수 없습니다: %{why}",
       "the_file_could_not_be_uploaded": "파일을 업로드할 수 없습니다.",
+      "upload_button": "업로드",
       "upload_file": "파일 업로드…",
       "upload_photo": "사진 업로드…"
     },
@@ -2476,6 +2481,195 @@
       "all": "전체",
       "commands": "명령",
       "repos": "저장소"
+    }
+  },
+  "plugins": {
+    "atlassian": {
+      "config": {
+        "site_url": {
+          "description": "Jira/Confluence 사이트 URL(예: https://your-team.atlassian.net).",
+          "label": "Atlassian 사이트 URL"
+        }
+      },
+      "description": "Atlassian 커넥터를 사용해 Jira 이슈를 검색·조회·생성하고 Confluence 페이지를 검색합니다.",
+      "name": "Atlassian Jira 및 Confluence"
+    },
+    "azure-devops": {
+      "config": {
+        "organizations": {
+          "description": "저장소 탐색에 사용할 쉼표로 구분된 Azure DevOps 조직 이름(dev.azure.com/<org>). 비워 두면 계정의 조직을 자동으로 검색합니다.",
+          "label": "조직"
+        }
+      },
+      "description": "Azure DevOps 저장소, 풀 리퀘스트, 리뷰 스레드, 상태 및 병합을 Icebow의 기본 Forge 보기에 연결합니다.",
+      "name": "Azure DevOps"
+    },
+    "discord": {
+      "description": "Discord 커넥터를 사용해 서버와 채널을 나열하고 메시지를 읽거나 게시합니다.",
+      "name": "Discord 채널 및 메시지"
+    },
+    "figma": {
+      "description": "Figma 커넥터를 사용해 Figma 파일을 확인하고 팀 프로젝트를 탐색하며 디자인 댓글을 읽거나 작성합니다.",
+      "name": "Figma 디자인 및 댓글"
+    },
+    "linear": {
+      "canvases": {
+        "board": {
+          "slug": "보드",
+          "title": "Linear 보드"
+        }
+      },
+      "commands": {
+        "linear-triage": {
+          "description": "대화형 이슈 카드를 게시하고 이 세션에서 분류 시작"
+        }
+      },
+      "config": {
+        "include_comments": {
+          "description": "@linear: 멘션을 불러올 때 최근 토론 댓글을 함께 포함합니다.",
+          "label": "이슈 댓글 포함"
+        },
+        "team_key": {
+          "description": "보드 조회와 새 이슈 범위를 지정하는 선택적 Linear 팀 키(예: ENG). 비워 두면 워크스페이스의 첫 번째 팀을 사용합니다.",
+          "label": "기본 팀 키"
+        }
+      },
+      "description": "Linear 커넥터를 사용해 입력창에서 @linear: 이슈를 검색하고, /linear-triage 실행, 프로젝트·이슈 관리, 대화형 타임라인 카드 게시 및 Linear 보드 작업을 수행합니다.",
+      "dock": {
+        "board": {
+          "label": "Linear"
+        }
+      },
+      "name": "Linear 이슈 및 분류",
+      "sources": {
+        "linear": {
+          "label": "Linear 이슈",
+          "placeholder": "Linear 이슈 검색(ICE-12, reconnect)…"
+        }
+      }
+    },
+    "mobile-ota": {
+      "canvases": {
+        "installer": {
+          "slug": "설치 프로그램",
+          "title": "모바일 OTA 설치 프로그램"
+        }
+      },
+      "config": {
+        "android_build_command": {
+          "description": "프로젝트에 모바일 OTA 설치 프로그램 패널의 사용자 지정 Android Debug 빌드 스크립트가 없을 때 사용하는 선택적 대체 셸 명령.",
+          "label": "대체 Android Debug 빌드 명령(선택)"
+        },
+        "android_release_build_command": {
+          "description": "Android Release 모드가 선택되었고 프로젝트에 사용자 지정 Android Release 빌드 스크립트가 없을 때 사용하는 선택적 대체 셸 명령.",
+          "label": "대체 Android Release 빌드 명령(선택)"
+        },
+        "apk_rel_path": {
+          "description": "프로젝트 폴더 기준 선택적 대체 .apk 경로(비워 두면 일반 빌드 출력 폴더를 자동 감지).",
+          "label": "대체 APK 상대 경로(선택)"
+        },
+        "default_ttl": {
+          "description": "새 OTA 설치 링크의 기본 만료 기간입니다.",
+          "label": "기본 링크 만료 시간",
+          "options": {
+            "15": {
+              "name": "15분"
+            },
+            "30": {
+              "name": "30분"
+            },
+            "60": {
+              "name": "60분(1시간)"
+            }
+          }
+        },
+        "ios_build_command": {
+          "description": "프로젝트에 모바일 OTA 설치 프로그램 패널의 사용자 지정 iOS Debug 빌드 스크립트가 없을 때 사용하는 선택적 대체 셸 명령.",
+          "label": "대체 iOS Debug 빌드 명령(선택)"
+        },
+        "ios_release_build_command": {
+          "description": "iOS Release 모드가 선택되었고 프로젝트에 사용자 지정 iOS Release 빌드 스크립트가 없을 때 사용하는 선택적 대체 셸 명령.",
+          "label": "대체 iOS Release 빌드 명령(선택)"
+        },
+        "ipa_rel_path": {
+          "description": "프로젝트 폴더 기준 선택적 대체 .ipa 경로(비워 두면 일반 빌드 출력 폴더를 자동 감지).",
+          "label": "대체 IPA 상대 경로(선택)"
+        }
+      },
+      "description": "원클릭 iOS .ipa 및 Android .apk 빌드(호스트 작업 실행기 기반, LLM 미사용)와 QR 코드 및 원탭 카드가 포함된 단기 OTA 설치 링크를 제공합니다.",
+      "dock": {
+        "ota": {
+          "label": "모바일 OTA"
+        }
+      },
+      "name": "모바일 OTA 설치 프로그램"
+    },
+    "notion": {
+      "description": "Notion 커넥터를 사용해 입력창에서 @notion: 페이지와 데이터베이스를 검색하고, 페이지 내용을 읽거나 메모를 추가하고 새 페이지를 만듭니다.",
+      "name": "Notion 페이지 및 검색",
+      "sources": {
+        "notion": {
+          "label": "Notion 페이지",
+          "placeholder": "Notion 페이지 및 데이터베이스 검색…"
+        }
+      }
+    },
+    "preview-tunnel": {
+      "canvases": {
+        "panel": {
+          "slug": "패널",
+          "title": "프리뷰 터널"
+        }
+      },
+      "description": "로컬 개발 서버를 HTTPS로 열어 tailnet 비공개(Tailscale Serve) 또는 공개(Cloudflare Quick Tunnel, Tailscale Funnel)로 공유하며 실시간 오른쪽 스테이지 제어 패널을 제공합니다.",
+      "dock": {
+        "panel": {
+          "label": "터널"
+        }
+      },
+      "name": "프리뷰 터널"
+    },
+    "slack": {
+      "description": "Slack 커넥터를 사용해 채널 목록 조회, 채널 기록 읽기, 메시지 검색 및 게시를 수행합니다.",
+      "name": "Slack 채널 및 메시지"
+    },
+    "tv-remote": {
+      "config": {
+        "background_mode": {
+          "description": "Icebow가 최소화될 때 리모컨을 안전하게 해제하거나 전원 버튼으로 Icebow를 앞으로 가져옵니다.",
+          "label": "최소화 시 리모컨 동작",
+          "options": {
+            "pause": {
+              "about": "최소화되거나 백그라운드에 있을 때 HID 캡처를 깔끔하게 해제합니다.",
+              "name": "안전하게 일시 중지"
+            },
+            "wake_on_power": {
+              "about": "백그라운드에서는 동작을 일시 중지하되 전원 버튼을 누르면 Icebow를 앞으로 가져옵니다.",
+              "name": "전원 버튼으로 깨우기"
+            }
+          }
+        },
+        "exclusive_capture": {
+          "description": "Icebow가 활성화되어 있을 때 지원되는 TV 리모컨을 단독으로 제어하여 음성 및 미디어 버튼 오작동이나 비프음을 방지합니다.",
+          "label": "리모컨 단독 캡처"
+        },
+        "voice_release": {
+          "description": "입력창에서 받아쓴 텍스트를 확인하고 OK로 전송하거나 1.2초 후 자동 전송합니다.",
+          "label": "음성 버튼 놓을 때",
+          "options": {
+            "auto_send": {
+              "about": "취소 가능한 짧은 1.2초 카운트다운 후 받아쓰기 결과를 자동 전송합니다.",
+              "name": "자동 전송"
+            },
+            "confirm": {
+              "about": "입력창에 받아쓰기 결과를 넣어 OK로 전송하거나 뒤로 가기로 취소합니다.",
+              "name": "OK로 확인 후 전송"
+            }
+          }
+        }
+      },
+      "description": "macOS에서 Xiaomi 블루투스 음성 리모컨(RC003 / 2 Pro) 또는 호환 Android TV HID 리모컨으로 Icebow를 제어합니다. 방향키 공간 탐색, 무전기식 BLE 마이크 및 화면 가이드를 지원합니다.",
+      "name": "Xiaomi / Android TV 리모컨"
     }
   },
   "results": {
@@ -3389,25 +3583,32 @@
         "computer": "컴퓨터",
         "connect_a11y": "Rex 서버 추가 및 연결",
         "connect_peer_a11y": "Rex 서버 %{name} 연결",
+        "copied_cli": "CLI 명령을 복사했습니다",
+        "copied_mcp": "MCP 구성을 복사했습니다",
+        "edit_addresses": "주소(순서대로 시도, 쉼표로 구분)",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} 대체",
         "endpoint_via": "%{endpoint} · %{parent} 경유",
         "enter_host_heading": "또는 호스트 이름이나 ssh:// 엔드포인트 입력",
         "error": {
+          "camera_denied": "카메라 접근 권한이 거부되었습니다.",
           "enter_host": "Rex Tailscale 호스트 이름(예: rex.your-tailnet.ts.net) 또는 엔드포인트(예: ssh://user@host)를 입력하세요.",
           "host_spaces": "Rex 호스트 이름에는 공백이나 제어 문자를 포함할 수 없습니다.",
           "invalid_port": "포트는 1에서 65535 사이의 숫자여야 합니다(기본값 443).",
           "invalid_qr": "QR 코드가 rex://pair 링크가 아닙니다.",
-          "camera_denied": "카메라 접근 권한이 거부되었습니다.",
           "no_camera": "이 기기에서 사용할 수 있는 카메라가 없습니다."
         },
+        "fallback_addresses": "대체 주소(순서대로 시도)",
+        "hide_qr": "QR 스캐너 숨기기",
         "host_a11y": "Rex 호스트 이름 또는 엔드포인트",
         "host_placeholder": "rex.your-tailnet.ts.net 또는 ssh://user@host",
+        "icon": "아이콘",
         "looking_peers": "tailnet에서 기기 찾는 중…",
         "menu": {
           "copy_cli": "에이전트 CLI 명령 복사",
           "copy_mcp": "MCP 서버 설정 복사",
+          "edit_server": "서버 편집…",
           "more_a11y": "Rex 서버 %{title} 추가 작업",
-          "remove_server": "서버 제거",
-          "edit_server": "서버 편집…"
+          "remove_server": "서버 제거"
         },
         "name_a11y": "Rex 표시 이름",
         "name_and_port": "이름 및 포트",
@@ -3415,11 +3616,19 @@
         "no_peers": "다른 tailnet 기기를 아직 찾지 못했습니다. 아래에 호스트 이름을 입력하세요.",
         "on_tailnet": "내 tailnet 기기 (탭해 연결)",
         "open_a11y": "Rex 창 검사기 열기",
+        "pair_confirm_on_computer": "%{computer}에서",
+        "pair_confirm_title": "Rex 서버를 추가할까요?",
+        "pair_confirm_warning": "신뢰할 수 있는 링크인 경우에만 확인하세요. Icebow가 위 주소로 Rex 서버에 연결하거나 SSH 접속합니다.",
+        "pair_failed_toast": "Rex 서버를 추가할 수 없습니다: %{error}",
+        "pair_fallback_tag": "대체",
+        "pair_primary_tag": "기본",
+        "paired_toast": "Rex 서버 %{name}을(를) 추가했습니다",
         "peer_offline": "%{name} (오프라인)",
         "port": "포트",
         "port_a11y": "Rex HTTPS 포트",
         "refresh_peers_a11y": "Tailscale 피어 새로고침",
         "refreshing": "새로고침 중…",
+        "scan_qr": "페어링 QR 스캔",
         "servers_title": "Rex 서버",
         "status": {
           "could_not_connect": "Rex에 연결할 수 없습니다.",
@@ -3439,22 +3648,7 @@
           "remote_waiting_ts": "%{computer}의 내장 Tailscale 대기 중.",
           "sign_in_ts": "위에서 내장 Tailscale에 로그인하거나 ssh:// Rex 서버를 추가하세요.",
           "waiting_ts": "내장 Tailscale 대기 중."
-        },
-        "copied_cli": "CLI 명령을 복사했습니다",
-        "copied_mcp": "MCP 구성을 복사했습니다",
-        "hide_qr": "QR 스캐너 숨기기",
-        "scan_qr": "페어링 QR 스캔",
-        "icon": "아이콘",
-        "fallback_addresses": "대체 주소(순서대로 시도)",
-        "edit_addresses": "주소(순서대로 시도, 쉼표로 구분)",
-        "endpoint_fallbacks": "%{endpoint} · +%{count} 대체",
-        "paired_toast": "Rex 서버 %{name}을(를) 추가했습니다",
-        "pair_failed_toast": "Rex 서버를 추가할 수 없습니다: %{error}",
-        "pair_confirm_title": "Rex 서버를 추가할까요?",
-        "pair_confirm_on_computer": "%{computer}에서",
-        "pair_primary_tag": "기본",
-        "pair_fallback_tag": "대체",
-        "pair_confirm_warning": "신뢰할 수 있는 링크인 경우에만 확인하세요. Icebow가 위 주소로 Rex 서버에 연결하거나 SSH 접속합니다."
+        }
       },
       "ts": {
         "about": "Tailscale 앱 없이도 작동하며 다른 VPN과 함께 사용할 수 있습니다.",

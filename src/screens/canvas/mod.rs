@@ -4,7 +4,7 @@
 //! (`canvas:<plugin>:<id>`) inside an incognito, offline-CSP `WebView` with a bi-directional
 //! `window.icebow` bridge and live Icebow theme CSS variables.
 
-use crate::i18n::{Tr, tr, tr_args, tr_args_string};
+use crate::i18n::{Tr, plugin_canvas_title, tr, tr_args, tr_args_string};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -732,7 +732,7 @@ impl Surface for CanvasSurface {
         let title_id = id.clone();
         let title = computed(move || {
             host.canvas(&title_scope, &title_producer, &title_id)
-                .map(|c| SharedString::from(c.title))
+                .map(|c| plugin_canvas_title(&title_producer, &title_id, &c.title))
                 .unwrap_or_else(|| SharedString::from(title_id.clone()))
         });
 
@@ -1115,11 +1115,13 @@ fn inline_canvas_card(
     });
 
     let id_for_title = id.clone();
+    let producer_for_title = producer.clone();
     let header_title = move || {
         let Some((title, _rev, is_mcp_app, app_name, _view_url)) = canvas_meta.get() else {
             return SharedString::from(id_for_title.clone());
         };
-        let clean_title = if title.trim().is_empty() { id_for_title.as_str() } else { title.trim() };
+        let localized = plugin_canvas_title(&producer_for_title, &id_for_title, &title);
+        let clean_title = if localized.trim().is_empty() { id_for_title.as_str() } else { localized.trim() };
         if is_mcp_app && !app_name.trim().is_empty() && !app_name.trim().eq_ignore_ascii_case(clean_title) {
             SharedString::from(format!("{} \u{00b7} {clean_title}", app_name.trim()))
         } else {

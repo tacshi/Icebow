@@ -84,8 +84,8 @@ pub(crate) fn upload_and_insert(
         let picked = match source {
             TerminalUploadSource::Photos => desk.pick_gallery_paths().await,
             TerminalUploadSource::Files => file_dialog()
-                .title("Upload files to terminal")
-                .button_label("Upload")
+                .title(tr_string("app.terminal_upload.choose_files_title"))
+                .button_label(tr_string("app.terminal_upload.upload_button"))
                 .open_files()
                 .await
                 .map(Some)

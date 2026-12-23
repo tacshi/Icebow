@@ -19,7 +19,13 @@ use nsh_core::{
 };
 
 mod host_words;
+mod plugins;
 pub(crate) use host_words::{said, verb};
+pub(crate) use plugins::{
+    plugin_canvas_slug, plugin_canvas_title, plugin_command_description, plugin_config_description,
+    plugin_config_label, plugin_config_option_about, plugin_config_option_name, plugin_description, plugin_dock_label,
+    plugin_name, plugin_source_label, plugin_source_placeholder,
+};
 
 const EN_JSON: &str = include_str!("../../locales/en.json");
 const ZH_HANS_JSON: &str = include_str!("../../locales/zh-Hans.json");
@@ -163,6 +169,11 @@ fn parse_catalog(json: &str) -> HashMap<String, String> {
     let mut flat = HashMap::new();
     flatten_json_object("", &value, &mut flat);
     flat
+}
+
+pub(super) fn en_catalog() -> &'static HashMap<String, String> {
+    static EN: OnceLock<HashMap<String, String>> = OnceLock::new();
+    EN.get_or_init(|| parse_catalog(EN_JSON))
 }
 
 fn bundled_map() -> HashMap<String, HashMap<String, String>> {

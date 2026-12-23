@@ -351,6 +351,7 @@
     },
     "host_send": {
       "a_session_is_still_starting_send_this_on": "Aún se está iniciando una sesión. Envíalo cuando se abra.",
+      "add_folder_title": "Añadir una carpeta a Icebow",
       "another_computer": "otro equipo",
       "clipboard_is_empty": "El portapapeles está vacío",
       "clipboard_sync_off": "Sincronización del portapapeles desactivada",
@@ -729,11 +730,13 @@
       "allow_edits_and_commands_in_place_then_r": "Permitir cambios y comandos en el sitio y reintentar las acciones bloqueadas",
       "allow_edits_commands_then_retry": "Permitir cambios y comandos y reintentar",
       "allow_retry": "Permitir y reintentar",
+      "auto_context": "Contexto automático",
       "blocked_in_read_only": "Bloqueado en solo lectura",
       "blocked_n_actions_in_read_only": "%{n} acciones bloqueadas en solo lectura",
       "bounded_parent_chat_recap": "Breve resumen del chat principal",
       "can_edit_files_and_run_commands": "Puede editar archivos y ejecutar comandos",
       "computer_right_pane": "%{computer} · Panel derecho",
+      "context_for_name_mode": "Contexto para @%{name}: %{context}",
       "context_packed": "Contexto incluido",
       "diff_goal": "Diff + objetivo",
       "diff_when_dirty_repo_when_clean": "El diff si hay cambios; si no, el repositorio",
@@ -1305,14 +1308,14 @@
       "new_tab": "Nueva pestaña",
       "refresh_rex": "Actualizar Rex",
       "rex_actions": "Acciones de Rex",
+      "rex_drop_hint": "Soltar en una sesión o host",
+      "rex_drop_session": "+ Sesión en %{label}",
+      "rex_drop_tab": "+ Pestaña en %{label}",
+      "rex_plus_a11y": "Nueva pestaña, sesión o host Rex (arrastra a una sesión o host)",
       "screen": "Pantalla",
       "screen_its_system_is_asking": "Pantalla: su sistema está pidiendo",
       "screen_name": "Pantalla · %{name}",
-      "show_the_list_of_sessions": "Mostrar la lista de sesiones",
-      "rex_plus_a11y": "Nueva pestaña, sesión o host Rex (arrastra a una sesión o host)",
-      "rex_drop_hint": "Soltar en una sesión o host",
-      "rex_drop_tab": "+ Pestaña en %{label}",
-      "rex_drop_session": "+ Sesión en %{label}"
+      "show_the_list_of_sessions": "Mostrar la lista de sesiones"
     },
     "sessions_beside": {
       "close_side_session": "Cerrar la sesión lateral",
@@ -1701,9 +1704,11 @@
       "unpaired": "Sin emparejar"
     },
     "terminal_upload": {
+      "choose_files_title": "Subir archivos a la terminal",
       "clipboard_is_empty": "El portapapeles está vacío.",
       "the_file_chooser_could_not_open_why": "No se pudo abrir el selector de archivos: %{why}",
       "the_file_could_not_be_uploaded": "No se pudo subir el archivo.",
+      "upload_button": "Subir",
       "upload_file": "Subir archivo…",
       "upload_photo": "Subir foto…"
     },
@@ -2476,6 +2481,195 @@
       "all": "Todo",
       "commands": "Comandos",
       "repos": "Repos"
+    }
+  },
+  "plugins": {
+    "atlassian": {
+      "config": {
+        "site_url": {
+          "description": "URL de tu sitio de Jira/Confluence (p. ej. https://your-team.atlassian.net).",
+          "label": "URL del sitio de Atlassian"
+        }
+      },
+      "description": "Busca y lee incidencias de Jira, crea incidencias y busca páginas de Confluence usando tu conector de Atlassian.",
+      "name": "Atlassian Jira y Confluence"
+    },
+    "azure-devops": {
+      "config": {
+        "organizations": {
+          "description": "Nombres de organizaciones de Azure DevOps separados por comas (de dev.azure.com/<org>) para explorar repositorios. Déjalo en blanco para detectar automáticamente las organizaciones de tu cuenta.",
+          "label": "Organizaciones"
+        }
+      },
+      "description": "Conecta repositorios, solicitudes de cambio, hilos de revisión, estados y fusiones de Azure DevOps en la vista nativa de Forge de Icebow.",
+      "name": "Azure DevOps"
+    },
+    "discord": {
+      "description": "Lista servidores y canales de Discord, lee mensajes y publica mensajes usando tu conector de Discord.",
+      "name": "Canales y mensajes de Discord"
+    },
+    "figma": {
+      "description": "Inspecciona archivos de Figma, explora proyectos de equipo y lee o publica comentarios de diseño usando tu conector de Figma.",
+      "name": "Diseños y comentarios de Figma"
+    },
+    "linear": {
+      "canvases": {
+        "board": {
+          "slug": "tablero",
+          "title": "Tablero de Linear"
+        }
+      },
+      "commands": {
+        "linear-triage": {
+          "description": "Publica una tarjeta de incidencia interactiva e inicia el triaje en esta sesión"
+        }
+      },
+      "config": {
+        "include_comments": {
+          "description": "Incluir comentarios recientes de discusión al resolver menciones @linear:.",
+          "label": "Incluir comentarios de incidencias"
+        },
+        "team_key": {
+          "description": "Clave opcional de equipo de Linear (p. ej. ENG) para acotar las consultas del tablero y nuevas incidencias. Déjalo en blanco para usar el primer equipo de tu espacio.",
+          "label": "Clave de equipo predeterminada"
+        }
+      },
+      "description": "Busca incidencias @linear: en la Línea, ejecuta /linear-triage, gestiona proyectos e incidencias, publica tarjetas interactivas y trabaja desde el tablero de Linear usando tu conector de Linear.",
+      "dock": {
+        "board": {
+          "label": "Linear"
+        }
+      },
+      "name": "Incidencias y triaje de Linear",
+      "sources": {
+        "linear": {
+          "label": "Incidencias de Linear",
+          "placeholder": "Buscar incidencias de Linear (ICE-12, reconnect)…"
+        }
+      }
+    },
+    "mobile-ota": {
+      "canvases": {
+        "installer": {
+          "slug": "instalador",
+          "title": "Instalador OTA móvil"
+        }
+      },
+      "config": {
+        "android_build_command": {
+          "description": "Comando de shell alternativo opcional cuando un proyecto no tiene un script personalizado de compilación Android Debug configurado en el panel del Instalador OTA móvil.",
+          "label": "Comando de compilación Android Debug alternativo (opcional)"
+        },
+        "android_release_build_command": {
+          "description": "Comando de shell alternativo opcional cuando se selecciona el modo Android Release y un proyecto no tiene un script personalizado de compilación Android Release.",
+          "label": "Comando de compilación Android Release alternativo (opcional)"
+        },
+        "apk_rel_path": {
+          "description": "Ruta alternativa opcional de .apk relativa a la carpeta del proyecto (déjalo en blanco para detectar automáticamente las carpetas de salida habituales).",
+          "label": "Ruta relativa de APK alternativa (opcional)"
+        },
+        "default_ttl": {
+          "description": "Tiempo de expiración predeterminado para los nuevos enlaces de instalación OTA.",
+          "label": "Caducidad predeterminada del enlace",
+          "options": {
+            "15": {
+              "name": "15 minutos"
+            },
+            "30": {
+              "name": "30 minutos"
+            },
+            "60": {
+              "name": "60 minutos (1 hora)"
+            }
+          }
+        },
+        "ios_build_command": {
+          "description": "Comando de shell alternativo opcional cuando un proyecto no tiene un script personalizado de compilación iOS Debug configurado en el panel del Instalador OTA móvil.",
+          "label": "Comando de compilación iOS Debug alternativo (opcional)"
+        },
+        "ios_release_build_command": {
+          "description": "Comando de shell alternativo opcional cuando se selecciona el modo iOS Release y un proyecto no tiene un script personalizado de compilación iOS Release.",
+          "label": "Comando de compilación iOS Release alternativo (opcional)"
+        },
+        "ipa_rel_path": {
+          "description": "Ruta alternativa opcional de .ipa relativa a la carpeta del proyecto (déjalo en blanco para detectar automáticamente las carpetas de salida habituales).",
+          "label": "Ruta relativa de IPA alternativa (opcional)"
+        }
+      },
+      "description": "Compilaciones de iOS .ipa y Android .apk en un clic (sin LLM mediante el ejecutor del equipo) y enlaces de instalación OTA temporales con códigos QR y tarjetas rápidas.",
+      "dock": {
+        "ota": {
+          "label": "OTA móvil"
+        }
+      },
+      "name": "Instalador OTA móvil"
+    },
+    "notion": {
+      "description": "Busca páginas y bases de datos @notion: en la Línea, lee contenido de páginas, añade notas y crea páginas usando tu conector de Notion.",
+      "name": "Páginas y búsqueda de Notion",
+      "sources": {
+        "notion": {
+          "label": "Páginas de Notion",
+          "placeholder": "Buscar páginas y bases de datos de Notion…"
+        }
+      }
+    },
+    "preview-tunnel": {
+      "canvases": {
+        "panel": {
+          "slug": "panel",
+          "title": "Túnel de vista previa"
+        }
+      },
+      "description": "Abre servidores locales de desarrollo por HTTPS, en privado para tu tailnet (Tailscale Serve) o públicamente (Cloudflare Quick Tunnel o Tailscale Funnel), con un panel de control en vivo en el Escenario derecho.",
+      "dock": {
+        "panel": {
+          "label": "Túneles"
+        }
+      },
+      "name": "Túnel de vista previa"
+    },
+    "slack": {
+      "description": "Lista canales de Slack, lee el historial de canales, busca mensajes y publica mensajes usando tu conector de Slack.",
+      "name": "Canales y mensajes de Slack"
+    },
+    "tv-remote": {
+      "config": {
+        "background_mode": {
+          "description": "Libera el mando limpiamente cuando Icebow está minimizado o permite que Encendido traiga Icebow al frente.",
+          "label": "Mando al minimizar",
+          "options": {
+            "pause": {
+              "about": "Libera limpiamente la captura HID mientras está minimizado o en segundo plano.",
+              "name": "Pausar con seguridad"
+            },
+            "wake_on_power": {
+              "about": "Pausa el envío de acciones en segundo plano, salvo pulsar Encendido para traer Icebow al frente.",
+              "name": "Despertar con Encendido"
+            }
+          }
+        },
+        "exclusive_capture": {
+          "description": "Toma el control exclusivo de los mandos TV compatibles mientras Icebow está activo para que los botones de voz y multimedia no se filtren ni piten.",
+          "label": "Captura exclusiva del mando"
+        },
+        "voice_release": {
+          "description": "Revisa el texto dictado en la Línea y pulsa OK para enviar, o envíalo automáticamente tras 1,2 s.",
+          "label": "Al soltar el botón de voz",
+          "options": {
+            "auto_send": {
+              "about": "Envía automáticamente la transcripción tras una breve cuenta atrás cancelable de 1,2 s.",
+              "name": "Envío automático"
+            },
+            "confirm": {
+              "about": "Deja la transcripción en la Línea para que pulses OK para enviar o Atrás para descartar.",
+              "name": "Confirmar con OK"
+            }
+          }
+        }
+      },
+      "description": "Controla Icebow en macOS con un mando de voz Bluetooth de Xiaomi (RC003 / 2 Pro) o un mando HID compatible con Android TV con navegación espacial por cruceta, micrófono BLE walkie-talkie y guía en pantalla.",
+      "name": "Mando Xiaomi / Android TV"
     }
   },
   "results": {
@@ -3389,25 +3583,32 @@
         "computer": "Equipo",
         "connect_a11y": "Añadir y conectar servidor Rex",
         "connect_peer_a11y": "Conectar servidor Rex %{name}",
+        "copied_cli": "Comando CLI copiado",
+        "copied_mcp": "Configuración MCP copiada",
+        "edit_addresses": "Direcciones (en orden, separadas por comas)",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} respaldo",
         "endpoint_via": "%{endpoint} · vía %{parent}",
         "enter_host_heading": "O introduce un nombre de host o endpoint ssh://",
         "error": {
+          "camera_denied": "Se denegó el acceso a la cámara.",
           "enter_host": "Introduce un nombre de host de Tailscale para Rex (p. ej., rex.your-tailnet.ts.net) o un endpoint (p. ej., ssh://user@host).",
           "host_spaces": "El nombre de host de Rex no debe contener espacios ni caracteres de control.",
           "invalid_port": "El puerto debe ser un número entre 1 y 65535 (predeterminado 443).",
           "invalid_qr": "El código QR no es un enlace rex://pair.",
-          "camera_denied": "Se denegó el acceso a la cámara.",
           "no_camera": "No hay ninguna cámara disponible en este dispositivo."
         },
+        "fallback_addresses": "Direcciones de respaldo (se prueban en orden)",
+        "hide_qr": "Ocultar escáner QR",
         "host_a11y": "Nombre de host o endpoint de Rex",
         "host_placeholder": "rex.your-tailnet.ts.net o ssh://user@host",
+        "icon": "Icono",
         "looking_peers": "Buscando dispositivos en tu tailnet…",
         "menu": {
           "copy_cli": "Copiar comando CLI del agente",
           "copy_mcp": "Copiar configuración del servidor MCP",
+          "edit_server": "Editar servidor…",
           "more_a11y": "Más acciones para el servidor Rex %{title}",
-          "remove_server": "Quitar servidor",
-          "edit_server": "Editar servidor…"
+          "remove_server": "Quitar servidor"
         },
         "name_a11y": "Etiqueta visible de Rex",
         "name_and_port": "Nombre y puerto",
@@ -3415,11 +3616,19 @@
         "no_peers": "Aún no se encontraron otros dispositivos en tu tailnet. Introduce un nombre de host abajo.",
         "on_tailnet": "En tu tailnet (toca para conectar)",
         "open_a11y": "Abrir inspector de paneles de Rex",
+        "pair_confirm_on_computer": "En %{computer}",
+        "pair_confirm_title": "¿Añadir servidor Rex?",
+        "pair_confirm_warning": "Confirma solo si confías en este enlace. Icebow se conectará o abrirá SSH a las direcciones anteriores como servidor Rex.",
+        "pair_failed_toast": "No se pudo añadir el servidor Rex: %{error}",
+        "pair_fallback_tag": "Respaldo",
+        "pair_primary_tag": "Principal",
+        "paired_toast": "Servidor Rex %{name} añadido",
         "peer_offline": "%{name} (sin conexión)",
         "port": "Puerto",
         "port_a11y": "Puerto HTTPS de Rex",
         "refresh_peers_a11y": "Actualizar pares de Tailscale",
         "refreshing": "Actualizando…",
+        "scan_qr": "Escanear QR de vinculación",
         "servers_title": "Servidores Rex",
         "status": {
           "could_not_connect": "No se pudo conectar con Rex.",
@@ -3439,22 +3648,7 @@
           "remote_waiting_ts": "Esperando al Tailscale integrado de %{computer}.",
           "sign_in_ts": "Inicia sesión arriba en Tailscale integrado o añade un servidor Rex ssh://.",
           "waiting_ts": "Esperando a Tailscale integrado."
-        },
-        "copied_cli": "Comando CLI copiado",
-        "copied_mcp": "Configuración MCP copiada",
-        "hide_qr": "Ocultar escáner QR",
-        "scan_qr": "Escanear QR de vinculación",
-        "icon": "Icono",
-        "fallback_addresses": "Direcciones de respaldo (se prueban en orden)",
-        "edit_addresses": "Direcciones (en orden, separadas por comas)",
-        "endpoint_fallbacks": "%{endpoint} · +%{count} respaldo",
-        "paired_toast": "Servidor Rex %{name} añadido",
-        "pair_failed_toast": "No se pudo añadir el servidor Rex: %{error}",
-        "pair_confirm_title": "¿Añadir servidor Rex?",
-        "pair_confirm_on_computer": "En %{computer}",
-        "pair_primary_tag": "Principal",
-        "pair_fallback_tag": "Respaldo",
-        "pair_confirm_warning": "Confirma solo si confías en este enlace. Icebow se conectará o abrirá SSH a las direcciones anteriores como servidor Rex."
+        }
       },
       "ts": {
         "about": "Funciona sin la app de Tailscale y junto con otras VPN.",

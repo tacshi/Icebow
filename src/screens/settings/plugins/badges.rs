@@ -6,7 +6,7 @@ use nsh_core::{color::rgb, prelude::*};
 
 use crate::{
     desk::Desk,
-    i18n::{tr_args_string, tr_count, tr_string},
+    i18n::{plugin_canvas_slug, tr_args_string, tr_count, tr_string},
     screens::settings::connectors::{MergedAccount, merged_accounts},
     ui::{Corner, Ink, Type, corner, ink, label},
 };
@@ -57,9 +57,10 @@ fn built_in_capability_pills_with(
         pills.push(capability_badge(format!("/{cmd}"), Some(BadgeTone::Blue)).into_element());
     }
     for canvas in &p.canvases {
+        let slug = plugin_canvas_slug(&p.id, canvas);
         pills.push(
             capability_badge(
-                tr_args_string("settings.plugins.badge.stage", &[("name", canvas)]),
+                tr_args_string("settings.plugins.badge.stage", &[("name", &slug)]),
                 Some(BadgeTone::Amber),
             )
             .into_element(),
@@ -188,9 +189,10 @@ pub(super) fn installed_badges(desk: Desk, item: ReadSignal<MergedPlugin>) -> im
                 pills.push(capability_badge(format!("/{}", cmd.name), Some(BadgeTone::Blue)).into_element());
             }
             for canvas in &p.canvases {
+                let slug = plugin_canvas_slug(&p.id, canvas);
                 pills.push(
                     capability_badge(
-                        tr_args_string("settings.plugins.badge.stage", &[("name", canvas)]),
+                        tr_args_string("settings.plugins.badge.stage", &[("name", &slug)]),
                         Some(BadgeTone::Amber),
                     )
                     .into_element(),
