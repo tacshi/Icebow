@@ -1858,28 +1858,49 @@ fn mobile_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback
     .unwrap();
     assert!(abs_res["result"]["items"].as_array().unwrap().is_empty());
 
-    // 4. Fallback config save persists both iOS and Android per-project settings cleanly.
-    let saved = icebow_client::ask_once(
+    // 4. Fallback config save persists iOS and Android per-project settings across separate platform saves cleanly.
+    let saved_ios = icebow_client::ask_once(
         &home,
         Call::PluginCall {
             plugin: "mobile-ota".into(),
             session: None,
             canvas: Some("installer".into()),
-            call_id: "ota-fallback-save".into(),
+            call_id: "ota-fallback-save-ios".into(),
             method: "__icebow.setProjectConfig".into(),
             params: json!({
                 "project": proj.to_string_lossy(),
                 "values": {
                     "ios_build_command": "scripts/run-ios.sh --ipa",
+                    "ios_release_build_command": null,
                     "ipa_rel_path": "build/nsh/ios/Icebow.ipa",
+                }
+            }),
+        },
+    )
+    .unwrap();
+    assert!(saved_ios["result"]["project"].as_str().is_some());
+
+    let saved_android = icebow_client::ask_once(
+        &home,
+        Call::PluginCall {
+            plugin: "mobile-ota".into(),
+            session: None,
+            canvas: Some("installer".into()),
+            call_id: "ota-fallback-save-android".into(),
+            method: "__icebow.setProjectConfig".into(),
+            params: json!({
+                "project": proj.to_string_lossy(),
+                "values": {
                     "android_build_command": "scripts/run-apk.sh --apk",
+                    "android_release_build_command": null,
                     "apk_rel_path": "build/nsh/android/Icebow.apk",
                 }
             }),
         },
     )
     .unwrap();
-    assert!(saved["result"]["project"].as_str().is_some());
+    let canonical_proj = saved_android["result"]["project"].as_str().unwrap().to_owned();
+    assert!(!canonical_proj.starts_with(r"\\?\"), "project key must not contain Windows verbatim prefix");
 
     let status = icebow_client::ask_once(
         &home,
@@ -1893,7 +1914,6 @@ fn mobile_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback
         },
     )
     .unwrap();
-    let canonical_proj = std::fs::canonicalize(&proj).unwrap().to_string_lossy().into_owned();
     let saved_cfg = &status["result"]["projectConfigs"][&canonical_proj];
     assert_eq!(saved_cfg["ios_build_command"], "scripts/run-ios.sh --ipa");
     assert_eq!(saved_cfg["android_build_command"], "scripts/run-apk.sh --apk");
@@ -1901,6 +1921,10 @@ fn mobile_ota_suggests_workspace_paths_and_saves_config_via_plugin_call_fallback
 
     let proj_summary =
         status["result"]["projects"].as_array().unwrap().iter().find(|p| p["path"] == canonical_proj).unwrap();
+    assert_eq!(proj_summary["ios"]["hasBuildScript"], true);
+    assert_eq!(proj_summary["ios"]["buildCommand"], "scripts/run-ios.sh --ipa");
+    assert_eq!(proj_summary["android"]["hasBuildScript"], true);
+    assert_eq!(proj_summary["android"]["buildCommand"], "scripts/run-apk.sh --apk");
     assert!(
         proj_summary["ios"]["suggestedScripts"].as_array().unwrap().iter().any(|s| s["value"] == "scripts/run-ios.sh")
     );

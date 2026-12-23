@@ -1345,6 +1345,16 @@
         editorDirty = false;
         editorDismissedKey = clearAll ? currentEditKey(proj) : '';
         applySavedConfigLocally(proj, plat, values, savedResult);
+        if (!clearAll) {
+          const updatedSub = platData(proj, plat);
+          if (updatedSub && !activeCommandFor(updatedSub)) {
+            if (selectedMode === 'debug' && updatedSub.releaseBuildCommand) {
+              setMode('release');
+            } else if (selectedMode === 'release' && updatedSub.buildCommand) {
+              setMode('debug');
+            }
+          }
+        }
         writeLocal(LAST_PROJECT_STORAGE_KEY, proj.path);
         render(currentState);
         if (!clearAll) flashSavedBadge();
@@ -1447,7 +1457,7 @@
           ? `${spec.label} build config · ${proj.name}`
           : `Configure ${spec.label} build script · ${proj.name}`;
         if (sub.configSource === 'worktree' && sub.configInheritedFrom) {
-          const parentName = sub.configInheritedFrom.split('/').filter(Boolean).pop() || sub.configInheritedFrom;
+          const parentName = sub.configInheritedFrom.split(/[\\/]/).filter(Boolean).pop() || sub.configInheritedFrom;
           configEditorHint.textContent = `Inheriting ${spec.label} config from ${parentName}. Saving here overrides this worktree.`;
         } else if (!hasAnyCmd) {
           configEditorHint.textContent = `No default ${spec.label} script is set. Enter the shell command this project uses to build a ${spec.ext}.`;

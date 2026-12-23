@@ -26,6 +26,7 @@ import {
   resolveProjectPlatformSettings,
   resolveTargetProject,
   scanProjects,
+  stripWindowsVerbatimPrefix,
   suggestPaths,
 } from './projects.mjs';
 import {
@@ -149,7 +150,7 @@ function allowedPackageRoots() {
   return roots
     .map((r) => {
       try {
-        return fs.realpathSync(r);
+        return fs.realpathSync(stripWindowsVerbatimPrefix(r));
       } catch {
         return null;
       }
@@ -276,7 +277,8 @@ function normalizeConfig(raw) {
 
 function normalizeProjectConfigs(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const out = {};
+  const legacy = [];
+  const clean = [];
   for (const [projectPath, entry] of Object.entries(raw)) {
     if (!projectPath || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const cleaned = {};
@@ -285,8 +287,15 @@ function normalizeProjectConfigs(raw) {
         cleaned[key] = entry[key].trim();
       }
     }
-    if (Object.keys(cleaned).length > 0) out[projectPath] = cleaned;
+    if (Object.keys(cleaned).length === 0) continue;
+    const normalizedKey = canonicalProjectKey(projectPath);
+    if (!normalizedKey) continue;
+    if (normalizedKey === projectPath) clean.push([normalizedKey, cleaned]);
+    else legacy.push([normalizedKey, cleaned]);
   }
+  const out = {};
+  for (const [key, cleaned] of legacy) out[key] = { ...(out[key] || {}), ...cleaned };
+  for (const [key, cleaned] of clean) out[key] = { ...(out[key] || {}), ...cleaned };
   return out;
 }
 
@@ -369,7 +378,7 @@ async function ensureStorageLoaded() {
 }
 
 function canonicalProjectKey(rawProject) {
-  const trimmed = String(rawProject || '').trim();
+  const trimmed = stripWindowsVerbatimPrefix(rawProject);
   if (!trimmed) return '';
   try {
     return fs.realpathSync(trimmed);
@@ -1563,7 +1572,7 @@ async function handleAction(method, args, session, ctx = {}) {
     return servePackage({ ...(args || {}), session: session || null });
   }
   if (method === 'select_project') {
-    const raw = typeof args?.project === 'string' ? args.project.trim() : '';
+    const raw = stripWindowsVerbatimPrefix(args?.project);
     if (raw) {
       let resolved;
       try {
