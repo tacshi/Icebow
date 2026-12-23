@@ -461,11 +461,66 @@ pub fn agent_chip(
     rank: impl Fn() -> Option<(usize, usize)> + Copy + 'static,
     open: impl Fn() -> bool + Copy + 'static,
 ) -> ButtonElement {
+    let spoken = agent_spoken(agent, model, effort);
+    let mut chip = menu_chip(
+        Some(icon_of(move || Icon::of_agent(&agent()), 14.0)),
+        model_and_effort(agent, model, effort, rank),
+        spoken,
+    )
+    .min_w(px(LEAST_AGENT))
+    .max_w(px(AGENT_MOST))
+    .selected(open)
+    .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground));
+    if is_desktop() {
+        chip = chip.child(agent_tip(agent, model, effort).disabled(open));
+    }
+    chip
+}
+
+/// The agent, its model and its effort as [`agent_chip`] shows them, only to be read: for a session
+/// whose settings are not changed here.
+pub fn agent_mark(
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    model: impl Fn() -> SharedString + Copy + 'static,
+    effort: impl Fn() -> SharedString + Copy + 'static,
+    rank: impl Fn() -> Option<(usize, usize)> + Copy + 'static,
+) -> View {
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .accessible(true)
+        .label(agent_spoken(agent, model, effort))
+        .text_color(|| theme().muted_foreground)
+        .child(view().flex_shrink_0().child(icon_of(move || Icon::of_agent(&agent()), 14.0)))
+        .child(model_and_effort(agent, model, effort, rank))
+        .when(is_desktop(), |v| v.child(agent_tip(agent, model, effort)))
+}
+
+fn agent_tip(
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    model: impl Fn() -> SharedString + Copy + 'static,
+    effort: impl Fn() -> SharedString + Copy + 'static,
+) -> nsh_base::TooltipElement {
+    let tip = move || agent_chip_tip(&agent(), &model(), &effort());
+    hint_with_detail(move || tip().0, move || tip().1, Placement::Top, Some("agent-chip-tooltip"))
+}
+
+/// The model, or the agent until its model is known, and its effort. Where there is little room
+/// the model's name gives way.
+fn model_and_effort(
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    model: impl Fn() -> SharedString + Copy + 'static,
+    effort: impl Fn() -> SharedString + Copy + 'static,
+    rank: impl Fn() -> Option<(usize, usize)> + Copy + 'static,
+) -> View {
     let says = move || match model() {
         model if model.is_empty() => agent(),
         model => SharedString::from(unpraised(&model).to_owned()),
     };
-    let spoken = agent_spoken(agent, model, effort);
     let has_effort = move || !model().is_empty() && !effort().is_empty();
     let detail = when(has_effort, move || {
         view()
@@ -477,22 +532,7 @@ pub fn agent_chip(
             .child(effort_bars(rank))
             .child(label(effort, Type::Meta).number_of_lines(1).max_w(px(96.0)).text_color(|| theme().muted_foreground))
     });
-    let body =
-        view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(one_line(says)).child(detail);
-    let mut chip = menu_chip(Some(icon_of(move || Icon::of_agent(&agent()), 14.0)), body, spoken)
-        .min_w(px(LEAST_AGENT))
-        .max_w(px(AGENT_MOST))
-        .selected(open)
-        .style_when(open, |s| s.bg(|| theme().muted).text_color(|| theme().foreground));
-    if is_desktop() {
-        let tip_title = move || agent_chip_tip(&agent(), &model(), &effort()).0;
-        let tip_detail = move || agent_chip_tip(&agent(), &model(), &effort()).1;
-        chip = chip.child(
-            hint_with_detail(tip_title, tip_detail, Placement::Top, Some("agent-chip-tooltip"))
-                .disabled(move || open() || tip_title().is_empty()),
-        );
-    }
-    chip
+    view().flex_row().flex_shrink(1.0).min_w(px(0.0)).items_center().gap_1().child(one_line(says)).child(detail)
 }
 
 pub fn agent_spoken(

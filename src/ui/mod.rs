@@ -52,11 +52,11 @@ pub(crate) use layout::{
 };
 pub(crate) use line::{
     AUTO_MACHINE_KEY, Adding, AgentMenu, Along, Asked, BranchChoice, BranchMenu, Choosable, Choosing, CloudRepo,
-    CloudReposPicker, CloudReposView, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot, Given, Line, LineField,
-    MachinePicker, Offer, PhoneComposerMenu, PickedRemoteFile, Place, RemoteFilePicker, SessionContextPicker,
-    SessionPlace, Shown, SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar, Stop, Taker,
-    WherePicker, add_menu, afloat, afloat_surface, along_row, context_nudge_reason, file_size, just_chat_row,
-    offer_list, quotes_going, this_device_label,
+    CloudReposPicker, CloudReposStatus, CloudReposView, Computer, ContextMeter, ContextNudgeBar, ContextSnapshot,
+    Given, Line, LineField, MachinePicker, Offer, PhoneComposerMenu, PickedRemoteFile, Place, RemoteFilePicker,
+    SessionContextPicker, SessionPlace, Shown, SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice,
+    SidecarRouteBar, Stop, Taker, WherePicker, add_menu, afloat, afloat_surface, agent_tag, along_row,
+    context_nudge_reason, file_size, just_chat_row, offer_list, quotes_going, this_device_label,
 };
 pub(crate) use line::{Mentions, Named};
 pub(crate) use motion::{
@@ -75,10 +75,10 @@ pub(crate) use session::{
     RoleCards, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge, SidecarRowState, Spot, SwipeAct,
     SwipeTone, TreeFooterMetric, TreeStep, TreeStepStatus, TreeTone, Waiting, asking_card, auto_collapse_hold,
     branch_on_trunk, branch_status_mark, concise_outcome, disclosure_chevron, errand_request_body, fork_header_row,
-    format_elapsed_ms, glance, glanced, header_badge, live_clock_ms, nested_step_row, nested_tree, offer_card,
-    offering, outcome_row, parallel_tree_card, parallel_tree_shell, pending_skeleton_row, picture, plan_name,
-    plan_tile_bound, questions_form, request_card, stall_warning_strip, status_pill, steps_aside, stopped_strip,
-    tree_footer, tree_meta_chip, unfolded, waiting_list,
+    format_elapsed_ms, glance, glanced, header_badge, is_own_worktree_branch, live_clock_ms, nested_step_row,
+    nested_tree, offer_card, offering, outcome_row, parallel_tree_card, parallel_tree_shell, pending_skeleton_row,
+    picture, plan_name, plan_tile_bound, questions_form, request_card, stall_warning_strip, status_pill, steps_aside,
+    stopped_strip, tree_footer, tree_meta_chip, unfolded, waiting_list,
 };
 pub(crate) use settings::{
     HostStatus, Part,

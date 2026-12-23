@@ -22,7 +22,7 @@ pub use parallel_tree::{
 pub use plan::{plan_name, plan_tile_bound};
 pub use row::{
     Act, Face, NestedSessionRow, Origin, RowSwipes, SessionFold, SessionFoldTone, SessionRow, SidecarRowBadge,
-    SidecarRowState, SwipeAct, SwipeTone, nested_tree, offering,
+    SidecarRowState, SwipeAct, SwipeTone, is_own_worktree_branch, nested_tree, offering,
 };
 pub use turn::{InlineCanvasRenderer, RoleCardStatus, RoleCards};
 

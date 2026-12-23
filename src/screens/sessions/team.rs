@@ -11,7 +11,7 @@ use nsh_base::{input, theme};
 use nsh_core::prelude::*;
 
 use super::super::github;
-use super::{beside::compact_reply_bar, feed::opened_feed};
+use super::{composer::reply_bar, feed::opened_feed};
 use crate::{
     desk::Desk,
     host::Host,
@@ -21,9 +21,9 @@ use crate::{
         BarButton, Corner, INSTANT, Icon, Ink, NavFocusable, STRONG, Size, TreeFooterMetric, TreeStep, TreeStepStatus,
         TreeTone, Type, Variant, auto_collapse_hold, branch_on_trunk, branch_status_mark, brief_text, button,
         concise_outcome, corner, crisp_ring, disclosure_chevron, fingers, fork_header_row, format_elapsed_ms,
-        header_badge, icon, ink, label, live_clock_ms, nested_step_row, outcome_row, parallel_tree_card,
-        parallel_tree_shell, pending_skeleton_row, pressable, small_icon_button, status_pill, tool_button,
-        touch_target, tree_footer, tree_meta_chip,
+        header_badge, icon, ink, is_own_worktree_branch, label, live_clock_ms, nested_step_row, outcome_row,
+        parallel_tree_card, parallel_tree_shell, pending_skeleton_row, pressable, small_icon_button, status_pill,
+        tool_button, touch_target, tree_footer, tree_meta_chip,
     },
 };
 
@@ -120,15 +120,24 @@ fn is_wide(ctx: SurfaceContext) -> bool {
     ctx.presentation.get() == Presentation::Full
 }
 
-/// Who a member is: its agent, model, branch and computer.
+/// A member's branch when it differs from its own auto-created worktree branch (`<id>`).
+fn member_custom_branch(member: &TeamMember) -> Option<&str> {
+    let branch = member.branch.as_deref().map(str::trim).filter(|b| !b.is_empty())?;
+    (!is_own_worktree_branch(member.session.0.trim(), branch)).then_some(branch)
+}
+
+/// Who a member is: its agent, model, custom branch and computer.
 fn member_subtitle(member: &TeamMember) -> String {
-    let said = [
-        member.agent_name.as_str(),
-        member.model.as_deref().unwrap_or_default(),
-        member.branch.as_deref().unwrap_or_default(),
-        member.computer.as_str(),
-    ];
-    said.into_iter().map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ")
+    dotted([member.agent_name.as_str(), member.model.as_deref().unwrap_or_default(), &member_place(member)])
+}
+
+/// Where `member` works. Over its feed that is enough: the bar below says its model and effort.
+fn member_place(member: &TeamMember) -> String {
+    dotted([member_custom_branch(member).unwrap_or_default(), member.computer.as_str()])
+}
+
+fn dotted<const N: usize>(parts: [&str; N]) -> String {
+    parts.into_iter().map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" \u{00b7} ")
 }
 
 fn resolve_member_host(desk: Desk, root_host: Host, member_host_id: Option<&HostId>) -> Option<Host> {
@@ -394,7 +403,7 @@ fn member_meta_chips(member: &TeamMember) -> Vec<AnyElement> {
     if let Some(p) = provider_label {
         chips.push(tree_meta_chip(SharedString::from(p)).into_element());
     }
-    if let Some(branch) = member.branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+    if let Some(branch) = member_custom_branch(member) {
         chips.push(tree_meta_chip(SharedString::from(branch.to_owned())).into_element());
     }
     if !member.computer.trim().is_empty() {
@@ -1162,7 +1171,7 @@ impl Surface for TeamSurface {
                     let subtitle = computed(move || {
                         Self::active_team(desk)
                             .and_then(|(_, s)| s.members.into_iter().find(|m| m.session == lookup_sid))
-                            .map(|m| SharedString::from(member_subtitle(&m)))
+                            .map(|m| SharedString::from(member_place(&m)))
                             .unwrap_or_default()
                     });
                     return view()
@@ -1242,11 +1251,8 @@ impl Surface for TeamSurface {
                     )
                     .into_element(),
                 Shown::Member(host, fm) => {
-                    let title = stored(fm.title);
                     let feed = opened_feed(desk, host, fm.session.clone(), field, gh, true);
-                    let reply = compact_reply_bar(desk, host, fm.session, move || {
-                        tr_args_string("app.sessions_team.message_name", &[("name", &title.get())])
-                    });
+                    let reply = reply_bar(desk, host, fm.session);
                     view().flex_1().min_h(px(0.0)).test_id("team-member-feed").child(feed).child(reply).into_element()
                 }
                 Shown::Unpaired(session) => dynamic(move || {
@@ -1544,14 +1550,14 @@ pub(super) mod tests {
 
         // A running member offers Stop until there are words to send, which only this build of the
         // panel holds: were it built again, Stop would be back.
-        app.wait_for("id:stage-session-stop").unwrap();
-        app.type_text("id:stage-session-input", "Looks good").unwrap();
-        app.wait_for("id:stage-session-send").unwrap();
+        app.wait_for("id:stage-reply-stop").unwrap();
+        app.type_text("id:stage-reply", "Looks good").unwrap();
+        app.wait_for("id:stage-reply-send").unwrap();
 
         app.press("id:update").unwrap();
         app.wait_for("text:Now: Reading files").unwrap();
         assert!(app.screen().layout("id:team-member-feed").unwrap().is_some());
-        assert!(app.screen().layout("id:stage-session-stop").unwrap().is_none(), "the update rebuilt the feed");
+        assert!(app.screen().layout("id:stage-reply-stop").unwrap().is_none(), "the update rebuilt the feed");
     }
 
     #[test]
@@ -1596,6 +1602,11 @@ pub(super) mod tests {
         app.wait_for("text:Run headless UI tests").unwrap();
         app.wait_for("text:ROCKYPC").unwrap();
         app.wait_for("text:1 working · 1 needs you").unwrap();
+        app.wait_for("text:@w-fe").unwrap();
+        assert!(
+            app.screen().layout("text:w-fe").unwrap().is_none(),
+            "own worktree branch should not duplicate the @session handle"
+        );
 
         // Drill into unpaired remote member -> graceful remote card -> jump to Board.
         app.press("id:team-member-w-gpu").unwrap();
@@ -1643,5 +1654,18 @@ pub(super) mod tests {
         };
         let room = bottom(&app, "id:team-board") - bottom(&app, "id:team-board-input");
         assert!(room >= 10.0 - 0.5, "the board's composer keeps its padding below the field: {room}");
+    }
+
+    #[test]
+    fn member_branch_omits_own_worktree_duplicate_and_keeps_custom_branch() {
+        let mut own = sample_snapshot().members.remove(0);
+        assert_eq!(own.session.0, "w-fe");
+        assert_eq!(own.branch.as_deref(), Some("w-fe"));
+        assert_eq!(member_custom_branch(&own), None);
+        assert_eq!(member_subtitle(&own), "Codex \u{00b7} o3 \u{00b7} RockyMac");
+
+        own.branch = Some("fix/oauth".into());
+        assert_eq!(member_custom_branch(&own), Some("fix/oauth"));
+        assert_eq!(member_subtitle(&own), "Codex \u{00b7} o3 \u{00b7} fix/oauth \u{00b7} RockyMac");
     }
 }

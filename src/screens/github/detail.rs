@@ -888,6 +888,7 @@ fn pull_detail_view(
             p.as_ref().map(|d| {
                 (
                     d.summary.state.clone(),
+                    d.summary.draft,
                     d.summary.mergeable,
                     d.summary.head_sha.clone(),
                     d.summary.base_branch.clone(),
@@ -1387,6 +1388,7 @@ fn next_pr_tab(current: &'static str, dir: isize) -> Option<&'static str> {
 /// height or nesting another card.
 fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDetail) -> View {
     let s = &detail.summary;
+    let is_draft = s.draft;
     let merging = signal(false);
     let toggled = signal(false);
     let asked = asked(host);
@@ -1465,7 +1467,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 )
             });
             let do_confirm = move || {
-                if untracked(asked).is_some() {
+                if is_draft || untracked(asked).is_some() {
                     return false;
                 }
                 let call = Call::GitHubMerge {
@@ -1521,11 +1523,11 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 }
             };
             let confirm = action_button(Variant::Primary, Size::Sm, says, ActionId::CardPrimary, active)
-                .disabled(move || asked().is_some())
+                .disabled(move || is_draft || asked().is_some())
                 .on_press(move || {
                     let _ = do_confirm();
                 })
-                .nav_focus_ring_in_scope_when(3, 10, true, move || asked().is_none(), do_confirm);
+                .nav_focus_ring_in_scope_when(3, 10, true, move || !is_draft && asked().is_none(), do_confirm);
             let cancel = action_button(Variant::Default, Size::Sm, tr("common.cancel"), ActionId::CardReject, active)
                 .disabled(move || asked().is_some())
                 .on_press(move || {
@@ -1561,9 +1563,10 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
     let b_carry = stored(branching_pr.clone());
     let b_conf = stored(branching_pr);
 
-    let can_merge = is_open && s.mergeable != Mergeability::Conflicting && !s.head_sha.is_empty();
+    let show_merge = is_open && s.mergeable != Mergeability::Conflicting && !s.head_sha.is_empty();
+    let can_merge = show_merge && !is_draft;
     let has_conflicts = is_open && s.mergeable == Mergeability::Conflicting;
-    let review_variant = if can_merge || has_conflicts { Variant::Default } else { Variant::Primary };
+    let review_variant = if show_merge || has_conflicts { Variant::Default } else { Variant::Primary };
 
     let resting = when(
         move || !merging.get(),
@@ -1592,6 +1595,9 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 })
                 .nav_focus_in_scope(3, 20, !can_merge && !has_conflicts, do_carry);
             let open_merge = move || {
+                if !can_merge {
+                    return false;
+                }
                 toggled.set(true);
                 merging.set(true);
                 true
@@ -1634,7 +1640,7 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                 })
                 .nav_focus_ring_in_scope(3, 15, true, resolve_conflicts)
             });
-            let merge_btn = can_merge.then(|| {
+            let merge_btn = show_merge.then(|| {
                 action_button(
                     Variant::Primary,
                     Size::Sm,
@@ -1642,10 +1648,11 @@ fn pull_offers(host: Host, mode: DetailMode, project: ProjectId, detail: &PullDe
                     ActionId::CardPrimary,
                     active,
                 )
+                .disabled(!can_merge)
                 .on_press(move || {
                     let _ = open_merge();
                 })
-                .nav_focus_ring_in_scope(3, 10, true, open_merge)
+                .nav_focus_ring_in_scope_when(3, 10, can_merge, move || can_merge, open_merge)
             });
             let status = is_open.then(|| summary_for_rest.with(|s| conflicts(s)));
             let actions = view()
@@ -1679,7 +1686,7 @@ fn conflicts(s: &PullSummary) -> View {
             Icon::Check,
             GitHubTone::Success,
             tr_args_string("app.github_detail.no_conflicts_with_base", &[("base", &base)]),
-            None,
+            s.draft.then(|| tr("app.github_detail.draft_pr_cannot_be_merged")),
         ),
         Mergeability::Conflicting => gh_status(
             Icon::Conflict,

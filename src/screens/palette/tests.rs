@@ -739,6 +739,7 @@ fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
         "",
         &[],
         &cloud,
+        false,
         &[],
         &[],
         &[],
@@ -762,6 +763,7 @@ fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
         "codeberg notes",
         &[],
         &cloud,
+        false,
         &[],
         &[],
         &[],
@@ -783,6 +785,7 @@ fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
         "handbook",
         &[],
         &cloud,
+        false,
         &[],
         &[],
         &[],
@@ -795,4 +798,65 @@ fn palette_surfaces_cloud_repos_in_repos_and_all_search() {
         desktop,
     );
     assert_eq!(by_desc.entries.len(), 1, "remote description match should not be filtered out");
+}
+
+#[test]
+fn palette_browse_cloud_command_and_cloud_first_repos_and_partial_remote_search() {
+    let desktop = PalettePlatform::desktop_default();
+    let none = SessionResults::default();
+
+    // Commands mode includes "Browse cloud repos".
+    let cmds = build_entries(Mode::Commands, "cloud", &[], &[], &[], false, None, false, true, false, &none, desktop);
+    assert!(cmds.entries.iter().any(|e| matches!(e.kind, EntryKind::Command(CommandId::BrowseCloudRepos))));
+
+    // cloud_first puts Code hosts ahead of local repos in Repos mode with quick shortcuts.
+    let local = vec![ProjectEntry {
+        host_idx: 0,
+        id: ProjectId("p1".into()),
+        name: "Icebow".into(),
+        path: "~/Code/Icebow".into(),
+        computer: "ROCKYPC".into(),
+        alternates: vec![],
+    }];
+    let cloud = vec![CloudRepoPaletteRow {
+        host_idx: 0,
+        remote: icebow_proto::ForgeRemote {
+            kind: icebow_proto::ForgeKind::GitHub,
+            host: "github.com".into(),
+            repo: "acme/billing".into(),
+        },
+        name: "billing".into(),
+        subtitle: "acme \u{b7} github.com".into(),
+        description: "Billing service".into(),
+    }];
+    let prioritized = build_entries_with_cloud(
+        Mode::Repos,
+        "",
+        &local,
+        &cloud,
+        true,
+        &[],
+        &[],
+        &[],
+        false,
+        None,
+        false,
+        true,
+        false,
+        &none,
+        desktop,
+    );
+    assert_eq!(prioritized.entries.len(), 2);
+    assert!(matches!(prioritized.entries[0].kind, EntryKind::CloudRepo { .. }));
+    assert!(matches!(prioritized.entries[1].kind, EntryKind::Project { .. }));
+    assert!(!prioritized.entries[0].shortcut.is_empty());
+
+    // Repos mode schedules remote search on 2+ char queries even with partial cached matches.
+    assert!(cloud::should_schedule_palette_remote_search(Mode::Repos, "ac", true, true, ""));
+    assert!(!cloud::should_schedule_palette_remote_search(Mode::Repos, "ac", true, true, "ac"));
+    assert!(!cloud::should_schedule_palette_remote_search(Mode::Repos, "a", true, true, ""));
+    assert!(cloud::should_schedule_palette_remote_search(Mode::Repos, "z", true, false, ""));
+    assert!(!cloud::should_schedule_palette_remote_search(Mode::All, "ac", true, true, ""));
+    assert!(cloud::should_schedule_palette_remote_search(Mode::All, "ac", true, false, ""));
+    assert!(!cloud::should_schedule_palette_remote_search(Mode::Commands, "ac", true, false, ""));
 }

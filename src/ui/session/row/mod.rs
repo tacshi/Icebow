@@ -113,7 +113,7 @@ pub(super) fn project_line(folders: &[SharedString]) -> SharedString {
 }
 
 /// Whether `branch` is this session's own auto-created worktree branch (`<id>`).
-fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
+pub fn is_own_worktree_branch(id: &str, branch: &str) -> bool {
     !id.is_empty() && branch == id
 }
 
@@ -414,9 +414,7 @@ impl<Of: Fn() -> Face + Copy + 'static> SessionRow<Of> {
                 .px_2p5()
                 .py_2()
                 .rounded(|| tokens::corner(Corner::Medium))
-                .transition_all()
-                .duration(motion::INSTANT)
-                .ease_out()
+                .when(!is_desktop(), |s| s.transition_all().duration(motion::INSTANT).ease_out())
                 .group_hover(move |s| s.bg(move || wash().opacity(0.6)))
                 .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
                 .active(|s| s.bg(|| theme().border))
@@ -827,9 +825,7 @@ impl<Of: Fn() -> Face + Copy + 'static> NestedSessionRow<Of> {
             .px_2()
             .py(px(if fingers { 9.0 } else { 5.5 }))
             .rounded(|| tokens::corner(Corner::Small))
-            .transition_all()
-            .duration(motion::INSTANT)
-            .ease_out()
+            .when(!is_desktop(), |s| s.transition_all().duration(motion::INSTANT).ease_out())
             .hover(move |s| s.bg(move || wash().opacity(0.65)).opacity(1.0))
             .style_when(open, |s| s.bg(|| tokens::ink(Ink::Selection)))
             .active(|s| s.bg(|| theme().border))

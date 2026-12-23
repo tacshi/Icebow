@@ -36,6 +36,23 @@ pub(super) fn cloud_repo_matches(query: &str, row: &CloudRepoPaletteRow) -> bool
     matches_query(query, &[&row.name, &row.remote.repo, &row.remote.host, &row.description])
 }
 
+pub(super) fn should_schedule_palette_remote_search(
+    mode: Mode,
+    trimmed: &str,
+    supported: bool,
+    has_cloud: bool,
+    last_searched: &str,
+) -> bool {
+    if mode == Mode::Commands || trimmed.is_empty() || !supported || last_searched == trimmed {
+        return false;
+    }
+    match mode {
+        Mode::Repos => trimmed.chars().count() >= 2 || !has_cloud,
+        Mode::All => !has_cloud,
+        Mode::Commands => false,
+    }
+}
+
 pub(super) fn install_remote_search_effect(
     open: Open,
     query: Signal<String>,
@@ -60,10 +77,10 @@ pub(super) fn install_remote_search_effect(
         }
         let has_cloud = snapshot.with(|(v, _)| v.entries.iter().any(|e| matches!(e.kind, EntryKind::CloudRepo { .. })));
         let current = desk.current();
-        if has_cloud
-            || !untracked(|| current.supports_managed_repos() && current.has_any_forge_connected())
-            || last_remote_query.with(|last| *last == trimmed)
-        {
+        let supported = untracked(|| current.supports_managed_repos() && current.has_any_forge_connected());
+        let should_search = last_remote_query
+            .with(|last| should_schedule_palette_remote_search(current_mode, &trimmed, supported, has_cloud, last));
+        if !should_search {
             return;
         }
         last_remote_query.with(|last| last.clone_from(&trimmed));

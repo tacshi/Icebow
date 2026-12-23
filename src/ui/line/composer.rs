@@ -1,4 +1,4 @@
-use crate::i18n::Tr;
+use crate::i18n::{Tr, tr};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -52,7 +52,6 @@ pub(super) struct Composer {
     pub chose_files: Signal<u64>,
     pub blank: Signal<bool>,
     pub handle: LineField,
-    pub label: SharedString,
     pub on_files: Option<Rc<dyn Fn(Given)>>,
     /// What the words can name, to show the sessions they name as chips.
     pub naming: Option<Naming>,
@@ -66,6 +65,10 @@ pub(super) struct Composer {
 
 #[derive(Clone, Copy)]
 pub struct LineField {
+    /// What tells this Line's field and buttons from another's on the same screen.
+    pub(super) id: &'static str,
+    /// The locale key of what a screen reader calls the field.
+    pub(super) name: &'static str,
     editor: ComponentRef<RichEditor>,
     session: Stored<Option<EditorSession>>,
     sync_draft: Stored<Option<Rc<dyn Fn()>>>,
@@ -83,7 +86,17 @@ pub struct LineField {
 
 impl Default for LineField {
     fn default() -> Self {
+        Self::named("line", "app.ui_line.say_what_you_want")
+    }
+}
+
+impl LineField {
+    /// The field of a Line beside the main one: `id` for its field and buttons, and the locale key
+    /// of its `name`.
+    pub fn named(id: &'static str, name: &'static str) -> Self {
         Self {
+            id,
+            name,
             editor: component_ref(),
             session: stored(None),
             sync_draft: stored(None),
@@ -994,7 +1007,6 @@ impl Composer {
             chose_files,
             blank,
             handle,
-            label: a11y_label,
             on_files,
             naming,
             spell_check,
@@ -1272,8 +1284,8 @@ impl Composer {
                 }
             })
             .placeholder(move || blank.get().then(|| SharedString::from(placeholder())))
-            .accessibility_label(a11y_label)
-            .input_test_id("line")
+            .accessibility_label(tr(handle.name))
+            .input_test_id(handle.id)
             .classes(classes)
             .on_change(changed)
             .on_selection_change(move |_: &_| sync_asked())

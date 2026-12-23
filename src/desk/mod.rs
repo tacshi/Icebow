@@ -26,7 +26,7 @@ use icebow_proto::{
 };
 use nsh_core::prelude::*;
 
-pub(crate) use self::composer::{Along, AttachKind, Offered, ProviderOffer, SidecarDraft, artifact_asked};
+pub(crate) use self::composer::{AttachKind, AttachTo, Offered, ProviderOffer, SidecarDraft, artifact_asked};
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub(crate) use self::hosts::home_of;
 #[cfg(target_os = "android")]
@@ -220,7 +220,7 @@ pub(crate) struct Desk {
     sidecar_panes: Signal<HashMap<order::SessionKey, sidecars::SessionSidecarPane>>,
     sidecar_tracker: Stored<sidecars::SidecarActivityTracker>,
     sidecar_unread_version: Signal<u64>,
-    sidecar_reply_drafts: Stored<HashMap<order::SessionKey, String>>,
+    replies: Stored<HashMap<order::SessionKey, crate::drafts::Reply>>,
     seen_closed_sidecar: Stored<u64>,
     asked: Signal<Option<crate::ui::Asked>>,
     offered: Signal<usize>,
@@ -294,7 +294,7 @@ impl Desk {
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
-            sidecar_reply_drafts: stored(HashMap::new()),
+            replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
@@ -361,7 +361,7 @@ impl Desk {
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
-            sidecar_reply_drafts: stored(HashMap::new()),
+            replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
@@ -425,7 +425,7 @@ impl Desk {
             sidecar_panes: signal(initial_sidecar_panes),
             sidecar_tracker: stored(sidecars::SidecarActivityTracker::default()),
             sidecar_unread_version: signal(0),
-            sidecar_reply_drafts: stored(HashMap::new()),
+            replies: stored(HashMap::new()),
             seen_closed_sidecar: stored(0),
             asked: signal(None),
             offered: signal(0),
@@ -679,10 +679,11 @@ impl Desk {
             if let Some(parent_id) = active_session {
                 let active_key = (current_home, parent_id.clone());
                 let pane = self.sidecar_panes.with_untracked(|panes| panes.get(&active_key).cloned());
-                let bound_keys = self.ordered_bound_sidecar_keys(current, &parent_id);
-                if let Some((sidecar_home, sidecar_id)) =
-                    sidecars::resolve_session_sidecar_to_show(pane.as_ref(), &bound_keys)
-                {
+                let target = pane.as_ref().filter(|pane| pane.open).and_then(|pane| {
+                    let bound_keys = self.ordered_bound_sidecar_keys(current, &parent_id);
+                    sidecars::resolve_session_sidecar_to_show(Some(pane), &bound_keys)
+                });
+                if let Some((sidecar_home, sidecar_id)) = target {
                     let already_showing = stage_session_open
                         && stage_beside_parent.as_ref() == Some(&active_key)
                         && stage_beside
@@ -804,9 +805,7 @@ impl Desk {
             if self.sidecar_tracker.with(|t| t.forget(&child_key)) {
                 self.sidecar_unread_version.update(|v| *v = v.wrapping_add(1));
             }
-            self.sidecar_reply_drafts.with(|drafts| {
-                drafts.remove(&child_key);
-            });
+            self.reply_to(child_host, child_id).clear();
             let next_focused = self.sidecar_panes.with_untracked(|panes| {
                 panes.get(&parent_key).and_then(|p| p.focused.clone()).filter(|f| f != &child_key)
             });
@@ -858,22 +857,12 @@ impl Desk {
         )
     }
 
-    /// Returns the unsent follow-up reply draft scoped to sidecar `(host, id)`.
-    pub(crate) fn sidecar_reply_draft(&self, host: Host, id: &SessionId) -> String {
-        let key = (host.place().home().clone(), id.clone());
-        self.sidecar_reply_drafts.with(|drafts| drafts.get(&key).cloned().unwrap_or_default())
-    }
-
-    /// Stores (or clears when empty) the unsent follow-up reply draft scoped to sidecar `(host, id)`.
-    pub(crate) fn set_sidecar_reply_draft(&self, host: Host, id: &SessionId, text: String) {
-        let key = (host.place().home().clone(), id.clone());
-        self.sidecar_reply_drafts.with(|drafts| {
-            if text.is_empty() {
-                drafts.remove(&key);
-            } else {
-                drafts.insert(key, text);
-            }
-        });
+    /// What is being written in the Stage to session `(host, id)`, kept while the Stage shows
+    /// something else.
+    pub(crate) fn reply_to(&self, host: Host, id: &SessionId) -> crate::drafts::Reply {
+        let key = (untracked(|| host.place().home().clone()), id.clone());
+        let made = || self.owner.run(crate::drafts::Reply::new);
+        self.replies.with(|replies| *replies.entry(key).or_insert_with(made))
     }
 
     /// Debounced cross-device sync for unsent existing-session composer drafts.
@@ -1698,12 +1687,15 @@ impl Desk {
             if self.glancing.get_untracked() {
                 self.glancing.set(false);
             }
-            if untracked(|| self.is_open(host, session)) {
-                return;
-            }
-            for other in self.hosts.get_untracked() {
-                if other != *host {
-                    other.close_session();
+            // show() already closes the other hosts on a cross-host switch.
+            if untracked(|| self.current()) == *host {
+                if untracked(|| host.is_open(session)) {
+                    return;
+                }
+                for other in self.hosts.get_untracked() {
+                    if other != *host {
+                        other.close_session();
+                    }
                 }
             }
             if untracked(|| self.stage.beside()).is_some_and(|(h, id)| h == *host && id == *session) {

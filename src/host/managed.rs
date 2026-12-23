@@ -48,6 +48,28 @@ impl Host {
         has_configured || (self.github_enabled() && self.github_signed_in() != Some(false))
     }
 
+    pub(crate) fn connected_forge_hosts(&self) -> Vec<SharedString> {
+        let mut hosts: Vec<SharedString> = self.settings.with(|settings| {
+            settings
+                .as_ref()
+                .map(|s| {
+                    s.forge_connections
+                        .iter()
+                        .filter(|c| c.configured)
+                        .map(|c| SharedString::from(c.host.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        if self.github_enabled()
+            && self.github_signed_in() != Some(false)
+            && !hosts.iter().any(|h| h.eq_ignore_ascii_case("github.com"))
+        {
+            hosts.insert(0, SharedString::from("github.com"));
+        }
+        hosts
+    }
+
     pub(crate) fn has_forge_host(&self, host: &str) -> bool {
         let needle = host.trim().to_ascii_lowercase();
         if needle.is_empty() {

@@ -13,7 +13,7 @@ use crate::{
     keybindings::{NavZone, focus_scope},
     ui::{
         button::{NavFocusable, focus_ring, hint_on, hint_with_detail, system_menu},
-        chip::{agent_chip, agent_spoken, unpraised},
+        chip::{agent_chip, agent_mark, agent_spoken, unpraised},
         icons::{Icon, icon, icon_of},
         motion,
         settings::choices::Pick,
@@ -98,6 +98,17 @@ pub(crate) fn classify(option: &Choosable) -> OptionKind {
         return OptionKind::Mode;
     }
     OptionKind::Extra
+}
+
+/// The agent with the model and effort among its `options`, only to be read.
+pub fn agent_tag(
+    agent: impl Fn() -> SharedString + Copy + 'static,
+    options: impl Fn() -> Vec<Choosable> + Copy + 'static,
+) -> impl IntoElement {
+    let model = move || model_of(&options()).map(|option| option.says.clone()).unwrap_or_default();
+    let effort = move || reasoning_of(&options()).map(|option| option.says.clone()).unwrap_or_default();
+    let rank = move || reasoning_of(&options()).and_then(|option| effort_of(option).rank());
+    agent_mark(agent, model, effort, rank)
 }
 
 pub struct AgentMenu<Takers, Take, Title, All, Open, Choose, PickModel, Pinned, Pin> {

@@ -12,7 +12,7 @@ mod session_picker;
 mod sidecar;
 mod spell;
 
-pub use agent::{AgentMenu, Choosable, Taker};
+pub use agent::{AgentMenu, Choosable, Taker, agent_tag};
 pub use along::{
     Adding, Along, Choosing, Offer, Shown, add_menu, along_row, file_size, offer_list, this_device_label, went_along,
 };
@@ -24,8 +24,8 @@ pub(crate) use mention::ChipSurface;
 pub use mention::{Fill, Mentions, Named, Naming, file_chip, session_chip, source_chip};
 pub use phone_menu::PhoneComposerMenu;
 pub use picker::{
-    AUTO_MACHINE_KEY, CloudRepo, CloudReposPicker, CloudReposView, Computer, MachinePicker, Place, WherePicker,
-    just_chat_row,
+    AUTO_MACHINE_KEY, CloudRepo, CloudReposPicker, CloudReposStatus, CloudReposView, Computer, MachinePicker, Place,
+    WherePicker, just_chat_row,
 };
 pub use session_picker::{SessionContextPicker, SessionPlace};
 pub use sidecar::{SidecarAccessPicker, SidecarBlockedBar, SidecarOptionChoice, SidecarRouteBar};
@@ -452,7 +452,6 @@ where
             chose_files,
             blank,
             handle,
-            label: tr("app.ui_line.say_what_you_want"),
             on_files: on_files.clone(),
             naming,
             spell_check,
@@ -633,6 +632,8 @@ where
         };
         let talk_commit = on_talk.clone();
         let on_stop: Option<Rc<dyn Fn()>> = on_stop.map(Rc::from);
+        let stops_memo = computed(stops);
+        let commit_id = handle.id;
         let commit = when(show_commit, move || {
             let on_stop = on_stop.clone();
             let talk_commit = talk_commit.clone();
@@ -646,6 +647,14 @@ where
             let do_commit_press = Rc::clone(&do_commit);
             let do_commit_remote = Rc::clone(&do_commit);
             let is_disabled = move || !ready() || (!stops() && !talks() && empty());
+            let state_marker = dynamic(move || {
+                let suffix = if stops_memo.get() { "stop" } else { "send" };
+                view()
+                    .absolute()
+                    .inset(px(0.0))
+                    .pointer_events(PointerEvents::None)
+                    .test_id(&format!("{commit_id}-{suffix}"))
+            });
             let btn = if capsule { capsule_commit_icon_button(glyph, name) } else { commit_icon_button(glyph, name) }
                 .disabled(is_disabled)
                 .on_press(move || do_commit_press())
@@ -659,7 +668,8 @@ where
                         do_commit_remote();
                         true
                     },
-                );
+                )
+                .child(state_marker);
             crate::ui::button::bindable(crate::keybindings::ActionId::ComposerSend, btn)
         });
         let talk_pill = on_talk.clone();

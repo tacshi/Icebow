@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use icebow_proto::{Item, SessionId, SessionState, StepStatus, Task};
+use icebow_proto::{Item, SessionId, SessionState, StepStatus, Task, TaskState};
 use tokio::sync::mpsc;
 
 use super::{Busy, Sessions, recover};
@@ -386,11 +386,20 @@ impl Sessions {
                 let outputs: HashMap<_, _> =
                     listed.iter().map(|known| (known.task.id.clone(), known.output.clone())).collect();
                 let tasks: Vec<Task> = listed.into_iter().map(|known| known.task).collect();
+                let mut stopped = Vec::new();
                 if let Some(live) = self.live().get_mut(session) {
+                    live.user_stops.retain(|id| {
+                        let Some(task) = tasks.iter().find(|task| task.id == *id) else { return false };
+                        if task.state == TaskState::Stopped {
+                            stopped.push(task.clone());
+                        }
+                        agent::live(task.state)
+                    });
                     live.outputs = outputs;
                     live.agent_tasks = tasks;
                 }
                 self.sync_tasks(session)
+                    .and_then(|()| stopped.iter().try_for_each(|task| self.notify_task_stop(session, task)))
             }
             Did::Woke(why) => {
                 let says = if why.trim().is_empty() { "Going on" } else { why.trim() };

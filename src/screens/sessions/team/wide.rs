@@ -7,8 +7,8 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use super::{
-    FocusedMember, TeamTab, chip, member_display_name, member_is_active, member_state_label, member_status_mark,
-    member_subtitle, resolve_member_host,
+    FocusedMember, TeamTab, chip, dotted, member_display_name, member_is_active, member_place, member_state_label,
+    member_status_mark, member_subtitle, resolve_member_host,
 };
 use crate::{
     desk::Desk,
@@ -369,7 +369,7 @@ impl Wide {
         };
         let under = move || -> SharedString {
             member.with(|member| match member {
-                Some((_, m)) => format!("@{} \u{00b7} {}", m.session.0, member_subtitle(m)).into(),
+                Some((_, m)) => dotted([&format!("@{}", m.session.0), &member_place(m)]).into(),
                 None => tr("app.team_wide.everyone_on_the_team_sees_these_posts"),
             })
         };
@@ -477,7 +477,7 @@ mod tests {
 
         // The member that needs the person is beside the list from the start.
         app.wait_for("text:Needs you").unwrap();
-        app.wait_for("text:/^@w-fe /").unwrap();
+        app.wait_for("text:@w-fe \u{00b7} RockyMac").unwrap();
         assert_eq!(app.screen().layout("id:team-side").unwrap().unwrap().bounds.size.width, Points(SIDE));
 
         app.press("id:team-side-w-gpu").unwrap();
