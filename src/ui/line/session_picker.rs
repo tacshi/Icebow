@@ -1,6 +1,5 @@
-//! Scoped open-session folder picker (`SessionContextPicker`): locks the session's primary
-//! (`position = 0`) and worktree-backed folders while letting the person add or remove extra
-//! in-place context repositories on the session's host at any time.
+//! Scoped open-session folder picker (`SessionContextPicker`): lets the person add or remove
+//! any project folder on the session's host in-place at any time.
 
 use crate::i18n::{Tr, tr, tr_args, tr_args_string};
 use std::rc::Rc;
@@ -24,19 +23,18 @@ use crate::{
 
 const SECTIONS: f32 = 420.0;
 
-/// A folder offered inside an open session's context picker: primary and worktree-backed folders
-/// stay locked, while extra host folders can be added or removed in-place at any time.
+/// A folder offered inside an open session's context picker: any host folder can be added or
+/// removed in-place at any time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPlace {
     pub key: SharedString,
     pub name: SharedString,
     pub path: SharedString,
     pub chosen: bool,
-    pub locked: bool,
 }
 
-/// Scoped folder picker for an open session: locks the session's primary/worktree folders and lets
-/// the person add or remove extra in-place context repositories on the session's host.
+/// Scoped folder picker for an open session: lets the person add or remove any host project folder
+/// in-place without closing the picker.
 pub struct SessionContextPicker<Places, Working, Browsed, Toggle, Add, Said, Open, Take> {
     pub places: Places,
     pub working: Working,
@@ -68,8 +66,8 @@ fn rule() -> View {
     view().h(px(1.0)).mx_1p5().my_1().bg(|| theme().border)
 }
 
-/// Selected folder pill inside `SessionContextPicker`: locked primary/worktree folders show a
-/// lock icon without a close button, while extra context folders can be removed with one press.
+/// Selected folder pill inside `SessionContextPicker`: every selected folder can be removed with
+/// one press.
 fn session_selected_pill(
     item: ReadSignal<SessionPlace>,
     on_toggle: impl Fn(&SharedString, bool) + Copy + 'static,
@@ -77,28 +75,7 @@ fn session_selected_pill(
     let key = item.with_untracked(|p| p.key.clone());
     let key_nav = key.clone();
     let name = move || item.with(|p| p.name.clone());
-    let locked = item.with_untracked(|p| p.locked);
     let desktop = is_desktop();
-    if locked {
-        let spoken = move || tr_args("app.line_session_picker.name_primary_folder_locked", &[("name", &name())]);
-        let mut pill = view()
-            .flex_row()
-            .items_center()
-            .gap_1p5()
-            .rounded(|| tokens::corner(Corner::Small))
-            .bg(|| theme().muted)
-            .text_color(|| theme().foreground)
-            .accessible(true)
-            .label(spoken)
-            .child(view().flex_shrink_0().text_color(|| theme().muted_foreground).child(icon(Icon::Lock, 10.0)))
-            .child(label(name, Type::Micro).font_weight(STRONG).number_of_lines(1).max_w(px(140.0)));
-        if desktop {
-            pill = pill.h(px(24.0)).px_2();
-        } else {
-            pill = pill.min_h(px(32.0)).px_2p5();
-        }
-        return pill.into_element();
-    }
     let remove_label = move || tr_args("app.line_session_picker.remove_name", &[("name", &name())]);
     let scale = motion::press_scale(false);
     let mut pill = nsh_base::button()
@@ -131,8 +108,8 @@ fn session_selected_pill(
     pill.into_element()
 }
 
-/// A folder row inside `SessionContextPicker`: locked rows show a lock indicator and stay fixed,
-/// while unlocked rows toggle in-place without closing the picker.
+/// A folder row inside `SessionContextPicker`: every row toggles in-place without closing the
+/// picker.
 fn session_entry_row(
     item: ReadSignal<SessionPlace>,
     focused: impl Fn() -> bool + Copy + 'static,
@@ -141,7 +118,6 @@ fn session_entry_row(
     let (key, place_name) = item.with_untracked(|p| (p.key.clone(), p.name.clone()));
     let name = move || item.with(|p| p.name.clone());
     let ticked = move || item.with(|p| p.chosen);
-    let locked = move || item.with(|p| p.locked);
     let mark = project_mark(&place_name, TILE);
     let path = path_line(move || item.with(|p| p.path.clone()));
     let reach = element_ref();
@@ -157,9 +133,7 @@ fn session_entry_row(
     let glyph_size = if desktop { 15.0 } else { 18.0 };
     let spoken = move || {
         let n = name();
-        Some(SharedString::from(if locked() {
-            tr_args_string("app.line_session_picker.name_primary_folder_locked", &[("name", &n)])
-        } else if ticked() {
+        Some(SharedString::from(if ticked() {
             tr_args_string("app.line_session_picker.remove_n_from_session", &[("n", &n)])
         } else {
             tr_args_string("app.line_session_picker.add_n_to_session", &[("n", &n)])
@@ -170,27 +144,8 @@ fn session_entry_row(
         .items_center()
         .justify_center()
         .size(px(24.0))
-        .text_color(move || {
-            if locked() {
-                theme().muted_foreground.opacity(0.75)
-            } else if ticked() {
-                tokens::ink(Ink::Live)
-            } else {
-                theme().muted_foreground.opacity(0.65)
-            }
-        })
-        .child(icon_of(
-            move || {
-                if locked() {
-                    Icon::Lock
-                } else if ticked() {
-                    Icon::Check
-                } else {
-                    Icon::Plus
-                }
-            },
-            if locked() { 13.0 } else { glyph_size },
-        ));
+        .text_color(move || if ticked() { tokens::ink(Ink::Live) } else { theme().muted_foreground.opacity(0.65) })
+        .child(icon_of(move || if ticked() { Icon::Check } else { Icon::Plus }, glyph_size));
     let mut row = nsh_base::button()
         .flex_1()
         .min_w(px(0.0))
@@ -204,21 +159,15 @@ fn session_entry_row(
         .ease_out()
         .style_when(move || !focused() && ticked(), |s| s.bg(|| theme().muted.opacity(0.55)))
         .style_when(focused, |s| s.bg(|| tokens::ink(Ink::Selection)))
-        .hover(move |s| s.bg(move || if locked() { theme().muted.opacity(0.55) } else { theme().muted }))
+        .hover(|s| s.bg(|| theme().muted))
         .focus_visible(focus_ring)
         .selected(ticked)
-        .disabled(locked)
         .accessibility_label(spoken)
         .on_press(move || {
-            if !item.with_untracked(|p| p.locked) {
-                let next = !item.with_untracked(|p| p.chosen);
-                on_toggle(&toggle_key, next);
-            }
+            let next = !item.with_untracked(|p| p.chosen);
+            on_toggle(&toggle_key, next);
         })
         .nav_focus_scoped(NavZone::Session, 2, 0, item.with_untracked(|p| p.chosen), move || {
-            if item.with_untracked(|p| p.locked) {
-                return false;
-            }
             let next = !item.with_untracked(|p| p.chosen);
             on_toggle(&toggle_key_remote, next);
             true
@@ -234,10 +183,6 @@ fn session_entry_row(
         .child(trailing);
     if !desktop {
         row = row.min_h(px(tokens::touch_target()));
-    } else {
-        row = row.child(when(locked, move || {
-            hint_on(|| tr("app.line_session_picker.primary_session_folder"), Placement::Top)
-        }));
     }
     view().element_ref(&reach).flex_row().items_center().child(row)
 }
@@ -316,9 +261,7 @@ where
             "Enter" if show_highlight() => {
                 let at = highlighted.get_untracked();
                 let picked = filtered.with_untracked(|list| list.get(at).cloned());
-                if let Some(place) = picked
-                    && !place.locked
-                {
+                if let Some(place) = picked {
                     toggle(&place.key, !place.chosen);
                 }
             }
@@ -384,7 +327,7 @@ where
                             .pt_0p5()
                             .child(each(
                                 move || chosen_places.get(),
-                                |place: &SessionPlace| format!("{}:{}", place.key, place.locked),
+                                |place: &SessionPlace| place.key.clone(),
                                 move |item: ReadSignal<SessionPlace>, _| session_selected_pill(item, toggle),
                             )),
                     )
@@ -569,6 +512,7 @@ mod tests {
     fn SessionContextBench() -> impl IntoElement {
         let listed = signal(false);
         let working = signal(true);
+        let first_attached = signal(true);
         let extra_attached = signal(false);
         let places = move || {
             vec![
@@ -576,20 +520,21 @@ mod tests {
                     key: "p1".into(),
                     name: "115".into(),
                     path: "~/code/115".into(),
-                    chosen: true,
-                    locked: true,
+                    chosen: first_attached.get(),
                 },
                 SessionPlace {
                     key: "p2".into(),
                     name: "blutter".into(),
                     path: "~/code/blutter".into(),
                     chosen: extra_attached.get(),
-                    locked: false,
                 },
             ]
         };
         let names = move || {
-            let mut out = vec![SharedString::from("115")];
+            let mut out = Vec::new();
+            if first_attached.get() {
+                out.push(SharedString::from("115"));
+            }
             if extra_attached.get() {
                 out.push("blutter".into());
             }
@@ -602,7 +547,9 @@ mod tests {
                 working: move || working.get(),
                 browsed: || false,
                 on_toggle: move |key: &SharedString, include: bool| {
-                    if key == "p2" {
+                    if key == "p1" {
+                        first_attached.set(include);
+                    } else if key == "p2" {
                         extra_attached.set(include);
                     }
                 },
@@ -613,14 +560,19 @@ mod tests {
             .build(chip);
             let branch = crate::ui::chip::branch_mark(|| Some(SharedString::from("w1447")));
             let scope = view().flex_row().items_center().gap_1().child(picker).child(branch);
-            let status = text(move || if extra_attached.get() { "Attached: 115, blutter" } else { "Attached: 115" });
+            let status = text(move || match (first_attached.get(), extra_attached.get()) {
+                (true, true) => "Attached: 115, blutter",
+                (true, false) => "Attached: 115",
+                (false, true) => "Attached: blutter",
+                (false, false) => "Attached: none",
+            });
             view().size_full().p_6().gap_4().child(status).child(scope)
         };
         nsh_core::element::desktop::window().id("main").open(true).content(content)
     }
 
     #[test]
-    fn session_context_picker_toggles_extra_repo_locks_primary_and_shows_mid_turn_notice() {
+    fn session_context_picker_adds_and_removes_any_selected_repo_and_shows_mid_turn_notice() {
         use nsh_core::platform::Os;
         use nsh_engine::{EngineConfig, Root};
 
@@ -640,25 +592,32 @@ mod tests {
         // Pressing the separate branch label must not open the folder picker.
         let _ = app.press("id:session-branch-mark");
         assert_eq!(
-            app.screen().count("label:115, primary folder, locked").unwrap(),
+            app.screen().count("label:Remove 115 from session").unwrap(),
             0,
             "clicking the branch mark must not open the session folder picker"
         );
 
         app.press("id:session-place-chip").unwrap();
-        app.wait_for("label:115, primary folder, locked").unwrap();
+        app.wait_for("label:Remove 115 from session").unwrap();
         app.wait_for("label:Add blutter to session").unwrap();
         app.wait_for("text:Search and permissions update now; agent workspace refreshes after this turn.").unwrap();
 
-        // Adding blutter keeps the popover open and shows the selected strip.
+        // Adding blutter keeps the popover open and shows removable pills for both selected projects.
         app.press("label:Add blutter to session").unwrap();
         app.wait_for("text:Attached: 115, blutter").unwrap();
         app.wait_for("id:session-where-selected").unwrap();
+        app.wait_for("label:Remove 115").unwrap();
+        app.wait_for("label:Remove blutter").unwrap();
+
+        // Removing the initial project via its selected pill works cleanly.
+        app.press("label:Remove 115").unwrap();
+        app.wait_for("text:Attached: blutter").unwrap();
+        app.wait_for("label:Add 115 to session").unwrap();
         app.wait_for("label:Remove blutter from session").unwrap();
 
-        // Removing blutter via its row toggles it back off cleanly.
+        // Removing the last remaining project via its row leaves the session with no project.
         app.press("label:Remove blutter from session").unwrap();
-        app.wait_for("text:Attached: 115").unwrap();
+        app.wait_for("text:Attached: none").unwrap();
         app.wait_for("label:Add blutter to session").unwrap();
 
         // Escape dismisses the popover.

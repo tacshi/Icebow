@@ -1748,7 +1748,6 @@ pub(super) fn gone(id: &SessionId) -> SessionSummary {
         stall_warning: None,
         prepare_failure: None,
         project_paths: Vec::new(),
-        locked_project_paths: Vec::new(),
         id: id.clone(),
         title: String::new(),
         asked: None,

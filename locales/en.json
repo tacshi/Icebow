@@ -694,8 +694,6 @@
     },
     "line_session_picker": {
       "add_n_to_session": "Add %{n} to session",
-      "name_primary_folder_locked": "%{name}, primary folder, locked",
-      "primary_session_folder": "Primary session folder",
       "remove_n_from_session": "Remove %{n} from session",
       "remove_name": "Remove %{name}",
       "search_and_permissions_update_now_agent": "Search and permissions update now; agent workspace refreshes after this turn.",

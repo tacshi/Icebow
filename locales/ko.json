@@ -694,8 +694,6 @@
     },
     "line_session_picker": {
       "add_n_to_session": "세션에 %{n} 추가",
-      "name_primary_folder_locked": "%{name}, 기본 폴더, 잠김",
-      "primary_session_folder": "세션 기본 폴더",
       "remove_n_from_session": "세션에서 %{n} 제거",
       "remove_name": "%{name} 제거",
       "search_and_permissions_update_now_agent": "검색과 권한은 바로 반영되며, 에이전트 작업 공간은 이번 턴 이후에 갱신됩니다.",

@@ -949,7 +949,6 @@ mod tests {
                 stall_warning: None,
                 prepare_failure: None,
                 project_paths: Vec::new(),
-                locked_project_paths: Vec::new(),
             })
             .collect();
         Described {
