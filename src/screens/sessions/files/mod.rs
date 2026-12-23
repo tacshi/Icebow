@@ -2,6 +2,8 @@
 //! one surface. A file opened from the folders shows beside the tree while the surface is wide;
 //! while it is narrow, it shows in place of the tree, with a way back to it.
 
+use std::rc::Rc;
+
 use icebow_proto::SessionId;
 use nsh_base::{tab, tabs, theme};
 use nsh_core::{geometry::Axis, prelude::*};
@@ -20,8 +22,8 @@ use crate::{
         FilesTab, Presentation, Stage, Surface, SurfaceBadge, SurfaceContext, SurfaceId, SurfaceScope, SurfaceSpec,
     },
     ui::{
-        BarButton, Corner, GhDetailTab, GitHubTone, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG, Type,
-        action_tooltip, bindable, corner, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button,
+        BarAction, BarButton, Corner, GhDetailTab, GitHubTone, INSTANT, Icon, Ink, LineField, NavFocusable, STRONG,
+        Type, action_tooltip, bindable, corner, icon, icon_of, ink, label, note, panes, small_icon_button, tool_button,
         touch_target,
     },
 };
@@ -630,19 +632,37 @@ pub(super) fn buttons(desk: Desk, field: LineField) -> impl IntoElement {
     view().flex_row().items_center().gap_0p5().child(when(has_session, files))
 }
 
-/// The Files tool in the system's bar over a session (phones and tablets).
+const BAR_KEY: &str = "files-button";
+
+fn bar_name(desk: Desk) -> SharedString {
+    SharedString::from(match changed_count(desk) {
+        0 => "Files".to_owned(),
+        1 => "Files: 1 changed".to_owned(),
+        count => format!("Files: {count} changed"),
+    })
+}
+
+/// The Files tool in the system's bar over a session (tablets).
 pub(super) fn bar_button(desk: Desk) -> BarButton {
-    let name = move || {
-        let count = changed_count(desk);
-        SharedString::from(match count {
-            0 => "Files".to_owned(),
-            1 => "Files: 1 changed".to_owned(),
-            count => format!("Files: {count} changed"),
-        })
-    };
-    BarButton::new("files-button", Icon::Folder, "folder", name, move || {
+    let name = move || bar_name(desk);
+    BarButton::new(BAR_KEY, Icon::Folder, "folder", name, move || {
         toggle_files_surface(desk, None);
     })
     .shown_when(move || spoken_to(desk).is_some())
     .open_while(move || desk.stage().is_surface_open(&SurfaceId::files()), "folder.fill")
+}
+
+/// The Files tool as a row of the session's menu (phones), while there is a session to act on.
+pub(super) fn bar_action(desk: Desk) -> Option<BarAction> {
+    spoken_to(desk)?;
+    Some(BarAction {
+        key: BAR_KEY.into(),
+        icon: Icon::Folder,
+        symbol: "folder",
+        name: bar_name(desk),
+        checked: is_files_open(desk),
+        press: Rc::new(move || {
+            toggle_files_surface(desk, None);
+        }),
+    })
 }
