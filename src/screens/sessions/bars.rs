@@ -202,8 +202,8 @@ impl Bars {
         items
     }
 
-    /// The session page's one menu on phones: New session, then the computer tools, so the
-    /// session's title and place keep the bar's width.
+    /// The session page's one menu on phones: New session, Files, then the computer tools, so
+    /// the session's title and place keep the bar's width.
     fn session_more(self) -> BarButton {
         let Self { desk, field, rex, composing, .. } = self;
         let actions = move || {
@@ -218,6 +218,7 @@ impl Bars {
                     press: Rc::new(move || new_session(desk, field, composing, rex)),
                 });
             }
+            items.extend(files::bar_action(desk));
             items.extend(self.computer_actions());
             items
         };
@@ -513,12 +514,7 @@ impl Bars {
             place_subtitle(names, branch)
         });
         let results = tray::bar_button(desk, move || Some((host, id())));
-        PageBar::titled_with_subtitle(title, subtitle).trail([
-            team::bar_button(desk),
-            files::bar_button(desk),
-            results,
-            self.session_more(),
-        ])
+        PageBar::titled_with_subtitle(title, subtitle).trail([team::bar_button(desk), results, self.session_more()])
     }
 
     pub(super) fn rex_page(self) -> PageBar {

@@ -1652,7 +1652,7 @@ fn following_with<M>(
             let (prev_w, prev_h) = last_size.replace((bounds.size.width.0, bounds.size.height.0));
             let width_changed = prev_w > 0.0 && (prev_w - bounds.size.width.0).abs() > 0.5;
             let height_changed = prev_h > 0.0 && (prev_h - bounds.size.height.0).abs() > 0.5;
-            if laid_out.borrow().keeps_up() {
+            if laid_out.borrow_mut().layout_changed() {
                 list.scroll_to_end(width_changed && height_changed && motion::pane_animating());
             }
         },
@@ -1670,6 +1670,7 @@ fn following_with<M>(
     }
     let (wheeled, held, let_go) = (settle.clone(), settle.clone(), settle.clone());
     let (coasts, rests, settle_scroll) = (settle.clone(), settle.clone(), settle);
+    let settled = follow;
     let scroll = scrolling()
         .test_id(test_id)
         .label(Tr("app.ui_layout.conversation"))
@@ -1680,10 +1681,15 @@ fn following_with<M>(
             let down = wheel.delta.points(Points(1.0)).y.0;
             wheeled(&|follow| follow.wheel(down));
         })
-        .on_scroll_drag_start(move |_: &Point<Points>| held(&|follow| follow.held = true))
-        .on_scroll_drag_end(move |_: &Point<Points>| let_go(&|follow| follow.held = false))
-        .on_momentum_start(move |_: &Point<Points>| coasts(&|follow| follow.held = true))
-        .on_momentum_end(move |_: &Point<Points>| rests(&|follow| follow.held = false))
+        .on_scroll_drag_start(move |_: &Point<Points>| held(&Follow::drag_started))
+        .on_scroll_drag_end(move |_: &Point<Points>| let_go(&Follow::drag_ended))
+        .on_momentum_start(move |_: &Point<Points>| coasts(&Follow::momentum_started))
+        .on_momentum_end(move |_: &Point<Points>| rests(&Follow::momentum_ended))
+        .on_scroll_end(move |_: &Point<Points>| {
+            if settled.borrow_mut().settled() {
+                list.scroll_to_end(!reduce_motion());
+            }
+        })
         .on_scroll(move |moved: &ScrollEvent| {
             let end = (moved.content_size.height.0 - moved.size.height.0).max(0.0);
             settle_scroll(&|follow| follow.moved(moved.offset.y.0, end));

@@ -11,7 +11,7 @@ fn a_turn_cut_off_by_the_host_waits_to_be_retried_and_a_phone_can_call_the_retry
     app.wait_for("Nothing here yet")?;
     say(&mut app, "Something cut off")?;
     let _ = bench.session_id_by_title("Something cut off");
-    app.wait_for("id:files-button")?;
+    app.wait_for("id:session-more")?;
     app.wait_for(LIVE)?;
     drop(host);
     let _host = bench.host(3000);
@@ -50,6 +50,7 @@ fn verified_completion_keeps_changed_and_delivered_files_across_a_retried_turn()
     app.wait_for("Nothing here yet")?;
     say(&mut app, "deliver and note before crash")?;
     app.wait_for(FOLDED)?;
+    app.press("id:session-more")?;
     app.wait_for("id:files-button")?;
     app.press("id:files-button")?;
     app.wait_for("id:stage >> label:Changes, 1")?;
