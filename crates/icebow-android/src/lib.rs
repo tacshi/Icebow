@@ -30,5 +30,5 @@ fn app_root() -> nsh_core::element::Root {
             env!("CARGO_PKG_VERSION"),
             "\",\"build\":1,\"development\":true}"
         ))
-        .url_schemes(["icebow1"])
+        .url_schemes(["icebow1", "rex"])
 }

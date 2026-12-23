@@ -272,6 +272,12 @@ impl TerminalApi {
         (size.cols, size.rows)
     }
 
+    /// Whether the emulator is currently in the alternate screen buffer (full-screen TUI such as
+    /// `vim` or `htop`).
+    pub fn alternate_screen(&self) -> bool {
+        self.term.emu.borrow().modes().alternate_screen
+    }
+
     /// Whether the program currently wants application cursor keys (DECCKM).
     pub fn application_cursor(&self) -> bool {
         self.term.emu.borrow().modes().application_cursor
@@ -1427,12 +1433,13 @@ pub fn Terminal(props: TerminalProps, cx: Scope<TerminalEvent>) -> impl IntoElem
                         row_h,
                     );
                     let height_changed = (prev.size.height.0 - b.size.height.0).abs() > 0.5;
-                    if height_changed
-                        && b.size.height >= row_h
-                        && layout_term.at_end.get()
-                        && !layout_term.dragging.get()
-                    {
-                        layout_term.scroll_to_active(false);
+                    if height_changed && b.size.height >= row_h && !layout_term.dragging.get() {
+                        let is_alt = layout_term.emu.borrow().modes().alternate_screen;
+                        if is_alt {
+                            layout_term.scroll_to_active(true);
+                        } else if layout_term.at_end.get() {
+                            layout_term.scroll_to_active(false);
+                        }
                     }
                 }),
         )
@@ -1497,6 +1504,7 @@ fn row(
     let row_link = computed(move || hovered_link.get().filter(|link| link.row == at.index()));
     view()
         .h(move || Length::from(lh.get()))
+        .overflow_hidden()
         .justify_center()
         // The line's cells, made again when the line changes, straight in
         // the row (no layer of their own: a row of a busy terminal is made

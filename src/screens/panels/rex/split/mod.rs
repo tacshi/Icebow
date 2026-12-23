@@ -173,7 +173,7 @@ pub(super) fn rex_split_stage(
         let mut seen = std::collections::HashSet::new();
         for (win_idx, win) in windows.iter().enumerate() {
             let is_active_win = win_idx == active_win_idx;
-            let delta = if is_active_win {
+            let Some(delta) = (if is_active_win {
                 Some(0_isize)
             } else if show_neighbors && win_idx + 1 == active_win_idx {
                 Some(-1)
@@ -181,6 +181,8 @@ pub(super) fn rex_split_stage(
                 Some(1)
             } else {
                 None
+            }) else {
+                continue;
             };
             let focus_id = if is_active_win {
                 active_block.as_str()
@@ -193,7 +195,7 @@ pub(super) fn rex_split_stage(
                     continue;
                 }
                 let active_focused = is_active_win && slot.focused;
-                out.push(StageSlot { slot, page_delta: delta.unwrap_or(0), shown: delta.is_some(), active_focused });
+                out.push(StageSlot { slot, page_delta: delta, shown: true, active_focused });
             }
         }
         if out.is_empty() {
@@ -703,6 +705,22 @@ fn rex_split_pane(
     let can_zoom_memo = computed(move || stage_slot.with(|s| s.slot.can_zoom));
     let page_delta_memo = computed(move || stage_slot.with(|s| s.page_delta));
     let is_shown_memo = computed(move || stage_slot.with(|s| s.shown));
+    if !is_desktop() {
+        let kb_key = pane_key.clone();
+        let was_kb_up = Cell::new(untracked(keys::soft_keyboard_visible));
+        effect(move || {
+            let kb_up = keys::soft_keyboard_visible();
+            if was_kb_up.replace(kb_up) != kb_up {
+                untracked(|| {
+                    if stage_slot.with_untracked(|s| s.shown && s.page_delta == 0)
+                        && term_ref.api::<TerminalApi>().is_some_and(|api| api.alternate_screen())
+                    {
+                        host.rex_claim_size(&kb_key);
+                    }
+                });
+            }
+        });
+    }
     {
         let claimed_on_active = Cell::new(stage_slot.with_untracked(|s| s.page_delta == 0));
         let fit_key = pane_key.clone();

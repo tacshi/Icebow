@@ -1333,13 +1333,14 @@ fn group_by_server_preserves_empty_connected_servers_and_sorts_by_urgency() {
 
     let groups = super::super::group_by_server(&snap);
     let ids: Vec<&str> = groups.iter().map(|g| g.host_id.as_str()).collect();
-    // Studio (blocked) > BWG (working) > EmptyBox (connected with 0 sessions); OfflineBox excluded.
-    assert_eq!(ids, vec!["studio", "bwg", "empty-srv"]);
+    // Connected servers keep stable alphabetical ordering so rows never jump on status changes;
+    // OfflineBox is excluded.
+    assert_eq!(ids, vec!["bwg", "empty-srv", "studio"]);
     assert_eq!(
-        groups[0].sessions.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(),
-        vec!["sess:1", "sess:aaa-idle"]
+        groups[2].sessions.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(),
+        vec!["sess:aaa-idle", "sess:1"]
     );
-    assert_eq!(groups[2].sessions.len(), 0);
+    assert_eq!(groups[1].sessions.len(), 0);
 }
 
 #[test]

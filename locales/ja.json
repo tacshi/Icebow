@@ -1284,7 +1284,11 @@
       "screen": "画面",
       "screen_its_system_is_asking": "画面：システムが確認を求めています",
       "screen_name": "画面 · %{name}",
-      "show_the_list_of_sessions": "セッション一覧を表示"
+      "show_the_list_of_sessions": "セッション一覧を表示",
+      "rex_plus_a11y": "新しい Rex タブ、セッション、またはホスト（セッションやホストへドラッグ）",
+      "rex_drop_hint": "セッションまたはホストにドロップ",
+      "rex_drop_tab": "+ %{label} にタブを追加",
+      "rex_drop_session": "+ %{label} でセッション開始"
     },
     "sessions_beside": {
       "close_side_session": "サイドセッションを閉じる",
@@ -3366,7 +3370,10 @@
         "error": {
           "enter_host": "Rex の Tailscale ホスト名（例: rex.your-tailnet.ts.net）またはエンドポイント（例: ssh://user@host）を入力してください。",
           "host_spaces": "Rex ホスト名にスペースや制御文字は含められません。",
-          "invalid_port": "ポートは 1〜65535 の数値で指定してください（デフォルト 443）。"
+          "invalid_port": "ポートは 1〜65535 の数値で指定してください（デフォルト 443）。",
+          "invalid_qr": "この QR コードは rex://pair リンクではありません。",
+          "camera_denied": "カメラへのアクセスが拒否されました。",
+          "no_camera": "このデバイスにカメラがありません。"
         },
         "host_a11y": "Rex ホスト名またはエンドポイント",
         "host_placeholder": "rex.your-tailnet.ts.net または ssh://user@host",
@@ -3375,7 +3382,8 @@
           "copy_cli": "エージェント CLI コマンドをコピー",
           "copy_mcp": "MCP サーバー設定をコピー",
           "more_a11y": "Rex サーバー %{title} のその他の操作",
-          "remove_server": "サーバーを削除"
+          "remove_server": "サーバーを削除",
+          "edit_server": "サーバーを編集…"
         },
         "name_a11y": "Rex 表示ラベル",
         "name_and_port": "名前とポート",
@@ -3407,7 +3415,22 @@
           "remote_waiting_ts": "%{computer} の内蔵 Tailscale を待機中。",
           "sign_in_ts": "上で内蔵 Tailscale にサインインするか、ssh:// の Rex サーバーを追加してください。",
           "waiting_ts": "内蔵 Tailscale を待機中。"
-        }
+        },
+        "copied_cli": "CLI コマンドをコピーしました",
+        "copied_mcp": "MCP 設定をコピーしました",
+        "hide_qr": "QR スキャナーを閉じる",
+        "scan_qr": "ペアリング QR をスキャン",
+        "icon": "アイコン",
+        "fallback_addresses": "フォールバックアドレス（順に試行）",
+        "edit_addresses": "アドレス（順に試行、カンマ区切り）",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} フォールバック",
+        "paired_toast": "Rex サーバー %{name} を追加しました",
+        "pair_failed_toast": "Rex サーバーを追加できませんでした: %{error}",
+        "pair_confirm_title": "Rex サーバーを追加しますか？",
+        "pair_confirm_on_computer": "%{computer} 上",
+        "pair_primary_tag": "メイン",
+        "pair_fallback_tag": "フォールバック",
+        "pair_confirm_warning": "信頼できるリンクの場合のみ確認してください。Icebow は上記のアドレスに Rex サーバーとして接続または SSH します。"
       },
       "ts": {
         "about": "Tailscale アプリなしで動作し、他の VPN と併用できます。",

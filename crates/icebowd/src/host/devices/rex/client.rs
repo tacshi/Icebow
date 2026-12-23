@@ -70,6 +70,8 @@ pub(super) struct RexWelcome {
     pub client_label: String,
     pub reconnect_token: Option<String>,
     pub server_host_id: Option<String>,
+    pub server_name: Option<String>,
+    pub server_icon: Option<String>,
     pub max_message_bytes: usize,
 }
 
@@ -133,6 +135,7 @@ pub(super) struct RexClient {
     tx: mpsc::UnboundedSender<Message>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>>,
     write_queues: Arc<Mutex<HashMap<(String, String), TerminalWriteQueue>>>,
+    attached_sessions: Arc<Mutex<std::collections::HashSet<String>>>,
     next_id: Arc<AtomicU64>,
     welcome: RexWelcome,
     max_message_bytes: usize,
@@ -291,6 +294,15 @@ impl RexClient {
                         let max_bytes = usize::try_from(raw_max_bytes)
                             .unwrap_or(MAX_NEGOTIATED_MESSAGE_BYTES)
                             .clamp(DEFAULT_MAX_MESSAGE_BYTES, MAX_NEGOTIATED_MESSAGE_BYTES);
+                        let server_name = v["server"]["name"]
+                            .as_str()
+                            .or_else(|| v["server"]["hostname"].as_str())
+                            .or_else(|| v["server"]["label"].as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let server_icon =
+                            v["server"]["icon"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
                         return Ok(RexWelcome {
                             client_id: v["client"]["id"].as_str().map(str::to_owned),
                             client_label: preferred_label.to_owned(),
@@ -299,6 +311,8 @@ impl RexClient {
                                 .as_str()
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_owned),
+                            server_name,
+                            server_icon,
                             max_message_bytes: max_bytes,
                         });
                     }
@@ -326,6 +340,7 @@ impl RexClient {
             tx: tx.clone(),
             pending: pending.clone(),
             write_queues: Arc::new(Mutex::new(HashMap::new())),
+            attached_sessions: Arc::new(Mutex::new(std::collections::HashSet::new())),
             next_id: Arc::new(AtomicU64::new(1)),
             welcome,
             max_message_bytes,
@@ -579,6 +594,20 @@ impl RexClient {
 
     pub(super) fn welcome(&self) -> &RexWelcome {
         &self.welcome
+    }
+
+    /// Ensures `session.attach` has been issued at least once for `session_id` on this connection,
+    /// avoiding repeated serial round-trips when opening many panes in the same large session.
+    pub(super) async fn ensure_session_attached(&self, session_id: &str) {
+        {
+            let guard = self.attached_sessions.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.contains(session_id) {
+                return;
+            }
+        }
+        if self.call("session.attach", json!({ "session_id": session_id }), Duration::from_secs(5)).await.is_ok() {
+            self.attached_sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(session_id.to_owned());
+        }
     }
 
     fn enqueue_call(&self, method: &str, payload: Value) -> Result<(String, oneshot::Receiver<Result<Value>>)> {

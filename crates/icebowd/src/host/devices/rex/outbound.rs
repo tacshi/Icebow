@@ -4,6 +4,7 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use futures_util::{StreamExt, stream};
 use icebow_proto::{
     RexAddMode, RexHostDetail, RexListSnapshot, RexPaneSnapshot, RexSplitDirection, RexSplitSide, SessionId,
 };
@@ -36,38 +37,51 @@ impl RexBridge {
             bail!("No configured Rex host matches `{f}`. Add it in Settings -> Network -> Rex.");
         }
 
-        let mut hosts_out = Vec::with_capacity(matched.len());
-        for entry in matched {
-            let (status, client_opt) = self.status_and_client_for_entry(&entry);
+        const HOST_LIST_CONCURRENCY: usize = 6;
+        let mut indexed: Vec<(usize, RexHostDetail)> = stream::iter(matched.into_iter().enumerate())
+            .map(|(idx, entry)| {
+                let this = self.clone();
+                async move {
+                    let (status, client_opt) = this.status_and_client_for_entry(&entry);
 
-            let mut sessions = Vec::new();
-            let mut query_error = None;
-            if let Some(client) = client_opt {
-                match fetch_rex_sessions(&client).await {
-                    Ok(list) => {
-                        self.sync_blocked_from_sessions(&entry.id, &list);
-                        sessions = list;
+                    let mut sessions = Vec::new();
+                    let mut query_error = None;
+                    if let Some(client) = client_opt {
+                        match fetch_rex_sessions(&client).await {
+                            Ok(list) => {
+                                this.sync_blocked_from_sessions(&entry.id, &list);
+                                sessions = list;
+                            }
+                            Err(err) => query_error = Some(err.to_string()),
+                        }
                     }
-                    Err(err) => query_error = Some(err.to_string()),
+                    (
+                        idx,
+                        RexHostDetail {
+                            id: status.id,
+                            label: status.label,
+                            host: status.host,
+                            endpoints: status.endpoints,
+                            port: status.port,
+                            enabled: status.enabled,
+                            notify_blocked: status.notify_blocked,
+                            state: status.state,
+                            client_label: status.client_label,
+                            error: query_error.or(status.error),
+                            sessions,
+                            icon: status.icon,
+                            discovered_from: status.discovered_from,
+                            server_host_id: status.server_host_id,
+                            is_local: status.is_local,
+                        },
+                    )
                 }
-            }
-            hosts_out.push(RexHostDetail {
-                id: status.id,
-                label: status.label,
-                host: status.host,
-                port: status.port,
-                enabled: status.enabled,
-                notify_blocked: status.notify_blocked,
-                state: status.state,
-                client_label: status.client_label,
-                error: query_error.or(status.error),
-                sessions,
-                icon: status.icon,
-                discovered_from: status.discovered_from,
-                server_host_id: status.server_host_id,
-                is_local: status.is_local,
-            });
-        }
+            })
+            .buffer_unordered(HOST_LIST_CONCURRENCY)
+            .collect()
+            .await;
+        indexed.sort_by_key(|(idx, _)| *idx);
+        let hosts_out: Vec<RexHostDetail> = indexed.into_iter().map(|(_, detail)| detail).collect();
 
         let sample_label =
             hosts_out.iter().find_map(|h| h.client_label.as_deref()).unwrap_or(REX_CLIENT_LABEL).to_owned();
@@ -811,47 +825,64 @@ impl RexBridge {
     }
 
     /// Reads screen/scrollback text plus live metadata (title, pwd, OSC 7501 status) from a Rex
-    /// terminal block as a typed [`RexPaneSnapshot`].
-    pub(in crate::host) async fn read_snapshot(
+    /// terminal block as a typed [`RexPaneSnapshot`]. When `include_output` is `false` (used during
+    /// healthy live-stream metadata polls), skips `com.superlogical.terminal.format` to avoid
+    /// repeatedly pulling full screen dumps over the control socket.
+    pub(in crate::host) async fn read_snapshot_with_mode(
         self: &Arc<Self>,
         host: &str,
         session: &str,
         block: Option<&str>,
         lines: Option<usize>,
+        include_output: bool,
     ) -> Result<RexPaneSnapshot> {
         let (cfg, client) = self.connected_client(host)?;
-        let target = resolve_rex_block(&client, session, block).await?;
+        let (session_id, session_label, block_id, block_label) = match block {
+            Some(blk) if session.starts_with("session:") && blk.starts_with("block:") => {
+                (session.to_owned(), String::new(), blk.to_owned(), String::new())
+            }
+            _ => {
+                let target = resolve_rex_block(&client, session, block).await?;
+                (target.session_id, target.session_label, target.block_id, target.block_label)
+            }
+        };
         let max_lines = lines.unwrap_or(DEFAULT_REX_READ_LINES).clamp(1, MAX_REX_READ_LINES);
 
-        let fmt_resp = client
-            .call(
-                "com.superlogical.terminal.format",
-                json!({
-                    "session_id": target.session_id,
-                    "block_id": target.block_id,
-                    "args": {
-                        "format": "text",
-                        "trim": true,
-                        "unwrap": true,
-                    },
-                }),
-                REX_RPC_TIMEOUT,
-            )
-            .await
-            .context("read Rex terminal output")?;
-
-        let raw_text = fmt_resp["content"].as_str().unwrap_or_default();
-        let tail = tail_lines(raw_text, max_lines);
-
-        let meta = fetch_terminal_meta(&client, &target.session_id, &target.block_id).await;
+        let (tail, meta) = if include_output {
+            let (fmt_res, meta) = tokio::join!(
+                client.call(
+                    "com.superlogical.terminal.format",
+                    json!({
+                        "session_id": session_id,
+                        "block_id": block_id,
+                        "args": {
+                            "format": "text",
+                            "trim": true,
+                            "unwrap": true,
+                        },
+                    }),
+                    REX_RPC_TIMEOUT,
+                ),
+                fetch_terminal_meta(&client, &session_id, &block_id),
+            );
+            let fmt_resp = fmt_res.context("read Rex terminal output")?;
+            let raw_text = fmt_resp["content"].as_str().unwrap_or_default();
+            (tail_lines(raw_text, max_lines), meta)
+        } else {
+            let meta = fetch_terminal_meta(&client, &session_id, &block_id).await;
+            if !meta.any_succeeded {
+                bail!("failed to read Rex terminal metadata");
+            }
+            (String::new(), meta)
+        };
 
         Ok(RexPaneSnapshot {
             host_id: cfg.id,
             host: cfg.label,
-            session_id: target.session_id,
-            session_label: target.session_label,
-            block_id: target.block_id,
-            block_label: target.block_label,
+            session_id,
+            session_label,
+            block_id,
+            block_label,
             title: meta.title,
             pwd: meta.pwd,
             program_state: meta.program_state,
@@ -861,6 +892,18 @@ impl RexBridge {
             process_ancestors: meta.process_ancestors,
             output: tail,
         })
+    }
+
+    /// Reads screen/scrollback text plus live metadata (title, pwd, OSC 7501 status) from a Rex
+    /// terminal block as a typed [`RexPaneSnapshot`].
+    pub(in crate::host) async fn read_snapshot(
+        self: &Arc<Self>,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+        lines: Option<usize>,
+    ) -> Result<RexPaneSnapshot> {
+        self.read_snapshot_with_mode(host, session, block, lines, true).await
     }
 
     /// Reads screen/scrollback text plus live metadata (title, pwd, OSC 7501 status) from a Rex
@@ -903,8 +946,12 @@ impl RexBridge {
         if cols == 0 || rows == 0 {
             return Ok(());
         }
-        self.resize(host, session_id, block_id, cols, rows)?;
         let key = self.watch_key(host, session_id, Some(block_id));
+        if self.stream_hub().is_already_sized(&key, watcher_id, (cols, rows)) {
+            self.stream_hub().record_resize(&key, watcher_id, (cols, rows));
+            return Ok(());
+        }
+        self.resize(host, session_id, block_id, cols, rows)?;
         self.stream_hub().record_resize(&key, watcher_id, (cols, rows));
         Ok(())
     }
@@ -971,8 +1018,9 @@ impl RexBridge {
             }
         };
 
-        // `data.connect` requires an explicit session attachment (`session.attach_all` alone is not enough).
-        let _ = client.call("session.attach", json!({ "session_id": session_id }), Duration::from_secs(5)).await;
+        // `data.connect` requires an explicit session attachment (`session.attach_all` alone is not enough),
+        // cached per-session on `RexClient` so multi-pane sessions only pay one attach round-trip.
+        client.ensure_session_attached(&session_id).await;
 
         let ticket_resp = client
             .call(

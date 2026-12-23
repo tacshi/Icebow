@@ -412,6 +412,15 @@ fn add_computer(desk: Desk, then: impl Fn() + Copy + 'static) -> impl IntoElemen
             if desk.pairing() {
                 return true;
             }
+            if let Some(pair) = icebow_proto::parse_rex_pair_url(text) {
+                let target = desk.own().unwrap_or_else(|| desk.current());
+                if target.has_host() {
+                    adding.try_set(false);
+                    then();
+                    desk.request_rex_pair(target, pair);
+                    return true;
+                }
+            }
             let pairs = icebow_link::Given::parse(text).is_ok();
             if pairs {
                 add(text);

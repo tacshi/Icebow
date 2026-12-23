@@ -378,7 +378,11 @@ where
         // A memo: the buttons that follow it change only when the Line empties or fills, not
         // with every letter typed.
         let empty = computed(move || {
-            draft.with(|text| text.trim().is_empty()) && !replied() && !has_role_quote() && !attached.get()
+            draft.with(|text| text.trim().is_empty())
+                && !handle.is_composing()
+                && !replied()
+                && !has_role_quote()
+                && !attached.get()
         });
         let empty = move || empty.get();
         let send = move || {
@@ -629,46 +633,34 @@ where
         };
         let talk_commit = on_talk.clone();
         let on_stop: Option<Rc<dyn Fn()>> = on_stop.map(Rc::from);
-        let stops_memo = computed(stops);
         let commit = when(show_commit, move || {
             let on_stop = on_stop.clone();
             let talk_commit = talk_commit.clone();
-            dynamic(move || {
-                let is_stopping = stops_memo.get();
-                let on_stop = on_stop.clone();
-                let talk_commit = talk_commit.clone();
-                untracked(move || {
-                    let do_commit = Rc::new(move || match (&on_stop, &talk_commit) {
-                        (Some(stop), _) if stops() => stop(),
-                        (_, Some(talk)) if talks() => talk(),
-                        _ => send(),
-                    });
-                    let do_commit_press = Rc::clone(&do_commit);
-                    let do_commit_remote = Rc::clone(&do_commit);
-                    let is_disabled = move || !ready() || (!stops() && !talks() && empty());
-                    let btn =
-                        if capsule { capsule_commit_icon_button(glyph, name) } else { commit_icon_button(glyph, name) }
-                            .disabled(is_disabled)
-                            .on_press(move || do_commit_press())
-                            .nav_focus_ring_scoped_when(
-                                crate::keybindings::NavZone::Session,
-                                1,
-                                900,
-                                false,
-                                move || !is_disabled(),
-                                move || {
-                                    do_commit_remote();
-                                    true
-                                },
-                            );
-                    let target_action = if is_stopping {
-                        crate::keybindings::ActionId::ComposerStop
-                    } else {
-                        crate::keybindings::ActionId::ComposerSend
-                    };
-                    crate::ui::button::bindable(target_action, btn)
-                })
-            })
+            // Keep one stable button instance across `stops` / `talks` / `send` state transitions
+            // so taps never land on a mid-remount button when a turn completes right before press.
+            let do_commit = Rc::new(move || match (&on_stop, &talk_commit) {
+                (Some(stop), _) if stops() => stop(),
+                (_, Some(talk)) if talks() => talk(),
+                _ => send(),
+            });
+            let do_commit_press = Rc::clone(&do_commit);
+            let do_commit_remote = Rc::clone(&do_commit);
+            let is_disabled = move || !ready() || (!stops() && !talks() && empty());
+            let btn = if capsule { capsule_commit_icon_button(glyph, name) } else { commit_icon_button(glyph, name) }
+                .disabled(is_disabled)
+                .on_press(move || do_commit_press())
+                .nav_focus_ring_scoped_when(
+                    crate::keybindings::NavZone::Session,
+                    1,
+                    900,
+                    false,
+                    move || !is_disabled(),
+                    move || {
+                        do_commit_remote();
+                        true
+                    },
+                );
+            crate::ui::button::bindable(crate::keybindings::ActionId::ComposerSend, btn)
         });
         let talk_pill = on_talk.clone();
         let listening_pill = when(listening, move || {

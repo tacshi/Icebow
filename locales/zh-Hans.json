@@ -1284,7 +1284,11 @@
       "screen": "屏幕",
       "screen_its_system_is_asking": "屏幕：系统正在请求",
       "screen_name": "屏幕 · %{name}",
-      "show_the_list_of_sessions": "显示会话列表"
+      "show_the_list_of_sessions": "显示会话列表",
+      "rex_plus_a11y": "新建 Rex 标签页、会话或主机（拖到会话或主机上）",
+      "rex_drop_hint": "拖放到会话或主机上",
+      "rex_drop_tab": "+ 在 %{label} 中新建标签页",
+      "rex_drop_session": "+ 在 %{label} 上新建会话"
     },
     "sessions_beside": {
       "close_side_session": "关闭侧边会话",
@@ -3366,7 +3370,10 @@
         "error": {
           "enter_host": "请输入 Rex 的 Tailscale 主机名（例如 rex.your-tailnet.ts.net）或端点（例如 ssh://user@host）。",
           "host_spaces": "Rex 主机名不能包含空格或控制字符。",
-          "invalid_port": "端口必须为 1 到 65535 之间的数字（默认 443）。"
+          "invalid_port": "端口必须为 1 到 65535 之间的数字（默认 443）。",
+          "invalid_qr": "该二维码不是 rex://pair 链接。",
+          "camera_denied": "相机权限被拒绝。",
+          "no_camera": "此设备没有可用相机。"
         },
         "host_a11y": "Rex 主机名或端点",
         "host_placeholder": "rex.your-tailnet.ts.net 或 ssh://user@host",
@@ -3375,7 +3382,8 @@
           "copy_cli": "复制智能体 CLI 命令",
           "copy_mcp": "复制 MCP 服务器配置",
           "more_a11y": "Rex 服务器 %{title} 的更多操作",
-          "remove_server": "移除服务器"
+          "remove_server": "移除服务器",
+          "edit_server": "编辑服务器…"
         },
         "name_a11y": "Rex 显示名称",
         "name_and_port": "名称与端口",
@@ -3407,7 +3415,22 @@
           "remote_waiting_ts": "正在等待 %{computer} 上的内置 Tailscale。",
           "sign_in_ts": "请在上方登录内置 Tailscale，或添加 ssh:// Rex 服务器。",
           "waiting_ts": "正在等待内置 Tailscale。"
-        }
+        },
+        "copied_cli": "已复制 CLI 命令",
+        "copied_mcp": "已复制 MCP 配置",
+        "hide_qr": "隐藏二维码扫描器",
+        "scan_qr": "扫描配对二维码",
+        "icon": "图标",
+        "fallback_addresses": "备用地址（按顺序尝试）",
+        "edit_addresses": "地址（按顺序尝试，逗号分隔）",
+        "endpoint_fallbacks": "%{endpoint} · +%{count} 个备用地址",
+        "paired_toast": "已添加 Rex 服务器 %{name}",
+        "pair_failed_toast": "无法添加 Rex 服务器：%{error}",
+        "pair_confirm_title": "添加 Rex 服务器？",
+        "pair_confirm_on_computer": "位于 %{computer}",
+        "pair_primary_tag": "主地址",
+        "pair_fallback_tag": "备用",
+        "pair_confirm_warning": "仅在信任此链接时确认。Icebow 将把上述地址作为 Rex 服务器进行连接或 SSH 访问。"
       },
       "ts": {
         "about": "无需安装 Tailscale 应用即可运行，并可与其他 VPN 共存。",

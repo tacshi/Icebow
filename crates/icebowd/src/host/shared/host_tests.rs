@@ -101,9 +101,39 @@ async fn paired_devices_can_toggle_reload_remove_and_restore_plugins_while_insta
         "paired devices should be allowed to connect/disconnect existing Rex hosts: {rex_toggle_err}"
     );
 
+    let added_rex = host
+        .answer_on(
+            Call::RexAddHost {
+                label: Some("Box".into()),
+                host: "rex.tail1234.ts.net".into(),
+                port: None,
+                endpoints: vec!["ssh://box.ts.net".into()],
+                icon: None,
+            },
+            None,
+            Screen::Elsewhere,
+        )
+        .await
+        .expect("paired devices should be allowed to add Rex hosts");
+    let added_id = added_rex["rex_host"]["id"].as_str().unwrap().to_owned();
+
+    let updated_rex = host
+        .answer_on(
+            Call::RexUpdateHost {
+                id: added_id.clone(),
+                label: Some("Box Renamed".into()),
+                icon: Some("cloud".into()),
+                endpoints: None,
+            },
+            None,
+            Screen::Elsewhere,
+        )
+        .await
+        .expect("paired devices should be allowed to edit Rex hosts");
+    assert_eq!(updated_rex["rex_host"]["label"], "Box Renamed");
+
     for blocked_call in [
-        Call::RexAddHost { label: Some("Box".into()), host: "rex.tail1234.ts.net".into(), port: None },
-        Call::RexRemoveHost { id: "rex".into() },
+        Call::RexRemoveHost { id: added_id },
         Call::Set { key: "guardian".into(), value: "true".into() },
         Call::Set { key: "tailscale_embedded".into(), value: "on".into() },
         Call::Set { key: "tailscale_login".into(), value: String::new() },

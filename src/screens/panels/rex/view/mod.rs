@@ -692,8 +692,9 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                         };
                         let active_block = active_target.with(|t| t.block_id.clone());
                         let (slots, _) = compute_window_slots(win, &active_block);
-                        let split_rects = if slots.len() > 1 {
-                            slots
+                        let visible_slots: Vec<_> = slots.into_iter().filter(|s| s.visible).collect();
+                        let split_rects = if visible_slots.len() > 1 {
+                            visible_slots
                                 .into_iter()
                                 .map(|s| TerminalMiniPane {
                                     x: s.rect.x,
@@ -701,6 +702,7 @@ fn detail_session(desk: Desk, host: Host, open: Open, initial_target: RexTarget)
                                     w: s.rect.w,
                                     h: s.rect.h,
                                     focused: s.focused,
+                                    floating: s.floating.is_some(),
                                 })
                                 .collect()
                         } else {
@@ -1367,10 +1369,8 @@ fn mobile_single_pane_pager(
         });
     }
 
-    // Keep sibling session panes mounted with the immediate `-1` / `+1` neighbors laid out
-    // offscreen at `±stride` (clipped by the outer pager's `overflow_hidden`) so swiping glides
-    // the adjacent live pane seamlessly onto screen AND hands off first responder atomically
-    // without dropping/bouncing the iOS software keyboard.
+    // Lazy-mount only the active pane and immediate `-1` / `+1` swipe neighbors so large multi-pane
+    // sessions open immediately without instantiating Ghostty emulators for distant offscreen panes.
     let room_ready = computed(move || surface_width.get() > 0.0);
     let mounted_panes = computed(move || {
         let panes = session_tabs_memo.get();
@@ -1379,17 +1379,17 @@ fn mobile_single_pane_pager(
         panes
             .into_iter()
             .enumerate()
-            .map(|(idx, pane)| {
+            .filter_map(|(idx, pane)| {
                 let delta = if idx == cur {
-                    Some(0_isize)
+                    0_isize
                 } else if show_neighbors && idx + 1 == cur {
-                    Some(-1)
+                    -1
                 } else if show_neighbors && idx == cur + 1 {
-                    Some(1)
+                    1
                 } else {
-                    None
+                    return None;
                 };
-                PhonePaneSlot { pane, page_delta: delta.unwrap_or(0), shown: delta.is_some() }
+                Some(PhonePaneSlot { pane, page_delta: delta, shown: true })
             })
             .collect::<Vec<_>>()
     });
@@ -1447,7 +1447,7 @@ fn mobile_single_pane_pager(
         })
         .pan_values(Some(&drag_x), None)
         .pan_activation(PanActivation::default().active_offset_x(px(18.0)).fail_offset_y(px(12.0)))
-        .pan_enabled(move || session_tabs_memo.with(Vec::len) > 1)
+        .pan_enabled(move || !session_tabs_memo.with(Vec::is_empty))
         .on_pan_start(move |event: &PanEvent| {
             let reserve_leading_edge = active_index.get_untracked() == 0;
             if reserve_leading_edge && event.origin.x.0 <= 24.0 {
@@ -1455,7 +1455,9 @@ fn mobile_single_pane_pager(
                 return;
             }
             pan_started_on_start.set(true);
-            start_map.set_dragging(true);
+            if session_tabs_memo.with_untracked(Vec::len) > 1 {
+                start_map.set_dragging(true);
+            }
         })
         .on_pan_end(move |event: &PanEvent| {
             let was_started = pan_started_on_end.replace(false);
@@ -1468,6 +1470,16 @@ fn mobile_single_pane_pager(
             let panes = session_tabs_memo.get_untracked();
             let current = active_index.get_untracked();
             let reserve_leading_edge = current == 0;
+            // On phone, swiping right on the first pane returns cleanly to the sessions list.
+            if current == 0
+                && dx > 0.0
+                && swipe_committed(event.cancelled, dx, event.velocity_x, width, SwipeRule::HORIZONTAL_TAB)
+            {
+                drag_x.set(0.0);
+                end_map.set_dragging(false);
+                open.close();
+                return;
+            }
             let target_step = resolve_swipe_tab_step(
                 event.origin.x.0,
                 dx,

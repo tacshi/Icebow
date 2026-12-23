@@ -1755,6 +1755,10 @@ impl Host {
         })
     }
 
+    pub(crate) fn started_session(&self) -> Option<(SessionId, u64)> {
+        self.started_view.get()
+    }
+
     /// The live `SessionId` backing `page`, updating in place when a [`ShownPage::Started`] page
     /// receives its real id from the host.
     pub(crate) fn page_session_id(&self, page: &ShownPage) -> Option<SessionId> {

@@ -848,7 +848,58 @@ pub(crate) type RexWatchWindowTarget = (String, String, String, Vec<String>, Opt
 
 impl Host {
     pub(crate) fn rex_add_host(&self, label: Option<String>, host: String, port: Option<u16>) {
-        if !self.ask(Call::RexAddHost { label, host, port }) {
+        self.rex_add_host_full(label, host, port, Vec::new(), None);
+    }
+
+    pub(crate) fn rex_add_host_full(
+        &self,
+        label: Option<String>,
+        host: String,
+        port: Option<u16>,
+        endpoints: Vec<String>,
+        icon: Option<String>,
+    ) {
+        if !self.ask(Call::RexAddHost { label, host, port, endpoints, icon }) {
+            self.say(tr("common.host_did_not_hear"));
+        }
+    }
+
+    /// Adds a Rex host via `Call::RexAddHost` and awaits the daemon's real response so confirmation
+    /// toasts and error messages reflect the actual outcome (never reporting success optimistically).
+    pub(crate) fn rex_add_host_confirmed(self, pair: icebow_proto::RexPairInfo, on_ok: impl FnOnce() + 'static) {
+        let shown_name = pair.name.clone().unwrap_or_else(|| pair.host.clone());
+        let asker = self.asker();
+        let call = Call::RexAddHost {
+            label: pair.name,
+            host: pair.host,
+            port: pair.port,
+            endpoints: pair.endpoints,
+            icon: pair.icon,
+        };
+        self.spawn_task(async move {
+            match super::off_thread(move || asker.ask(call, std::time::Duration::from_secs(10))).await {
+                Some(Ok(_)) => {
+                    self.say(crate::i18n::tr_args("settings.network.rex.paired_toast", &[("name", &shown_name)]));
+                    on_ok();
+                }
+                Some(Err(err)) => {
+                    self.say(crate::i18n::tr_args("settings.network.rex.pair_failed_toast", &[("error", &err)]));
+                }
+                None => {
+                    self.say(tr("common.host_did_not_hear"));
+                }
+            }
+        });
+    }
+
+    pub(crate) fn rex_update_host(
+        &self,
+        id: &str,
+        label: Option<String>,
+        icon: Option<String>,
+        endpoints: Option<Vec<String>>,
+    ) {
+        if !self.ask(Call::RexUpdateHost { id: id.to_owned(), label, icon, endpoints }) {
             self.say(tr("common.host_did_not_hear"));
         }
     }

@@ -264,16 +264,29 @@ impl RemoteSidebarNav {
     }
 
     /// Focus wrapper for rows inside an overflow-clipped `rex_pill_card`: uses an inset outline
-    /// whose outer corners match the card's inner corner radius so focus rings are never clipped.
-    fn wrap_in_pill(self, key: NavKey, is_first: bool, is_last: bool, content: impl IntoElement) -> AnyElement {
+    /// whose outer corners reactively match the card's inner corner radius so closing the first or
+    /// last tab never leaves stale corner clipping.
+    fn wrap_in_pill(
+        self,
+        key: NavKey,
+        is_first: Rc<dyn Fn() -> bool>,
+        is_last: Rc<dyn Fn() -> bool>,
+        content: impl IntoElement,
+    ) -> AnyElement {
         let stored_key = stored(key.clone());
         let row_ref = self.register_ref(key);
         let focused = move || self.is_focused(&stored_key.get());
         let inner_r = move || px(crate::ui::rex_pill_inner_radius());
+        let first_tl = Rc::clone(&is_first);
+        let first_tr = is_first;
+        let last_bl = Rc::clone(&is_last);
+        let last_br = is_last;
         view()
             .element_ref(&row_ref)
-            .when(is_first, |v| v.rounded_tl(inner_r).rounded_tr(inner_r))
-            .when(is_last, |v| v.rounded_bl(inner_r).rounded_br(inner_r))
+            .rounded_tl(move || if first_tl() { inner_r() } else { px(0.0) })
+            .rounded_tr(move || if first_tr() { inner_r() } else { px(0.0) })
+            .rounded_bl(move || if last_bl() { inner_r() } else { px(0.0) })
+            .rounded_br(move || if last_br() { inner_r() } else { px(0.0) })
             .style_when(focused, |s| {
                 s.bg(|| ink(Ink::Selection)).outline(px(2.0)).outline_color(|| ink(Ink::Live)).outline_offset(px(-2.0))
             })
@@ -285,6 +298,13 @@ impl RemoteSidebarNav {
         let target = self.refs.with(|map| map.get(key).copied());
         if let Some(row_ref) = target {
             row_ref.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest).animated(false));
+        }
+    }
+
+    fn reveal_animated(self, key: &NavKey) {
+        let target = self.refs.with(|map| map.get(key).copied());
+        if let Some(row_ref) = target {
+            row_ref.reveal(RevealOptions::default().vertical(ScrollAlignment::Nearest).animated(!reduce_motion()));
         }
     }
 
@@ -894,6 +914,149 @@ fn build_inbox(
             untracked(|| beside_host.follow(&beside_id));
         }
     });
+
+    // Auto-scroll the sessions list ONLY when the user themselves creates a new Icebow session or
+    // Rex session/tab (never on initial load, host reconnect, or agent-spawned sessions).
+    {
+        let last_started_seq: Stored<HashMap<PathBuf, u64>> = stored({
+            let mut map = HashMap::new();
+            for host in untracked(|| desk.hosts()) {
+                if let Some((_, seq)) = untracked(|| host.started_session()) {
+                    map.insert(host.place().home().clone(), seq);
+                }
+            }
+            map
+        });
+        let pending_session_reveal: Stored<Option<(PathBuf, SessionId)>> = stored(None);
+        effect(move || {
+            let hosts = desk.hosts();
+            let current_sessions = desk.sessions();
+            let mut newly_started: Vec<(PathBuf, SessionId, u64)> = Vec::new();
+            for host in &hosts {
+                if let Some((id, seq)) = host.started_session() {
+                    newly_started.push((host.place().home().clone(), id, seq));
+                }
+            }
+            untracked(|| {
+                for (home, id, seq) in newly_started {
+                    let is_new = last_started_seq.with(|seen| {
+                        let prev = seen.get(&home).copied();
+                        if prev != Some(seq) {
+                            seen.insert(home.clone(), seq);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if is_new {
+                        pending_session_reveal.with(|p| *p = Some((home, id)));
+                    }
+                }
+                let ready = pending_session_reveal.with(|p| {
+                    let target = p.as_ref()?;
+                    if current_sessions.iter().any(|l| l.key() == *target) { p.take() } else { None }
+                });
+                if let Some((home, id)) = ready {
+                    let nav_key = NavKey::Session(home, id);
+                    set_timeout(Duration::from_millis(60), move || {
+                        nav.reveal_animated(&nav_key);
+                    });
+                }
+            });
+        });
+
+        let last_rex_seqs: Stored<HashMap<PathBuf, (u64, u64)>> = stored({
+            let mut map = HashMap::new();
+            for host in untracked(|| desk.hosts()) {
+                let seqs = host.rex_cache().with_untracked(|r| (r.start_seq, r.added_seq));
+                map.insert(host.place().home().clone(), seqs);
+            }
+            map
+        });
+        let pending_rex_reveal: Stored<Option<(String, String, String, String)>> = stored(None);
+        effect(move || {
+            let hosts = desk.hosts();
+            let mut created: Vec<(PathBuf, String, (u64, u64), Option<(String, String, String)>)> = Vec::new();
+            for host in &hosts {
+                let home = host.place().home().clone();
+                let host_key = host.key().to_string();
+                let (seqs, started_target, added_target) = host.rex_cache().with(|r| {
+                    let s = r.last_started.as_ref().map(|o| {
+                        let hid = if o.host_id.is_empty() { o.host.clone() } else { o.host_id.clone() };
+                        (hid, o.session_id.clone(), o.block_id.clone())
+                    });
+                    let a = r.last_added.as_ref().map(|o| {
+                        let hid = if o.host_id.is_empty() { o.host.clone() } else { o.host_id.clone() };
+                        (hid, o.session_id.clone(), o.block_id.clone())
+                    });
+                    ((r.start_seq, r.added_seq), s, a)
+                });
+                let picked = last_rex_seqs.with(|seen| match seen.get(&home).copied() {
+                    None => {
+                        seen.insert(home.clone(), seqs);
+                        None
+                    }
+                    Some((prev_start, prev_add)) => {
+                        seen.insert(home.clone(), seqs);
+                        if seqs.0 > prev_start {
+                            started_target
+                        } else if seqs.1 > prev_add {
+                            added_target
+                        } else {
+                            None
+                        }
+                    }
+                });
+                created.push((home, host_key, seqs, picked));
+            }
+            let current_rex: Vec<(String, String, String, String)> = all_rex.with(|items| {
+                let mut out = Vec::new();
+                for item in items {
+                    let host_key = item.host.key().to_string();
+                    for tab in &item.row.tabs {
+                        if let Some(primary) = tab.primary_pane() {
+                            out.push((
+                                host_key.clone(),
+                                primary.target.host_id.clone(),
+                                primary.target.session_id.clone(),
+                                primary.target.block_id.clone(),
+                            ));
+                        }
+                    }
+                }
+                out
+            });
+            untracked(|| {
+                for (_, host_key, _, picked) in created {
+                    if let Some((rid, sid, bid)) = picked {
+                        pending_rex_reveal.with(|p| *p = Some((host_key, rid, sid, bid)));
+                    }
+                }
+                let ready = pending_rex_reveal.with(|p| {
+                    let target = p.as_ref()?;
+                    let found = current_rex
+                        .iter()
+                        .find(|(hk, rid, sid, bid)| {
+                            hk == &target.0
+                                && rid.eq_ignore_ascii_case(&target.1)
+                                && sid == &target.2
+                                && (bid == &target.3 || target.3.is_empty())
+                        })
+                        .cloned();
+                    if found.is_some() {
+                        *p = None;
+                    }
+                    found
+                });
+                if let Some((hk, rid, sid, bid)) = ready {
+                    let nav_key = NavKey::Rex(hk, rid, sid, bid);
+                    set_timeout(Duration::from_millis(60), move || {
+                        nav.reveal_animated(&nav_key);
+                    });
+                }
+            });
+        });
+    }
 
     if is_desktop()
         && let Some(open_repos) = on_open_repos

@@ -1054,7 +1054,14 @@ fn dock_tabs_for(shells: Shells, titles: Memo<Vec<SharedString>>) -> Vec<Termina
             let split_rects = head
                 .split_rects
                 .into_iter()
-                .map(|(rect, focused)| TerminalMiniPane { x: rect.x, y: rect.y, w: rect.w, h: rect.h, focused })
+                .map(|(rect, focused, floating)| TerminalMiniPane {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h,
+                    focused,
+                    floating,
+                })
                 .collect();
             let status_dot = head
                 .shell

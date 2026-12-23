@@ -272,6 +272,13 @@ struct PaneFeed {
     watched: bool,
     mounted: Option<MountedTerminal>,
     server_size: Option<(u16, u16)>,
+    /// Last confirmed server grid size preserved across unwatched tab switches so switching back
+    /// to a tab whose dimensions did not change skips emitting a redundant `Call::RexResize`.
+    last_known_server_size: Option<(u16, u16)>,
+    /// True when we skipped emitting `RexResize` on re-watch because `last_known_server_size`
+    /// already matched the viewport; if the incoming snapshot then reports a different server size,
+    /// we yield `claimed` so the Fit chip surfaces.
+    deferred_resize_skipped: bool,
     /// True once the user has explicitly claimed sizing (by typing, quick-replying, or resizing),
     /// or while the server already matches our viewport size. Reset to `false` whenever another
     /// Rex client resizes the pane to a different size.
@@ -298,6 +305,8 @@ impl Default for PaneFeed {
             watched: false,
             mounted: None,
             server_size: None,
+            last_known_server_size: None,
+            deferred_resize_skipped: false,
             claimed: false,
             ready: false,
             unsupported: false,
@@ -314,8 +323,18 @@ impl Default for PaneFeed {
 }
 
 impl PaneFeed {
-    fn new_watched() -> Self {
-        Self { watched: true, ..Default::default() }
+    fn new_watched(seed_size: Option<(u16, u16)>) -> Self {
+        Self { watched: true, last_known_server_size: seed_size, ..Default::default() }
+    }
+
+    fn known_server_size(&self) -> Option<(u16, u16)> {
+        self.server_size.or(self.last_known_server_size)
+    }
+
+    fn seed_known_server_size(&mut self, size: Option<(u16, u16)>) {
+        if self.last_known_server_size.is_none() {
+            self.last_known_server_size = size;
+        }
     }
 
     fn is_watched(&self) -> bool {
@@ -400,12 +419,19 @@ impl PaneFeed {
         }
         // Fit on first active layout. Offscreen pager neighbors and unfocused mounts stay passive
         // until shown/active; after another client resizes, wait for active intent (focus/tap,
-        // foreground resume, input, or Fit chip) to reclaim sizing.
+        // foreground resume, input, or Fit chip) to reclaim sizing. Skip redundant resize when we
+        // already know the server grid matches this viewport from before an unwatched tab switch.
         let previously_in_sync = prev_viewport.is_some() && self.server_size == prev_viewport;
-        let resized =
-            can_claim && (is_first_claim || self.claimed || previously_in_sync) && self.server_size != Some(next);
+        let known_size = self.server_size.or(self.last_known_server_size);
+        let resized = can_claim && (is_first_claim || self.claimed || previously_in_sync) && known_size != Some(next);
         if resized {
             self.claimed = true;
+            self.deferred_resize_skipped = false;
+        } else if can_claim && known_size == Some(next) {
+            self.claimed = true;
+            if self.server_size.is_none() {
+                self.deferred_resize_skipped = true;
+            }
         }
         if self.size_mismatch() != prev_mismatch {
             signals.bump_stream_state_rev = true;
@@ -426,12 +452,18 @@ impl PaneFeed {
             mounted.initial_claim_attempted = true;
         }
         self.claimed = true;
-        let resize = if self.server_size != Some(viewport) {
+        let known_size = self.server_size.or(self.last_known_server_size);
+        let resize = if known_size != Some(viewport) {
+            self.deferred_resize_skipped = false;
             if matches!(self.phase, StreamPhase::Unsupported) {
                 self.server_size = Some(viewport);
+                self.last_known_server_size = Some(viewport);
             }
             Some(viewport)
         } else {
+            if self.server_size.is_none() {
+                self.deferred_resize_skipped = true;
+            }
             None
         };
         let state_changed = self.size_mismatch() != prev_mismatch;
@@ -444,6 +476,7 @@ impl PaneFeed {
         }
         let prev_mismatch = self.size_mismatch();
         self.claimed = true;
+        self.deferred_resize_skipped = false;
         if let Some(mounted) = self.mounted.as_mut() {
             mounted.initial_claim_attempted = true;
         }
@@ -495,7 +528,11 @@ impl PaneFeed {
             mounted.initial_claim_attempted = false;
         }
         self.phase = StreamPhase::Idle;
+        if let Some(sz) = self.server_size {
+            self.last_known_server_size = Some(sz);
+        }
         self.server_size = None;
+        self.deferred_resize_skipped = false;
         self.claimed = false;
         self.ready = false;
         self.unsupported = false;
@@ -545,12 +582,14 @@ impl PaneFeed {
 
     fn record_server_size(&mut self, size: (u16, u16), from_inband_resize: bool) {
         let changed = self.server_size != Some(size);
+        let skipped = std::mem::take(&mut self.deferred_resize_skipped);
         self.server_size = Some(size);
+        self.last_known_server_size = Some(size);
         if self.viewport_size() == Some(size) {
             self.claimed = true;
-        } else if from_inband_resize && changed {
-            // Another attached Rex client resized the pane; follow them passively instead of
-            // fighting over the PTY size.
+        } else if (from_inband_resize && changed) || skipped {
+            // Another attached Rex client resized the pane (either live in-band or while we were
+            // unwatched and skipped sending a resize); follow them passively instead of fighting.
             self.claimed = false;
         }
     }
@@ -755,12 +794,18 @@ impl PaneFeed {
     }
 }
 
+const MAX_KNOWN_SERVER_SIZES: usize = 256;
+
 /// Bridges incoming `Update::RexOutput` chunks into all currently mounted Rex terminal widgets
 /// (supporting both single-pane and multi-pane split layouts simultaneously).
 #[derive(Default)]
 pub(crate) struct RexTerminalFeed {
     active_target: Option<RexKey>,
     panes: HashMap<RexKey, PaneFeed>,
+    /// Remembers the last confirmed server grid size across lazy unmount + unwatch cycles (when a
+    /// tab's `PaneFeed` is pruned on tab switch) so switching back at the same viewport dimensions
+    /// still skips emitting a redundant `Call::RexResize`.
+    last_known_server_sizes: HashMap<RexKey, (u16, u16)>,
     next_mount_id: u64,
 }
 
@@ -773,6 +818,21 @@ fn keys_match(a: &RexKey, host_id: &str, session_id: &str, block_id: &str) -> bo
 }
 
 impl RexTerminalFeed {
+    fn remember_server_size(&mut self, key: &RexKey, size: Option<(u16, u16)>) {
+        let Some(size) = size else {
+            return;
+        };
+        let norm = canonical_rex_key(key);
+        if self.last_known_server_sizes.len() >= MAX_KNOWN_SERVER_SIZES
+            && !self.last_known_server_sizes.contains_key(&norm)
+        {
+            if let Some(evict) = self.last_known_server_sizes.keys().next().cloned() {
+                self.last_known_server_sizes.remove(&evict);
+            }
+        }
+        self.last_known_server_sizes.insert(norm, size);
+    }
+
     pub(crate) fn set_targets(&mut self, active: Option<RexKey>, watched: &[RexKey], force_reset: bool) -> bool {
         let active = active.as_ref().map(canonical_rex_key);
         let watched_norm: Vec<RexKey> = watched.iter().map(canonical_rex_key).collect();
@@ -780,15 +840,23 @@ impl RexTerminalFeed {
         let mut changed = self.active_target != active;
         self.active_target = active;
 
+        let mut remembered = Vec::new();
         for (key, pane) in &mut self.panes {
             let norm = canonical_rex_key(key);
             if pane.set_watched(wanted_set.contains(&norm), force_reset) {
                 changed = true;
             }
+            if let Some(sz) = pane.known_server_size() {
+                remembered.push((norm, sz));
+            }
+        }
+        for (norm, sz) in remembered {
+            self.remember_server_size(&norm, Some(sz));
         }
         for key in &watched_norm {
             if !self.panes.keys().any(|existing| keys_match(existing, &key.0, &key.1, &key.2)) {
-                self.panes.insert(key.clone(), PaneFeed::new_watched());
+                let pane = PaneFeed::new_watched(self.last_known_server_sizes.get(key).copied());
+                self.panes.insert(key.clone(), pane);
                 changed = true;
             }
         }
@@ -862,7 +930,9 @@ impl RexTerminalFeed {
         let is_new_active = self.active_target.is_none();
         let existing_key =
             self.panes.keys().find(|k| keys_match(k, &key.0, &key.1, &key.2)).cloned().unwrap_or_else(|| key.clone());
+        let remembered = self.last_known_server_sizes.get(&key).copied();
         let entry = self.panes.entry(existing_key).or_default();
+        entry.seed_known_server_size(remembered);
         if is_new_active {
             self.active_target = Some(key);
             entry.mark_watched();
@@ -880,6 +950,8 @@ impl RexTerminalFeed {
             }
         }
         if let Some(key) = found_key {
+            let remembered = self.panes.get(&key).and_then(PaneFeed::known_server_size);
+            self.remember_server_size(&key, remembered);
             if self.panes.get(&key).is_some_and(|pane| !pane.is_watched()) {
                 self.panes.remove(&key);
             }
@@ -988,7 +1060,10 @@ impl RexTerminalFeed {
         let Some(pane) = self.panes.get_mut(&key) else {
             return RexFeedSignalDelta::default();
         };
-        pane.take(data, fresh, nonce, is_active)
+        let delta = pane.take(data, fresh, nonce, is_active);
+        let remembered = pane.known_server_size();
+        self.remember_server_size(&key, remembered);
+        delta
     }
 }
 
@@ -1670,6 +1745,70 @@ mod tests {
             let claim = feed.claim_size(&key);
             assert_eq!(claim, ClaimOutcome { resize: Some((48, 38)), state_changed: true });
             assert_eq!(feed.size_mismatch_for(&key), None);
+        });
+    }
+
+    #[test]
+    fn switching_back_to_tab_with_unchanged_size_skips_redundant_resize() {
+        run_in_engine(|| {
+            let key_a = ("rex".to_owned(), "session:1".to_owned(), "block:a".to_owned());
+            let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
+            let mut feed = RexTerminalFeed::default();
+            let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            feed.set_targets(Some(key_a.clone()), std::slice::from_ref(&key_a), false);
+            assert!(feed.sized(id_a, 120, 40, true).resized);
+            feed.panes.get_mut(&key_a).unwrap().record_server_size((120, 40), false);
+
+            // Switch away to tab B (unwatching tab A), then switch back to tab A at the same size.
+            feed.set_targets(Some(key_b.clone()), std::slice::from_ref(&key_b), false);
+            feed.set_targets(Some(key_a.clone()), std::slice::from_ref(&key_a), false);
+            let batch = feed.claim_unattempted_for(std::slice::from_ref(&key_a));
+            assert!(
+                batch.resizes.is_empty(),
+                "switching back to a tab with unchanged size must skip redundant RexResize: {batch:?}"
+            );
+
+            // If another client resized the pane while we were unwatched, the snapshot mismatch
+            // yields `claimed` so the Fit chip surfaces.
+            let pane = feed.panes.get_mut(&key_a).unwrap();
+            pane.ready = true;
+            pane.record_server_size((90, 30), false);
+            assert_eq!(feed.size_mismatch_for(&key_a), Some(RexSizeMismatch { server: (90, 30), viewport: (120, 40) }));
+        });
+    }
+
+    #[test]
+    fn switching_back_after_lazy_unmount_and_unwatch_skips_redundant_resize() {
+        run_in_engine(|| {
+            let key_a = ("rex".to_owned(), "session:1".to_owned(), "block:a".to_owned());
+            let key_b = ("rex".to_owned(), "session:1".to_owned(), "block:b".to_owned());
+            let mut feed = RexTerminalFeed::default();
+            let id_a = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            feed.set_targets(Some(key_a.clone()), std::slice::from_ref(&key_a), false);
+            assert!(feed.sized(id_a, 120, 40, true).resized);
+            feed.panes.get_mut(&key_a).unwrap().record_server_size((120, 40), false);
+
+            // Switch to tab B AND unmount tab A (matching desktop lazy mounting), deleting `PaneFeed`.
+            feed.set_targets(Some(key_b.clone()), std::slice::from_ref(&key_b), false);
+            assert!(feed.unmount(id_a));
+            assert!(!feed.panes.contains_key(&key_a), "unwatched + unmounted pane must be pruned");
+
+            // Switch back to tab A and mount a fresh Terminal at the same 120x40 viewport:
+            // neither `sized` nor `claim_unattempted_for` may emit a redundant `Call::RexResize`.
+            feed.set_targets(Some(key_a.clone()), std::slice::from_ref(&key_a), false);
+            let id_a2 = feed.mount(key_a.clone(), component_ref::<Terminal>());
+            assert!(
+                !feed.sized(id_a2, 120, 40, true).resized,
+                "remounting tab A at unchanged 120x40 must skip redundant RexResize"
+            );
+            let batch = feed.claim_unattempted_for(std::slice::from_ref(&key_a));
+            assert!(batch.resizes.is_empty(), "claim_unattempted_for must stay empty: {batch:?}");
+
+            // If another client resized tab A while unmounted, incoming snapshot surfaces mismatch.
+            let pane = feed.panes.get_mut(&key_a).unwrap();
+            pane.ready = true;
+            pane.record_server_size((90, 30), false);
+            assert_eq!(feed.size_mismatch_for(&key_a), Some(RexSizeMismatch { server: (90, 30), viewport: (120, 40) }));
         });
     }
 }

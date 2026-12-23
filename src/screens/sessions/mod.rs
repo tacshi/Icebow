@@ -523,13 +523,18 @@ fn side_head(desk: Desk, finder: ElementRef, rex_open: rex::Open) -> impl IntoEl
     .flex_1()
     .min_w(px(0.0));
     let filter = rex_filter_control(desk, rex_open, || true);
-    let search_row = view().flex_row().items_center().gap_1().child(search).child(filter);
+    let plus = when(
+        move || effective_sidebar_tab(desk, rex_open) == rex::SidebarTab::Rex && any_rex_shown(desk),
+        move || rex::rex_plus_button(desk, rex_open, false),
+    );
+    let search_row = view().flex_row().items_center().gap_1().child(search).child(filter).child(plus);
     view().gap_1p5().mt_1().mb_1p5().child(sidebar_tab_bar(desk, rex_open)).child(search_row)
 }
 
 fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
     leave_room_underneath();
     provide_context(WhereListed::new());
+    let _rex_plus_drag = rex::RexPlusDrag::provide();
     let field = LineField::default();
     effect(move || desk.set_asked(field.asked()));
     let finder = element_ref();
@@ -637,8 +642,13 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         });
     }
     let plugins = desk.plugins();
-    let composer_blocked =
-        move || ways.covered() || ways.rex.is_active() || plugins.has_open_overlay() || right_stage.is_full();
+    let composer_blocked = move || {
+        ways.covered()
+            || ways.rex.is_active()
+            || plugins.has_open_overlay()
+            || right_stage.is_full()
+            || desk.pending_rex_pair().is_some()
+    };
     let line = focus_scope(
         NavZone::Session,
         move || !composer_blocked(),
@@ -678,6 +688,8 @@ fn screen(desk: Desk, open: Open, ways: Ways) -> impl IntoElement {
         .absolute()
         .inset(px(0.0))
         .pointer_events(PointerEvents::BoxNone)
+        .child(rex::rex_plus_drag_overlay())
+        .child(rex::rex_pair_confirm_overlay(desk))
         .child(when(
             move || is_desktop() && panes() && desk.side() && !beside(desk) && !right_stage.is_full(),
             move || {

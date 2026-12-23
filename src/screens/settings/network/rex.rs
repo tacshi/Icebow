@@ -107,6 +107,7 @@ fn rex_mcp_config_snippet(client_label: &str) -> String {
     .to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rex_server_menu(
     title: String,
     enabled: bool,
@@ -114,6 +115,8 @@ fn rex_server_menu(
     cli_command: Option<String>,
     mcp_config: Option<String>,
     on_toggle_enabled: impl Fn(bool) + Copy + 'static,
+    on_edit: Option<Rc<dyn Fn()>>,
+    on_copied: impl Fn(&'static str) + Copy + 'static,
     on_remove: impl Fn() + Copy + 'static,
 ) -> AnyElement {
     let menu_a11y = tr_args_string("settings.network.rex.menu.more_a11y", &[("title", &title)]);
@@ -123,6 +126,7 @@ fn rex_server_menu(
         let cli_for_select = cli_command;
         let mcp_for_items = mcp_config.clone();
         let mcp_for_select = mcp_config;
+        let has_edit = on_edit.is_some();
         let trigger = view()
             .size(px(32.0))
             .items_center()
@@ -137,6 +141,9 @@ fn rex_server_menu(
             move || SharedString::from(menu_a11y.clone()),
             move || {
                 let mut items = vec![MenuButtonItem::new("toggle", tr(toggle_key))];
+                if has_edit {
+                    items.push(MenuButtonItem::new("edit", tr("settings.network.rex.menu.edit_server")));
+                }
                 if cli_for_items.is_some() {
                     items.push(MenuButtonItem::new("copy-cli", tr("settings.network.rex.menu.copy_cli")));
                 }
@@ -152,14 +159,21 @@ fn rex_server_menu(
             },
             move |picked| match picked {
                 "toggle" => on_toggle_enabled(!enabled),
+                "edit" => {
+                    if let Some(ref edit) = on_edit {
+                        edit();
+                    }
+                }
                 "copy-cli" => {
                     if let Some(cmd) = &cli_for_select {
                         drop(set_clipboard_text(cmd.clone()));
+                        on_copied("settings.network.rex.copied_cli");
                     }
                 }
                 "copy-mcp" => {
                     if let Some(cfg) = &mcp_for_select {
                         drop(set_clipboard_text(cfg.clone()));
+                        on_copied("settings.network.rex.copied_mcp");
                     }
                 }
                 "remove" => on_remove(),
@@ -212,6 +226,33 @@ fn rex_server_menu(
                 .child(icon(Icon::Plug, 14.0))
                 .child(label(Tr(toggle_key), Type::Step));
 
+            let edit_item = on_edit.as_ref().map(|cb| {
+                let cb_click = Rc::clone(cb);
+                let cb_nav = Rc::clone(cb);
+                pressable()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(|| corner(Corner::Small))
+                    .text_color(|| theme().foreground)
+                    .hover(|s| s.bg(|| theme().muted))
+                    .test_id("rex-host-edit")
+                    .on_press(move || {
+                        open.set(false);
+                        cb_click();
+                    })
+                    .nav_focus_in_trap(1, 5, false, move || {
+                        open.set(false);
+                        cb_nav();
+                        true
+                    })
+                    .child(icon(Icon::Edit, 14.0))
+                    .child(label(Tr("settings.network.rex.menu.edit_server"), Type::Step))
+            });
+
             let copy_cli_item = cli_command.as_ref().map(|cmd| {
                 let cmd = cmd.clone();
                 let cmd_nav = cmd.clone();
@@ -229,10 +270,12 @@ fn rex_server_menu(
                     .on_press(move || {
                         open.set(false);
                         drop(set_clipboard_text(cmd.clone()));
+                        on_copied("settings.network.rex.copied_cli");
                     })
                     .nav_focus_in_trap(1, 10, false, move || {
                         open.set(false);
                         drop(set_clipboard_text(cmd_nav.clone()));
+                        on_copied("settings.network.rex.copied_cli");
                         true
                     })
                     .child(icon(Icon::Copy, 14.0))
@@ -256,10 +299,12 @@ fn rex_server_menu(
                     .on_press(move || {
                         open.set(false);
                         drop(set_clipboard_text(cfg.clone()));
+                        on_copied("settings.network.rex.copied_mcp");
                     })
                     .nav_focus_in_trap(2, 10, false, move || {
                         open.set(false);
                         drop(set_clipboard_text(cfg_nav.clone()));
+                        on_copied("settings.network.rex.copied_mcp");
                         true
                     })
                     .child(icon(Icon::Copy, 14.0))
@@ -303,6 +348,7 @@ fn rex_server_menu(
                 .text_color(|| theme().popover_foreground)
                 .shadow_lg()
                 .child(toggle_item)
+                .child(edit_item)
                 .child(copy_cli_item)
                 .child(copy_mcp_item)
                 .child(remove_section)
@@ -328,13 +374,58 @@ fn rex_server_menu(
     .into_element()
 }
 
+fn parse_fallback_endpoints_input(raw: &str) -> Vec<String> {
+    raw.split([',', ';', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn rex_icon_picker_row(
+    selected_icon: impl Fn() -> String + Copy + 'static,
+    on_pick: impl Fn(&'static str) + Copy + 'static,
+) -> View {
+    const CHOICES: &[(&str, &str, Icon)] =
+        &[("computer", "Computer", Icon::Computer), ("cloud", "Cloud", Icon::Cloud), ("rex", "Rex", Icon::Rex)];
+    view().flex_row().flex_wrap().items_center().gap_1p5().children(CHOICES.iter().map(|&(key, caption, glyph)| {
+        let active = move || selected_icon().eq_ignore_ascii_case(key);
+        pressable()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .h(px(if crate::ui::fingers() { 36.0 } else { 28.0 }))
+            .px_2p5()
+            .rounded(|| corner(Corner::Medium))
+            .border_1()
+            .border_color(move || if active() { theme().ring } else { theme().border })
+            .bg(move || if active() { theme().muted } else { theme().background })
+            .text_color(move || if active() { theme().foreground } else { theme().muted_foreground })
+            .hover(|s| s.bg(|| theme().muted).text_color(|| theme().foreground))
+            .test_id(&format!("rex-icon-choice-{key}"))
+            .accessibility_label(move || Some(SharedString::from(format!("Host icon: {caption}"))))
+            .on_press(move || on_pick(key))
+            .child(icon(glyph, 13.0))
+            .child(label(caption, Type::Micro).font_weight(FontWeight::MEDIUM))
+    }))
+}
+
 pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
     let show_add = signal(false);
     let show_advanced = signal(false);
+    let show_qr_scanner = signal(false);
     let draft_host = signal(String::new());
     let draft_label = signal(String::new());
     let draft_port = signal(String::new());
+    let draft_fallbacks = signal(String::new());
+    let draft_icon = signal(Option::<String>::None);
     let form_error = signal(Option::<String>::None);
+
+    let editing_host_id = signal(Option::<String>::None);
+    let edit_label = signal(String::new());
+    let edit_icon = signal(String::new());
+    let edit_endpoints = signal(String::new());
+    let edit_error = signal(Option::<String>::None);
 
     let remote_host = own.elsewhere();
     if remote_host && untracked(|| own.connected() && own.settings().is_none()) {
@@ -352,17 +443,44 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         draft_host.set(String::new());
         draft_label.set(String::new());
         draft_port.set(String::new());
+        draft_fallbacks.set(String::new());
+        draft_icon.set(None);
         show_advanced.set(false);
+        show_qr_scanner.set(false);
         form_error.set(None);
     };
 
+    let apply_pair_url = move |raw: &str| -> bool {
+        let Some(pair) = icebow_proto::parse_rex_pair_url(raw) else {
+            return false;
+        };
+        draft_host.set(pair.host);
+        if let Some(name) = pair.name {
+            draft_label.set(name);
+        }
+        if let Some(port) = pair.port {
+            draft_port.set(port.to_string());
+        }
+        if !pair.endpoints.is_empty() {
+            draft_fallbacks.set(pair.endpoints.join(", "));
+        }
+        draft_icon.set(pair.icon);
+        show_advanced.set(true);
+        show_qr_scanner.set(false);
+        form_error.set(None);
+        true
+    };
+
     let submit_add = move || {
-        let raw_host = draft_host.get_untracked().trim().to_owned();
-        if raw_host.is_empty() {
+        let raw_host_in = draft_host.get_untracked().trim().to_owned();
+        if raw_host_in.is_empty() {
             form_error.set(Some(tr_string("settings.network.rex.error.enter_host")));
             return;
         }
-        if raw_host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        if apply_pair_url(&raw_host_in) {
+            return;
+        }
+        if raw_host_in.chars().any(|c| c.is_whitespace() || c.is_control()) {
             form_error.set(Some(tr_string("settings.network.rex.error.host_spaces")));
             return;
         }
@@ -380,10 +498,12 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
         };
         let label_val = draft_label.get_untracked();
         let label_opt = (!label_val.trim().is_empty()).then(|| label_val.trim().to_owned());
+        let fallbacks = parse_fallback_endpoints_input(&draft_fallbacks.get_untracked());
+        let icon_opt = draft_icon.get_untracked();
         form_error.set(None);
         show_add.set(false);
         reset_form();
-        own.rex_add_host(label_opt, raw_host, port);
+        own.rex_add_host_full(label_opt, raw_host_in, port, fallbacks, icon_opt);
     };
 
     let header_pill = move || -> Option<(bool, SharedString)> {
@@ -536,8 +656,75 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .border_color(|| theme().border)
                     .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
             };
-            let host_input =
-                make_input(draft_host, tr("settings.network.rex.host_placeholder"), "settings.network.rex.host_a11y");
+            let host_input = {
+                let height = if crate::ui::fingers() { crate::ui::touch_target() } else { 36.0 };
+                let text_px = if crate::ui::fingers() { 16.0 } else { 14.0 };
+                input()
+                    .value(move || draft_host.get())
+                    .on_change(move |text: &str| {
+                        form_error.set(None);
+                        if !apply_pair_url(text) {
+                            draft_host.set(text.to_owned());
+                        }
+                    })
+                    .on_submit(move |_: &str| submit_add())
+                    .placeholder(tr("settings.network.rex.host_placeholder").to_string())
+                    .placeholder_color(|| color(theme().muted_foreground))
+                    .caret_color(|| color(theme().ring))
+                    .auto_capitalize(AutoCapitalize::None)
+                    .auto_correct(false)
+                    .label(move || tr("settings.network.rex.host_a11y"))
+                    .w_full()
+                    .h(px(height))
+                    .px_3()
+                    .text_size(px(text_px))
+                    .rounded(|| corner(Corner::Medium))
+                    .border_1()
+                    .border_color(|| theme().border)
+                    .bg(|| if crate::ui::grouped() { theme().card } else { theme().background })
+            };
+            let qr_scan_section = crate::scanner::scans().then(|| {
+                let toggle_qr = row_button(
+                    move || {
+                        if show_qr_scanner.get() {
+                            tr("settings.network.rex.hide_qr")
+                        } else {
+                            tr("settings.network.rex.scan_qr")
+                        }
+                    },
+                    false,
+                )
+                .test_id("rex-scan-qr-toggle")
+                .on_press(move || show_qr_scanner.update(|v| *v = !*v));
+                let scanner_box = when(
+                    move || show_qr_scanner.get(),
+                    move || {
+                        view()
+                            .w_full()
+                            .h(px(220.0))
+                            .rounded(|| corner(Corner::Medium))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(|| theme().border)
+                            .child(crate::scanner::scanner(move |seen| match seen {
+                                crate::scanner::Seen::Code(text) => {
+                                    if !apply_pair_url(&text) {
+                                        form_error.set(Some(tr_string("settings.network.rex.error.invalid_qr")));
+                                    }
+                                }
+                                crate::scanner::Seen::Refused => {
+                                    show_qr_scanner.set(false);
+                                    form_error.set(Some(tr_string("settings.network.rex.error.camera_denied")));
+                                }
+                                crate::scanner::Seen::NoCamera => {
+                                    show_qr_scanner.set(false);
+                                    form_error.set(Some(tr_string("settings.network.rex.error.no_camera")));
+                                }
+                            }))
+                    },
+                );
+                view().gap_2().child(view().flex_row().justify_start().child(toggle_qr)).child(scanner_box)
+            });
             let err_line = dynamic(move || {
                 form_error.get().map(|msg| {
                     label(SharedString::from(msg), Type::Micro).text_pretty().text_color(|| theme().destructive)
@@ -709,6 +896,19 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         SharedString::from(DEFAULT_REX_PORT.to_string()),
                         "settings.network.rex.port_a11y",
                     );
+                    let fallbacks_input = make_input(
+                        draft_fallbacks,
+                        SharedString::from("ssh://user@fallback-ip, ssh://user@backup-host"),
+                        "settings.network.rex.host_a11y",
+                    );
+                    let effective_draft_icon = move || {
+                        draft_icon.get().unwrap_or_else(|| {
+                            let h = draft_host.get();
+                            let l = draft_label.get();
+                            icebow_proto::suggest_rex_host_icon(&h, &l, icebow_proto::rex_endpoint_is_local(&h))
+                                .to_owned()
+                        })
+                    };
                     view()
                         .gap_2()
                         .pt_1()
@@ -717,6 +917,23 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                 .gap_1()
                                 .child(label(Tr("common.name"), Type::Micro).font_weight(STRONG))
                                 .child(label_input),
+                        )
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(label(Tr("settings.network.rex.icon"), Type::Micro).font_weight(STRONG))
+                                .child(rex_icon_picker_row(effective_draft_icon, move |picked| {
+                                    draft_icon.set(Some(picked.to_owned()));
+                                })),
+                        )
+                        .child(
+                            view()
+                                .gap_1()
+                                .child(
+                                    label(Tr("settings.network.rex.fallback_addresses"), Type::Micro)
+                                        .font_weight(STRONG),
+                                )
+                                .child(fallbacks_input),
                         )
                         .child(
                             view()
@@ -732,6 +949,7 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                     .py_3()
                     .gap_2p5()
                     .child(tailnet_picker)
+                    .child(qr_scan_section)
                     .child(
                         view()
                             .gap_1()
@@ -786,6 +1004,15 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         } else {
                             format!("{}:{}", host_item.host, host_item.port)
                         };
+                        let with_fallbacks = if host_item.endpoints.is_empty() {
+                            base_endpoint.clone()
+                        } else {
+                            let count = host_item.endpoints.len();
+                            tr_args_string(
+                                "settings.network.rex.endpoint_fallbacks",
+                                &[("endpoint", &base_endpoint), ("count", &count)],
+                            )
+                        };
                         let endpoint = match host_item.discovered_from.as_deref() {
                             Some(parent) => resolved_titles.with(|titles| {
                                 let parent_display =
@@ -795,22 +1022,48 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                                     &[("endpoint", &base_endpoint), ("parent", &parent_display)],
                                 )
                             }),
-                            None => base_endpoint,
+                            None => with_fallbacks,
                         };
-                        let can_remove = host_item.discovered_from.is_none();
-                        let title = rex_host_presentation(
+                        let can_edit = host_item.discovered_from.is_none();
+                        let can_remove = can_edit && !remote_host;
+                        let (title, effective_icon, is_local) = rex_host_presentation(
                             own,
                             &host_item.host,
                             &host_item.label,
                             host_item.icon.as_deref(),
                             host_item.discovered_from.as_deref(),
                             host_item.is_local,
-                        )
-                        .0;
+                        );
+                        let effective_icon = effective_icon.or_else(|| {
+                            Some(icebow_proto::suggest_rex_host_icon(&host_item.host, &title, is_local).to_owned())
+                        });
+                        let row_glyph = crate::screens::rex_host_icon(effective_icon.as_deref());
                         let connected_label = (enabled && host_item.state == RexHostState::Connected)
                             .then(|| host_item.client_label.clone().unwrap_or_else(|| "icebow".to_owned()));
                         let cli_command = connected_label.as_ref().map(|label| format!("rex -C {label} actions"));
                         let mcp_config = connected_label.as_deref().map(rex_mcp_config_snippet);
+                        let edit_trigger: Option<Rc<dyn Fn()>> = can_edit.then(|| {
+                            let host_id_edit = host_item.id.clone();
+                            let cur_label = host_item.label.clone();
+                            let cur_icon = effective_icon.clone().unwrap_or_else(|| {
+                                icebow_proto::suggest_rex_host_icon(
+                                    &host_item.host,
+                                    &host_item.label,
+                                    host_item.is_local,
+                                )
+                                .to_owned()
+                            });
+                            let mut all_eps = vec![base_endpoint.clone()];
+                            all_eps.extend(host_item.endpoints.clone());
+                            let cur_eps = all_eps.join(", ");
+                            Rc::new(move || {
+                                edit_label.set(cur_label.clone());
+                                edit_icon.set(cur_icon.clone());
+                                edit_endpoints.set(cur_eps.clone());
+                                edit_error.set(None);
+                                editing_host_id.set(Some(host_id_edit.clone()));
+                            }) as Rc<dyn Fn()>
+                        });
                         let menu = rex_server_menu(
                             title.clone(),
                             enabled,
@@ -818,6 +1071,8 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                             cli_command,
                             mcp_config,
                             move |on| id_toggle.with(|id| own.rex_set_enabled(id, on)),
+                            edit_trigger,
+                            move |key| own.say(tr(key)),
                             move || id_remove.with(|id| own.rex_remove_host(id)),
                         );
                         let bell = enabled.then(|| {
@@ -851,15 +1106,124 @@ pub(super) fn rex_group(desk: Desk, own: Host) -> impl IntoElement {
                         });
                         let actions = view().flex_row().items_center().gap_1p5().child(bell).child(menu);
                         let divider = if idx == 0 { rule() } else { rule_inset() };
-                        view().child(divider).child(rex_settings_server_row(
-                            Icon::Terminal,
-                            title,
-                            status_tag,
-                            endpoint,
-                            tone,
-                            error_detail,
-                            actions,
-                        ))
+                        let row_host_id = host_item.id.clone();
+                        let inline_editor =
+                            when(move || editing_host_id.with(|cur| cur.as_deref() == Some(row_host_id.as_str())), {
+                                let save_id = host_item.id.clone();
+                                move || {
+                                    let save_id = save_id.clone();
+                                    let h = if crate::ui::fingers() { crate::ui::touch_target() } else { 34.0 };
+                                    let edit_field = move |val: Signal<String>, placeholder: &'static str| {
+                                        input()
+                                            .value(move || val.get())
+                                            .on_change(move |t: &str| {
+                                                edit_error.set(None);
+                                                val.set(t.to_owned());
+                                            })
+                                            .placeholder(placeholder)
+                                            .placeholder_color(|| color(theme().muted_foreground))
+                                            .caret_color(|| color(theme().ring))
+                                            .auto_capitalize(AutoCapitalize::None)
+                                            .auto_correct(false)
+                                            .w_full()
+                                            .h(px(h))
+                                            .px_2p5()
+                                            .text_size(px(13.0))
+                                            .rounded(|| corner(Corner::Medium))
+                                            .border_1()
+                                            .border_color(|| theme().border)
+                                            .bg(|| theme().background)
+                                    };
+                                    view()
+                                        .mb_2()
+                                        .p_2p5()
+                                        .gap_2()
+                                        .rounded(|| corner(Corner::Medium))
+                                        .border_1()
+                                        .border_color(|| theme().border)
+                                        .bg(|| theme().muted.opacity(0.45))
+                                        .child(
+                                            view()
+                                                .gap_1()
+                                                .child(label(Tr("common.name"), Type::Micro).font_weight(STRONG))
+                                                .child(edit_field(edit_label, "Server name")),
+                                        )
+                                        .child(
+                                            view()
+                                                .gap_1()
+                                                .child(
+                                                    label(Tr("settings.network.rex.icon"), Type::Micro)
+                                                        .font_weight(STRONG),
+                                                )
+                                                .child(rex_icon_picker_row(
+                                                    move || edit_icon.get(),
+                                                    move |picked| edit_icon.set(picked.to_owned()),
+                                                )),
+                                        )
+                                        .child(
+                                            view()
+                                                .gap_1()
+                                                .child(
+                                                    label(Tr("settings.network.rex.edit_addresses"), Type::Micro)
+                                                        .font_weight(STRONG),
+                                                )
+                                                .child(edit_field(edit_endpoints, "ssh://primary, ssh://fallback")),
+                                        )
+                                        .child(dynamic(move || {
+                                            edit_error.get().map(|err| {
+                                                label(SharedString::from(err), Type::Micro)
+                                                    .text_pretty()
+                                                    .text_color(|| theme().destructive)
+                                            })
+                                        }))
+                                        .child(
+                                            view()
+                                                .flex_row()
+                                                .justify_end()
+                                                .gap_2()
+                                                .child(
+                                                    button(Variant::Default, Size::Xs, Tr("common.cancel"))
+                                                        .on_press(move || editing_host_id.set(None)),
+                                                )
+                                                .child(
+                                                    button(Variant::Primary, Size::Xs, Tr("common.save"))
+                                                        .test_id("rex-host-edit-save")
+                                                        .on_press(move || {
+                                                            let eps = parse_fallback_endpoints_input(
+                                                                &edit_endpoints.get_untracked(),
+                                                            );
+                                                            if eps.is_empty() {
+                                                                edit_error.set(Some(tr_string(
+                                                                    "settings.network.rex.error.enter_host",
+                                                                )));
+                                                                return;
+                                                            }
+                                                            let lbl = edit_label.get_untracked();
+                                                            let ic = edit_icon.get_untracked();
+                                                            own.rex_update_host(
+                                                                &save_id,
+                                                                (!lbl.trim().is_empty()).then_some(lbl),
+                                                                (!ic.trim().is_empty()).then_some(ic),
+                                                                Some(eps),
+                                                            );
+                                                            editing_host_id.set(None);
+                                                        }),
+                                                ),
+                                        )
+                                }
+                            });
+                        view()
+                            .child(divider)
+                            .child(rex_settings_server_row(
+                                row_glyph,
+                                title,
+                                status_tag,
+                                endpoint,
+                                tone,
+                                error_detail,
+                                actions,
+                            ))
+                            .child(inline_editor)
                     })
                 },
             )

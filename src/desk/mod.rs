@@ -225,6 +225,7 @@ pub(crate) struct Desk {
     asked: Signal<Option<crate::ui::Asked>>,
     offered: Signal<usize>,
     pending_request: Signal<Option<DeskRequest>>,
+    pending_rex_pair: Signal<Option<(Host, icebow_proto::RexPairInfo)>>,
     shared_config: Signal<SharedConfig>,
     last_pushed_config: Stored<HashMap<PathBuf, SharedConfig>>,
     /// Tracks recent/in-flight `(target_home, kind:id, secret_version)` secret relays so we don't
@@ -298,6 +299,7 @@ impl Desk {
             asked: signal(None),
             offered: signal(0),
             pending_request: signal(None),
+            pending_rex_pair: signal(None),
             shared_config: signal(SharedConfig::default()),
             last_pushed_config: stored(HashMap::new()),
             secret_sync_attempts: stored(HashMap::new()),
@@ -364,6 +366,7 @@ impl Desk {
             asked: signal(None),
             offered: signal(0),
             pending_request: signal(None),
+            pending_rex_pair: signal(None),
             shared_config: signal(SharedConfig::default()),
             last_pushed_config: stored(HashMap::new()),
             secret_sync_attempts: stored(HashMap::new()),
@@ -427,6 +430,7 @@ impl Desk {
             asked: signal(None),
             offered: signal(0),
             pending_request: signal(None),
+            pending_rex_pair: signal(None),
             shared_config: signal(initial_shared_config),
             last_pushed_config: stored(HashMap::new()),
             secret_sync_attempts: stored(HashMap::new()),
@@ -1456,6 +1460,11 @@ impl Desk {
                 let link = next_url_scheme_open().await;
                 if is_quota_link(&link) {
                     self.request_quota();
+                } else if let Some(pair) = icebow_proto::parse_rex_pair_url(&link) {
+                    let target = self.own().unwrap_or_else(|| self.current());
+                    if target.has_host() {
+                        self.request_rex_pair(target, pair);
+                    }
                 } else if let Some(sign_in) = sign_in::parse(&link) {
                     if !self.sign_ins.arrive(sign_in) {
                         self.current().say(tr("app.desk.that_sign_in_link_is_no_longer_waited_fo"));
@@ -1485,6 +1494,26 @@ impl Desk {
 
     pub(crate) fn stage(&self) -> Stage {
         self.stage
+    }
+
+    pub(crate) fn request_rex_pair(&self, target: Host, pair: icebow_proto::RexPairInfo) {
+        self.pending_rex_pair.set(Some((target, pair)));
+    }
+
+    pub(crate) fn pending_rex_pair(&self) -> Option<(Host, icebow_proto::RexPairInfo)> {
+        self.pending_rex_pair.get()
+    }
+
+    pub(crate) fn dismiss_rex_pair(&self) {
+        self.pending_rex_pair.set(None);
+    }
+
+    pub(crate) fn confirm_rex_pair(self) {
+        let Some((target, pair)) = self.pending_rex_pair.get_untracked() else {
+            return;
+        };
+        self.pending_rex_pair.set(None);
+        target.rex_add_host_confirmed(pair, move || self.request_rex(Some(target)));
     }
 
     /// The browser sign-ins waiting for their `icebow1://oauth/callback` link.

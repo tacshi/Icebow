@@ -23,6 +23,9 @@ pub struct RexHostConfig {
     /// Primary endpoint: Tailscale MagicDNS hostname (e.g. `rex.tail1234.ts.net`), short tailnet
     /// node name, or an explicit Rex endpoint URI (`ssh://user@host`, `unix:///path`, `https://...`).
     pub host: String,
+    /// Optional ordered fallback endpoints (e.g. additional `ssh://` addresses tried in order after `host`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<String>,
     #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
     pub port: u16,
     #[serde(default = "default_true")]
@@ -30,7 +33,7 @@ pub struct RexHostConfig {
     /// Whether OSC 7501 `blocked` pane transitions on this Rex server push phone notifications.
     #[serde(default = "default_true")]
     pub notify_blocked: bool,
-    /// Optional icon name (e.g. `"cloud"` from Rex's `hosts.list`).
+    /// Optional icon name (e.g. `"cloud"`, `"computer"`, `"rex"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 }
@@ -91,6 +94,9 @@ pub struct RexHostStatus {
     pub id: String,
     pub label: String,
     pub host: String,
+    /// Ordered fallback endpoints configured or discovered for this host (excluding `host` when duplicated).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<String>,
     #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
     pub port: u16,
     #[serde(default)]
@@ -522,6 +528,9 @@ pub struct RexHostDetail {
     pub id: String,
     pub label: String,
     pub host: String,
+    /// Ordered fallback endpoints configured or discovered for this host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<String>,
     #[serde(default = "default_rex_port", skip_serializing_if = "is_default_rex_port")]
     pub port: u16,
     #[serde(default)]
@@ -835,6 +844,200 @@ pub fn is_rex_safe_reply_back_pane(
     rex_pane_looks_like_agent(title, None, program_state, program_kind, false)
 }
 
+/// Parsed fields from a Rex server pairing QR code or `rex://pair?...` deep link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RexPairInfo {
+    pub host: String,
+    pub endpoints: Vec<String>,
+    pub name: Option<String>,
+    pub port: Option<u16>,
+    pub icon: Option<String>,
+}
+
+fn percent_decode_pair_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parses a `rex://pair` URI (from a server's pairing QR code or deep link) into host, optional
+/// fallback endpoints, suggested server name, port, and icon.
+pub fn parse_rex_pair_url(raw: &str) -> Option<RexPairInfo> {
+    let trimmed = raw.trim();
+    let rest = strip_scheme_ci(trimmed, "rex://")?;
+    let (path_part, query_part) = match rest.split_once('?') {
+        Some((p, q)) => (p, Some(q.split('#').next().unwrap_or(q))),
+        None => (rest.split('#').next().unwrap_or(rest), None),
+    };
+    let path_trimmed = path_part.trim_matches('/');
+    let mut path_segments = path_trimmed.split('/');
+    let action = path_segments.next()?.trim();
+    if !action.eq_ignore_ascii_case("pair") {
+        return None;
+    }
+
+    let mut host: Option<String> =
+        path_segments.next().map(percent_decode_pair_component).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let mut endpoints: Vec<String> = Vec::new();
+    let mut name: Option<String> = None;
+    let mut port: Option<u16> = None;
+    let mut icon: Option<String> = None;
+
+    let mut push_endpoint = |candidate: String| {
+        let ep = candidate.trim().to_owned();
+        if ep.is_empty() || ep.chars().any(char::is_control) {
+            return;
+        }
+        if host.is_none() {
+            host = Some(ep);
+        } else if host.as_deref().is_none_or(|h| !h.eq_ignore_ascii_case(&ep))
+            && !endpoints.iter().any(|e| e.eq_ignore_ascii_case(&ep))
+        {
+            endpoints.push(ep);
+        }
+    };
+
+    if let Some(query) = query_part {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (k_raw, v_raw) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = percent_decode_pair_component(k_raw).trim().to_ascii_lowercase();
+            let val = percent_decode_pair_component(v_raw).trim().to_owned();
+            if val.is_empty() || val.chars().any(char::is_control) {
+                continue;
+            }
+            match key.as_str() {
+                "host" | "address" | "addr" | "url" | "endpoint" | "ssh" | "server" => {
+                    push_endpoint(val);
+                }
+                "endpoints" | "addresses" | "hosts" | "fallbacks" => {
+                    for part in val.split([',', ';', '\n']) {
+                        push_endpoint(part.to_owned());
+                    }
+                }
+                "name" | "label" | "hostname" | "title" if name.is_none() => {
+                    name = Some(val);
+                }
+                "port" => {
+                    if let Ok(p) = val.parse::<u16>()
+                        && p > 0
+                    {
+                        port = Some(p);
+                    }
+                }
+                "icon" if icon.is_none() => {
+                    icon = Some(val);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let primary = host?;
+    let suggested_icon = icon.or_else(|| {
+        Some(
+            suggest_rex_host_icon(&primary, name.as_deref().unwrap_or_default(), rex_endpoint_is_local(&primary))
+                .to_owned(),
+        )
+    });
+    Some(RexPairInfo { host: primary, endpoints, name, port, icon: suggested_icon })
+}
+
+/// Suggests an appropriate host icon (`"computer"`, `"cloud"`, or `"rex"`) from the endpoint,
+/// host label, and whether it runs locally.
+pub fn suggest_rex_host_icon(host: &str, label: &str, is_local: bool) -> &'static str {
+    if is_local || rex_endpoint_is_local(host) {
+        return "computer";
+    }
+    let h = host.trim().to_ascii_lowercase();
+    let l = label.trim().to_ascii_lowercase();
+    let combined = format!("{l} {h}");
+    if combined.contains("mac")
+        || combined.contains("book")
+        || combined.contains("studio")
+        || combined.contains("mini")
+        || combined.contains("imac")
+        || combined.contains("desktop")
+        || combined.contains("laptop")
+        || combined.contains("workstation")
+        || combined.contains("pc")
+    {
+        return "computer";
+    }
+    if h.starts_with("ssh://")
+        || combined.contains("cloud")
+        || combined.contains("prod")
+        || combined.contains("staging")
+        || combined.contains("vps")
+        || combined.contains("aws")
+        || combined.contains("gcp")
+        || combined.contains("ec2")
+        || combined.contains("fly")
+        || combined.contains("server")
+        || combined.contains("bwg")
+        || combined.contains("do-")
+        || combined.contains("hetzner")
+    {
+        return "cloud";
+    }
+    if h.ends_with(".ts.net") {
+        return "computer";
+    }
+    "rex"
+}
+
+/// Extracts unique, well-formed `https://` URLs from an SSH login banner or error message,
+/// trimming trailing sentence punctuation cleanly.
+pub fn extract_https_urls(text: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut rest = text;
+    while let Some(idx) = rest.find("https://").or_else(|| {
+        let lower = rest.to_ascii_lowercase();
+        lower.find("https://")
+    }) {
+        let candidate_slice = &rest[idx..];
+        let end = candidate_slice
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`' | '\x1b'))
+            .unwrap_or(candidate_slice.len());
+        let raw_url = &candidate_slice[..end];
+        let trimmed = raw_url.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        if trimmed.len() > "https://".len()
+            && !trimmed.chars().any(char::is_control)
+            && !urls.iter().any(|existing| existing == trimmed)
+        {
+            urls.push(trimmed.to_owned());
+        }
+        rest = &candidate_slice[end.max(1)..];
+    }
+    urls
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,5 +1048,36 @@ mod tests {
             assert!(!rex_endpoint_is_local(host), "{host}");
         }
         assert!(rex_endpoint_is_local("HTTP://127.0.0.1:80"));
+    }
+
+    #[test]
+    fn parses_rex_pair_urls_with_multi_endpoints_and_icon_suggestion() {
+        let info = parse_rex_pair_url(
+            "rex://pair?host=ssh%3A%2F%2Fdev%40prod.example.com&endpoints=ssh%3A%2F%2Fdev%4010.0.0.5&name=Prod+Box",
+        )
+        .expect("parses rex://pair");
+        assert_eq!(info.host, "ssh://dev@prod.example.com");
+        assert_eq!(info.endpoints, vec!["ssh://dev@10.0.0.5"]);
+        assert_eq!(info.name.as_deref(), Some("Prod Box"));
+        assert_eq!(info.icon.as_deref(), Some("cloud"));
+
+        let simple = parse_rex_pair_url("rex://pair/studio-mac.tail123.ts.net?name=Studio+Mac&port=8443")
+            .expect("parses path host");
+        assert_eq!(simple.host, "studio-mac.tail123.ts.net");
+        assert_eq!(simple.port, Some(8443));
+        assert_eq!(simple.icon.as_deref(), Some("computer"));
+
+        assert!(parse_rex_pair_url("icebow1:abc").is_none());
+        assert!(parse_rex_pair_url("rex://other?host=foo").is_none());
+    }
+
+    #[test]
+    fn extracts_https_urls_from_ssh_login_messages() {
+        let msg = "To authenticate, visit:\n  https://login.tailscale.com/a/9f4c21a8e0.\nThen retry.";
+        assert_eq!(extract_https_urls(msg), vec!["https://login.tailscale.com/a/9f4c21a8e0"]);
+
+        let multi =
+            "Primary: https://sso.example.com/auth, docs: https://docs.example.com/ssh) and http://ignored.local";
+        assert_eq!(extract_https_urls(multi), vec!["https://sso.example.com/auth", "https://docs.example.com/ssh"]);
     }
 }

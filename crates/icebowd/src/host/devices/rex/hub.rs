@@ -336,6 +336,20 @@ impl RexStreamHub {
         }
     }
 
+    /// Returns `true` when this hub already owns `key` at the exact `size` `(cols, rows)` so
+    /// switching back to an unchanged tab does not send a redundant `com.superlogical.terminal.resize`
+    /// RPC (avoiding spurious `SIGWINCH` image redraws).
+    pub(crate) fn is_already_sized(&self, key: &BlockKey, watcher_id: Option<u64>, size: (u16, u16)) -> bool {
+        if size.0 == 0 || size.1 == 0 {
+            return true;
+        }
+        let blocks = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = watcher_id
+            .and_then(|id| blocks.values().find(|e| e.watchers.contains_key(&id)))
+            .or_else(|| find_existing_block_key(&blocks, key).and_then(|k| blocks.get(&k)));
+        entry.is_some_and(|e| e.current_size == Some(size) && (e.last_resized_by.is_some() || e.upstream.is_some()))
+    }
+
     /// Records a resize issued via `Call::RexResize` so the hub knows which watcher currently owns
     /// the block's PTY dimensions.
     pub(crate) fn record_resize(&self, key: &BlockKey, watcher_id: Option<u64>, size: (u16, u16)) {
@@ -1178,5 +1192,31 @@ mod tests {
         drop(mobile_guard);
 
         assert_eq!(backend.inner.resizes(), vec![(resolved_key, 130, 44)]);
+    }
+
+    #[tokio::test]
+    async fn is_already_sized_matches_live_stream_size_and_clears_after_foreign_resize() {
+        let backend = Arc::new(MockBackend::default());
+        let hub = RexStreamHub::new(backend.clone());
+        let key: BlockKey = ("rex".into(), "session:1".into(), "block:size".into());
+
+        assert!(!hub.is_already_sized(&key, None, (120, 40)));
+        assert!(hub.is_already_sized(&key, None, (0, 40)), "zero dimensions are always treated as no-op");
+
+        let mut watcher = hub.subscribe(key.clone(), true, Some((120, 40)), false);
+        assert_eq!(next_output(&mut watcher).await, (b"GHOSTSNP-snap-0".to_vec(), true, Some(100)));
+        let wid = watcher.watcher_id();
+
+        hub.record_resize(&key, Some(wid), (120, 40));
+        assert!(hub.is_already_sized(&key, Some(wid), (120, 40)));
+        assert!(!hub.is_already_sized(&key, Some(wid), (100, 30)));
+
+        // An in-band resize APC from another client updates `current_size` to (90, 28).
+        let apc = "\x1b_rex1;100;{\"type\":\"resize\",\"columns\":90,\"rows\":28}\x1b\\".to_owned();
+        backend.push_chunk(0, apc.into_bytes());
+        let _ = next_output(&mut watcher).await;
+
+        assert!(!hub.is_already_sized(&key, Some(wid), (120, 40)));
+        assert!(hub.is_already_sized(&key, Some(wid), (90, 28)));
     }
 }

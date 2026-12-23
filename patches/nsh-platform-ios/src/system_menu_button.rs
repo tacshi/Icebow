@@ -340,6 +340,12 @@ define_class!(
         #[unsafe(method(willMoveToWindow:))]
         fn will_move_to_window(&self, window: Option<&UIWindow>) {
             if window.is_none() {
+                // Explicitly dismiss any open context menu before detaching (e.g. when rotating
+                // an iPhone Pro Max across the split-pane breakpoint) so UIKit never animates a
+                // menu against a detached button.
+                if let Some(interaction) = self.contextMenuInteraction() {
+                    interaction.dismissMenu();
+                }
                 end_presenting(self);
             }
             if window.is_none()

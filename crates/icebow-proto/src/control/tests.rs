@@ -717,6 +717,7 @@ fn rex_start_watch_and_live_pane_frames_round_trip() {
             id: "studio".into(),
             label: "Studio".into(),
             host: "studio.ts.net".into(),
+            endpoints: vec!["ssh://studio-fallback".into()],
             port: 443,
             enabled: true,
             notify_blocked: true,

@@ -410,6 +410,16 @@ impl Host {
         self.rex.read_snapshot(host, session, block, lines).await
     }
 
+    pub(crate) async fn rex_read_meta_snapshot(
+        &self,
+        host: &str,
+        session: &str,
+        block: Option<&str>,
+        lines: Option<usize>,
+    ) -> Result<icebow_proto::RexPaneSnapshot> {
+        self.rex.read_snapshot_with_mode(host, session, block, lines, false).await
+    }
+
     pub(crate) fn rex_write_raw(&self, host: &str, session: &str, block: &str, data: &[u8]) -> Result<()> {
         self.rex.write_raw(host, session, block, data)
     }
@@ -1192,9 +1202,12 @@ impl Host {
             }
             Call::ListJobs {} => Ok(json!({ "jobs": self.jobs.running_summaries() })),
             Call::RexList { host } => self.rex.list(host.as_deref()).await,
-            Call::RexAddHost { label, host, port } => {
-                own_screen(screen, "Rex hosts are configured")?;
-                let status = self.rex.add_host(label, host, port)?;
+            Call::RexAddHost { label, host, port, endpoints, icon } => {
+                let status = self.rex.add_host_with_options(label, host, port, endpoints, icon)?;
+                Ok(json!({ "rex_host": status }))
+            }
+            Call::RexUpdateHost { id, label, icon, endpoints } => {
+                let status = self.rex.update_host(&id, label, icon, endpoints)?;
                 Ok(json!({ "rex_host": status }))
             }
             Call::RexRemoveHost { id } => {

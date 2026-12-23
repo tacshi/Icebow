@@ -18,7 +18,8 @@
   "rust": ".",
   "root": "App",
   "schemes": [
-    "icebow1"
+    "icebow1",
+    "rex"
   ],
   "android": {
     "permissions": [
